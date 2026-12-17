@@ -61,7 +61,7 @@ const workflowTemplateSchema = new mongoose.Schema(
     // 系统内置模板 userId 为空（无归属），tenantId 跟随可选（迁移 013 只清洗带 userId 行）。
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', default: null, index: true },
     name: { type: String, required: true },
-    // 多租户二期（F1）：租户工作区维度用 `resourceWorkspaceId`（`workspaceId` 属项目工作区语义）；
+    // 多租户二期（F1）：租户工作区维度用 `resourceWorkspaceId`（`workspaceId` 属工作目录语义）；
     // 系统内置模板（isBuiltin=true）恒 null，全工作区可见可用。
     resourceWorkspaceId: {
       type: mongoose.Schema.Types.ObjectId,

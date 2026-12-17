@@ -331,7 +331,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         );
         expect(result.isError).toBe(true);
         expect(result.data.code).toBe('INVALID_PARAMS');
-        expect(String(result.data.message)).toContain('INHERIT / ISOLATED / WORKSPACE');
+        expect(String(result.data.message)).toContain('INHERIT / ISOLATED / WORKING_DIRECTORY');
         const view = await queryWorkgroup(userA.token, wg.id);
         expect(view.members.find((member: any) => member.slug === 'bad')).toBeUndefined();
       }, 90_000);
@@ -489,7 +489,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           success: false,
           skipped: false,
           rejected: true,
-          error: 'worktree path is not managed by this workspace',
+          error: 'worktree path is not managed by this working directory',
         });
         expect((await readGroup(wg.id))?.worktreeCleanupState).toBe('NONE');
         expect(fake.removedPaths).toHaveLength(0);

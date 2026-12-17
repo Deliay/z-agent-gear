@@ -152,7 +152,7 @@ export default function BillingPage() {
               {account.availableBalance < 0 && (
                 <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive-text">
                   账户已欠费（可用余额 <span className="tabular-nums">{account.availableBalance.toFixed(2)}</span> credits），
-                  请联系系统管理员充值；持续欠费将导致云端容器被强制销毁。
+                  请联系系统管理员充值；持续欠费将导致云容器被强制销毁。
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">

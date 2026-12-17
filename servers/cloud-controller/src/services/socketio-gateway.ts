@@ -119,7 +119,7 @@ export interface WorkerGatewayHandle {
   ) => Promise<HarnessModelsPushResult>;
 
   /**
-   * 触发云电脑工作组件立即升级（契约 A.2.14 / §2.11）：emit `agent-gear:upgrade` 并等待
+   * 触发云容器工作组件立即升级（契约 A.2.14 / §2.11）：emit `agent-gear:upgrade` 并等待
    * `agent-gear:upgrade:result` 回执。在飞互斥（默认 60s）与回执超时（默认 10s）收敛在本句柄，
    * 路由层只做门禁与错误码映射。
    */

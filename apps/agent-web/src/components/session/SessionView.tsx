@@ -174,7 +174,7 @@ const errorMessages: Record<string, string> = {
   CONTROLLER_OFFLINE: '控制器已离线，请检查控制器连接。',
   ACP_SERVER_UNAVAILABLE: '控制器上的 ACP 服务不可用。',
   ACP_SESSION_EXPIRED: '远端 Session 已过期，请新建会话。',
-  WORKSPACE_PATH_INVALID: '控制器上的工作区路径已不存在。',
+  WORKSPACE_PATH_INVALID: '控制器上的运行目录路径已不存在。',
   RESUME_TIMEOUT: '恢复会话超时，请重试或新建会话。',
 };
 
@@ -212,9 +212,9 @@ function normalizeModelAccessMode(value: unknown): ModelAccessMode | null {
 
 /** 只读提示文案：各场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
 const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
-  WORKSPACE_MISSING: '工作区已不存在，会话记录仅供只读回看。',
+  WORKSPACE_MISSING: '工作目录已不存在，会话记录仅供只读回看。',
   CONTROLLER_MISSING: '控制器已不存在，会话记录仅供只读回看。',
-  CLOUD_HOST_DESTROYED: '云电脑已销毁，会话记录仅供只读回看。',
+  CLOUD_HOST_DESTROYED: '云容器已销毁，会话记录仅供只读回看。',
   WORKGROUP_MEMBER_DESTROYED: '角色已销毁，会话记录仅供只读回看。',
   WORKGROUP_MEMBER_FAILED: '会话已中断，可点击「继续」恢复。',
   WORKGROUP_ARCHIVED: '工作组已归档，会话记录仅供只读回看。',
@@ -276,7 +276,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const autoPromptAfterResumeRef = useRef(false);
   // 「继续」受理成功后本地放行 WORKGROUP_MEMBER_FAILED 只读（PRD 功能点 3）：
   // 服务端 readOnlyReason 由成员状态异步收敛，若只等缓存/轮询回填，恢复后输入框与入口会长期停留在只读态。
-  // 其余只读原因（工作区/控制器/云电脑/成员销毁/工作组归档）始终以服务端为准，不受此覆盖影响。
+  // 其余只读原因（工作目录/控制器/云容器/成员销毁/工作组归档）始终以服务端为准，不受此覆盖影响。
   const [resumeClearedReadOnly, setResumeClearedReadOnly] = useState(false);
   const resumeClearedReadOnlyRef = useRef(false);
   const updateResumeClearedReadOnly = useCallback((value: boolean) => {
@@ -1911,7 +1911,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   );
   const controllerOnline = sessionController?.status === 'online';
   // 只读判定收敛为服务端 readOnlyReason（D5：规则集中后端，前端零规则重复）：
-  // 控制器缺失 / 项目工作区缺失 / 云电脑终态三场景统一由字段 resolver 实时计算。
+  // 控制器缺失 / 工作目录缺失 / 云容器终态三场景统一由字段 resolver 实时计算。
   const serverReadOnlyReason = sessionData?.session?.readOnlyReason ?? null;
   // 手动「继续」受理成功后，成员状态可能尚未回流：仅对 WORKGROUP_MEMBER_FAILED 本地放行，
   // 服务端一旦给出其他只读原因（归档/销毁等）仍立即生效。

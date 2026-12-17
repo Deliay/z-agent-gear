@@ -38,11 +38,19 @@ const workgroupSchema = new mongoose.Schema(
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
     // 租户工作区（可见性/租户作用域口径）
     workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, index: true },
-    // 项目工作区（成员会话的 ControllerWorkspace：创建工作区时必须显式提供，见服务层 F 事实校正）
+    // 工作目录（成员会话的 WorkingDirectory，原 ControllerWorkspace）
+    workingDirectoryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'WorkingDirectory',
+      required: false,
+      default: null,
+    },
+    // @deprecated 兼容窗口旧字段：双写同值；窗口期不设 required（旧文档可安全 .save()）
     controllerWorkspaceId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'ControllerWorkspace',
-      required: true,
+      required: false,
+      default: null,
     },
     name: { type: String, required: true },
     goal: { type: String, required: true },
@@ -91,6 +99,18 @@ const workgroupSchema = new mongoose.Schema(
   },
   { timestamps: true },
 );
+
+workgroupSchema.pre('validate', function normalizeWorkingDirectory(this: {
+  workingDirectoryId?: mongoose.Types.ObjectId | null;
+  controllerWorkspaceId?: mongoose.Types.ObjectId | null;
+  invalidate?: (path: string, err: Error) => void;
+}) {
+  if (this.workingDirectoryId && !this.controllerWorkspaceId) this.controllerWorkspaceId = this.workingDirectoryId;
+  if (this.controllerWorkspaceId && !this.workingDirectoryId) this.workingDirectoryId = this.controllerWorkspaceId;
+  if (!this.workingDirectoryId && !this.controllerWorkspaceId) {
+    this.invalidate?.('workingDirectoryId', new mongoose.Error.ValidationError());
+  }
+});
 
 // 列表口径（生产 autoIndex=false：由迁移 030 幂等创建）
 workgroupSchema.index({ tenantId: 1, createdAt: -1 });

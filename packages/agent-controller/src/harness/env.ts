@@ -1,5 +1,5 @@
 /**
- * harness（OpenCode 云电脑）初始化环境校验。
+ * harness（OpenCode 云容器）初始化环境校验。
  *
  * 只读取 `harness prepare` 需要的变量；缺失/非法时一次性列出**变量名**，
  * 绝不回显其它 env 的值（尤其 `ZAG_MODEL_API_KEY` 等 secret）。
@@ -129,7 +129,7 @@ export function parseModelContextLengths(raw: string): Record<string, number> {
  *
  * 必需：`ZAG_MODEL_BASE_URL` / `ZAG_MODEL_API_KEY` / `ZAG_DEFAULT_WORKSPACE`，
  * 以及 `ZAG_MODEL_IDS` **或** `ZAG_MODEL_PROVIDERS` 之一
- * （云电脑 Job env 与 `workload:run.env` 均由 agent-api 注入，缺失说明编排不正确）。
+ * （云容器 Job env 与 `workload:run.env` 均由 agent-api 注入，缺失说明编排不正确）。
  * 可选：`ZAG_MODEL_CONTEXT_LENGTHS`（缺省/空串归一为 `{}`）、`ZAG_MODEL_PROVIDERS`
  * （多 vendor 清单；`modelIds`/`modelContextLengths` 同时缺省时由投影补齐）。
  */

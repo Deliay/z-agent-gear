@@ -164,7 +164,7 @@ describe('CloudContainersPage', () => {
     const { rerender } = render(<CloudContainersPage />);
 
     fireEvent.click(screen.getByRole('button', { name: '启动' }));
-    expect(screen.getByText('启动容器')).toBeDefined();
+    expect(screen.getByText('启动容器运行时实例')).toBeDefined();
 
     // 轮询期间 loading=true 但已有 data，不应卸载列表/对话框
     mocks.useQuery.mockImplementation((doc: unknown) => {
@@ -176,9 +176,9 @@ describe('CloudContainersPage', () => {
     rerender(<CloudContainersPage />);
 
     expect(screen.getByText('zag-worker-abc123')).toBeDefined();
-    expect(screen.getByText('启动容器')).toBeDefined();
+    expect(screen.getByText('启动容器运行时实例')).toBeDefined();
     // 页面级加载分支未被触发（列表仍在，未回落到空态）
-    expect(screen.queryByText('暂无云端容器')).toBeNull();
+    expect(screen.queryByText('暂无容器运行时实例')).toBeNull();
   });
 
   it('T-W2: start dialog defaults to idle and emits adminStartCloudContainer(IDLE)', async () => {
@@ -187,7 +187,7 @@ describe('CloudContainersPage', () => {
     render(<CloudContainersPage />);
 
     fireEvent.click(screen.getByRole('button', { name: '启动' }));
-    expect(screen.getByText('启动容器')).toBeDefined();
+    expect(screen.getByText('启动容器运行时实例')).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
 
@@ -204,7 +204,7 @@ describe('CloudContainersPage', () => {
     render(<CloudContainersPage />);
 
     fireEvent.click(screen.getByRole('button', { name: '强制销毁 zag-worker-abc123' }));
-    expect(screen.getByText('强制销毁容器')).toBeDefined();
+    expect(screen.getByText('强制销毁容器运行时实例')).toBeDefined();
     expect(mocks.destroy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '强制销毁' }));
@@ -252,7 +252,7 @@ describe('CloudContainersPage', () => {
     setupContainers([]);
     render(<CloudContainersPage />);
 
-    expect(screen.getByText('暂无云端容器')).toBeDefined();
+    expect(screen.getByText('暂无容器运行时实例')).toBeDefined();
     expect(screen.getByRole('button', { name: '启动' })).toBeDefined();
   });
 
@@ -266,7 +266,7 @@ describe('CloudContainersPage', () => {
     render(<CloudContainersPage />);
 
     expect(screen.getByRole('alert').textContent).toContain('cloudContainers boom');
-    expect(screen.queryByText('暂无云端容器')).toBeNull();
+    expect(screen.queryByText('暂无容器运行时实例')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(mocks.refetch).toHaveBeenCalled();
@@ -339,7 +339,7 @@ describe('CloudContainersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '启动' }));
 
     expect(screen.getByText('运行环境（standard）')).toBeDefined();
-    expect(screen.queryByText('云电脑（harness）')).toBeNull();
+    expect(screen.queryByText('容器运行时实例（harness）')).toBeNull();
     unmount();
   });
 
@@ -356,7 +356,7 @@ describe('CloudContainersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '启动' }));
 
     expect(screen.getByText('运行环境（standard）')).toBeDefined();
-    expect(screen.getByText('云电脑（harness）')).toBeDefined();
+    expect(screen.getByText('容器运行时实例（harness）')).toBeDefined();
     expect(screen.getByRole('checkbox', { name: 'Docker' })).toBeDefined();
     expect(screen.getByRole('checkbox', { name: 'OpenCode' })).toBeDefined();
   });
@@ -631,7 +631,7 @@ describe('CloudContainersPage', () => {
     });
     rerender(<CloudContainersPage />);
 
-    expect(screen.getByText('启动容器')).toBeDefined();
+    expect(screen.getByText('启动容器运行时实例')).toBeDefined();
     expect((screen.getByLabelText('版本') as HTMLInputElement).value).toBe('20');
   });
 });

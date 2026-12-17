@@ -82,7 +82,7 @@ export default function BaseImagePage() {
         <div>
           <h1 className="font-heading text-xl font-semibold text-foreground">基础镜像</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            维护构建云端容器的基础镜像 Dockerfile，供后续镜像构建与部署复用。
+            维护构建容器运行时实例的基础镜像 Dockerfile，供后续镜像构建与部署复用。
           </p>
         </div>
         <Button size="sm" onClick={handleCreate}>

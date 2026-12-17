@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import {
-  GET_CONTROLLER_WORKSPACES,
+  GET_WORKING_DIRECTORIES,
 } from '@/graphql/queries';
 import {
   GET_CONFIGURED_WORKFLOWS,
@@ -94,8 +94,8 @@ function setupQueries(overrides: {
     refetch: vi.fn(),
   });
   h.useQuery.mockImplementation((query: unknown) => {
-    if (query === GET_CONTROLLER_WORKSPACES) {
-      return { data: { controllerWorkspaces: workspaceList }, loading: false, refetch: vi.fn() };
+    if (query === GET_WORKING_DIRECTORIES) {
+      return { data: { workingDirectories: workspaceList }, loading: false, refetch: vi.fn() };
     }
     if (query === REPO_WORKFLOW_TEMPLATES) {
       return {
@@ -116,7 +116,7 @@ function setupQueries(overrides: {
 const baseProps = {
   controllerId: 'ctrl-1',
   controllerVersion: '2.18.0',
-  cloudHost: { status: 'RUNNING', deletedAt: null, defaultWorkspace: '/home/worker/workspace/project' },
+  cloudHost: { status: 'RUNNING', deletedAt: null, defaultWorkingDirectory: '/home/worker/workspace/project' },
 };
 
 beforeEach(() => {
@@ -156,16 +156,16 @@ describe('RepoWorkflowSection 状态与版本（T-RW-WEB2）', () => {
         cloudHost={{ ...baseProps.cloudHost, status: 'STOPPED' }}
       />,
     );
-    expect(screen.getByText('云电脑运行中才可检测与配置')).toBeInTheDocument();
+    expect(screen.getByText('云容器运行中才可检测与配置')).toBeInTheDocument();
   });
 
   it('控制器版本不足提示升级', () => {
     setupQueries();
     render(<RepoWorkflowSection {...baseProps} controllerVersion="2.17.0" />);
-    expect(screen.getByText('升级云电脑工作组件后可检测项目模板')).toBeInTheDocument();
+    expect(screen.getByText('升级云容器工作组件后可检测项目模板')).toBeInTheDocument();
   });
 
-  it('T-LRW-WEB4 云电脑 soft-delete（cloudHost=null）仍按云类型展示，不误判为本地', () => {
+  it('T-LRW-WEB4 云容器 soft-delete（cloudHost=null）仍按云类型展示，不误判为本地', () => {
     setupQueries();
     render(
       <RepoWorkflowSection
@@ -176,7 +176,7 @@ describe('RepoWorkflowSection 状态与版本（T-RW-WEB2）', () => {
         cloudHost={null}
       />,
     );
-    expect(screen.getByText('云电脑运行中才可检测与配置')).toBeInTheDocument();
+    expect(screen.getByText('云容器运行中才可检测与配置')).toBeInTheDocument();
     expect(screen.queryByText('本地控制器在线才可检测与配置')).toBeNull();
   });
 
@@ -219,7 +219,7 @@ describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
           sourceTemplateVersion: null,
           sourceKind: 'REPO',
           sourceRepoPath: '.zag/workflow/templates/dev.json',
-          sourceWorkspaceId: 'ws-default',
+          sourceWorkingDirectoryId: 'ws-default',
           nodes: [],
           createdBy: 'HUMAN',
           createdAt: '',
@@ -233,7 +233,7 @@ describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
           sourceTemplateVersion: null,
           sourceKind: 'PLATFORM',
           sourceRepoPath: null,
-          sourceWorkspaceId: null,
+          sourceWorkingDirectoryId: null,
           nodes: [],
           createdBy: 'HUMAN',
           createdAt: '',
@@ -271,7 +271,7 @@ describe('RepoWorkflowSection 本地控制器（T-LRW-WEB3）', () => {
       />,
     );
 
-    const select = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    const select = screen.getByLabelText('工作目录') as HTMLSelectElement;
     expect(select.value).toBe('ws-default');
     expect(screen.getByText('开发流程')).toBeInTheDocument();
   });
@@ -321,7 +321,7 @@ describe('RepoWorkflowSection 本地控制器（T-LRW-WEB3）', () => {
       />,
     );
 
-    const select = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    const select = screen.getByLabelText('工作目录') as HTMLSelectElement;
     expect([...select.options].map((option) => option.value)).toEqual(['ws-other']);
     expect(select.value).toBe('ws-other');
   });

@@ -6,13 +6,13 @@ import { harnessLabel } from '@/lib/harness-labels'
 
 const mockUseQuery = vi.fn()
 const mockContinueWorkflowInstance = vi.fn()
-const mockCreateWorkspace = vi.fn()
+const mockCreateWorkingDirectory = vi.fn()
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: (mutation: unknown) => {
     const name = (mutation as { definitions?: Array<{ name?: { value?: string } }> }).definitions?.[0]?.name?.value
-    return [name === 'ContinueWorkflowInstance' ? mockContinueWorkflowInstance : mockCreateWorkspace]
+    return [name === 'ContinueWorkflowInstance' ? mockContinueWorkflowInstance : mockCreateWorkingDirectory]
   },
 }))
 
@@ -20,7 +20,7 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }))
 
-vi.mock('@/components/settings/AddWorkspaceDialog', () => ({
+vi.mock('@/components/settings/AddWorkingDirectoryDialog', () => ({
   default: ({ open, onSelect }: { open: boolean; onSelect: (path: string) => void }) =>
     open ? (
       <button type="button" onClick={() => onSelect('/new/path')}>
@@ -39,14 +39,14 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
     id: 'inst-1',
     configuredWorkflowId: null,
     controllerId: 'old-ctrl',
-    workspaceId: 'old-ws',
+    workingDirectoryId: 'old-ws',
     name: '示例工作流',
     currentNodeNames: [],
     lastNodeName: null,
     lastNodeStatus: null,
     archived: false,
     unavailableReason: 'CONTROLLER_OFFLINE',
-    workspace: { id: 'old-ws', name: '旧工作区' },
+    workingDirectory: { id: 'old-ws', name: '旧工作目录' },
     controller: { id: 'old-ctrl', name: '旧主机' },
     workflowWorktreePath: null,
     workflowWorktreeBranch: null,
@@ -168,11 +168,11 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
 
 interface QueryFixtures {
   controllers?: Array<{ id: string; name: string; status: string }>
-  workspaces?: Array<Record<string, unknown>>
+  workingDirectories?: Array<Record<string, unknown>>
   capabilities?: Array<{ type: string; available: boolean }>
   git?: { isGitRepo: boolean }
   gitLoading?: boolean
-  refetchWorkspaces?: () => Promise<unknown>
+  refetchWorkingDirectories?: () => Promise<unknown>
 }
 
 function mockQueries(fixtures: QueryFixtures = {}) {
@@ -182,10 +182,10 @@ function mockQueries(fixtures: QueryFixtures = {}) {
       { id: 'ctrl-c', name: '新主机C', status: 'online' },
       { id: 'old-ctrl', name: '旧主机', status: 'offline' },
     ],
-    workspaces = [
-      { id: 'ws-a', controllerId: 'ctrl-a', name: '目标工作区', path: '/repo/a', isEnabled: true },
-      { id: 'ws-c', controllerId: 'ctrl-c', name: 'C 工作区', path: '/repo/c', isEnabled: true },
-      { id: 'ws-disabled', controllerId: 'ctrl-a', name: '禁用工作区', path: '/repo/x', isEnabled: false },
+    workingDirectories = [
+      { id: 'ws-a', controllerId: 'ctrl-a', name: '目标工作目录', path: '/repo/a', isEnabled: true },
+      { id: 'ws-c', controllerId: 'ctrl-c', name: 'C 工作目录', path: '/repo/c', isEnabled: true },
+      { id: 'ws-disabled', controllerId: 'ctrl-a', name: '禁用工作目录', path: '/repo/x', isEnabled: false },
     ],
     capabilities = [
       { type: 'opencode', available: true },
@@ -194,19 +194,19 @@ function mockQueries(fixtures: QueryFixtures = {}) {
     ],
     git = { isGitRepo: true },
     gitLoading = false,
-    refetchWorkspaces = vi.fn().mockResolvedValue(undefined),
+    refetchWorkingDirectories = vi.fn().mockResolvedValue(undefined),
   } = fixtures
 
   mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean }) => {
     if (options?.skip) return { data: undefined }
     const name = queryName(query)
     if (name === 'GetControllers') return { data: { controllers } }
-    if (name === 'GetWorkspaces') return { data: { workspaces }, refetch: refetchWorkspaces }
+    if (name === 'GetVisibleWorkingDirectories') return { data: { visibleWorkingDirectories: workingDirectories }, refetch: refetchWorkingDirectories }
     if (name === 'GetAcpCapabilities') return { data: { acpCapabilities: capabilities } }
     if (name === 'DetectGitRepo') return { data: { detectGitRepo: git }, loading: gitLoading }
     return { data: undefined }
   })
-  return { refetchWorkspaces }
+  return { refetchWorkingDirectories }
 }
 
 function renderDialog(instance = makeInstance()) {
@@ -214,7 +214,7 @@ function renderDialog(instance = makeInstance()) {
 }
 
 async function selectWorkspaceOption(name: string) {
-  fireEvent.click(screen.getByRole('combobox', { name: '工作路径' }))
+  fireEvent.click(screen.getByRole('combobox', { name: '工作目录' }))
   const option = await screen.findByRole('option', { name })
   fireEvent.pointerDown(option, { pointerType: 'mouse' })
   fireEvent.click(option)
@@ -224,7 +224,7 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockContinueWorkflowInstance.mockResolvedValue({ data: { continueWorkflowInstance: { id: 'inst-1', unavailableReason: null } } })
-    mockCreateWorkspace.mockResolvedValue({ data: { createWorkspace: { id: 'ws-new' } } })
+    mockCreateWorkingDirectory.mockResolvedValue({ data: { createWorkingDirectory: { id: 'ws-new' } } })
   })
 
   it('T-WEB2a 默认值：Worktree 勾选、只列出未完成 AI 节点并默认沿用原 Harness', async () => {
@@ -234,7 +234,7 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'),
     )
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
     expect(screen.getByRole('switch', { name: '创建新 Worktree' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByTestId('harness-mapping-n-ai-1')).toBeInTheDocument()
     expect(screen.getByTestId('harness-mapping-n-ai-2')).toBeInTheDocument()
@@ -253,14 +253,14 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     expect(screen.getByRole('button', { name: '确认接续' })).toBeDisabled()
   })
 
-  it('T-WEB3 门控：未选工作路径禁用；非 Git 勾选 Worktree 禁用并提示；就绪后提交映射', async () => {
+  it('T-WEB3 门控：未选工作目录禁用；非 Git 勾选 Worktree 禁用并提示；就绪后提交映射', async () => {
     mockQueries()
     renderDialog()
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
     expect(screen.getByRole('button', { name: '确认接续' })).toBeDisabled()
 
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
     expect(screen.getByRole('button', { name: '确认接续' })).not.toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: '确认接续' }))
@@ -270,7 +270,7 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
         id: 'inst-1',
         input: {
           controllerId: 'ctrl-a',
-          workspaceId: 'ws-a',
+          workingDirectoryId: 'ws-a',
           createWorkflowWorktree: true,
           harnessMappings: [
             { nodeId: 'n-ai-1', acpServerType: 'opencode' },
@@ -281,17 +281,17 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     })
   })
 
-  it('T-WEB3b 非 Git 工作区：勾选框置灰未勾选 + 提示，且允许不创建 Worktree 继续接续', async () => {
+  it('T-WEB3b 非 Git 工作目录：勾选框置灰未勾选 + 提示，且允许不创建 Worktree 继续接续', async () => {
     mockQueries({ git: { isGitRepo: false } })
     renderDialog()
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
 
     const checkbox = screen.getByRole('switch', { name: '创建新 Worktree' })
     expect(checkbox).toHaveAttribute('aria-disabled', 'true')
     expect(checkbox).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByText('目标路径不是 Git 仓库，将不创建 Worktree 继续接续')).toBeInTheDocument()
+    expect(screen.getByText('目标工作目录不是 Git 仓库，将不创建 Worktree 继续接续')).toBeInTheDocument()
     const confirm = screen.getByRole('button', { name: '确认接续' })
     expect(confirm).not.toBeDisabled()
 
@@ -301,7 +301,7 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
       variables: {
         input: {
           controllerId: 'ctrl-a',
-          workspaceId: 'ws-a',
+          workingDirectoryId: 'ws-a',
           createWorkflowWorktree: false,
           harnessMappings: [
             { nodeId: 'n-ai-1', acpServerType: 'opencode' },
@@ -312,30 +312,30 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     })
   })
 
-  it('T-WEB4 浏览目录新建工作区：调用 CREATE_WORKSPACE 并选中新工作区；切换控制器重置', async () => {
-    const { refetchWorkspaces } = mockQueries()
+  it('T-WEB4 浏览目录新建工作目录：调用 CREATE_WORKING_DIRECTORY 并选中新工作目录；切换控制器重置', async () => {
+    const { refetchWorkingDirectories } = mockQueries()
     renderDialog()
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
 
     fireEvent.click(screen.getByRole('button', { name: '浏览目录新建…' }))
     fireEvent.click(screen.getByRole('button', { name: '选择目录' }))
 
     await waitFor(() =>
-      expect(mockCreateWorkspace).toHaveBeenCalledWith({
+      expect(mockCreateWorkingDirectory).toHaveBeenCalledWith({
         variables: { input: { controllerId: 'ctrl-a', path: '/new/path' } },
       }),
     )
-    expect(refetchWorkspaces).toHaveBeenCalled()
+    expect(refetchWorkingDirectories).toHaveBeenCalled()
 
-    // 切换控制器：工作路径与 Harness 覆盖重置
+    // 切换控制器：工作目录与 Harness 覆盖重置
     fireEvent.click(screen.getByRole('combobox', { name: '新控制器' }))
     const option = await screen.findByRole('option', { name: '新主机C' })
     fireEvent.pointerDown(option, { pointerType: 'mouse' })
     fireEvent.click(option)
 
-    expect(screen.getByRole('combobox', { name: '工作路径' })).toHaveTextContent('选择工作路径')
+    expect(screen.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('选择工作目录')
     expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('OpenCode')
   })
 })
@@ -360,8 +360,8 @@ describe('ContinueWorkflowDialog 弹窗布局契约（T-WFUX12）', () => {
     ).toBeTruthy()
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
-    await selectWorkspaceOption('目标工作区')
-    expect(screen.queryByText('目标路径不是 Git 仓库，将不创建 Worktree 继续接续')).not.toBeInTheDocument()
+    await selectWorkspaceOption('目标工作目录')
+    expect(screen.queryByText('目标工作目录不是 Git 仓库，将不创建 Worktree 继续接续')).not.toBeInTheDocument()
   })
 
   it('有未保存改动时关闭弹出确认；无改动直接关闭', async () => {
@@ -370,7 +370,7 @@ describe('ContinueWorkflowDialog 弹窗布局契约（T-WFUX12）', () => {
     render(<ContinueWorkflowDialog open onOpenChange={onOpenChange} instance={makeInstance()} />)
 
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
 
     expect(onOpenChange).not.toHaveBeenCalled()
@@ -384,7 +384,7 @@ describe('ContinueWorkflowDialog 三元组映射（T-WFCO1~6）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockContinueWorkflowInstance.mockResolvedValue({ data: { continueWorkflowInstance: { id: 'inst-1', unavailableReason: null } } })
-    mockCreateWorkspace.mockResolvedValue({ data: { createWorkspace: { id: 'ws-new' } } })
+    mockCreateWorkingDirectory.mockResolvedValue({ data: { createWorkingDirectory: { id: 'ws-new' } } })
   })
 
   function instanceWithModes(overrides: Partial<WorkflowInstanceData> = {}) {
@@ -447,7 +447,7 @@ describe('ContinueWorkflowDialog 三元组映射（T-WFCO1~6）', () => {
   it('T-WFCO3 批量应用全部未完成 AI 节点，并随确认提交', async () => {
     mockQueries({ capabilities: [{ type: 'opencode', available: true }, { type: 'kimi_code', available: true }] })
     renderDialog(instanceWithModes())
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
 
     await selectBatchHarness('kimi_code')
     fireEvent.click(screen.getByRole('button', { name: '应用到全部 AI 节点' }))
@@ -464,7 +464,7 @@ describe('ContinueWorkflowDialog 三元组映射（T-WFCO1~6）', () => {
   it('T-WFCO4 onlyUnconfigured 只补空，不覆盖已有映射', async () => {
     mockQueries({ capabilities: [{ type: 'opencode', available: true }, { type: 'kimi_code', available: true }] })
     renderDialog(instanceWithModes())
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
 
     fireEvent.click(screen.getByRole('switch', { name: '仅填充未配置的 AI 节点' }))
     await selectBatchHarness('opencode')
@@ -491,7 +491,7 @@ describe('ContinueWorkflowDialog 三元组映射（T-WFCO1~6）', () => {
   it('T-WFCO5 提交显式携带 modeId/modelId（空值为 null，清空用 null）', async () => {
     mockQueries()
     renderDialog(makeInstance())
-    await selectWorkspaceOption('目标工作区')
+    await selectWorkspaceOption('目标工作目录')
 
     fireEvent.click(screen.getByRole('button', { name: '确认接续' }))
     await waitFor(() => expect(mockContinueWorkflowInstance).toHaveBeenCalledTimes(1))

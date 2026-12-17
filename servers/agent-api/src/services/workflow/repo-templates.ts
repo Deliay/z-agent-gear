@@ -1,5 +1,5 @@
 import { Controller } from '../../models/controller.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
 import { actorFilter } from '../workspace-context.js';
 import { publish } from '../../middleware/publish.js';
 import { getRedisClient } from '../../middleware/redis.js';
@@ -208,18 +208,24 @@ interface RawTemplateFile {
 }
 
 class RepoTemplateService {
-  /** 扫描项目工作区的模板目录并逐文件解析校验；任何不可用场景均降级为空列表。 */
-  async scan(userId: string, workspaceId: string): Promise<RepoWorkflowTemplateResult[]> {
-    const workspace = await controllerWorkspaceService.findById(workspaceId, userId);
+  /** 扫描工作目录的模板目录并逐文件解析校验；任何不可用场景均降级为空列表。 */
+  async scan(userId: string, workingDirectoryId: string): Promise<RepoWorkflowTemplateResult[]> {
+    const workspace = await workingDirectoryService.findById(workingDirectoryId, userId);
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
     const controller = await Controller.findOne({
       _id: workspace.controllerId,
       ...actorFilter(userId),
     }).lean();
-    if (!controller || controller.status !== 'online' || !isRepoTemplateScanSupported(controller.version)) {
+    if (!controller) {
+      throw new Error('repo workflow only supports cloud host or local controller');
+    }
+    if (controller.type !== 'cloud' && controller.type !== 'local') {
+      throw new Error('repo workflow only supports cloud host or local controller');
+    }
+    if (controller.status !== 'online' || !isRepoTemplateScanSupported(controller.version)) {
       return [];
     }
 

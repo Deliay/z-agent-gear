@@ -2,14 +2,15 @@ import path from 'path';
 import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { sessionService } from './session.js';
-import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
 
-export interface WorkspaceWorktree {
+export interface WorkingDirectoryWorktree {
   path: string;
   branch: string | null;
   sessions: any[];
@@ -33,26 +34,26 @@ class WorktreeService {
    * List git worktrees for a workspace, merging controller-reported worktrees
    * with sessions that have worktreePath set.
    */
-  async list(controllerId: string, workspaceId: string, userId: string): Promise<WorkspaceWorktree[]> {
-    // 请求上下文内项目工作区跟随控制器可见性（团队工作区成员可查看他人创建目录下的 worktree）；
+  async list(controllerId: string, workingDirectoryId: string, userId: string): Promise<WorkingDirectoryWorktree[]> {
+    // 请求上下文内工作目录跟随控制器可见性（团队工作区成员可查看他人创建目录下的 worktree）；
     // 无上下文（引擎/内部/测试）沿用一期 userId 归属口径。
     const context = getWorkspaceContext();
     const controller = context
       ? await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean()
       : await Controller.findById(controllerId).lean();
+    const query = context
+      ? { _id: workingDirectoryId, controllerId }
+      : { _id: workingDirectoryId, userId, controllerId };
     const workspace = controller
-      ? await ControllerWorkspace.findOne(
-          context
-            ? { _id: workspaceId, controllerId }
-            : { _id: workspaceId, userId, controllerId },
-        ).lean()
+      ? (((await WorkingDirectory.findOne(query).lean()) ??
+          (await legacyFindOneWorkingDirectory(query as Record<string, unknown>))) as Record<string, unknown> | null)
       : null;
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
     const redis = getRedisClient();
-    const workspaceRoot = path.normalize(workspace.path);
+    const workspaceRoot = path.normalize(String(workspace.path));
 
     // Check if controller is online before querying git worktrees
     const isOnline = controller?.status === 'online';
@@ -96,7 +97,7 @@ class WorktreeService {
     }).lean();
 
     // Merge: group by worktreePath
-    const worktreeMap = new Map<string, WorkspaceWorktree>();
+    const worktreeMap = new Map<string, WorkingDirectoryWorktree>();
 
     for (const wt of gitWorktrees) {
       worktreeMap.set(wt.path, {
@@ -117,7 +118,7 @@ class WorktreeService {
       (effectiveDir.startsWith('~/') || effectiveDir === '~') && !(controller as any)?.homeDir
         ? null
         : normalizeForCompare(
-            worktreeScopePrefix(effectiveDir, workspace.name, (controller as any)?.homeDir),
+            worktreeScopePrefix(effectiveDir, String(workspace.name), (controller as any)?.homeDir),
             (controller as any)?.platform,
           );
     const isWorkspaceWorktreePath = (wtPath: string) =>
@@ -150,28 +151,29 @@ class WorktreeService {
    */
   async deleteWorktree(
     controllerId: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     worktreePath: string,
     userId: string,
   ): Promise<DeleteWorktreeResult> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const context = getWorkspaceContext();
     const controller = context
       ? await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean()
       : await Controller.findById(controllerId).lean();
+    const query = context
+      ? { _id: workingDirectoryId, controllerId }
+      : { _id: workingDirectoryId, userId, controllerId };
     const workspace = controller
-      ? await ControllerWorkspace.findOne(
-          context
-            ? { _id: workspaceId, controllerId }
-            : { _id: workspaceId, userId, controllerId },
-        ).lean()
+      ? (((await WorkingDirectory.findOne(query).lean()) ??
+          (await legacyFindOneWorkingDirectory(query as Record<string, unknown>))) as Record<string, unknown> | null)
       : null;
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
     // 根工作区（仓库本体）永远不可删除——即使上层 list 过滤失守，
     // 也不得对根路径发出任何 git/fs 删除命令（否则 .git 丢失）
-    if (path.normalize(worktreePath) === path.normalize(workspace.path)) {
+    if (path.normalize(worktreePath) === path.normalize(String(workspace.path))) {
       throw new GraphQLError('cannot delete the workspace root (main working tree)', {
         extensions: { code: 'BAD_USER_INPUT' },
       });
@@ -180,9 +182,9 @@ class WorktreeService {
     // Path must be a worktree known to this workspace (git worktrees reported
     // by the controller or session-grouped paths under its worktreeDir scope)
     // before we allow any git/fs removal against it.
-    const knownWorktrees = await this.list(controllerId, workspaceId, userId);
+    const knownWorktrees = await this.list(controllerId, workingDirectoryId, userId);
     if (!knownWorktrees.some((wt) => wt.path === worktreePath)) {
-      throw new GraphQLError('worktreePath is not managed by this workspace', {
+      throw new GraphQLError('worktree path is not managed by this working directory', {
         extensions: { code: 'BAD_USER_INPUT' },
       });
     }

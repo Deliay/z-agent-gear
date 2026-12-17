@@ -26,7 +26,7 @@ const DEFAULT_CONTROLLERS = [
   },
   {
     id: 'c-cloud',
-    name: '云电脑可用',
+    name: '云容器可用',
     status: 'online',
     type: 'cloud',
     cloudHost: { status: 'RUNNING', deletedAt: null },
@@ -39,7 +39,7 @@ const DEFAULT_CONTROLLERS = [
   },
   {
     id: 'c-cloud-stopped',
-    name: '云电脑已停止',
+    name: '云容器已停止',
     status: 'online',
     type: 'cloud',
     cloudHost: { status: 'STOPPED', deletedAt: null },
@@ -68,10 +68,10 @@ vi.mock('@apollo/client/react', () => ({
     if (name.includes('GetAcpCapabilities')) {
       return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
     }
-    if (name.includes('GetControllerWorkspacesEnabled')) {
+    if (name.includes('GetEnabledWorkingDirectories')) {
       return {
         data: {
-          controllerWorkspaces: [
+          workingDirectories: [
             { id: 'ws-1', name: '项目 A', path: '/tmp/a', controllerId: 'c-local' },
           ],
         },
@@ -115,25 +115,25 @@ function renderDialog() {
 }
 
 describe('CreateWorkgroupDialog（T-WGOW1）', () => {
-  it('控制器按 online + 云电脑 RUNNING 过滤，Harness/工作区自动选择', () => {
+  it('控制器按 online + 云容器 RUNNING 过滤，Harness/工作区自动选择', () => {
     renderDialog();
     const controllerSelect = screen.getByLabelText('控制器') as HTMLSelectElement;
     const options = Array.from(controllerSelect.options).map((option) => option.text);
     expect(options).toContain('本地主机');
-    expect(options).toContain('云电脑可用');
-    expect(options).not.toContain('云电脑已停止');
+    expect(options).toContain('云容器可用');
+    expect(options).not.toContain('云容器已停止');
     expect(options).not.toContain('离线主机');
 
     fireEvent.change(controllerSelect, { target: { value: 'c-local' } });
     expect((screen.getByLabelText('Harness') as HTMLSelectElement).value).toBe('opencode');
-    expect((screen.getByLabelText('项目工作区') as HTMLSelectElement).value).toBe('ws-1');
+    expect((screen.getByLabelText('工作目录') as HTMLSelectElement).value).toBe('ws-1');
   });
 
   it('T-WGWTM-WEB2: 三选一默认 PER_MEMBER、互斥切换、提交只传 worktreeMode', async () => {
     renderDialog();
     const perMember = screen.getByRole('radio', { name: '每个成员独立 Worktree' });
     const shared = screen.getByRole('radio', { name: '工作组共享一个 Worktree' });
-    const none = screen.getByRole('radio', { name: '不建 Worktree（直接使用项目工作区目录）' });
+    const none = screen.getByRole('radio', { name: '不建 Worktree（直接使用工作目录）' });
 
     expect(perMember).toBeChecked();
     expect(shared).not.toBeChecked();
@@ -179,7 +179,7 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
             goal: '交付功能',
             controllerId: 'c-local',
             acpServerType: 'opencode',
-            controllerWorkspaceId: 'ws-1',
+            workingDirectoryId: 'ws-1',
             modeId: 'mode-1',
             modelId: null,
             worktreeMode: 'PER_MEMBER',
@@ -261,7 +261,7 @@ describe('CreateWorkgroupDialog 执行模式选择与能力降级（T-WFRS-WEB4�
     fireEvent.change(screen.getByLabelText('控制器'), { target: { value: controllerId } });
   }
 
-  it('云电脑默认子工作隔离模式并可切换普通共享提交', async () => {
+  it('云容器默认子工作隔离模式并可切换普通共享提交', async () => {
     renderDialog();
     await fillRequired('c-cloud');
 
@@ -292,7 +292,7 @@ describe('CreateWorkgroupDialog 执行模式选择与能力降级（T-WFRS-WEB4�
     controllerOverrides.current = [
       {
         id: 'c-cloud-unsupported',
-        name: '云电脑不支持',
+        name: '云容器不支持',
         status: 'online',
         type: 'cloud',
         cloudHost: { status: 'RUNNING', deletedAt: null },
@@ -305,7 +305,7 @@ describe('CreateWorkgroupDialog 执行模式选择与能力降级（T-WFRS-WEB4�
       },
       {
         id: 'c-cloud-nocap',
-        name: '云电脑未上报能力',
+        name: '云容器未上报能力',
         status: 'online',
         type: 'cloud',
         cloudHost: { status: 'RUNNING', deletedAt: null },

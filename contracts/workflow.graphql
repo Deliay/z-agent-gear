@@ -87,7 +87,7 @@ type WorkflowTemplate {
   createdBy: ResourceCreatedBy!
   # 所属租户工作区 id（多租户二期）：自定义模板归属创建时工作区；
   # 系统内置模板（isBuiltin=true）恒为 null，全工作区可见可用。
-  # 注意：与 WorkflowInstance.workspaceId（项目工作区 ControllerWorkspace）是不同概念。
+  # 注意：与 WorkflowInstance.workingDirectoryId（工作目录 WorkingDirectory，原 ControllerWorkspace）是不同概念。
   resourceWorkspaceId: ID
   createdAt: String!
   updatedAt: String!
@@ -140,13 +140,15 @@ type ConfiguredWorkflow {
   sourceKind: ConfiguredWorkflowSourceKind!
   # REPO 来源：模板文件相对仓库根的路径（如 .zag/workflow/templates/dev-flow.json）
   sourceRepoPath: String
-  # REPO 来源：模板所在项目工作区 id
-  sourceWorkspaceId: ID
+  # REPO 来源：模板所在工作目录 id
+  sourceWorkingDirectoryId: ID
+  # @deprecated 兼容别名：与 sourceWorkingDirectoryId 同值
+  sourceWorkspaceId: ID @deprecated(reason: "use sourceWorkingDirectoryId")
   nodes: [ConfiguredWorkflowNode!]!
   # 资源归属：HUMAN（默认，界面创建）/ AI（工作流管理工具集创建）
   createdBy: ResourceCreatedBy!
   # 所属租户工作区 id（多租户二期）：跟随其控制器的工作区（服务端推导）。
-  # 注意：与 controllerId 的「项目工作区」概念不同。
+  # 注意：与 controllerId 的「工作目录」概念不同。
   resourceWorkspaceId: ID!
   createdAt: String!
   updatedAt: String!
@@ -178,8 +180,10 @@ type RepoWorkflowTemplate {
 }
 
 input ConfigureRepoWorkflowInput {
-  # 项目工作区（ControllerWorkspace）id：服务端推导 controllerId 与来源路径
-  workspaceId: ID!
+  # 工作目录 id（Required 组：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT）
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：请使用 workingDirectoryId
+  workspaceId: ID @deprecated(reason: "use workingDirectoryId")
   # 来源模板文件名（.zag/workflow/templates/ 下的文件名，纯展示与追溯）
   fileName: String!
   name: String!
@@ -218,9 +222,13 @@ enum WorkflowInstanceUnavailableReason {
 # 一次工作流实例接续记录（时间升序追加）
 type WorkflowContinuation {
   fromControllerId: ID!
-  fromWorkspaceId: ID!
+  fromWorkingDirectoryId: ID!
+  # @deprecated 兼容别名：与 fromWorkingDirectoryId 同值
+  fromWorkspaceId: ID! @deprecated(reason: "use fromWorkingDirectoryId")
   toControllerId: ID!
-  toWorkspaceId: ID!
+  toWorkingDirectoryId: ID!
+  # @deprecated 兼容别名：与 toWorkingDirectoryId 同值
+  toWorkspaceId: ID! @deprecated(reason: "use toWorkingDirectoryId")
   # ISO 字符串（本仓库无 DateTime scalar）
   at: String!
 }
@@ -314,8 +322,10 @@ type WorkflowInstance {
   # 统一实例化三来源（CONFIGURED/TEMPLATE/BLANK）中仅 CONFIGURED 来源保证存在，故可空
   configuredWorkflowId: ID
   controllerId: ID!
-  # 项目工作区（ControllerWorkspace）id —— 注意：不是租户工作区（多租户二期）
-  workspaceId: ID!
+  # 工作目录（WorkingDirectory，原 ControllerWorkspace）id —— 注意：不是租户工作区（多租户二期）
+  workingDirectoryId: ID!
+  # @deprecated 兼容别名：与 workingDirectoryId 同值
+  workspaceId: ID! @deprecated(reason: "use workingDirectoryId")
   # 租户工作区 id（多租户二期）：继承自已配置工作流 / 实例化时当前工作区
   resourceWorkspaceId: ID!
   name: String!
@@ -344,8 +354,10 @@ type WorkflowInstance {
   unavailableReason: WorkflowInstanceUnavailableReason
   # 接续历史（时间升序）；无接续过为空数组
   continuationHistory: [WorkflowContinuation!]!
-  # 归属对象（供集中列表展示所属工作区/控制器）；可能已被删除，消费方须判空
-  workspace: ControllerWorkspace
+  # 归属工作目录（供集中列表展示所属工作目录/控制器）；可能已被删除，消费方须判空
+  workingDirectory: WorkingDirectory
+  # @deprecated 兼容别名：与 workingDirectory 同 loader 结果
+  workspace: ControllerWorkspace @deprecated(reason: "use workingDirectory")
   controller: Controller
   createdAt: String!
   updatedAt: String!
@@ -441,8 +453,10 @@ input InstantiateWorkflowInput {
   templateId: ID
   # 三来源均必填（实例归属控制器）
   controllerId: ID!
-  # 项目工作区（ControllerWorkspace）id；租户工作区取当前请求上下文，不在此入参暴露
-  workspaceId: ID!
+  # 工作目录 id（Required 组：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT）
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：请使用 workingDirectoryId
+  workspaceId: ID @deprecated(reason: "use workingDirectoryId")
   name: String!
   # 实例化前配置界面编辑后的最终节点图（服务端以此为准校验并快照落库）
   nodes: [ConfiguredWorkflowNodeInput!]!
@@ -470,9 +484,12 @@ input NodeHarnessMappingInput {
 input ContinueWorkflowInstanceInput {
   # 目标控制器（必须归属当前用户且在线）
   controllerId: ID!
-  # 目标项目工作区（ControllerWorkspace id，必须归属目标控制器；
-  # 新路径由前端先经 createWorkspace 建立后传入）
-  workspaceId: ID!
+  # 目标工作目录（WorkingDirectory id，必须归属目标控制器；
+  # 新路径由前端先经 createWorkingDirectory 建立后传入）
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：请使用 workingDirectoryId
+  workspaceId: ID @deprecated(reason: "use workingDirectoryId")
   # 是否在新工作区创建全新工作流 Worktree（默认 true；工作区非 Git 仓库时拒绝）
   createWorkflowWorktree: Boolean
   # 逐节点 Harness 映射：必须恰好覆盖全部未完成 AI 节点（不多不少）；
@@ -510,17 +527,21 @@ type Query {
   workflowTemplate(id: ID!): WorkflowTemplate
   configuredWorkflows(controllerId: ID): [ConfiguredWorkflow!]!
   configuredWorkflow(id: ID!): ConfiguredWorkflow
-  # 扫描指定项目工作区（ControllerWorkspace）的项目工作流模板。
-  # 控制器离线/版本不足/目录不存在时返回空列表（前端按云电脑状态另行提示）。
-  repoWorkflowTemplates(workspaceId: ID!): [RepoWorkflowTemplate!]!
-  # workspaceId / controllerId 均可选：都不传 = 当前用户全部实例；二者同传取交集
-  # workspaceId 为项目工作区（ControllerWorkspace）语义；租户工作区取当前请求上下文
+  # 扫描指定工作目录（WorkingDirectory）的项目工作流模板。
+  # 控制器离线/版本不足/目录不存在时返回空列表（前端按云容器状态另行提示）。
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  repoWorkflowTemplates(workingDirectoryId: ID, workspaceId: ID): [RepoWorkflowTemplate!]!
+  # workingDirectoryId / controllerId 均可选：都不传 = 当前用户全部实例；二者同传取交集
+  # workingDirectoryId 为工作目录（WorkingDirectory）语义；租户工作区取当前请求上下文
+  # Optional 组归一：workingDirectoryId / workspaceId 均缺失 = 不按目录过滤；仅一或同值归一；冲突双传 BAD_USER_INPUT
   # archived 缺省/false 返回活跃实例（未归档）；true 返回已归档实例
   # first：页大小，缺省 20，允许 1~100；越界返回 BAD_USER_INPUT('first must be between 1 and 100')
   # after：不透明游标（Base64URL，仅含 createdAt/_id，不携带身份信息）；非法/空串返回 BAD_USER_INPUT('invalid cursor')
   # 排序：createdAt DESC, _id DESC；列表默认不读取/不传输黑板、黑板垃圾桶、追加提示词与节点提示词正文
   workflowInstances(
-    workspaceId: ID
+    workingDirectoryId: ID
+    # @deprecated 兼容别名：请使用 workingDirectoryId
+    workspaceId: ID @deprecated(reason: "use workingDirectoryId")
     controllerId: ID
     archived: Boolean
     first: Int = 20
@@ -542,7 +563,7 @@ type Mutation {
   # 实例已快照自包含，删除配置不影响实例
   deleteConfiguredWorkflow(id: ID!): Boolean!
   # 从项目（仓库）模板配置工作流：以客户端提交的全量节点图为权威快照落库（sourceKind=REPO）。
-  # 仅支持 cloud（云电脑）与 local（本地控制器）工作区；其余类型（如 github）拒绝：
+  # 仅支持 cloud（云容器）与 local（本地控制器）工作区；其余类型（如 github）拒绝：
   # `repo workflow only supports cloud host or local controller`。
   configureRepoWorkflow(input: ConfigureRepoWorkflowInput!): ConfiguredWorkflow!
   # 统一实例化（三来源 CONFIGURED/TEMPLATE/BLANK）；首节点（人类）READY，其余 INITIALIZING

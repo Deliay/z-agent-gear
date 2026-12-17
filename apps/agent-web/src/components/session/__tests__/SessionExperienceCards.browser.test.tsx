@@ -11,7 +11,7 @@ import MessageList from '../MessageList';
 import {
   GET_ACP_CAPABILITIES,
   GET_ACP_SERVER_OPTIONS,
-  GET_CONTROLLER_WORKSPACES_ENABLED,
+  GET_ENABLED_WORKING_DIRECTORIES,
   GET_SESSION_CAPABILITY_SNAPSHOTS,
 } from '../../../graphql/queries';
 import type { AcpMessage } from '../group-messages';
@@ -157,15 +157,15 @@ describe('计划/改名/系统提示词（T-SXPW-OVF 扩展）', () => {
         onCreate={() => undefined}
         existingWorktreePath="/repo/.worktrees/feat-a"
         existingControllerId="ctrl-1"
-        existingWorkspaceId="ws-1"
+        existingWorkingDirectoryId="ws-1"
       />,
       {
         mocks: [
           {
-            request: { query: GET_CONTROLLER_WORKSPACES_ENABLED, variables: { controllerId: 'ctrl-1' } },
+            request: { query: GET_ENABLED_WORKING_DIRECTORIES, variables: { controllerId: 'ctrl-1' } },
             result: {
               data: {
-                controllerWorkspaces: [
+                workingDirectories: [
                   { id: 'ws-1', controllerId: 'ctrl-1', path: '/repo', name: 'repo', isGitRepo: false, defaultBranch: null },
                 ],
               },
@@ -187,6 +187,9 @@ describe('计划/改名/系统提示词（T-SXPW-OVF 扩展）', () => {
       },
     );
 
+    const workingDirectorySelect = screen.getByRole('combobox', { name: '工作目录' });
+    await expect.element(workingDirectorySelect).toBeVisible();
+    await expect.element(workingDirectorySelect).toHaveTextContent('repo');
     const textarea = screen.getByTestId('system-prompt-input').element() as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: longText } });
 

@@ -19,8 +19,8 @@ interface HistorySessionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   controllerId: string;
-  workspaceId: string;
-  workspaceName: string;
+  workingDirectoryId: string;
+  workingDirectoryName: string;
   availableAcpServers?: Array<{ type: string; version?: string }>;
 }
 
@@ -36,8 +36,8 @@ export default function HistorySessionDialog({
   open,
   onOpenChange,
   controllerId,
-  workspaceId,
-  workspaceName,
+  workingDirectoryId,
+  workingDirectoryName,
   availableAcpServers,
 }: HistorySessionDialogProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -48,8 +48,8 @@ export default function HistorySessionDialog({
   const [loadingMore, setLoadingMore] = useState(false);
 
   const { data, loading, error, refetch, fetchMore } = useQuery<ListHistorySessionsQuery>(LIST_HISTORY_SESSIONS, {
-    variables: { controllerId, workspaceId, acpServerType },
-    skip: !open || !workspaceId,
+    variables: { controllerId, workingDirectoryId, acpServerType },
+    skip: !open || !workingDirectoryId,
     fetchPolicy: 'network-only',
   });
 
@@ -74,7 +74,7 @@ export default function HistorySessionDialog({
     setLoadingMore(true);
     try {
       await fetchMore({
-        variables: { controllerId, workspaceId, acpServerType, cursor: nextCursor },
+        variables: { controllerId, workingDirectoryId, acpServerType, cursor: nextCursor },
         updateQuery: (previous, { fetchMoreResult }) => {
           if (!fetchMoreResult) return previous;
           const previousSessions = previous.listHistorySessions.sessions;
@@ -95,7 +95,7 @@ export default function HistorySessionDialog({
     } finally {
       setLoadingMore(false);
     }
-  }, [nextCursor, loadingMore, fetchMore, controllerId, workspaceId, acpServerType]);
+  }, [nextCursor, loadingMore, fetchMore, controllerId, workingDirectoryId, acpServerType]);
   const visibleSessions = importing
     ? sessions.filter((s) => selectedIds.has(s.sessionId))
     : sessions;
@@ -130,7 +130,7 @@ export default function HistorySessionDialog({
       const result = await importHistorySessions({
         variables: {
           controllerId,
-          workspaceId,
+          workingDirectoryId,
           acpServerType,
           sessionIds: Array.from(selectedIds),
         },
@@ -172,7 +172,7 @@ export default function HistorySessionDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>历史会话 - {workspaceName}</DialogTitle>
+          <DialogTitle>历史会话 - {workingDirectoryName}</DialogTitle>
           <DialogDescription>
             选择要导入的历史会话，导入后可在会话列表中查看
           </DialogDescription>

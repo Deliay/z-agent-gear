@@ -14,7 +14,7 @@ const LONG_NAME = `Installed Hidden Harness ${'y'.repeat(48)}`
 
 const cloudHost: Pick<CloudHostData, 'id' | 'name' | 'status' | 'deletedAt' | 'workloadInstalling'> = {
   id: 'cloud-1',
-  name: '云电脑 A',
+  name: '云容器 A',
   status: 'RUNNING',
   deletedAt: null,
   workloadInstalling: null,

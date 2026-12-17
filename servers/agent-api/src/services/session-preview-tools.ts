@@ -46,7 +46,7 @@ export const SESSION_PREVIEW_TOOL_DEFINITIONS: ToolDefinition[] = [
           items: { type: 'string' },
           minItems: 1,
           maxItems: SESSION_REVIEW_MAX_FILES,
-          description: '相对会话工作目录的文件路径（或工作区内绝对路径）',
+          description: '相对运行目录的文件路径（或运行目录内绝对路径）',
         },
         summary: { type: 'string', description: '评审背景说明（展示给用户）' },
       },

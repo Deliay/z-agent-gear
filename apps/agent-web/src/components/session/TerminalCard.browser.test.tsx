@@ -75,7 +75,7 @@ describe('终端卡片真实浏览器交互与布局（T-TSWB）', () => {
     expect(canceled.container.querySelector('[data-testid="terminal-stop-button"]')).toBeNull();
   });
 
-  it('T-TSWB2 超长命令/工作目录在 320px 窄视口不产生横向溢出', async () => {
+  it('T-TSWB2 超长命令/运行目录在 320px 窄视口不产生横向溢出', async () => {
     await setViewport('MOBILE_NARROW');
     const screen = await renderWithProviders(
       <div className="min-h-dvh w-full bg-background p-3">
@@ -92,6 +92,7 @@ describe('终端卡片真实浏览器交互与布局（T-TSWB）', () => {
     );
 
     await expect.element(screen.getByTestId('terminal-card')).toBeVisible();
+    await expect.element(screen.getByText('运行目录')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(screen.getByTestId('terminal-wrap').element() as HTMLElement);
   });

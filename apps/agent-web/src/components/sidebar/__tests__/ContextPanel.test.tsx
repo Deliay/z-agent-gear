@@ -79,13 +79,13 @@ function makeInstance(overrides: Partial<WorkflowInstanceSummaryData> = {}): Wor
     id: 'wf-1',
     configuredWorkflowId: null,
     controllerId: 'ctrl-1',
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     name: '发布流程',
     currentNodeNames: ['构建'],
     lastNodeName: null,
     lastNodeStatus: null,
     archived: false,
-    workspace: { id: 'ws-1', name: 'z-agent-gear' },
+    workingDirectory: { id: 'ws-1', name: 'z-agent-gear' },
     controller: { id: 'ctrl-1', name: '主控机' },
     createdAt: '2026-11-27T00:00:00Z',
     updatedAt: '2026-11-27T01:00:00Z',
@@ -115,7 +115,7 @@ function makeHomeData(overrides: Partial<HomeOverviewData> = {}): HomeOverviewDa
       makeSession({ id: 'sess-2', title: '' }),
     ],
     sessionTotalCount: 2,
-    workspaces: [
+    workingDirectories: [
       {
         id: 'ws-1',
         userId: 'u-1',

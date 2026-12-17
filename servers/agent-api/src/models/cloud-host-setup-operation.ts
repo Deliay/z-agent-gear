@@ -29,7 +29,7 @@ const setupStepSchema = new mongoose.Schema(
 );
 
 /**
- * 云主机设置操作状态机（集合 `cloud_host_setup_operations`）。
+ * 云容器设置操作状态机（集合 `cloud_host_setup_operations`）。
  * 安装工作负载与 Github 项目设置共用；操作创建后立即返回，后台异步推进。
  */
 const cloudHostSetupOperationSchema = new mongoose.Schema(

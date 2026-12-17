@@ -140,7 +140,7 @@ function MemberConfigCapsule({
  * 成员工作目录类型（#760 功能点 3）：覆盖请求 + 生效范围，只读展示。
  * - 生效范围 GROUP_SHARED → 复用组共享副本（成员级 INHERIT 才可能出现）；
  * - MEMBER_ISOLATED → 独立副本；
- * - null → 直接使用项目工作区目录。
+ * - null → 直接使用工作目录。
  */
 function MemberWorktreeCapsule({ member }: { member: WorkgroupMemberData }) {
   if (member.kind === 'HUMAN') return null;
@@ -152,7 +152,7 @@ function MemberWorktreeCapsule({ member }: { member: WorkgroupMemberData }) {
       ? '复用组共享副本'
       : member.worktreeScope === 'MEMBER_ISOLATED'
         ? '独立副本'
-        : '直接使用项目工作区目录';
+        : '直接使用工作目录';
   const title = member.worktreePath ? `${detail}：${member.worktreePath}` : detail;
 
   return (

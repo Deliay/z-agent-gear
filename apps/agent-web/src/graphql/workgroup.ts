@@ -28,8 +28,13 @@ export type WorkgroupMessageDelivery = 'QUEUE' | 'INTERRUPT';
 export type WorkgroupWorktreeCleanupState = 'NONE' | 'PENDING' | 'FAILED' | 'REMOVED';
 /** 组级 Worktree 三态策略（#760，创建时冻结）：不建 / 组共享 / 每成员独立 */
 export type WorktreeMode = 'NONE' | 'GROUP_SHARED' | 'PER_MEMBER';
-/** 成员级覆盖请求（#760，创建角色时冻结）：跟随组 / 独立副本 / 直接工作区 */
-export type WorkgroupMemberWorktreeMode = 'INHERIT' | 'ISOLATED' | 'WORKSPACE';
+/** 成员级覆盖请求（#760，创建角色时冻结）：跟随组 / 独立副本 / 直接工作目录（WORKSPACE 为兼容窗口 deprecated 值） */
+export type WorkgroupMemberWorktreeMode =
+  | 'INHERIT'
+  | 'ISOLATED'
+  | 'WORKING_DIRECTORY'
+  /** @deprecated 使用 WORKING_DIRECTORY */
+  | 'WORKSPACE';
 /** 成员 Worktree 生效范围（物化口径）：组共享 / 成员独立；null = 不持有副本 */
 export type WorkgroupWorktreeScope = 'GROUP_SHARED' | 'MEMBER_ISOLATED';
 
@@ -108,7 +113,7 @@ export interface WorkgroupMemberData {
   availableModes?: WorkgroupMemberModeOptionData[] | null;
   /** 成员级 Worktree 覆盖请求（缺省 INHERIT） */
   worktreeMode: WorkgroupMemberWorktreeMode;
-  /** 生效范围；null = 不持有副本（直接使用项目工作区目录） */
+  /** 生效范围；null = 不持有副本（直接使用工作目录） */
   worktreeScope: WorkgroupWorktreeScope | null;
   /** 实际工作目录快照（GROUP_SHARED 时等于组级路径；不持副本时 null） */
   worktreePath: string | null;
@@ -129,10 +134,10 @@ export interface WorkgroupAgentConfigData {
 }
 
 /**
- * 项目工作区摘要（#765 非持久化读投影）：
- * 关联工作区行缺失时为 null；`controllerName` 控制器行缺失时为 null。
+ * 工作目录摘要（#765 非持久化读投影）：
+ * 关联工作目录行缺失时为 null；`controllerName` 控制器行缺失时为 null。
  */
-export interface WorkgroupProjectWorkspaceData {
+export interface WorkgroupWorkingDirectoryData {
   id: string;
   name: string;
   path: string;
@@ -198,8 +203,8 @@ export interface WorkgroupData {
   goal?: string;
   /** 组默认 Agent 配置；历史缺失/空对象由服务端归一为 null */
   agentConfig?: WorkgroupAgentConfigData | null;
-  /** 项目工作区摘要；关联行缺失为 null */
-  projectWorkspace?: WorkgroupProjectWorkspaceData | null;
+  /** 工作目录摘要；关联行缺失为 null */
+  workingDirectory?: WorkgroupWorkingDirectoryData | null;
   /** 组级 Worktree 三态策略（权威事实源，创建时冻结） */
   worktreeMode: WorktreeMode;
   /** 兼容镜像字段：恒等于 worktreeMode === PER_MEMBER */
@@ -433,7 +438,7 @@ const WORKGROUP_DETAIL_FIELDS = gql`
       modeId
       modelId
     }
-    projectWorkspace {
+    workingDirectory {
       id
       name
       path
@@ -726,7 +731,7 @@ export interface CreateWorkgroupInputData {
   goal: string;
   controllerId: string;
   acpServerType: string;
-  controllerWorkspaceId: string;
+  workingDirectoryId: string;
   modeId?: string | null;
   modelId?: string | null;
   /** 组级 Worktree 三态策略（缺省 PER_MEMBER；仅创建时生效，创建后不可修改） */

@@ -58,6 +58,7 @@ export type CloudContainerStatus =
   | 'INITIALIZING'
   | 'ONLINE';
 
+/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness（底层运行实例统一称容器运行时实例） */
 export type CloudWorkloadKind =
   | 'HARNESS'
   | 'STANDARD';

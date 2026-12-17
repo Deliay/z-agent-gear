@@ -141,9 +141,9 @@ export interface StartHarnessOptions {
   deriveWorkloadIdsFromPlan?: boolean;
   /** 计费归属账户（费用中心）：非空时容器参与计费；缺省/空表示不计费。 */
   billingAccountId?: string | null;
-  /** 云电脑 ID（`purpose=harness` 必填，由 internal-api 校验）。 */
+  /** 云容器 ID（`purpose=harness` 必填，由 internal-api 校验）。 */
   hostId?: string | null;
-  /** 云电脑用户命名。 */
+  /** 云容器用户命名。 */
   hostName?: string | null;
   /** harness 类型列表（harnessKey，小写 slug）。 */
   harnessTypes?: string[];
@@ -155,13 +155,13 @@ export interface StartHarnessOptions {
     args: string[];
     probeCommand: string | null;
   }> | null;
-  /** 云电脑 controllerId（Job env `ZAG_CONTROLLER_ID`）。 */
+  /** 云容器 controllerId（Job env `ZAG_CONTROLLER_ID`）。 */
   controllerId?: string | null;
   /** 标准连接使用的 ControllerKey ID。 */
   controllerKeyId?: string | null;
   /** 运行专用模型 Key ID。 */
   containerApiKeyId?: string | null;
-  /** 云电脑最低 agent-gear 版本（已按 max(常量, 请求值) 收敛）。 */
+  /** 云容器最低 agent-gear 版本（已按 max(常量, 请求值) 收敛）。 */
   agentGearMinVersion?: string | null;
   /** 关联前台用户 ID。 */
   userId?: string | null;
@@ -171,7 +171,7 @@ export interface StartHarnessOptions {
   workspaceId?: string | null;
   /** 容器 TTL 到期时间（harness；仅落库留存，Job 不再设置最长运行时间）。 */
   expiresAt?: Date | null;
-  /** 云电脑运行期 secret（仅内存，不落库）。 */
+  /** 云容器运行期 secret（仅内存，不落库）。 */
   secrets?: HarnessSecrets | null;
   /** 云存储挂载（可选；缺省时 Job manifest 与现状逐字节一致）。 */
   storage?: StartStorageInput | null;
@@ -419,7 +419,7 @@ export class ContainerService {
       storageRestorePath: options.storage?.restore?.archivePath ?? null,
     });
 
-    // 云电脑 secret：内存 `SecretStore` 供本进程读取，同时落库（`cloudcontainersecrets`）
+    // 云容器 secret：内存 `SecretStore` 供本进程读取，同时落库（`cloudcontainersecrets`）
     // 供 cloud-controller 重启后恢复（Issue #446）；终态统一删除。本模块不打印任何值。
     if (purpose === 'harness' && options.secrets) {
       this.secretStore.put(created.id, options.secrets);
@@ -678,7 +678,7 @@ export class ContainerService {
       },
     );
     if (firstOnline) {
-      // 计费就绪与云电脑就绪共用同一「首次 online」时机；harness 无计费账户也必须回调。
+      // 计费就绪与云容器就绪共用同一「首次 online」时机；harness 无计费账户也必须回调。
       const shouldEmit =
         (firstOnline.billingAccountId !== null && firstOnline.billingStartedAt !== null) ||
         firstOnline.purpose === 'harness';
@@ -866,7 +866,7 @@ export class ContainerService {
 
     // 终态记录：不跳过清理，核实并删除残留 Job（幂等语义 = Job 不存在时不再重复删除）。
     if (isTerminalStatus(container.status)) {
-      // 云电脑 secret 随终态清理（内存 + 落库，幂等）。
+      // 云容器 secret 随终态清理（内存 + 落库，幂等）。
       this.secretStore.delete(containerId);
       await this.deleteHarnessSecret(containerId);
       const deletion = await this.deleteJobIfExistsDetailed(container.name);
@@ -1018,7 +1018,7 @@ export class ContainerService {
    * 终态统一收口：先清理内存与持久化 secret，再按需投递销毁钩子。
    *
    * 销毁事件投递条件（裁决 4）：`billingAccountId` 与 `billingStartedAt` 均非空（计费），
-   * 或 `purpose=harness`（云电脑 terminal 回调不依赖计费，裁决 A19/A24）。
+   * 或 `purpose=harness`（云容器 terminal 回调不依赖计费，裁决 A19/A24）。
    */
   private async finalizeTerminal(container: CloudContainerEntity): Promise<void> {
     this.secretStore.delete(container.id);

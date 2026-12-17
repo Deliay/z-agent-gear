@@ -35,7 +35,7 @@ export interface ResolvedWorktreeCommitter {
 /**
  * 内部端点响应（保留 `mode` 包络以兼容 2.11.x 容器 `consume()`）。
  *
- * 云电脑自身身份**恒为 bot**：`{ mode:'agent_only', name, email }`；
+ * 云容器自身身份**恒为 bot**：`{ mode:'agent_only', name, email }`；
  * bot 解析失败兜底 `{ mode:'unset' }`（容器不写身份）。
  */
 export type CommitIdentityResponse =
@@ -98,7 +98,7 @@ interface NormalizedSetting {
 }
 
 /**
- * 成员级提交人设置 CRUD + Worktree 提交人解析 + 云电脑身份下发。
+ * 成员级提交人设置 CRUD + Worktree 提交人解析 + 云容器身份下发。
  *
  * - 成员独立、无共享/继承：键为 `userId`（唯一），任何工作区下均为同一份设置；
  *   读写均以 `userId` 点查、**不读取 ALS 工作区上下文**（模型不挂作用域插件）；
@@ -106,7 +106,7 @@ interface NormalizedSetting {
  * - 校验白名单仅 `invalid custom committer`：`custom` 需 trim 后 name ∈ (0,100]、
  *   email ≤254、无 `\n\r\0`、邮箱正则；`unset` 清空 custom 字段；
  * - `resolveWorktreeCommitter(userId)`：点查设置 → `custom` 且合法 → `{name,email}`，否则 null；
- * - `resolveCloudHostIdentity()`：云电脑自身恒 bot（无视个人设置）。
+ * - `resolveCloudHostIdentity()`：云容器自身恒 bot（无视个人设置）。
  */
 export class CommitSettingsService {
   /** 当前成员的提交人设置（点查 `userId`，不读取工作区上下文）。 */
@@ -175,7 +175,7 @@ export class CommitSettingsService {
   }
 
   /**
-   * 云电脑自身提交身份：**恒 bot**（无视成员个人设置）。
+   * 云容器自身提交身份：**恒 bot**（无视成员个人设置）。
    *
    * bot 解析失败兜底 `{ mode:'unset' }`；保留 `mode` 包络以兼容 2.11.x 容器 `consume()`。
    */

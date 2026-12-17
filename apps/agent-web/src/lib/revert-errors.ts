@@ -14,7 +14,7 @@ export const REVERT_ERROR_MESSAGES: Record<string, string> = {
   'session is ended': '会话已结束，无法回滚。',
   'session is not idling': '会话正在运行，请稍后再试。',
   'checkpoint preview unavailable': '预览不可用（控制器离线或超时），无法安全回滚。',
-  'workspace is shared by other active sessions': '当前工作区被其他活跃会话共享，请改用 Worktree 会话。',
+  'workspace is shared by other active sessions': '当前工作目录被其他活跃会话共享，请改用 Worktree 会话。',
   'revert in progress': '回滚正在进行中，请稍候。',
   'undo is only available for code-only revert': '该回滚不支持撤销。',
 };

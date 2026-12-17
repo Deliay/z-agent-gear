@@ -685,7 +685,7 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
       token,
     );
     expect(errorMessage(await noGitRes.json())).toContain(
-      '该工作区不是 Git 仓库（未设置默认分支），无法创建 Worktree',
+      '该工作目录不是 Git 仓库（未设置默认分支），无法创建 Worktree',
     );
   }, 120_000);
 
@@ -725,7 +725,7 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
     );
     const secondBody = await second.json();
     // workspaceB 属于 controllerB，不属于 C：先断言归属拒绝文案
-    expect(errorMessage(secondBody)).toContain('工作区不存在、无权限或不属于该控制器');
+    expect(errorMessage(secondBody)).toContain('工作目录不存在、无权限或不属于该控制器');
 
     const workspaceC = await createWorkspace(token, controllerC.controllerId);
     const retry = await gqlRequest(
@@ -1354,7 +1354,7 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
       harnessMappings: [{ nodeId: aiNodeOf(otherInstance).id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
     });
     expect(errorMessage(await noGitRes.json())).toBe(
-      '该工作区不是 Git 仓库（未设置默认分支），无法创建 Worktree',
+      '该工作目录不是 Git 仓库（未设置默认分支），无法创建 Worktree',
     );
 
     // 全部拒绝均为零写入：主实例（可用/未认证/跨租户/缺节点/非 AI/能力/已完成）与

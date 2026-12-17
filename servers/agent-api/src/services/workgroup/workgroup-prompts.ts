@@ -71,10 +71,10 @@ const GROUP_SHARED_RULES = [
   '- 组共享副本只随工作组归档或删除统一清理，请勿自行删除目录。',
 ].join('\n');
 
-/** 直接使用项目工作区目录约定（scope = null） */
+/** 直接使用工作目录约定（scope = null） */
 const SHARED_DIR_RULES = [
-  '共享项目工作区目录约定：',
-  '- 本角色不持有独立 Worktree，直接在项目工作区目录内工作，并行改动相互可见；',
+  '共享工作目录约定：',
+  '- 本角色不持有独立 Worktree，直接在工作目录内工作，并行改动相互可见；',
   '- 提交前请确认改动范围，避免覆盖或回退其他角色的未提交内容；',
   '- 请及时 `git add` + `git commit` + `git push`，避免未提交改动只留在本地。',
 ].join('\n');
@@ -82,7 +82,7 @@ const SHARED_DIR_RULES = [
 function scopeLabel(scope: WorkgroupWorktreeScope | null): string {
   if (scope === 'GROUP_SHARED') return '组共享 Worktree';
   if (scope === 'MEMBER_ISOLATED') return '成员独立 Worktree';
-  return '项目工作区目录';
+  return '工作目录';
 }
 
 /** 协作约定按生效范围条件化（单一来源，禁止在调用点复制文案） */
@@ -103,7 +103,7 @@ function buildOverrideDeclaration(
       ? '你的改动与其他成员相互可见，请先同步再修改。'
       : scope === 'MEMBER_ISOLATED'
         ? '你的改动默认对其他成员不可见，需要主动提交并推送，其他成员才能获取。'
-        : '你的改动与项目工作区并行改动相互影响，请避免覆盖或回退他人未提交内容。';
+        : '你的改动与工作目录并行改动相互影响，请避免覆盖或回退他人未提交内容。';
   return [
     `工作目录覆盖声明：编排者为该角色指定了「${scopeLabel(scope)}」（覆盖请求：${mode}）。`,
     risk,
@@ -125,7 +125,7 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '3. 收到 `@人类` 发来的消息后，负责理解用户意图，按需以规范的 `slug / subject / description / body` 整理并通过 `message_send` 拆解/转发给相关成员。',
     '4. 完成角色使命后调用 `role_destroy(slug)` 让该角色停止工作（其会话保留只读回看）。',
     '5. 差异化建员：先 `harness_list` 查看本组控制器的可用 harness，再 `harness_options(harness)` 查看模式/模型与默认值；需要时为 `role_create` 指定 `acp_server_type / mode_id / model_id`（三项需一并指定或全部不指定，`mode_id/model_id` 传空串 = 用该 harness 默认）。',
-    '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区）；缺省 INHERIT。',
+    '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKING_DIRECTORY 直接工作目录）；缺省 INHERIT。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
     '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `role_switch_model` / `harness_list` / `harness_options` / `members_list`。',

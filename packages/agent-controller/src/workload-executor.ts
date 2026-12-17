@@ -65,7 +65,7 @@ export interface WorkloadRunOptions {
   beforeGithubAuth?: (payload: WorkloadRunPayload) => Promise<void>;
 }
 
-/** 需要在日志/错误/脚本输出中脱敏的环境变量名（契约 §2.9「云电脑初始化 env」）。 */
+/** 需要在日志/错误/脚本输出中脱敏的环境变量名（契约 §2.9「云容器初始化 env」）。 */
 export const SECRET_ENV_KEYS = ['ZAG_MODEL_API_KEY', 'ZAG_HOST_KEY', 'ZAG_CONTROLLER_KEY'] as const;
 
 /** 脱敏占位符。 */

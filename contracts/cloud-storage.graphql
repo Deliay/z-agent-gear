@@ -9,10 +9,10 @@
 # 状态机：
 #   CREATING → IDLE（PVC Bound，开始计费）
 #   CREATING → CREATE_FAILED（PVC 创建失败，归入已销毁折叠区，不计费）
-#   IDLE/ARCHIVED → ATTACHING → ATTACHED（创建云电脑挂载；ATTACHING 失败回滚到来源状态）
-#   ATTACHED → ARCHIVING → ARCHIVED（销毁云电脑时归档；失败保持 ARCHIVING，可重试）
+#   IDLE/ARCHIVED → ATTACHING → ATTACHED（创建云容器挂载；ATTACHING 失败回滚到来源状态）
+#   ATTACHED → ARCHIVING → ARCHIVED（销毁云容器时归档；失败保持 ARCHIVING，可重试）
 #   IDLE → ARCHIVING → ARCHIVED（手动归档，与销毁归档同逻辑）
-#   ATTACHED → IDLE（停止云电脑且选择不归档；保持 FULL 计费，数据保留）
+#   ATTACHED → IDLE（停止云容器且选择不归档；保持 FULL 计费，数据保留）
 #   IDLE → RESTORING → IDLE（复原到归档；失败保持 RESTORING 可重试/警示后销毁）
 #   fork：新存储 CREATING → IDLE（经源归档恢复；失败 CREATE_FAILED 归入已销毁折叠区）
 #   IDLE/ARCHIVED（以及 ARCHIVING 且最近归档失败、RESTORING 且复原失败）→ DESTROYING → DESTROYED（停止计费）
@@ -24,7 +24,7 @@
 enum CloudStorageStatus {
   CREATING        # 创建中（瞬态）
   IDLE            # 待挂载：刚创建成功，相当于一个待用的 claim
-  ATTACHING       # 挂载中（瞬态，创建云电脑同步链路/恢复中）
+  ATTACHING       # 挂载中（瞬态，创建云容器同步链路/恢复中）
   ATTACHED        # 已挂载
   ARCHIVING       # 归档中（含归档失败待重试）
   ARCHIVED        # 已归档，可用于下次挂载
@@ -96,7 +96,7 @@ type CloudStorage {
   hourlyCreditsArchived: Float!
   createdBy: CloudStorageCreator!
   createdAt: String!
-  # 当前挂载的云电脑；未挂载为 null
+  # 当前挂载的云容器；未挂载为 null
   attachedCloudHostId: ID
   attachedCloudHostName: String
   attachedAt: String
@@ -157,7 +157,7 @@ input ForkCloudStorageInput {
 }
 
 extend type Query {
-  # 当前工作区云存储列表；onlyAttachable=true 时仅返回 IDLE + ARCHIVED（创建云电脑下拉用）；
+  # 当前工作区云存储列表；onlyAttachable=true 时仅返回 IDLE + ARCHIVED（创建云容器下拉用）；
   # includeDestroyed=false（默认）时不返回 DESTROYED/CREATE_FAILED（主列表）；=true 用于「已销毁」折叠区
   cloudStorages(onlyAttachable: Boolean = false, includeDestroyed: Boolean = false): [CloudStorage!]!
   cloudStorage(id: ID!): CloudStorage
@@ -173,9 +173,9 @@ extend type Mutation {
   destroyCloudStorage(id: ID!): CloudStorage!
   # 最近一次归档失败时重试（复用最后一次容器；存储级来源改走存储级端点；无归档可重试时返回契约错误）
   retryCloudStorageArchive(id: ID!): CloudStorage!
-  # 刷新实际占用（仅 ATTACHED；由 cloud-controller 在云电脑所在节点执行 du）
+  # 刷新实际占用（仅 ATTACHED；由 cloud-controller 在云容器所在节点执行 du）
   refreshCloudStorageUsage(id: ID!): CloudStorage!
-  # 手动归档：仅 IDLE；与「停止云电脑勾选归档」同逻辑（原子替换、释放数据卷、已归档半价）。
+  # 手动归档：仅 IDLE；与「停止云容器勾选归档」同逻辑（原子替换、释放数据卷、已归档半价）。
   # 权限：工作区可写成员（只读角色拒绝）。
   archiveCloudStorage(id: ID!): CloudStorage!
   # 复原到归档：仅 IDLE 且 currentArchive.status=SUCCEEDED；丢弃当前内容、删除当前 PVC

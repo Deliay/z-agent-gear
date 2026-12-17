@@ -188,7 +188,7 @@ export class HarnessLoginService {
   }
 
   /**
-   * 设置页聚合分支：选取当前用户首个在线控制器（云电脑需 harnessTypes 含 kimi_code）探测；
+   * 设置页聚合分支：选取当前用户首个在线控制器（云容器需 harnessTypes 含 kimi_code）探测；
    * 无候选 / 任一失败统一 degrade `UNKNOWN`（D9，不误报）。
    */
   async resolveSettingsStatus(userId: string): Promise<HarnessLoginStatusValue> {

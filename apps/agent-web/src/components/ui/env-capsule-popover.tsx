@@ -9,6 +9,8 @@ export interface EnvCapsulePopoverProps {
   /** 分支简名 */
   branch?: string | null
   cwd?: string | null
+  /** cwd 字段的展示标签；会话运行目录默认「运行目录」，工作流顶栏传工作目录名称时用「工作目录」 */
+  cwdLabel?: string
   worktreePath?: string | null
   harnessType?: string | null
   createdAt?: string | null
@@ -29,6 +31,7 @@ function EnvCapsulePopover({
   hostName,
   branch,
   cwd,
+  cwdLabel = '运行目录',
   worktreePath,
   harnessType,
   createdAt,
@@ -54,7 +57,7 @@ function EnvCapsulePopover({
       <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3">
         <dl className="flex flex-col gap-2.5" data-testid="env-capsule-content">
           <Row label="主机" value={hostName} />
-          {cwd ? <Row label="工作目录" value={cwd} /> : null}
+          {cwd ? <Row label={cwdLabel} value={cwd} /> : null}
           {worktreePath ? <Row label="Worktree" value={worktreePath} /> : null}
           {branch ? <Row label="分支" value={branch} /> : null}
           {harnessType ? <Row label="Harness" value={harnessType} /> : null}

@@ -50,7 +50,7 @@ export default function WorkflowAlertBanners({
                   : '控制器离线，实例当前不可用'}
               </p>
               <p className="text-xs text-destructive-text">
-                已完成节点与产物保留；接续后可选择新控制器与工作路径继续流转。
+                已完成节点与产物保留；接续后可选择新控制器与工作目录继续流转。
                 原控制器上的残留 Worktree 平台不做远程清理，请自行处理。
               </p>
             </div>

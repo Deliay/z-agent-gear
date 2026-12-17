@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 /**
- * 云电脑只读模型（集合名与 agent-api 的 `cloudhosts` 严格对齐）。
+ * 云容器只读模型（集合名与 agent-api 的 `cloudhosts` 严格对齐）。
  *
  * 单一事实源在 agent-api——本模型**仅供计费网关鉴权与每日对账读取**，
  * admin-api 不创建、不更新、不删除，避免双写不一致。

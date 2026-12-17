@@ -75,7 +75,7 @@ export default function KnowledgeBasePage() {
       fetchPolicy: 'cache-and-network',
     });
   const { data: repoBasesData } = useQuery<GetRepoKnowledgeBasesQuery>(GET_REPO_KNOWLEDGE_BASES, {
-    variables: { workspaceId: decodedRepo?.workspaceId ?? '' },
+    variables: { workingDirectoryId: decodedRepo?.workingDirectoryId ?? '' },
     skip: !isRepo || !decodedRepo,
     fetchPolicy: 'cache-and-network',
   });

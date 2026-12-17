@@ -6,7 +6,7 @@ export interface CloudHostOwnershipFields {
 }
 
 /**
- * 云电脑 Key 的属主校验（铸造与网关使用同一口径）。
+ * 云容器 Key 的属主校验（铸造与网关使用同一口径）。
  *
  * - `tenant`：前台默认归属，ownerId 是租户 ID，优先比较 `host.tenantId`；
  *   历史行缺 `tenantId` 时回退 `userId`（个人租户下 tenantId === userId）。

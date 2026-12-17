@@ -12,7 +12,8 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { legacyFindOneWorkingDirectory, pickWorkingDirectoryId, workingDirectoryBothMissingFilter, workingDirectoryFieldFilter, workingDirectoryFieldWriteSet } from './working-directory-compat.js';
 import { Workgroup } from '../models/workgroup.js';
 import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -42,7 +43,7 @@ import {
   type MessageAttachmentInput,
   type PromptPartInput,
 } from './prompt-content.js';
-import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
 import {
@@ -230,6 +231,7 @@ interface WritableSessionContext {
   /** 当前会话 id（用于校验成员行 `sessionId` 是否指向「当前会话」，而非同成员的旧会话） */
   sessionId?: unknown;
   controllerId: unknown;
+  workingDirectoryId?: unknown;
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
   worktreePath?: unknown;
@@ -478,8 +480,8 @@ export class SessionService {
    * A-2/B15：会话写路径统一只读判定。
    * 三场景统一（会话管理优化）：
    * - 控制器缺失（unbind 删除）→ `session is ended`；
-   * - 云电脑（Controller.type=cloud）缺失/软删除/非 RUNNING（STOPPING/STOPPED/FAILED）→ `session is ended`；
-   * - 本地/GitHub 控制器的项目工作区缺失 → `session is ended`（精确 + cwd 回退，见 `isWorkspaceMissing`）。
+   * - 云容器（Controller.type=cloud）缺失/软删除/非 RUNNING（STOPPING/STOPPED/FAILED）→ `session is ended`；
+   * - 本地/GitHub 控制器的工作目录缺失 → `session is ended`（精确 + cwd 回退，见 `isWorkspaceMissing`）。
    */
   async assertSessionWritable(sessionId: string, userId: string): Promise<void> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
@@ -509,6 +511,7 @@ export class SessionService {
       {
         sessionId: session._id ?? session.id,
         controllerId: session.controllerId,
+        workingDirectoryId: session.workingDirectoryId ?? session.controllerWorkspaceId,
         controllerWorkspaceId: session.controllerWorkspaceId,
         cwd: session.cwd,
         worktreePath: session.worktreePath,
@@ -581,13 +584,13 @@ export class SessionService {
       }
       return null;
     }
-    // 本地 / GitHub 控制器：项目工作区缺失判定
+    // 本地 / GitHub 控制器：工作目录缺失判定
     if (await this.isWorkspaceMissing(session, controller, userId)) return 'WORKSPACE_MISSING';
     return null;
   }
 
   /**
-   * 项目工作区缺失判定（只对非 cloud 控制器生效）：
+   * 工作目录缺失判定（只对非 cloud 控制器生效）：
    * - `controllerWorkspaceId` 非空：`ControllerWorkspace.exists({_id})` 不存在即缺失；
    * - 为空（存量旧数据）回退：根目录会话按 `cwd == ws.path` 或前缀 `ws.path + '/'` 匹配
    *   该控制器任一工作区，匹配不到即缺失；
@@ -598,15 +601,17 @@ export class SessionService {
     controller: Record<string, unknown>,
     userId: string,
   ): Promise<boolean> {
-    const workspaceId = session.controllerWorkspaceId;
+    const workspaceId = session.workingDirectoryId ?? session.controllerWorkspaceId;
     if (workspaceId) {
-      const exists = await ControllerWorkspace.exists({ _id: workspaceId, ...actorFilter(userId) });
-      return !exists;
+      const exists = await WorkingDirectory.exists({ _id: workspaceId, ...actorFilter(userId) });
+      if (exists) return false;
+      const legacy = await legacyFindOneWorkingDirectory({ _id: workspaceId });
+      return !legacy;
     }
     if (session.worktreePath != null) return false;
     const cwd = session.cwd as string | null | undefined;
     if (!cwd) return false;
-    const workspaces = (await ControllerWorkspace.find({
+    const workspaces = (await WorkingDirectory.find({
       controllerId: session.controllerId as mongoose.Types.ObjectId,
       ...actorFilter(userId),
     }).lean()) as Array<{ path: string }>;
@@ -621,7 +626,9 @@ export class SessionService {
   async create(userId: string, input: {
     controllerId: string;
     acpServerType: string;
-    workspaceId: string;
+    workingDirectoryId?: string;
+    /** @deprecated 兼容别名：请使用 workingDirectoryId */
+    workspaceId?: string;
     enableWorktree?: boolean;
     worktreeBranchSuffix?: string;
     existingWorktreePath?: string;
@@ -655,7 +662,7 @@ export class SessionService {
      * 工作流节点场景由调用方显式传入实例快照（复用同一身份）。
      */
     worktreeCommitter?: ResolvedWorktreeCommitter | null;
-    /** 内部编排：允许在云电脑 STARTING 窗口创建默认会话（ready 回调原子写 RUNNING+defaultSessionId） */
+    /** 内部编排：允许在云容器 STARTING 窗口创建默认会话（ready 回调原子写 RUNNING+defaultSessionId） */
     allowStartingCloudHost?: boolean;
     /**
      * 内部编排：跨 Harness 会话接力（Issue #726，GraphQL 不暴露）。
@@ -671,6 +678,7 @@ export class SessionService {
       cwd?: string;
     };
   }): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     // 放宽后的 acpServerType 必须前置格式校验，禁止任意字符串落库/透传。
     assertHarnessKey(input.acpServerType);
@@ -678,9 +686,9 @@ export class SessionService {
     if (!controller) {
       throw new Error('Controller not found');
     }
-    // 租户工作区归属（对齐计划「sessions.workspaceId = 其控制器/云电脑」）：
+    // 租户工作区归属（对齐计划「sessions.workspaceId = 其控制器/云容器」）：
     // 优先调用方显式传值（工作流节点继承实例）→ 请求上下文 → 控制器归属。
-    // 后台链路（云电脑 ready / Git 项目设置）没有 ALS 上下文，但控制器仍带工作区，
+    // 后台链路（云容器 ready / Git 项目设置）没有 ALS 上下文，但控制器仍带工作区，
     // 必须在此补齐，否则会话及其后续 MCP 工具调用会落到个人租户、团队工作区不可见。
     const workspaceContext = getWorkspaceContext();
     const targetWorkspaceId =
@@ -702,7 +710,7 @@ export class SessionService {
       if (!host || !cloudHostRunning(host as { status?: string })) {
         throw new Error('cloud host is not running');
       }
-      // A-11：会话 ACP 工具必须落在云电脑已启用的 harness key 集合内。
+      // A-11：会话 ACP 工具必须落在云容器已启用的 harness key 集合内。
       // 「已启用」= 创建时选定（cloudhosts.harnessKeys）∪ 运行期成功安装（cloudcontainers.harnessTypes，
       // 写方 cloud-controller 在 appendInstalledWorkload 时 $addToSet）。只看创建期快照会在
       // 补装 harness 后误拒该类型会话（#498）。历史行回退 deprecated harnessTypes。
@@ -766,7 +774,7 @@ export class SessionService {
     // 不参与「用户所选 MCP 有效性」前置校验（平台 id 由装配点保证存在且启用）。
     const userSelectedMcpIds = mcpServerIds ?? [];
 
-    // 云会话自动装配云主机平台 MCP 工具（workload_list/workload_install）；非云会话不装配。
+    // 云会话自动装配云容器平台 MCP 工具（workload_list/workload_install）；非云会话不装配。
     if (controller.type === 'cloud') {
       const cloudToolsId = await ensureCloudHostToolsServer(userId);
       mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), cloudToolsId]));
@@ -809,13 +817,24 @@ export class SessionService {
       mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
     }
 
-    const workspace = await ControllerWorkspace.findOne(
+    const workingDirectoryId = input.workingDirectoryId ?? input.workspaceId;
+    if (!workingDirectoryId) {
+      throw new GraphQLError('Provide workingDirectoryId or workspaceId', {
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+    }
+    const workspace = (((await WorkingDirectory.findOne(
       getWorkspaceContext()
-        ? { _id: input.workspaceId, controllerId: input.controllerId }
-        : { _id: input.workspaceId, userId, controllerId: input.controllerId },
-    ).lean();
+        ? { _id: workingDirectoryId, controllerId: input.controllerId }
+        : { _id: workingDirectoryId, userId, controllerId: input.controllerId },
+    ).lean()) ??
+      (await legacyFindOneWorkingDirectory(
+        getWorkspaceContext()
+          ? { _id: workingDirectoryId, controllerId: input.controllerId }
+          : { _id: workingDirectoryId, userId, controllerId: input.controllerId },
+      ))) as Record<string, unknown> | null);
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
     if (input.existingWorktreePath && input.enableWorktree) {
@@ -824,7 +843,7 @@ export class SessionService {
       });
     }
 
-    let cwd = workspace.path;
+    let cwd = String(workspace.path);
     let worktreePath: string | undefined;
     let worktreeBranch: string | undefined;
 
@@ -843,7 +862,7 @@ export class SessionService {
       }
       // 使用共享工具构造校验前缀，与 createWorkflowWorktree 的路径生成口径一致（展开 `~` + 清洗工作区名 + 归一化）
       const scopePrefix = normalizeForCompare(
-        worktreeScopePrefix(effectiveDir, workspace.name, (controller as any).homeDir),
+        worktreeScopePrefix(effectiveDir, String(workspace.name), (controller as any).homeDir),
         (controller as any).platform,
       );
       if (
@@ -852,7 +871,7 @@ export class SessionService {
           (controller as any).platform,
         ).startsWith(scopePrefix)
       ) {
-        throw new GraphQLError('existingWorktreePath does not belong to this workspace', {
+        throw new GraphQLError('existingWorktreePath does not belong to this working directory', {
           extensions: { code: 'BAD_USER_INPUT' },
         });
       }
@@ -933,7 +952,7 @@ export class SessionService {
     }
 
     // A-3：创建会话与 stop/terminal 无原子性——长耗时 worktree/MCP 流程结束后、
-    // 落库前复查云电脑仍在允许状态，缩小「终态后残留 creating 幽灵会话」窗口。
+    // 落库前复查云容器仍在允许状态，缩小「终态后残留 creating 幽灵会话」窗口。
     if (controller.type === 'cloud') {
       const stillRunning = await CloudHost.findOne({
         controllerId: input.controllerId,
@@ -963,8 +982,8 @@ export class SessionService {
             handedOffFromSessionId: input.handoff.handedOffFromSessionId,
           }
         : {}),
-      // 项目工作区归属（D3：仅 create/import 3 处落库，存量不回填，旧数据走回退匹配）
-      controllerWorkspaceId: input.workspaceId,
+      // 工作目录归属（canonical + 旧字段双写）
+      ...workingDirectoryFieldWriteSet(workingDirectoryId, 'controllerWorkspaceId'),
       // 租户工作区/租户归属显式落库（后台链路无 ALS 上下文时由控制器继承，见上）
       ...(targetTenantId ? { tenantId: targetTenantId } : {}),
       ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
@@ -1109,6 +1128,7 @@ export class SessionService {
    * 经 `session:command acp:fork` 由 controller-api 编排；失败由 controller-api 删档（无残留）。
    */
   async fork(sourceSessionId: string, userId: string): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const source = (await Session.findOne({
       _id: sourceSessionId,
       ...actorFilter(userId),
@@ -1147,6 +1167,7 @@ export class SessionService {
       cwd?: string;
       worktreePath?: string;
       worktreeBranch?: string;
+      workingDirectoryId?: mongoose.Types.ObjectId | null;
       controllerWorkspaceId?: mongoose.Types.ObjectId | null;
       workspaceId?: mongoose.Types.ObjectId | null;
       tenantId: mongoose.Types.ObjectId;
@@ -1169,7 +1190,10 @@ export class SessionService {
       cwd: src.cwd,
       worktreePath: src.worktreePath,
       worktreeBranch: src.worktreeBranch,
-      controllerWorkspaceId: src.controllerWorkspaceId ?? null,
+      ...workingDirectoryFieldWriteSet(
+        src.workingDirectoryId ?? src.controllerWorkspaceId ?? null,
+        'controllerWorkspaceId',
+      ),
       ...(src.workspaceId ? { workspaceId: src.workspaceId } : {}),
       tenantId: src.tenantId,
       ...(src.workflowInstanceId ? { workflowInstanceId: src.workflowInstanceId } : {}),
@@ -1267,7 +1291,7 @@ export class SessionService {
    * 跨 Harness 会话接力（Portable Handoff，#726）的新会话建档与启动。
    *
    * 单一来源：复用 `create()` 全量建档链路（MCP 解析/校验/签发、providersSync、工作区形态、
-   * existingWorktreePath 归属校验、云电脑状态复查、acp:start 发布），交接差异仅经内部
+   * existingWorktreePath 归属校验、云容器状态复查、acp:start 发布），交接差异仅经内部
    * `handoff` 选项表达，避免与 create 漂移：
    * - 工作区形态保真：仅源 `worktreePath` 非空时传 `existingWorktreePath`，不写 `worktreeBranch`（D6）；
    * - 非 Worktree 源通过 `handoff.cwd` 覆盖；
@@ -1484,7 +1508,7 @@ export class SessionService {
     }
   }
 
-  /** 云电脑停止/终态：该主机下所有非 ENDED 会话批量结束（只读，消息保留）。 */
+  /** 云容器停止/终态：该主机下所有非 ENDED 会话批量结束（只读，消息保留）。 */
   async endByController(controllerId: string, userId: string): Promise<number> {
     const ending = await Session.find({ controllerId, ...actorFilter(userId), status: { $ne: 'ended' } })
       .select({ _id: 1 })
@@ -1651,8 +1675,8 @@ export class SessionService {
       return { success: false, status: session.status, error: 'Session is not ended' };
     }
 
-    // 统一只读判定（F6：删除 resume 内重复的云电脑判定，收敛为与写路径同一判定函数）：
-    // 控制器缺失 / 工作区缺失 / 云电脑终态三场景一律只读，拒绝文案统一 `session is ended`。
+    // 统一只读判定（F6：删除 resume 内重复的云容器判定，收敛为与写路径同一判定函数）：
+    // 控制器缺失 / 工作区缺失 / 云容器终态三场景一律只读，拒绝文案统一 `session is ended`。
     // 成员失效（WORKGROUP_MEMBER_FAILED）是唯一例外：仅 resume 放行，send/cancel 仍拒（D4）。
     const readOnlyReason = await this.resolveReadOnlyReason(
       { ...session, sessionId: session._id },
@@ -1897,11 +1921,17 @@ export class SessionService {
       ...actorFilter(userId),
     };
     const exact: Record<string, unknown>[] = workspaceId
-      ? await Session.find({ ...baseFilter, controllerWorkspaceId: workspaceId }).lean()
+      ? await Session.find({
+          ...baseFilter,
+          ...workingDirectoryFieldFilter(workspaceId, 'controllerWorkspaceId'),
+        }).lean()
       : [];
     const wsPath = workspace.path == null ? null : String(workspace.path);
     const legacy: Record<string, unknown>[] = wsPath
-      ? await Session.find({ ...baseFilter, controllerWorkspaceId: null }).lean()
+      ? await Session.find({
+          ...baseFilter,
+          ...workingDirectoryBothMissingFilter('controllerWorkspaceId'),
+        }).lean()
       : [];
     if (legacy.length === 0) return exact;
 
@@ -1950,7 +1980,7 @@ export class SessionService {
    * 3. `updateMany({_id:{$in}, archivedAt:null})` 幂等归档，返回本次实际归档数量。
    * 第 3 步失败会抛错：调用方必须中止工作区删除，避免「工作区没了、会话未归档」中间态。
    */
-  async archiveByWorkspace(userId: string, workspace: WorkspaceMatchTarget): Promise<number> {
+  async archiveByWorkingDirectory(userId: string, workspace: WorkspaceMatchTarget): Promise<number> {
     const matched = await this.matchWorkspaceSessions(workspace, userId);
     if (matched.length === 0) return 0;
 
@@ -1974,6 +2004,11 @@ export class SessionService {
       { $set: { archivedAt: new Date() } },
     );
     return result.modifiedCount ?? 0;
+  }
+
+  /** @deprecated 兼容别名：请使用 archiveByWorkingDirectory */
+  async archiveByWorkspace(userId: string, workspace: WorkspaceMatchTarget): Promise<number> {
+    return this.archiveByWorkingDirectory(userId, workspace);
   }
 
   async delete(id: string, userId: string, opts?: { skipAckWait?: boolean }): Promise<boolean> {
@@ -2008,16 +2043,19 @@ export class SessionService {
 
     // Worktree cleanup if applicable
     if ((session as any).worktreePath && (session as any).worktreeBranch) {
-      const sessionWorkspaceId = (session as any).controllerWorkspaceId;
+      const sessionWorkspaceId = (session as any).workingDirectoryId ?? (session as any).controllerWorkspaceId;
       const workspace = sessionWorkspaceId
-        ? await ControllerWorkspace.findOne({
+        ? (((await WorkingDirectory.findOne({
             _id: sessionWorkspaceId,
             controllerId: session.controllerId,
-          }).lean()
-        : await ControllerWorkspace.findOne({
+          }).lean()) ?? (await legacyFindOneWorkingDirectory({
+            _id: sessionWorkspaceId,
+            controllerId: session.controllerId,
+          }))) as { path?: string } | null)
+        : (((await WorkingDirectory.findOne({
             controllerId: session.controllerId,
             ...actorFilter(userId),
-          }).lean();
+          }).lean()) ?? null) as { path?: string } | null);
       const repoPath = workspace?.path || session.cwd || '';
 
       // 1. git:status — detect if clean
@@ -2624,10 +2662,17 @@ export class SessionService {
         ? String((session as { handedOffFromSessionId?: unknown }).handedOffFromSessionId)
         : null,
       systemPrompt: (session as { systemPrompt?: unknown }).systemPrompt ?? null,
-      // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）
+      // 工作目录归属（canonical + 旧字段兼容）
+      workingDirectoryId: (() => {
+        const value = pickWorkingDirectoryId(session as Record<string, unknown>, 'controllerWorkspaceId');
+        return value ? String(value) : null;
+      })(),
+      // 工作目录归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）
       controllerWorkspaceId: session.controllerWorkspaceId
         ? String(session.controllerWorkspaceId)
-        : null,
+        : (session as { workingDirectoryId?: unknown }).workingDirectoryId
+          ? String((session as { workingDirectoryId?: unknown }).workingDirectoryId)
+          : null,
       createdAt: (session.createdAt as Date).toISOString(),
       updatedAt: (session.updatedAt as Date).toISOString(),
       endedAt: session.endedAt ? (session.endedAt as Date).toISOString() : null,

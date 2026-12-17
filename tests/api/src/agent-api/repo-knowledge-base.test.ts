@@ -581,7 +581,7 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
   it('T-RKB-API5 错误口径：不可见工作区 Workspace not found；版本不足/控制器离线 scan failed', async () => {
     const res = await gqlRequest(REPO_KNOWLEDGE_BASES, { workspaceId: new mongoose.Types.ObjectId().toString() }, user.token);
     const body = await res.json();
-    expect(body.errors?.[0]?.message).toBe('Workspace not found');
+    expect(body.errors?.[0]?.message).toBe('Working directory not found');
 
     const oldRes = await gqlRequest(REPO_KNOWLEDGE_BASES, { workspaceId: oldWorkspaceId }, user.token);
     const oldBody = await oldRes.json();

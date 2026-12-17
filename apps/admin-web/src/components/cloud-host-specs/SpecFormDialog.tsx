@@ -112,7 +112,7 @@ export default function SpecFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="min-w-0 max-h-[85vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{initialData ? '编辑容器规格' : '新建容器规格'}</DialogTitle>
+          <DialogTitle>{initialData ? '编辑云容器规格' : '新建云容器规格'}</DialogTitle>
         </DialogHeader>
         <div className="min-w-0 space-y-4">
           <div className="space-y-2">
@@ -171,7 +171,7 @@ export default function SpecFormDialog({
             ) : (
               <p className="text-xs text-muted-foreground">
                 {previewUnlimited
-                  ? '三项全 0 = 不限制容器，随时可能会被系统销毁（每小时费用 0）。'
+                  ? '三项全 0 = 不限制云容器，随时可能会被系统销毁（每小时费用 0）。'
                   : `普通规格三项均须大于 0，上限 CPU ${SPEC_MAX_CPU}、内存 ${SPEC_MAX_MEMORY_GI} GiB、临时存储 ${SPEC_MAX_EPHEMERAL_STORAGE_GI} GiB。`}
               </p>
             )}

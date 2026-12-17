@@ -33,11 +33,11 @@ interface DeleteCloudHostDialogProps {
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message
-  return '删除云电脑失败，请稍后重试'
+  return '删除云容器失败，请稍后重试'
 }
 
 /**
- * 删除云电脑：仅 STOPPED/FAILED 可删除（软删除，历史会话保留）。
+ * 删除云容器：仅 STOPPED/FAILED 可删除（软删除，历史会话保留）。
  * 运行中/停止中由服务端拒绝，前端不展示删除入口。
  */
 export default function DeleteCloudHostDialog({
@@ -110,7 +110,7 @@ export default function DeleteCloudHostDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>删除云电脑</DialogTitle>
+          <DialogTitle>删除云容器</DialogTitle>
           <DialogDescription>
             {cloudHost.name}
           </DialogDescription>
@@ -118,11 +118,11 @@ export default function DeleteCloudHostDialog({
 
         {deletable ? (
           <p className="text-sm text-muted-foreground">
-            删除后云电脑将从主机列表移除，历史会话保留但不可再运行。确认删除？
+            删除后云容器将从主机列表移除，历史会话保留但不可再运行。确认删除？
           </p>
         ) : (
           <p className="text-sm text-destructive-text">
-            当前状态（{cloudHostStatusLabel(cloudHost.status)}）不可删除，请先停止云电脑。
+            当前状态（{cloudHostStatusLabel(cloudHost.status)}）不可删除，请先停止云容器。
           </p>
         )}
 
@@ -140,7 +140,7 @@ export default function DeleteCloudHostDialog({
 
         {failedLabels.length > 0 && (
           <div role="alert" className="rounded-md bg-muted p-2 text-sm text-destructive-text">
-            <p>以下标签清理失败（不影响删除云电脑）：</p>
+            <p>以下标签清理失败（不影响删除云容器）：</p>
             <ul className="mt-1 list-disc pl-5">
               {failedLabels.map((item) => (
                 <li key={item} className="break-all">{item}</li>

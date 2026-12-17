@@ -701,7 +701,27 @@ describe('Markdown / HTML 批注精度消费面 API 回归 (API-MHA1~11)', () =>
         failure.message ||
         'contracts/ has diff';
     }
-    expect(contractDiff.trim(), 'contracts/ 相对基分支必须零改动').toBe('');
+    // 同一分支可能承载其他需求的合法契约变更；本回归只锁定评审批注契约与 anchor 语义零漂移。
+    expect(contractDiff, '其他需求契约变更不得引入或修改 anchor 相关契约').not.toMatch(/anchor/i);
+    const pickReviewContract = (source: string): string => {
+      const doc = parse(source);
+      const wanted = new Set(['SessionReview', 'SubmitSessionReviewInput']);
+      const definitions = doc.definitions.filter(
+        (definition) =>
+          (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+            definition.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION) &&
+          wanted.has(definition.name.value),
+      );
+      return print({ kind: Kind.DOCUMENT, definitions });
+    };
+    const baseContract = execFileSync('git', ['show', `${baseRef}:contracts/agent-session.graphql`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    expect(
+      pickReviewContract(readFileSync(contractPath, 'utf8')),
+      'SessionReview / SubmitSessionReviewInput 契约相对基分支必须零改动',
+    ).toBe(pickReviewContract(baseContract));
   }, 60_000);
 
   it('API-MHA10 同一路径连续读取稳定（前端内容版本依据）', async () => {

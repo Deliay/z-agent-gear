@@ -12,7 +12,7 @@ export interface StartHarnessStorageInput {
 
 export interface StartHarnessInput {
   hostId: string;
-  /** 云电脑 controllerId（Job env `ZAG_CONTROLLER_ID`）。 */
+  /** 云容器 controllerId（Job env `ZAG_CONTROLLER_ID`）。 */
   controllerId?: string | null;
   /** 标准连接使用的 ControllerKey ID（作为内部请求 `refId` 下发）。 */
   controllerKeyId: string;
@@ -552,7 +552,7 @@ export class CloudControllerClient {
   }
 
   /**
-   * 立即升级云电脑工作组件（契约 A.2.14）：cloud-controller 门禁通过后下发 `agent-gear:upgrade`
+   * 立即升级云容器工作组件（契约 A.2.14）：cloud-controller 门禁通过后下发 `agent-gear:upgrade`
    * 并等待 worker 回执；成功返回 `{accepted:true, currentVersion?}`，失败抛
    * `CloudControllerRequestError`（code 表由服务层映射为 GraphQL 白名单文案）。
    */

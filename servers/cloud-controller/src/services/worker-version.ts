@@ -12,7 +12,7 @@
 export const MIN_WORKER_VERSION = '2.2.0';
 
 /**
- * 云电脑（`purpose=harness`）最低兼容版本：双连接 + `harness prepare` 自 2.5.0 起提供（worker 用户 + 保活退出码 42 自 2.10.0 起）。
+ * 云容器（`purpose=harness`）最低兼容版本：双连接 + `harness prepare` 自 2.5.0 起提供（worker 用户 + 保活退出码 42 自 2.10.0 起）。
  * 普通容器门禁不上调（仍为 `MIN_WORKER_VERSION`），按 purpose 分流。
  * 2.12.0 起提供 Worktree 级提交人写入（`git:worktree:add` 的 `committer`）。
  * 2.17.1 起提供 `fs:read-file`（会话文件预览）、有序 `parts` 与 MCP 按名超时；2.17.0 发布产物缺失这些能力。
@@ -193,7 +193,7 @@ export function supportsHarnessSpecsPush(raw: unknown): boolean {
 }
 
 /**
- * 判定云电脑（`purpose=harness`）上报版本是否兼容：`>=MIN_HARNESS_WORKER_VERSION` 且 major 为 2。
+ * 判定云容器（`purpose=harness`）上报版本是否兼容：`>=MIN_HARNESS_WORKER_VERSION` 且 major 为 2。
  * 复用与普通容器完全相同的解析/比较实现，仅最低版本不同。
  */
 export function isSupportedHarnessWorkerVersion(

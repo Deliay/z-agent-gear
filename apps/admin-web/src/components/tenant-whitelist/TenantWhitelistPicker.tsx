@@ -19,7 +19,7 @@ const PAGE_SIZE = 20;
 
 /**
  * 租户白名单多选 combo：复用 `adminTenants(keyword, page, pageSize)` 关键字搜索 + 分页
- * （容器规格与工作负载可见租户共用，零契约新增）。已选租户以徽标展示，可逐枚移除；上限 200。
+ * （云容器规格与工作负载可见租户共用，零契约新增）。已选租户以徽标展示，可逐枚移除；上限 200。
  */
 export default function TenantWhitelistPicker({
   selectedIds,

@@ -222,7 +222,7 @@ describe('GithubSetupProgressDialog', () => {
 function makeHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
   return {
     id: 'cloud-1',
-    name: '云电脑 A',
+    name: '云容器 A',
     controllerId: 'ctrl-cloud',
     status: 'STARTING',
     harnessTypes: ['OPENCODE'],
@@ -251,7 +251,7 @@ function mockHostAndOperation(
   })
 }
 
-describe('GithubSetupProgressDialog 新建云电脑编排（四阶段）', () => {
+describe('GithubSetupProgressDialog 新建云容器编排（四阶段）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockRetry.mockResolvedValue({ data: { retryCloudHostSetupOperation: makeOperation() } })
@@ -260,17 +260,17 @@ describe('GithubSetupProgressDialog 新建云电脑编排（四阶段）', () =>
     mockRefetchQueries.mockResolvedValue(undefined)
   })
 
-  it('传入 hostId 时展示「启动云电脑」前置阶段与 1.5s 轮询', () => {
+  it('传入 hostId 时展示「启动云容器」前置阶段与 1.5s 轮询', () => {
     mockHostAndOperation(makeHost({ status: 'STARTING' }), null)
     render(
       <GithubSetupProgressDialog open hostId="cloud-1" operationId={null} onClose={vi.fn()} />,
     )
 
-    expect(screen.getByText('启动云电脑')).toBeInTheDocument()
+    expect(screen.getByText('启动云容器')).toBeInTheDocument()
     expect(screen.getByText('工作负载设置')).toBeInTheDocument()
     expect(screen.getByText('Git 项目设置')).toBeInTheDocument()
     expect(screen.getByText('会话创建')).toBeInTheDocument()
-    expect(screen.getByText('正在启动云电脑...')).toBeInTheDocument()
+    expect(screen.getByText('正在启动云容器...')).toBeInTheDocument()
 
     const hostCall = mockUseQuery.mock.calls.find((call) => call[0] === CLOUD_HOST)
     expect(hostCall?.[1]).toEqual(
@@ -278,7 +278,7 @@ describe('GithubSetupProgressDialog 新建云电脑编排（四阶段）', () =>
     )
   })
 
-  it('云电脑 RUNNING 时只回调一次 onHostRunning', () => {
+  it('云容器 RUNNING 时只回调一次 onHostRunning', () => {
     const onHostRunning = vi.fn()
     mockHostAndOperation(makeHost({ status: 'RUNNING' }), null)
     const { rerender } = render(
@@ -305,7 +305,7 @@ describe('GithubSetupProgressDialog 新建云电脑编排（四阶段）', () =>
     expect(onHostRunning).toHaveBeenCalledWith(expect.objectContaining({ id: 'cloud-1' }))
   })
 
-  it('启动失败停在「启动云电脑」：展示失败原因与「返回新建」', () => {
+  it('启动失败停在「启动云容器」：展示失败原因与「返回新建」', () => {
     const onStartupFailed = vi.fn()
     const onClose = vi.fn()
     mockHostAndOperation(
@@ -323,7 +323,7 @@ describe('GithubSetupProgressDialog 新建云电脑编排（四阶段）', () =>
     )
 
     expect(screen.getByText('容器启动超时')).toBeInTheDocument()
-    expect(screen.getByText('云电脑启动失败，请删除后重新创建')).toBeInTheDocument()
+    expect(screen.getByText('云容器启动失败，请删除后重新创建')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '返回新建' }))

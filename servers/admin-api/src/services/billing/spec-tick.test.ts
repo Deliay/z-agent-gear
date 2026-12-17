@@ -73,6 +73,7 @@ describe('SpecTickService（T-SPT 小时桶结算）', () => {
     expect(first.chargedHours).toBe(1);
     const invoice = await BillingInvoice.findOne({ refId: HOST_ID }).lean();
     expect(invoice?.amount).toBe(-82_000);
+    expect(invoice?.description).toMatch(/^云容器 /);
     expect(invoice?.category).toBe('container');
     expect(invoice?.refType).toBe('cloud_host');
     const items = (invoice?.items ?? []) as Array<{ amount: number }>;

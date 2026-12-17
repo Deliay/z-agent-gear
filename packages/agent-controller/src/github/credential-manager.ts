@@ -47,7 +47,7 @@ export interface GithubCredentialRefreshResult {
 type Timer = ReturnType<typeof setTimeout>;
 
 /**
- * 云主机内 Github 凭据管理器（容器侧唯一凭据写入口）。
+ * 云容器内 Github 凭据管理器（容器侧唯一凭据写入口）。
  *
  * - `start()`：校验 env 后立即申请一次，并按「50 分钟」或「token 到期前 10 分钟」（取较早）
  *   自续期；已进入/越过余量区（`beforeExpiry <= 0`）时首次立即重试、其后按 60 秒短间隔
@@ -113,7 +113,7 @@ export class GithubCredentialManager {
       .finally(() => this.scheduleNext());
   }
 
-  /** 停止定时续期（进程退出/云主机 shutdown）。 */
+  /** 停止定时续期（进程退出/云容器 shutdown）。 */
   stop(): void {
     this.stopped = true;
     this.started = false;

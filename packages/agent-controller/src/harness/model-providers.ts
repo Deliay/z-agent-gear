@@ -14,12 +14,12 @@ import type { PrepareHarnessType } from './env.js';
 /** 平台渠道（global 模型）的 vendorId。 */
 export const ZAG_VENDOR_ID = 'zag';
 
-/** 平台渠道在云电脑内的显示名（与网关 `/v1/models` 的 `owned_by` 同口径）。 */
+/** 平台渠道在云容器内的显示名（与网关 `/v1/models` 的 `owned_by` 同口径）。 */
 export const ZAG_DISPLAY_NAME = 'Agent Gear';
 
 /** 单个模型条目。 */
 export interface ModelProvisionModel {
-  /** 模型名（云电脑内即 `models.<id>`）。 */
+  /** 模型名（云容器内即 `models.<id>`）。 */
   id: string;
   /** 最长上下文 token 数（仅正整数携带；缺省表示未设置）。 */
   contextLength?: number;

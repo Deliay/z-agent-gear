@@ -1,9 +1,9 @@
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
-import { actorFilter, actorOrBuiltinFilter, getWorkspaceContext } from '../workspace-context.js';
+import { actorFilter, actorOrBuiltinFilter, assertWorkspaceWritable, getWorkspaceContext } from '../workspace-context.js';
 import { WorkflowTemplate } from '../../models/workflow-template.js';
 import type { WorkflowNodeSessionBehavior } from '../../models/workflow-template.js';
 import { Controller } from '../../models/controller.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
 import { validateTemplateGraph, assertAiOwned, type WorkflowCreatedBy } from './template.js';
 import { getAvailableServerTypes } from './capability.js';
 import { normalizeNodeSessionBehavior } from './node-config.js';
@@ -11,7 +11,7 @@ import { decodeSessionCursor } from '../session.js';
 
 /**
  * 项目（仓库）工作流模板支持的控制器类型（需求 #613）：
- * 云电脑与本地控制器统一开放；`type=github` 等其它类型继续拒绝。
+ * 云容器与本地控制器统一开放；`type=github` 等其它类型继续拒绝。
  */
 export const REPO_WORKFLOW_SUPPORTED_CONTROLLER_TYPES = new Set(['cloud', 'local']);
 /** 拒绝文案单一来源（契约错误表 / 测试 / 领域模型逐字同步，D7）。 */
@@ -58,7 +58,9 @@ export interface ConfigureWorkflowInput {
 
 /** 从项目（仓库）模板配置工作流入参 */
 export interface ConfigureRepoWorkflowInput {
-  workspaceId: string;
+  workingDirectoryId?: string;
+  /** @deprecated 兼容别名 */
+  workspaceId?: string;
   fileName: string;
   name: string;
   nodes: ConfiguredWorkflowNodeInput[];
@@ -257,6 +259,7 @@ class ConfiguredWorkflowService {
     input: ConfigureWorkflowInput,
     meta?: ConfiguredWorkflowCreationMeta,
   ) {
+    assertWorkspaceWritable(getWorkspaceContext());
     const template = await WorkflowTemplate.findOne({
       _id: templateId,
       ...actorOrBuiltinFilter(userId),
@@ -287,6 +290,7 @@ class ConfiguredWorkflowService {
 
   /** 更新已配置工作流：接受全量节点图（完整图校验），nodeKey 集合可变；实例保有自身快照不受影响 */
   async update(userId: string, id: string, input: ConfigureWorkflowInput, meta?: ConfiguredWorkflowCreationMeta) {
+    assertWorkspaceWritable(getWorkspaceContext());
     const workflow = await ConfiguredWorkflow.findOne({ _id: id, ...actorFilter(userId) });
     if (!workflow) {
       throw new Error('已配置工作流不存在或无权限');
@@ -368,6 +372,7 @@ class ConfiguredWorkflowService {
     input: ConfigureWorkflowInput,
     meta?: ConfiguredWorkflowCreationMeta,
   ) {
+    assertWorkspaceWritable(getWorkspaceContext());
     const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
     const fullNodes = this.normalizeConfiguredNodes(input.nodes);
     validateTemplateGraph(fullNodes as never);
@@ -393,9 +398,14 @@ class ConfiguredWorkflowService {
    * 服务端不回读仓库文件二次校验（模板后续变更不影响本副本）。
    */
   async configureFromRepo(userId: string, input: ConfigureRepoWorkflowInput) {
-    const workspace = await controllerWorkspaceService.findById(input.workspaceId, userId);
+    assertWorkspaceWritable(getWorkspaceContext());
+    const workingDirectoryId = input.workingDirectoryId ?? input.workspaceId;
+    if (!workingDirectoryId) {
+      throw new Error('Working directory not found');
+    }
+    const workspace = await workingDirectoryService.findById(workingDirectoryId, userId);
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
     const controllerId = String(workspace.controllerId);
@@ -425,7 +435,8 @@ class ConfiguredWorkflowService {
       sourceTemplateVersion: undefined,
       sourceKind: 'REPO',
       sourceRepoPath: `${REPO_TEMPLATE_SOURCE_PREFIX}${fileName}`,
-      sourceWorkspaceId: input.workspaceId,
+      sourceWorkingDirectoryId: workingDirectoryId,
+          sourceWorkspaceId: workingDirectoryId,
       nodes: fullNodes,
       createdBy: 'HUMAN',
     });

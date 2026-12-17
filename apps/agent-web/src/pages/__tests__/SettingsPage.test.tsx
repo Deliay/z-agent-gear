@@ -172,7 +172,7 @@ describe('SettingsPage 8 分类主从工作室', () => {
       '账号与安全',
       'Git 与 GitHub',
       '模型与供应商',
-      '控制器与云电脑',
+      '控制器与云容器',
       'MCP 与自定义工具',
       '工作流编排',
       '通知',
@@ -280,7 +280,7 @@ describe('SettingsPage 8 分类主从工作室', () => {
     mocks.searchParams = new URLSearchParams('category=controllers');
     render(<SettingsPage />);
 
-    expect(screen.getByRole('heading', { name: '控制器与云电脑' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '控制器与云容器' })).toBeInTheDocument();
     expect(screen.getByText('ACP Mesh')).toBeInTheDocument();
     expect(
       screen.getByText('管理本地开发机控制器与云端隔离执行环境，为 Agent 协同提供双向加密的安全运行容器。'),
@@ -292,11 +292,11 @@ describe('SettingsPage 8 分类主从工作室', () => {
     ).toBeNull();
   });
 
-  it('D-10：仅 controllers 分类展示「+ 新建云电脑」，能力开启时打开创建对话框', () => {
+  it('D-10：仅 controllers 分类展示「+ 新建云容器」，能力开启时打开创建对话框', () => {
     mocks.searchParams = new URLSearchParams('category=controllers');
     mockQueries({ cloudHostEnabled: true });
     const { unmount } = render(<SettingsPage />);
-    const entry = screen.getByRole('button', { name: '新建云电脑' });
+    const entry = screen.getByRole('button', { name: '新建云容器' });
     expect(entry).toBeInTheDocument();
     fireEvent.click(entry);
     expect(screen.getByTestId('stub-new-cloud-host-dialog')).toBeInTheDocument();
@@ -305,14 +305,14 @@ describe('SettingsPage 8 分类主从工作室', () => {
     // controllers + 能力关闭：隐藏
     mockQueries({ cloudHostEnabled: false });
     const { unmount: unmountDisabled } = render(<SettingsPage />);
-    expect(screen.queryByRole('button', { name: '新建云电脑' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建云容器' })).not.toBeInTheDocument();
     unmountDisabled();
 
     // 非 controllers 分类：即使能力开启也不展示
     mocks.searchParams = new URLSearchParams('category=account');
     mockQueries({ cloudHostEnabled: true });
     render(<SettingsPage />);
-    expect(screen.queryByRole('button', { name: '新建云电脑' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建云容器' })).not.toBeInTheDocument();
   });
 
   it('D-10：仅 controllers 分类底部展示快捷枢纽双卡与安全声明条，卡片可切换分类', () => {

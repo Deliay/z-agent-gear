@@ -73,7 +73,7 @@ beforeEach(() => {
 });
 
 describe('ConfigureRepoWorkflowDialog（T-RW-WEB7）', () => {
-  it('以模板节点预填、名称默认模板名，提交映射 {workspaceId, fileName, name, nodes}', async () => {
+  it('以模板节点预填、名称默认模板名，提交映射 {workingDirectoryId, fileName, name, nodes}', async () => {
     const onOpenChange = vi.fn();
     const onConfigured = vi.fn();
 
@@ -81,7 +81,7 @@ describe('ConfigureRepoWorkflowDialog（T-RW-WEB7）', () => {
       <ConfigureRepoWorkflowDialog
         open
         onOpenChange={onOpenChange}
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
         template={humanOnlyTemplate}
         onConfigured={onConfigured}
@@ -98,7 +98,7 @@ describe('ConfigureRepoWorkflowDialog（T-RW-WEB7）', () => {
         expect.objectContaining({
           variables: {
             input: expect.objectContaining({
-              workspaceId: 'ws-1',
+              workingDirectoryId: 'ws-1',
               fileName: 'dev.json',
               name: '开发流程',
               nodes: [
@@ -135,7 +135,7 @@ describe('ConfigureRepoWorkflowDialog 编辑器透传（T-WFN 批量工具条复
       <ConfigureRepoWorkflowDialog
         open
         onOpenChange={vi.fn()}
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
         template={humanOnlyTemplate}
       />,
@@ -149,7 +149,7 @@ describe('ConfigureRepoWorkflowDialog 编辑器透传（T-WFN 批量工具条复
       <ConfigureRepoWorkflowDialog
         open
         onOpenChange={vi.fn()}
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
         template={{ ...humanOnlyTemplate, fileName: 'ops.json' }}
       />,
@@ -173,7 +173,7 @@ describe('ConfigureRepoWorkflowDialog 布局与脏检查（T-WFUX12）', () => {
       <ConfigureRepoWorkflowDialog
         open
         onOpenChange={vi.fn()}
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
         template={humanOnlyTemplate}
       />,
@@ -192,7 +192,7 @@ describe('ConfigureRepoWorkflowDialog 布局与脏检查（T-WFUX12）', () => {
       <ConfigureRepoWorkflowDialog
         open
         onOpenChange={onOpenChange}
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
         template={humanOnlyTemplate}
       />,

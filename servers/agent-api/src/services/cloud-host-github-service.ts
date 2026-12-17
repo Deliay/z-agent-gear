@@ -20,7 +20,8 @@ import {
   sanitizeOperationError,
 } from './cloud-host-workload-service.js';
 import { cloudWorkloadCatalog } from './cloud-workload-catalog.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { workingDirectoryService } from './working-directory.js';
+import { workingDirectoryBothMissingFilter } from './working-directory-compat.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import { sessionService } from './session.js';
 import { normalizeWorkspacePrefix, resolveClonePath } from './workspace-path.js';
@@ -32,7 +33,7 @@ interface GithubSetupServiceDeps {
   workloadService?: CloudHostWorkloadService;
   catalog?: typeof cloudWorkloadCatalog;
   createSession?: typeof sessionService.create;
-  ensureWorkspace?: typeof controllerWorkspaceService.ensureWorkspace;
+  ensureWorkspace?: typeof workingDirectoryService.ensureWorkingDirectory;
   stepTimeoutMs?: number;
 }
 
@@ -86,17 +87,17 @@ fi
 `;
 
 /**
- * 云主机 Github 项目设置编排：工作负载安装 → 凭据/仓库拉取（runtime 脚本）→ 会话创建。
+ * 云容器 Github 项目设置编排：工作负载安装 → 凭据/仓库拉取（runtime 脚本）→ 会话创建。
  * 设置批次下发前 upsert 绑定记录，供容器凭据管理器按 controllerId 取回本机仓库凭据。
  */
 export class CloudHostGithubService {
-  /** 同一云主机串行化设置请求（进程内），与 DB RUNNING 查询构成双保险。 */
+  /** 同一云容器串行化设置请求（进程内），与 DB RUNNING 查询构成双保险。 */
   private readonly mutex = new KeyedMutex();
   private readonly controllerClient: CloudControllerClient;
   private readonly workloadService: CloudHostWorkloadService;
   private readonly catalog: typeof cloudWorkloadCatalog;
   private readonly createSession: typeof sessionService.create;
-  private readonly ensureWorkspace: typeof controllerWorkspaceService.ensureWorkspace;
+  private readonly ensureWorkspace: typeof workingDirectoryService.ensureWorkingDirectory;
 
   constructor(deps: GithubSetupServiceDeps = {}) {
     this.controllerClient = deps.controllerClient ?? cloudControllerClient;
@@ -104,7 +105,7 @@ export class CloudHostGithubService {
     this.catalog = deps.catalog ?? cloudWorkloadCatalog;
     this.createSession = deps.createSession ?? sessionService.create.bind(sessionService);
     this.ensureWorkspace =
-      deps.ensureWorkspace ?? controllerWorkspaceService.ensureWorkspace.bind(controllerWorkspaceService);
+      deps.ensureWorkspace ?? workingDirectoryService.ensureWorkingDirectory.bind(workingDirectoryService);
   }
 
   async createOperation(input: {
@@ -168,7 +169,7 @@ export class CloudHostGithubService {
         kind: 'githubSetup',
         status: 'RUNNING',
       }).lean();
-      if (running) throw new Error('该云电脑正在执行 Github 项目设置');
+      if (running) throw new Error('该云容器正在执行 Github 项目设置');
 
       const operation = await CloudHostSetupOperation.create(({
         userId: input.userId,
@@ -387,7 +388,7 @@ export class CloudHostGithubService {
       githubRepoFullName: repoFullName,
     });
     await this.workloadService.pollBatch(opId, String(op.containerId), [result.logId], 'gitSetup');
-    // Issue #304-1：clone 成功后无条件初始化项目工作区（与 createSession 开关无关）。
+    // Issue #304-1：clone 成功后无条件初始化工作目录（与 createSession 开关无关）。
     // 多 Harness 时 session 步骤初始即 SKIPPED、runSessionStep 永不执行，工作区初始化必须前移到这里。
     // ensureWorkspace 为幂等 upsert；抛错则 gitSetup FAILED → operation FAILED，可由 retry 收敛。
     await this.initializeWorkspace(op, targetPath);
@@ -398,7 +399,7 @@ export class CloudHostGithubService {
   }
 
   /**
-   * 初始化项目工作区并 CAS 回写 workspaceId（仅空时，不覆盖既有绑定）。
+   * 初始化工作目录并 CAS 回写 workspaceId（仅空时，不覆盖既有绑定）。
    * `gitSetup` 收尾与 `runSessionStep` 兜底共用；确保工作区创建与 createSession 成败解耦（U-1）。
    */
   private async initializeWorkspace(op: Doc, targetPath: string) {
@@ -409,12 +410,12 @@ export class CloudHostGithubService {
     );
     if (op.hostId) {
       await CloudHost.updateOne(
-        { _id: op.hostId, workspaceId: null },
-        { $set: { workspaceId: workspace.id } },
+        { _id: op.hostId, ...workingDirectoryBothMissingFilter('workspaceId') },
+        { $set: { workingDirectoryId: workspace.id, workspaceId: workspace.id } },
       ).catch((err) => {
         rootLogger.warn(
           { component: 'cloud-host-github', event: 'backfill-workspace-id-failed', err },
-          'backfill workspaceId failed',
+          'backfill workingDirectoryId failed',
         );
       });
     }
@@ -432,20 +433,20 @@ export class CloudHostGithubService {
       // 否则会话创建失败时 hasDefaultWorkspace 仍为 false，无法区分「无工作区」与「默认会话创建失败」。
       // 初始化已在 gitSetup 收尾执行，此处为幂等兜底（ensureWorkspace upsert + CAS 未命中即 no-op）。
       const workspace = await this.initializeWorkspace(op, targetPath);
-      // 会话继承云电脑的租户工作区（后台链路无 ALS 上下文，需显式传值，
+      // 会话继承云容器的租户工作区（后台链路无 ALS 上下文，需显式传值，
       // 否则后续 MCP 工具调用会落到个人租户、团队工作区成员不可见）。
       const host = op.hostId
         ? await CloudHost.findById(op.hostId).select('resourceWorkspaceId').lean()
         : null;
       const session = await this.createSession(String(op.userId), {
         controllerId: String(op.controllerId),
-        workspaceId: String(workspace.id),
+        workingDirectoryId: String(workspace.id),
         ...(host?.resourceWorkspaceId
           ? { resourceWorkspaceId: String(host.resourceWorkspaceId) }
           : {}),
         acpServerType: 'opencode',
       });
-      // D2：项目会话成功后回填云电脑默认会话（CAS：仅当仍为空，避免覆盖既有默认会话）。
+      // D2：项目会话成功后回填云容器默认会话（CAS：仅当仍为空，避免覆盖既有默认会话）。
       if (op.hostId) {
         await CloudHost.updateOne(
           { _id: op.hostId, defaultSessionId: null },

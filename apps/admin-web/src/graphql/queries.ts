@@ -418,7 +418,7 @@ export const ADMIN_TENANT = gql`
   }
 `
 
-// ---------- 容器规格（contracts/admin-cloud-spec.graphql） ----------
+// ---------- 云容器规格（contracts/admin-cloud-spec.graphql） ----------
 
 export const ADMIN_CLOUD_SPECS = gql`
   query AdminCloudSpecs($keyword: String, $page: Int, $pageSize: Int) {

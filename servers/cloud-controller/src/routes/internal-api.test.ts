@@ -1128,8 +1128,9 @@ describe('internal management API', () => {
       const jobsBefore = k8sClient.createdManifests.length;
       const res = await createContainer(body);
       expect(res.status, label).toBe(400);
-      const error = (await res.json()) as { error: string };
+      const error = (await res.json()) as { error: string; message?: string };
       expect(error.error, label).toBe('INVALID_HARNESS');
+      expect(error.message, label).toBe('云容器参数非法（缺少必填字段、harness key 非法或 secrets 不完整）');
       expect((await repo.findAll()).length, label).toBe(containersBefore);
       expect(k8sClient.createdManifests.length, label).toBe(jobsBefore);
     }
@@ -1610,7 +1611,11 @@ describe('A.2.14 立即升级工作组件（T-UPG-I）', () => {
       requestAgentGearUpgrade.mockResolvedValueOnce({ code });
       const res = await upgrade(container.id);
       expect(res.status).toBe(409);
-      expect((await res.json()).error).toBe(expected);
+      const payload = (await res.json()) as { error: string; message?: string };
+      expect(payload.error).toBe(expected);
+      if (expected === 'UPGRADE_NOT_ACCEPTED') {
+        expect(payload.message).toBe('云容器未接受升级指令');
+      }
     }
     getWorkerVersion.mockReset();
   });

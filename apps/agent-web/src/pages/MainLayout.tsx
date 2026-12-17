@@ -164,7 +164,7 @@ export default function MainLayout() {
     enabled: Boolean(user) && !loading,
   });
 
-  // D-2：云电脑就绪且服务端已建好默认会话时，自动进入该会话。
+  // D-2：云容器就绪且服务端已建好默认会话时，自动进入该会话。
   const startingCloudHosts = useRef<Set<string>>(new Set());
   const navigatedCloudHosts = useRef<Set<string>>(new Set());
   useEffect(() => {

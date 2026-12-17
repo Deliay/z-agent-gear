@@ -122,8 +122,10 @@ export const workflowTypeDefs = `#graphql
     sourceKind: ConfiguredWorkflowSourceKind!
     # REPO 来源：模板文件相对仓库根的路径（如 .zag/workflow/templates/dev-flow.json）
     sourceRepoPath: String
-    # REPO 来源：模板所在项目工作区 id
-    sourceWorkspaceId: ID
+    # REPO 来源：模板所在工作目录 id
+    sourceWorkingDirectoryId: ID
+    # @deprecated 兼容别名：与 sourceWorkingDirectoryId 同值
+    sourceWorkspaceId: ID @deprecated(reason: "use sourceWorkingDirectoryId")
     nodes: [ConfiguredWorkflowNode!]!
     createdBy: ResourceCreatedBy!
     resourceWorkspaceId: ID!
@@ -178,9 +180,11 @@ export const workflowTypeDefs = `#graphql
   # 一次工作流实例接续记录（时间升序追加）
   type WorkflowContinuation {
     fromControllerId: ID!
-    fromWorkspaceId: ID!
+    fromWorkingDirectoryId: ID!
+    fromWorkspaceId: ID! @deprecated(reason: "use fromWorkingDirectoryId")
     toControllerId: ID!
-    toWorkspaceId: ID!
+    toWorkingDirectoryId: ID!
+    toWorkspaceId: ID! @deprecated(reason: "use toWorkingDirectoryId")
     # ISO 字符串（本仓库无 DateTime scalar）
     at: String!
   }
@@ -270,7 +274,8 @@ export const workflowTypeDefs = `#graphql
     # 统一实例化三来源（CONFIGURED/TEMPLATE/BLANK）中仅 CONFIGURED 来源保证存在，故可空
     configuredWorkflowId: ID
     controllerId: ID!
-    workspaceId: ID!
+    workingDirectoryId: ID!
+    workspaceId: ID! @deprecated(reason: "use workingDirectoryId")
     resourceWorkspaceId: ID!
     name: String!
     currentNodeNames: [String!]!
@@ -295,7 +300,8 @@ export const workflowTypeDefs = `#graphql
     # 接续历史（时间升序）；无接续过为空数组
     continuationHistory: [WorkflowContinuation!]!
     # 归属对象（供集中列表展示所属工作区/控制器）；可能已被删除，消费方须判空
-    workspace: ControllerWorkspace
+    workingDirectory: WorkingDirectory
+    workspace: ControllerWorkspace @deprecated(reason: "use workingDirectory")
     controller: Controller
     createdAt: String!
     updatedAt: String!
@@ -377,8 +383,9 @@ export const workflowTypeDefs = `#graphql
   }
 
   input ConfigureRepoWorkflowInput {
-    # 项目工作区（ControllerWorkspace）id：服务端推导 controllerId 与来源路径
-    workspaceId: ID!
+    # 工作目录 id（Required 组归一）
+    workingDirectoryId: ID
+    workspaceId: ID @deprecated(reason: "use workingDirectoryId")
     # 来源模板文件名（.zag/workflow/templates/ 下的文件名，纯展示与追溯）
     fileName: String!
     name: String!
@@ -393,7 +400,8 @@ export const workflowTypeDefs = `#graphql
     configuredWorkflowId: ID
     templateId: ID
     controllerId: ID!
-    workspaceId: ID!
+    workingDirectoryId: ID
+    workspaceId: ID @deprecated(reason: "use workingDirectoryId")
     name: String!
     nodes: [ConfiguredWorkflowNodeInput!]!
     # 是否为工作流创建独立 Worktree（默认 false）
@@ -417,7 +425,8 @@ export const workflowTypeDefs = `#graphql
 
   input ContinueWorkflowInstanceInput {
     controllerId: ID!
-    workspaceId: ID!
+    workingDirectoryId: ID
+    workspaceId: ID @deprecated(reason: "use workingDirectoryId")
     # 是否创建全新工作流 Worktree（默认 true；非 Git 工作区拒绝）
     createWorkflowWorktree: Boolean
     # 必须恰好覆盖全部未完成 AI 节点；逐一校验目标控制器能力；映射可携带 Mode/Model（可选）
@@ -454,14 +463,15 @@ export const workflowTypeDefs = `#graphql
     workflowTemplate(id: ID!): WorkflowTemplate
     configuredWorkflows(controllerId: ID): [ConfiguredWorkflow!]!
     configuredWorkflow(id: ID!): ConfiguredWorkflow
-    # 扫描指定项目工作区（ControllerWorkspace）的项目工作流模板。
-    # 控制器离线/版本不足/目录不存在时返回空列表（前端按云电脑状态另行提示）。
-    repoWorkflowTemplates(workspaceId: ID!): [RepoWorkflowTemplate!]!
+    # 扫描指定工作目录（ControllerWorkspace）的项目工作流模板。
+    # 控制器离线/版本不足/目录不存在时返回空列表（前端按云容器状态另行提示）。
+    repoWorkflowTemplates(workingDirectoryId: ID, workspaceId: ID): [RepoWorkflowTemplate!]!
     # workspaceId / controllerId 均可选：都不传 = 当前用户全部实例；二者同传取交集
     # first 缺省 20（1~100）；after 为不透明游标（空串视为非法）；非法参数返回 BAD_USER_INPUT
     # 排序 createdAt DESC, _id DESC；列表默认排除黑板/提示词等重型字段
     workflowInstances(
-      workspaceId: ID
+      workingDirectoryId: ID
+      workspaceId: ID @deprecated(reason: "use workingDirectoryId")
       controllerId: ID
       archived: Boolean
       first: Int = 20

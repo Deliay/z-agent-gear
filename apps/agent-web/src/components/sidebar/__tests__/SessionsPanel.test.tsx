@@ -95,7 +95,7 @@ function renderPanel(overrides: {
       controllers={[makeController()]}
       filterQuery=""
       onClearFilter={vi.fn()}
-      resolveWorkspaceName={() => 'z-agent-gear'}
+      resolveWorkingDirectoryName={() => 'z-agent-gear'}
       todos={todos}
       mobile={mobile}
     />,

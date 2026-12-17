@@ -203,7 +203,7 @@ export default function GitChangesPanel({
   const openPullRequest = pullRequest?.state === 'open' ? pullRequest : null;
   const historyPullRequest = pullRequest && pullRequest.state !== 'open' ? pullRequest : null;
 
-  // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前工作区
+  // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前运行目录
   const selectedCheckpointIndex = checkpointId ? checkpoints.findIndex((item) => item.id === checkpointId) : -1;
   const fromCheckpointId = selectedCheckpointIndex >= 0 ? checkpoints[selectedCheckpointIndex].id : null;
   const toCheckpointId = selectedCheckpointIndex >= 0 ? checkpoints[selectedCheckpointIndex + 1]?.id ?? null : null;
@@ -540,7 +540,7 @@ export default function GitChangesPanel({
               <option value="">请选择轮次</option>
               {checkpoints.map((checkpoint, index) => (
                 <option key={checkpoint.id} value={checkpoint.id}>
-                  第 {checkpoint.turnSeq} 轮{index === checkpoints.length - 1 ? '（至当前工作区）' : ''}
+                  第 {checkpoint.turnSeq} 轮{index === checkpoints.length - 1 ? '（至当前运行目录）' : ''}
                 </option>
               ))}
             </select>

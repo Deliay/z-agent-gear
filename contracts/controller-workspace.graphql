@@ -1,6 +1,27 @@
-# 项目工作区（ControllerWorkspace）：控制器/云电脑上的 Git 项目目录。
+# 工作目录（Working Directory，原 ControllerWorkspace）：控制器/云容器上的 Git 项目目录。
 # 注意：与多租户二期的「租户工作区」（contracts/workspace.graphql 的 Workspace / workspaces 集合）是
-# 不同概念，本契约的 workspaceId 语义与命名本期零改动。
+# 不同概念；本契约的 workingDirectoryId 仅指工作目录。
+#
+# 兼容窗口（Expand-Migrate-Contract）：
+# - canonical 类型/查询/变更/参数为 WorkingDirectory / workingDirectoryId；
+# - 旧名（ControllerWorkspace / workspaceId / controllerWorkspaces / workspaces 等）保留为
+#   @deprecated 兼容别名，映射同一底层数据与服务入口；
+# - 被改名的非空入参在窗口期降级为可选 ID，服务入口按「恰好其一 / 同值幂等 / 冲突或缺失报
+#   BAD_USER_INPUT」归一（contracts 归一规则）。收缩阶段移除旧别名并恢复 ID! 必填。
+type WorkingDirectory {
+  id: ID!
+  userId: ID!
+  controllerId: ID!
+  name: String!
+  path: String!
+  isEnabled: Boolean!
+  defaultBranch: String
+  isGitRepo: Boolean
+  createdAt: String!
+  updatedAt: String!
+}
+
+# @deprecated 兼容别名：请使用 WorkingDirectory
 type ControllerWorkspace {
   id: ID!
   userId: ID!
@@ -27,6 +48,14 @@ type GitRepoInfo {
   defaultBranch: String
 }
 
+type WorkingDirectoryWorktree {
+  path: String!
+  branch: String
+  sessions: [Session!]!
+  sessionCount: Int!
+}
+
+# @deprecated 兼容别名：请使用 WorkingDirectoryWorktree
 type WorkspaceWorktree {
   path: String!
   branch: String
@@ -46,34 +75,68 @@ type DeleteWorktreeResult {
   error: String
 }
 
+input CreateWorkingDirectoryInput {
+  controllerId: ID!
+  path: String!
+}
+
+# @deprecated 兼容别名：请使用 CreateWorkingDirectoryInput
 input CreateWorkspaceInput {
   controllerId: ID!
   path: String!
 }
 
 type Query {
-  controllerWorkspaces(controllerId: ID!): [ControllerWorkspace!]!
-  # 当前用户可见的项目工作区：不返回已删除控制器（文档缺失或云电脑软删）或
+  # 指定控制器下的工作目录（原 controllerWorkspaces）
+  workingDirectories(controllerId: ID!): [WorkingDirectory!]!
+  # 当前用户可见的工作目录：不返回已删除控制器（文档缺失或云容器软删）或
   # status != 'online' 控制器下的条目；数据保留，控制器恢复 online 后重新返回。
-  workspaces: [ControllerWorkspace!]!
+  visibleWorkingDirectories: [WorkingDirectory!]!
   browseFolder(controllerId: ID!, path: String): [FolderEntry!]!
   getHomeDirectory(controllerId: ID!): String
-  detectGitRepo(controllerId: ID!, workspaceId: ID!): GitRepoInfo!
-  # 查询工作区下的 Worktree 列表（Git 仓库工作区），返回 git worktree list 与 sessions 归组的并集
-  workspaceWorktrees(controllerId: ID!, workspaceId: ID!): [WorkspaceWorktree!]!
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  detectGitRepo(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID): GitRepoInfo!
+  # 查询工作目录下的 Worktree 列表（Git 仓库工作目录），返回 git worktree list 与 sessions 归组的并集
+  workingDirectoryWorktrees(
+    controllerId: ID!
+    workingDirectoryId: ID
+    workspaceId: ID
+  ): [WorkingDirectoryWorktree!]!
+
+  # ---- @deprecated 兼容别名（映射同一实现） ----
+  controllerWorkspaces(controllerId: ID!): [ControllerWorkspace!]!
+    @deprecated(reason: "use workingDirectories")
+  workspaces: [ControllerWorkspace!]! @deprecated(reason: "use visibleWorkingDirectories")
+  workspaceWorktrees(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID): [WorkspaceWorktree!]!
+    @deprecated(reason: "use workingDirectoryWorktrees")
 }
 
 type Mutation {
-  createWorkspace(input: CreateWorkspaceInput!): ControllerWorkspace!
-  # 删除工作区（删除/清空前将其下普通会话——workflowInstanceId == null——先结束后归档，
-  # 幂等；归档失败中止删除，工作区行保留）
-  deleteWorkspace(id: ID!): Boolean!
-  # 清空控制器下全部工作区（与 deleteWorkspace 同口径逐个连带归档；任一失败中止后续删除）
-  clearWorkspaces(controllerId: ID!): Boolean!
-  toggleWorkspace(id: ID!): ControllerWorkspace!
-  initGitRepo(controllerId: ID!, workspaceId: ID!): Boolean!
-  setWorkspaceDefaultBranch(id: ID!, defaultBranch: String!): ControllerWorkspace!
+  createWorkingDirectory(input: CreateWorkingDirectoryInput!): WorkingDirectory!
+  # 删除工作目录（删除/清空前将其下普通会话——workflowInstanceId == null——先结束后归档，
+  # 幂等；归档失败中止删除，工作目录行保留）
+  deleteWorkingDirectory(id: ID!): Boolean!
+  # 清空控制器下全部工作目录（与 deleteWorkingDirectory 同口径逐个连带归档；任一失败中止后续删除）
+  clearWorkingDirectories(controllerId: ID!): Boolean!
+  toggleWorkingDirectory(id: ID!): WorkingDirectory!
+  setWorkingDirectoryDefaultBranch(id: ID!, defaultBranch: String!): WorkingDirectory!
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  initGitRepo(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID): Boolean!
   createFolder(controllerId: ID!, parentPath: String!, folderName: String!): FolderEntry!
   # 强制删除 Worktree：递归终止关联会话 → git worktree remove --force → fs:remove-dir 兜底
-  deleteWorktree(controllerId: ID!, workspaceId: ID!, worktreePath: String!): DeleteWorktreeResult!
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  deleteWorktree(
+    controllerId: ID!
+    workingDirectoryId: ID
+    workspaceId: ID
+    worktreePath: String!
+  ): DeleteWorktreeResult!
+
+  # ---- @deprecated 兼容别名（映射同一实现；旧路径保留旧错误文案与稳定错误码） ----
+  createWorkspace(input: CreateWorkspaceInput!): ControllerWorkspace! @deprecated(reason: "use createWorkingDirectory")
+  deleteWorkspace(id: ID!): Boolean! @deprecated(reason: "use deleteWorkingDirectory")
+  clearWorkspaces(controllerId: ID!): Boolean! @deprecated(reason: "use clearWorkingDirectories")
+  toggleWorkspace(id: ID!): ControllerWorkspace! @deprecated(reason: "use toggleWorkingDirectory")
+  setWorkspaceDefaultBranch(id: ID!, defaultBranch: String!): ControllerWorkspace!
+    @deprecated(reason: "use setWorkingDirectoryDefaultBranch")
 }

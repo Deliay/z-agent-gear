@@ -1,6 +1,6 @@
 # agent-gear
 
-本地与云端工作容器共用的控制器 CLI 客户端：连接 `controller-api`（标准会话/工具通道）与 `cloud-controller` `/worker`（云电脑模式工作负载与升级通道），负责拉起 ACP 子进程、执行工作负载脚本、管理 GitHub 凭据与 Git 提交身份、扫描项目工作流模板与仓库内建知识库。
+本地与云端工作容器共用的控制器 CLI 客户端：连接 `controller-api`（标准会话/工具通道）与 `cloud-controller` `/worker`（云容器模式工作负载与升级通道），负责拉起 ACP 子进程、执行工作负载脚本、管理 GitHub 凭据与 Git 提交身份、扫描项目工作流模板与仓库内建知识库。
 
 本 README 重点说明 **守护进程管理（`service`）** 与 **SSH 远程一键引导（`ssh-bootstrap`）**。CLI 命令面唯一契约见 [`contracts/agent-gear-cli.md`](../../contracts/agent-gear-cli.md)。
 

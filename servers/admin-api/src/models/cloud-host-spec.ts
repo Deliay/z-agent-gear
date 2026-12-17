@@ -5,7 +5,7 @@ import mongoose from 'mongoose';
  *
  * 组合规则（服务端强制）：三项全 0 为唯一允许含 0 的组合（不限制容器）；其余组合三项均 ≥1。
  * 可见性：`whitelistEnabled=false` 全员可见；`true` 时仅 `allowedTenantIds` 内租户可见
- *（空名单 = 无租户可见）。规格修改/删除只影响后续创建，已创建云电脑以快照为准。
+ *（空名单 = 无租户可见）。规格修改/删除只影响后续创建，已创建云容器以快照为准。
  */
 const cloudHostSpecSchema = new mongoose.Schema(
   {

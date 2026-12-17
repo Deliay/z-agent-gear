@@ -88,7 +88,7 @@ export const controllerResolvers = {
     },
     /**
      * 本地控制器 agent-gear 版本信息（只读派生，D12）：
-     * 仅 `type=local` 求值；云主机 / 其它类型返回 null（云走 `CloudHost.agentGearVersion`）。
+     * 仅 `type=local` 求值；云容器 / 其它类型返回 null（云走 `CloudHost.agentGearVersion`）。
      * 最新版本获取失败只降级 `latestVersion=null`，不拖垮 `controllers` 查询。
      */
     agentGearVersion: async (parent: Doc) => {

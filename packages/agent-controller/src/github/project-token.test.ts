@@ -198,7 +198,11 @@ describe('requestProjectToken (T-GPT3)', () => {
       env: ENV,
       fetch: fetchFn,
     });
-    expect(result).toMatchObject({ kind: 'error', code: EXIT_NOT_BOUND });
+    expect(result).toMatchObject({
+      kind: 'error',
+      code: EXIT_NOT_BOUND,
+      message: '云容器未绑定 Github 项目',
+    });
   });
 
   it('maps 403 REPO_NOT_AUTHORIZED to exit 5', async () => {

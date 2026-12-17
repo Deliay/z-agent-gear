@@ -166,7 +166,7 @@ cloudStorageSchema.index(
     partialFilterExpression: { destroyedAt: null },
   },
 );
-// 一块存储只能挂一台云电脑（attachedCloudHostId 非空时唯一）
+// 一块存储只能挂一台云容器（attachedCloudHostId 非空时唯一）
 cloudStorageSchema.index(
   { attachedCloudHostId: 1 },
   {

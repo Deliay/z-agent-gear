@@ -11,9 +11,9 @@ import {
   normalizeWorkspacePrefixForPreview,
   previewClonePath,
   workspacePrefixError,
-} from '../lib/workspace-path'
+} from '../lib/working-directory-path'
 
-/** 云电脑预制的 Github 工作负载（固定选中且不可取消） */
+/** 云容器预制的 Github 工作负载（固定选中且不可取消） */
 export function isGithubPresetWorkload(workload: CloudHostWorkloadItemData): boolean {
   return Boolean(workload.isPreset) && workload.name === 'Github'
 }
@@ -35,19 +35,19 @@ export interface GithubProjectFormOptions {
   /** 弹窗/区块是否处于打开状态；关闭期间不做重置与查询 */
   open: boolean
   controllerId: string
-  /** 前缀地址默认值（cloudHost.defaultWorkspace） */
-  defaultWorkspace?: string | null
+  /** 前缀地址默认值（cloudHost.defaultWorkingDirectory） */
+  defaultWorkingDirectory?: string | null
   /**
-   * 是否已创建默认工作区（CloudHost.hasDefaultWorkspace）。
-   * true → 预填 `defaultWorkspace`；false/未传 → 预填 `~/workspace`（新建云电脑流程兜底）。
+   * 是否已创建默认工作目录（CloudHost.hasDefaultWorkingDirectory）。
+   * true → 预填 `defaultWorkingDirectory`；false/未传 → 预填 `~/workspace`（新建云容器流程兜底）。
    */
-  hasDefaultWorkspace?: boolean | null
+  hasDefaultWorkingDirectory?: boolean | null
   /**
-   * 云电脑尚未创建时（新建云电脑流程）没有 controllerId，无法查询工作负载列表，
+   * 云容器尚未创建时（新建云容器流程）没有 controllerId，无法查询工作负载列表，
    * 此时只收集账号/仓库/前缀，工作负载由服务端 setup 时自动补 Github 预制项。
    */
   includeWorkloads?: boolean
-  /** 云电脑已锁定的 Github 帐号；非空时表单固定为该帐号且不可修改 */
+  /** 云容器已锁定的 Github 帐号；非空时表单固定为该帐号且不可修改 */
   lockedAccountId?: string | null
 }
 
@@ -72,19 +72,19 @@ export interface GithubProjectFormState {
   hasAccounts: boolean
   /** 已锁定帐号不在当前账号列表中（授权失效）；仍保持置灰、不允许换绑 */
   lockedAccountMissing: boolean
-  /** 账号 + 仓库 + 合法前缀（云电脑侧另需 host RUNNING） */
+  /** 账号 + 仓库 + 合法前缀（云容器侧另需 host RUNNING） */
   isValid: boolean
 }
 
 /**
  * Git 项目设置表单：Github 账号 → 仓库 → 前缀地址（只读预览最终 clone 地址）。
- * 供「Github 项目设置」对话框与「新建云电脑」对话框共用。
+ * 供「Github 项目设置」对话框与「新建云容器」对话框共用。
  */
 export function useGithubProjectForm({
   open,
   controllerId,
-  defaultWorkspace,
-  hasDefaultWorkspace,
+  defaultWorkingDirectory,
+  hasDefaultWorkingDirectory,
   includeWorkloads = true,
   lockedAccountId = null,
 }: GithubProjectFormOptions): GithubProjectFormState {
@@ -120,14 +120,14 @@ export function useGithubProjectForm({
     [workloads],
   )
 
-  // 打开时重置；有默认工作区（hasDefaultWorkspace=true）预填 defaultWorkspace，
-  // 无默认工作区（false）或新建云电脑流程（未传）统一预填 `~/workspace`（裁决 3）
+  // 打开时重置；有默认工作目录（hasDefaultWorkingDirectory=true）预填 defaultWorkingDirectory，
+  // 无默认工作目录（false）或新建云容器流程（未传）统一预填 `~/workspace`（裁决 3）
   useEffect(() => {
     if (!open) return
     setAccountIdState('')
     setRepoFullNameState('')
     setTargetPathState(
-      hasDefaultWorkspace === true ? (defaultWorkspace ?? '~/workspace') : '~/workspace',
+      hasDefaultWorkingDirectory === true ? (defaultWorkingDirectory ?? '~/workspace') : '~/workspace',
     )
     setSelectedWorkloadIds([])
     // 仅在打开时重置，避免父组件轮询刷新时覆盖用户输入

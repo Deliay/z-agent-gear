@@ -42,7 +42,7 @@ export interface CreatePrDialogProps {
   sessionId: string;
   /** 当前分支（展示 + 与服务端前置边界口径一致） */
   currentBranch?: string | null;
-  /** 目标分支缺省值（工作区默认分支） */
+  /** 目标分支缺省值（工作目录默认分支） */
   defaultBaseBranch?: string | null;
   onCreated: (pullRequest: SessionPullRequestData, created: boolean) => void;
 }

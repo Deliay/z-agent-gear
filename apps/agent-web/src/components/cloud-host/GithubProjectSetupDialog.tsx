@@ -25,7 +25,7 @@ interface GithubProjectSetupDialogProps {
   controllerId: string
   cloudHost: Pick<
     CloudHostData,
-    'id' | 'name' | 'status' | 'deletedAt' | 'defaultWorkspace' | 'hasDefaultWorkspace' | 'githubAccountId'
+    'id' | 'name' | 'status' | 'deletedAt' | 'defaultWorkingDirectory' | 'hasDefaultWorkingDirectory' | 'githubAccountId'
   >
   onClose: () => void
   /** 操作终态（成功/失败）回调；用于检测项目工作流模板等附带动作 */
@@ -38,8 +38,8 @@ function getErrorMessage(error: unknown): string {
 }
 
 /**
- * 云电脑 Git 项目设置：Github 账号 → 仓库 → 工作负载 → 目标路径。
- * 目标主机固定为当前云电脑；确认后创建 operation 并进入分步进度对话框。
+ * 云容器 Git 项目设置：Github 账号 → 仓库 → 工作负载 → 目标路径。
+ * 目标主机固定为当前云容器；确认后创建 operation 并进入分步进度对话框。
  */
 export default function GithubProjectSetupDialog({
   open,
@@ -56,9 +56,9 @@ export default function GithubProjectSetupDialog({
   const form = useGithubProjectForm({
     open,
     controllerId,
-    defaultWorkspace: cloudHost.defaultWorkspace,
-    // 有默认工作区预填 defaultWorkspace；无默认工作区（多 Harness 不建会话场景）预填 ~/workspace
-    hasDefaultWorkspace: cloudHost.hasDefaultWorkspace,
+    defaultWorkingDirectory: cloudHost.defaultWorkingDirectory,
+    // 有默认工作目录预填 defaultWorkingDirectory；无默认工作目录（多 Harness 不建会话场景）预填 ~/workspace
+    hasDefaultWorkingDirectory: cloudHost.hasDefaultWorkingDirectory,
     lockedAccountId: cloudHost.githubAccountId ?? null,
   })
   const {
@@ -150,7 +150,7 @@ export default function GithubProjectSetupDialog({
         <DialogHeader>
           <DialogTitle>Git 项目设置</DialogTitle>
           <DialogDescription>
-            选择 Github 账号与仓库，云电脑将自动克隆仓库并创建会话。
+            选择 Github 账号与仓库，云容器将自动克隆仓库并创建会话。
           </DialogDescription>
         </DialogHeader>
 
@@ -161,7 +161,7 @@ export default function GithubProjectSetupDialog({
               {cloudHost.name}
             </p>
             {!hostRunning && (
-              <p className="mt-1 text-xs text-destructive-text">云电脑未运行，无法设置 Git 项目</p>
+              <p className="mt-1 text-xs text-destructive-text">云容器未运行，无法设置 Git 项目</p>
             )}
           </div>
 
@@ -204,7 +204,7 @@ export default function GithubProjectSetupDialog({
               </select>
               {cloudHost.githubAccountId && (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  帐号跟随云电脑，选定后不可修改
+                  帐号跟随云容器，选定后不可修改
                 </p>
               )}
               {lockedAccountMissing && (

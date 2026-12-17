@@ -6,7 +6,8 @@ import { CloudHostIssuesLinkage } from '../../models/cloud-host-issues-linkage.j
 import { CloudHostSetupOperation } from '../../models/cloud-host-setup-operation.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { Controller } from '../../models/controller.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
 import { GitHubAccount } from '../../models/github-account.js';
 import { IssueWorkflowTrigger } from '../../models/issue-workflow-trigger.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
@@ -18,13 +19,13 @@ import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
 } from '../commit-settings-service.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
 import { githubService } from '../github.js';
 import { KeyedMutex } from '../keyed-mutex.js';
 import { actorFilter, runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
 import { workspaceService } from '../workspace-service.js';
 import { normalizeWorkspacePrefix, resolveClonePath } from '../workspace-path.js';
-import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import type { IssuesEventPayload } from './github-issues-webhook-payload.js';
 import { workflowInstanceService, type InstantiateNodeInput } from './instance.js';
 import {
@@ -144,9 +145,12 @@ async function handleIssuesEventInner(event: IssuesEventPayload): Promise<Issues
         // 显式继承联动配置的租户：事件入口无 ALS 上下文，省略会被写成 `tenantId = userId`
         tenantId: linkage.tenantId as mongoose.Types.ObjectId,
         controllerId: linkage.controllerId as mongoose.Types.ObjectId,
-        // 本地控制器：创建期即复制联动配置绑定的项目工作区（云电脑准备期再回写）
-        workspaceId: linkage.controllerWorkspaceId
-          ? (linkage.controllerWorkspaceId as mongoose.Types.ObjectId)
+        // 本地控制器：创建期即复制联动配置绑定的工作目录（云容器准备期再回写）
+        workingDirectoryId: (linkage.workingDirectoryId ?? linkage.controllerWorkspaceId)
+          ? ((linkage.workingDirectoryId ?? linkage.controllerWorkspaceId) as mongoose.Types.ObjectId)
+          : null,
+        workspaceId: (linkage.workingDirectoryId ?? linkage.controllerWorkspaceId)
+          ? ((linkage.workingDirectoryId ?? linkage.controllerWorkspaceId) as mongoose.Types.ObjectId)
           : null,
         linkageId: linkage._id as mongoose.Types.ObjectId,
         configuredWorkflowId: linkage.configuredWorkflowId as mongoose.Types.ObjectId,
@@ -264,7 +268,7 @@ export class IssuesTriggerRunner {
    * 触发记录所属租户工作区上下文（控制器创建时已落 `workspaceId`）。
    *
    * 事件入口与后台轮询都没有 ALS 上下文；团队租户下若不显式建立，所有带 `userId` 的查询
-   * 会被 `tenant-scope` 注入 `tenantId = userId`，导致云电脑/工作区/配置工作流全部查不到。
+   * 会被 `tenant-scope` 注入 `tenantId = userId`，导致云容器/工作区/配置工作流全部查不到。
    */
   private async resolveWorkspace(trigger: Doc): Promise<WorkspaceContext | undefined> {
     try {
@@ -299,7 +303,7 @@ export class IssuesTriggerRunner {
     );
   }
 
-  /** PENDING_WORKSPACE：云电脑走 RUNNING + 自动 clone；本地直接复用联动配置绑定的已存在工作区。 */
+  /** PENDING_WORKSPACE：云容器走 RUNNING + 自动 clone；本地直接复用联动配置绑定的已存在工作区。 */
   private async prepareWorkspace(trigger: Doc): Promise<void> {
     const userId = String(trigger.userId);
     const controllerId = String(trigger.controllerId);
@@ -334,12 +338,15 @@ export class IssuesTriggerRunner {
     const linkageId = trigger.linkageId ? String(trigger.linkageId) : '';
     const linkage =
       linkageId && mongoose.isValidObjectId(linkageId)
-        ? await CloudHostIssuesLinkage.findById(linkageId).select('controllerWorkspaceId').lean()
+        ? await CloudHostIssuesLinkage.findById(linkageId).select('workingDirectoryId controllerWorkspaceId').lean()
         : null;
-    const workspaceId = linkage?.controllerWorkspaceId
-      ? String(linkage.controllerWorkspaceId)
-      : trigger.workspaceId
-        ? String(trigger.workspaceId)
+    const linkageWorkingDirectoryId = linkage
+      ? (linkage.workingDirectoryId ?? linkage.controllerWorkspaceId)
+      : null;
+    const workspaceId = linkageWorkingDirectoryId
+      ? String(linkageWorkingDirectoryId)
+      : (trigger.workingDirectoryId ?? trigger.workspaceId)
+        ? String(trigger.workingDirectoryId ?? trigger.workspaceId)
         : '';
     if (!workspaceId || !mongoose.isValidObjectId(workspaceId)) {
       logger.warn(
@@ -348,20 +355,19 @@ export class IssuesTriggerRunner {
           triggerId: String(trigger._id ?? ''),
           linkageId,
           hasLinkage: Boolean(linkage),
-          linkageWorkspaceId: linkage?.controllerWorkspaceId
-            ? String(linkage.controllerWorkspaceId)
+          linkageWorkspaceId: linkageWorkingDirectoryId ? String(linkageWorkingDirectoryId) : null,
+          triggerWorkspaceId: (trigger.workingDirectoryId ?? trigger.workspaceId)
+            ? String(trigger.workingDirectoryId ?? trigger.workspaceId)
             : null,
-          triggerWorkspaceId: trigger.workspaceId ? String(trigger.workspaceId) : null,
         },
         'local workspace id missing',
       );
       await this.fail(trigger._id, 'LOCAL_WORKSPACE_NOT_READY');
       return;
     }
-    const workspace = await ControllerWorkspace.findOne({
-      _id: workspaceId,
-      controllerId,
-    }).lean();
+    const wdQuery = { _id: workspaceId, controllerId };
+    const workspace = ((await WorkingDirectory.findOne(wdQuery).lean()) ??
+      (await legacyFindOneWorkingDirectory(wdQuery as Record<string, unknown>))) as Record<string, unknown> | null;
     if (!workspace) {
       logger.warn(
         {
@@ -378,33 +384,35 @@ export class IssuesTriggerRunner {
     await this.markWorkspaceReady(trigger._id, String(workspace._id));
   }
 
-  /** 云电脑：现状口径不变（RUNNING 校验 → 复用已有工作区 → 必要时 setup / clone）。 */
+  /** 云容器：现状口径不变（RUNNING 校验 → 复用已有工作区 → 必要时 setup / clone）。 */
   private async prepareCloudHostWorkspace(
     trigger: Doc,
     ctx: {
       userId: string;
       controllerId: string;
       repoFullName: string;
-      host: Record<string, unknown> & { workspaceId?: unknown };
+      host: Record<string, unknown> & { workingDirectoryId?: unknown; workspaceId?: unknown };
     },
   ): Promise<void> {
     const { userId, controllerId, repoFullName, host } = ctx;
-    // 云电脑已设置过项目工作区（Git 项目设置成功后 CAS 回写 `CloudHost.workspaceId`）：
-    // 直接复用，不再重复 Git 初始化/设置工作区，避免把已 clone 的仓库再套一层目录。
-    const hostWorkspaceId = host.workspaceId ? String(host.workspaceId) : '';
+    // 云容器已设置过工作目录（Git 项目设置成功后 CAS 回写 `CloudHost.workingDirectoryId`）：
+    // 直接复用，不再重复 Git 初始化/设置工作目录，避免把已 clone 的仓库再套一层目录。
+    const hostWorkspaceId = (host.workingDirectoryId ?? host.workspaceId)
+      ? String(host.workingDirectoryId ?? host.workspaceId)
+      : '';
     if (hostWorkspaceId && mongoose.isValidObjectId(hostWorkspaceId)) {
-      const ready = await ControllerWorkspace.findOne({
-        _id: hostWorkspaceId,
-        controllerId,
-      }).lean();
+      const readyQuery = { _id: hostWorkspaceId, controllerId };
+      const ready = ((await WorkingDirectory.findOne(readyQuery).lean()) ??
+        (await legacyFindOneWorkingDirectory(readyQuery as Record<string, unknown>))) as Record<string, unknown> | null;
       if (ready) {
         await this.markWorkspaceReady(trigger._id, String(ready._id));
         return;
       }
     }
-    const prefix = await cloudHostService.defaultWorkspace(host);
+    const prefix = await cloudHostService.defaultWorkingDirectory(host);
     const clonePath = resolveClonePath(normalizeWorkspacePrefix(prefix), repoFullName);
-    const existing = await ControllerWorkspace.findOne({ controllerId, path: clonePath }).lean();
+    const existing = ((await WorkingDirectory.findOne({ controllerId, path: clonePath }).lean()) ??
+      (await legacyFindOneWorkingDirectory({ controllerId, path: clonePath }))) as Record<string, unknown> | null;
     if (existing) {
       await this.markWorkspaceReady(trigger._id, String(existing._id));
       return;
@@ -421,10 +429,10 @@ export class IssuesTriggerRunner {
     trigger: Doc,
     ctx: { userId: string; controllerId: string; repoFullName: string; prefix: string; clonePath: string },
   ): Promise<string | null> {
-    const existing = await ControllerWorkspace.findOne({
+    const existing = ((await WorkingDirectory.findOne({
       controllerId: ctx.controllerId,
       path: ctx.clonePath,
-    }).lean();
+    }).lean()) ?? (await legacyFindOneWorkingDirectory({ controllerId: ctx.controllerId, path: ctx.clonePath }))) as Record<string, unknown> | null;
     if (existing) return String(existing._id);
     try {
       await this.waitForSetupSlot(ctx.userId, ctx.controllerId);
@@ -459,7 +467,7 @@ export class IssuesTriggerRunner {
       await this.fail(trigger._id, String(op?.error ?? 'workspace setup failed'));
       return null;
     }
-    const workspace = await controllerWorkspaceService.ensureWorkspace(
+    const workspace = await workingDirectoryService.ensureWorkingDirectory(
       ctx.controllerId,
       ctx.userId,
       ctx.clonePath,
@@ -486,7 +494,7 @@ export class IssuesTriggerRunner {
     }
   }
 
-  /** 等待同云电脑手工 Git 项目设置结束（`github-setup:` 互斥拒绝的规避：轮询等待而非失败）。 */
+  /** 等待同云容器手工 Git 项目设置结束（`github-setup:` 互斥拒绝的规避：轮询等待而非失败）。 */
   private async waitForSetupSlot(userId: string, controllerId: string): Promise<void> {
     for (;;) {
       const running = await CloudHostSetupOperation.findOne({
@@ -513,7 +521,9 @@ export class IssuesTriggerRunner {
     try {
       const userId = String(trigger.userId);
       const controllerId = String(trigger.controllerId);
-      const workspaceId = trigger.workspaceId ? String(trigger.workspaceId) : '';
+      const workspaceId = (trigger.workingDirectoryId ?? trigger.workspaceId)
+        ? String(trigger.workingDirectoryId ?? trigger.workspaceId)
+        : '';
       if (!workspaceId) {
         await this.fail(trigger._id, 'workspace not ready');
         return;
@@ -529,10 +539,10 @@ export class IssuesTriggerRunner {
       }
       const nodes = mapConfiguredNodes(workflow.nodes as never);
       // 联动实例化前强制解析默认分支：失败即 FAILED，绝不降级到主分支（PRD 4.2 硬约束）
-      const defaultBranch = await resolveWorkspaceDefaultBranch({
+      const defaultBranch = await resolveWorkingDirectoryDefaultBranch({
         userId,
         controllerId,
-        workspaceId,
+        workingDirectoryId: workspaceId,
         repoFullName: String(trigger.repoFullName ?? ''),
       });
       if (!defaultBranch) {
@@ -557,6 +567,7 @@ export class IssuesTriggerRunner {
       source: 'CONFIGURED',
       configuredWorkflowId: ctx.configuredWorkflowId,
       controllerId: ctx.controllerId,
+      workingDirectoryId: ctx.workspaceId,
       workspaceId: ctx.workspaceId,
       name: buildTriggerInstanceName(
         String(trigger.repoFullName),
@@ -709,7 +720,7 @@ export class IssuesTriggerRunner {
   private async markWorkspaceReady(triggerId: unknown, workspaceId: string): Promise<void> {
     await IssueWorkflowTrigger.updateOne(
       { _id: triggerId, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId, status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: workspaceId, workspaceId, status: 'PENDING_INSTANTIATE' } },
     );
   }
 }

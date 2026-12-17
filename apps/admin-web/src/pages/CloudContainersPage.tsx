@@ -81,9 +81,9 @@ export default function CloudContainersPage() {
     <div className="mx-auto max-w-6xl space-y-6 p-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">云端容器</h1>
+          <h1 className="font-heading text-xl font-semibold text-foreground">容器运行时实例</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            查看 cloud-controller 管理的工作容器状态、工作负载与执行日志。
+            查看 cloud-controller 管理的容器运行时实例状态、工作负载与执行日志。
           </p>
         </div>
         <Button size="sm" onClick={() => setStartOpen(true)}>
@@ -105,8 +105,8 @@ export default function CloudContainersPage() {
         <div className="rounded-lg border border-dashed">
           <EmptyState
             icon={Cloud}
-            title="暂无云端容器"
-            description="点击「启动」创建一个空闲测试容器"
+            title="暂无容器运行时实例"
+            description="点击「启动」创建一个空闲测试容器运行时实例"
             action={
               <Button size="sm" onClick={() => setStartOpen(true)}>
                 立即启动

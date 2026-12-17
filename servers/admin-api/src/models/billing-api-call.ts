@@ -6,7 +6,7 @@ const billingApiCallSchema = new mongoose.Schema(
     requestId: { type: String, required: true, unique: true },
     accountId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
     apiKeyId: { type: mongoose.Schema.Types.ObjectId, required: true },
-    // 云电脑 Key 调用归因；账号 Key 为 null
+    // 云容器 Key 调用归因；账号 Key 为 null
     cloudHostId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
     // 会话级网关代理 Token 调用归因；非 session Key 为 null
     sessionId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },

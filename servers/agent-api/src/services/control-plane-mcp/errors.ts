@@ -5,6 +5,7 @@ import type { ToolErrorCode } from './types.js';
 export const TOOL_ERROR_MESSAGES: Record<ToolErrorCode, string> = {
   SCOPE_DENIED: 'scope not granted',
   WORKSPACE_NOT_FOUND: 'workspace not found',
+  WORKING_DIRECTORY_NOT_FOUND: 'working directory not found',
   VALIDATION_ERROR: 'invalid parameters',
   SESSION_NOT_FOUND: 'session not found',
   RESOURCE_NOT_FOUND: 'resource not found',
@@ -57,6 +58,14 @@ export function toToolError(err: unknown): ControlPlaneError {
     message === 'revert_in_progress'
   ) {
     return new ControlPlaneError('SESSION_NOT_FOUND');
+  }
+  if (
+    message === 'Working directory not found' ||
+    message.includes('工作目录不存在') ||
+    message.includes('工作目录不可用') ||
+    message.includes('工作目录无权限')
+  ) {
+    return new ControlPlaneError('WORKING_DIRECTORY_NOT_FOUND');
   }
   if (
     message === 'Workspace not found' ||

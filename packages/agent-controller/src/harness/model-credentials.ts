@@ -1,7 +1,7 @@
 /**
  * 运行期模型下发的凭据兜底读取。
  *
- * 云电脑 Job env **不携带**模型 Key/BaseURL（只经 `workload:run.env` 注入脚本进程），
+ * 云容器 Job env **不携带**模型 Key/BaseURL（只经 `workload:run.env` 注入脚本进程），
  * 因此 `harness:models` 事件链路优先取进程 env，其次回读**已写入的** harness 配置：
  *
  * - `opencode.jsonc|json` 的 `providers.zag.settings`；

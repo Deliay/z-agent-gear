@@ -35,7 +35,7 @@ describe('Workgroup 协作约定按生效范围条件化（T-WGWTM19）', () => 
     for (const prompt of [orchestrator('MEMBER_ISOLATED'), member('MEMBER_ISOLATED')]) {
       expect(prompt).toContain('每个角色在自己的 Git Worktree 中工作');
       expect(prompt).toContain('强制销毁 Worktree');
-      expect(prompt).not.toContain('共享项目工作区目录');
+      expect(prompt).not.toContain('共享工作目录');
       expect(prompt).not.toContain('组共享 Git Worktree 约定');
     }
   });
@@ -45,13 +45,13 @@ describe('Workgroup 协作约定按生效范围条件化（T-WGWTM19）', () => 
       expect(prompt).toContain('组共享 Git Worktree 约定');
       expect(prompt).toContain('复用同一份组共享 Worktree');
       expect(prompt).not.toContain('每个角色在自己的 Git Worktree 中工作');
-      expect(prompt).not.toContain('共享项目工作区目录');
+      expect(prompt).not.toContain('共享工作目录');
     }
   });
 
-  it('scope=null → 项目工作区目录约定（互斥替换）', () => {
+  it('scope=null → 工作目录约定（互斥替换）', () => {
     for (const prompt of [orchestrator(null), member(null)]) {
-      expect(prompt).toContain('共享项目工作区目录');
+      expect(prompt).toContain('共享工作目录');
       expect(prompt).toContain('改动相互可见');
       expect(prompt).not.toContain('每个角色在自己的 Git Worktree 中工作');
       expect(prompt).not.toContain('强制销毁 Worktree');
@@ -59,9 +59,9 @@ describe('Workgroup 协作约定按生效范围条件化（T-WGWTM19）', () => 
     }
   });
 
-  it('缺省 scope 沿用项目工作区约定（安全缺省）', () => {
+  it('缺省 scope 沿用共享工作目录约定（安全缺省）', () => {
     expect(buildOrchestratorPrompt({ workgroupName: 'Alpha', goal: 'ship it' })).toContain(
-      '共享项目工作区目录',
+      '共享工作目录',
     );
     expect(
       buildMemberPrompt({
@@ -70,7 +70,7 @@ describe('Workgroup 协作约定按生效范围条件化（T-WGWTM19）', () => 
         subject: '开发',
         initialPrompt: '实现',
       }),
-    ).toContain('共享项目工作区目录');
+    ).toContain('共享工作目录');
   });
 
   it('成员覆盖 ≠ INHERIT 追加覆盖声明（实际工作目录类型 + 风险提示）', () => {
@@ -81,7 +81,7 @@ describe('Workgroup 协作约定按生效范围条件化（T-WGWTM19）', () => 
 
     const workspace = member(null, 'WORKSPACE');
     expect(workspace).toContain('工作目录覆盖声明');
-    expect(workspace).toContain('项目工作区目录');
+    expect(workspace).toContain('工作目录');
     expect(workspace).toContain('相互影响');
 
     expect(member('GROUP_SHARED', 'INHERIT')).not.toContain('工作目录覆盖声明');
@@ -106,6 +106,8 @@ describe('Workgroup 汇报/处置纪律与三类注入文案（T-WGPR1~4）', ()
     expect(prompt).toContain('不得无脑重复催促');
     expect(prompt).toContain('已声明受阻的成员应协助');
     expect(prompt).toContain('`members_list`');
+    expect(prompt).toContain('WORKING_DIRECTORY 直接工作目录');
+    expect(prompt).not.toContain('项目工作区');
   });
 
   it('T-WGPR3: 第 1 层催促文案要求继续并汇报，受阻需再次声明', () => {
@@ -158,7 +160,7 @@ describe('Workgroup 恢复提示模板（T-WGWTM19 / T-WGR-PROMPT）', () => {
   it('按生效范围追加「按当前工作目录类型继续」', () => {
     expect(buildRecoveryPrompt('GROUP_SHARED')).toContain('组共享 Worktree');
     expect(buildRecoveryPrompt('MEMBER_ISOLATED')).toContain('成员独立 Worktree');
-    expect(buildRecoveryPrompt(null)).toContain('项目工作区目录');
+    expect(buildRecoveryPrompt(null)).toContain('工作目录');
   });
 });
 

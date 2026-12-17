@@ -6,6 +6,8 @@ import {
   type WorkgroupWorktreeScope,
 } from '../../models/workgroup-member.js';
 import { WORKTREE_MODES, type WorktreeMode } from '../../models/workgroup.js';
+import { config } from '../../config/index.js';
+import { normalizeMemberWorktreeMode } from '../working-directory-alias.js';
 
 /**
  * 工作组 Worktree 策略解析单一来源（提案 §5.1；计划 D2/D3）。
@@ -37,6 +39,15 @@ export function isMemberWorktreeMode(value: unknown): value is WorkgroupMemberWo
   return typeof value === 'string' && MEMBER_WORKTREE_MODE_SET.has(value);
 }
 
+/** 写值 helper：按兼容开关返回 canonical 或旧兼容值（窗口期滚动发布保护）。 */
+export function toStoredMemberWorktreeMode(canonical: WorkgroupMemberWorktreeMode): WorkgroupMemberWorktreeMode {
+  if (canonical === 'INHERIT' || canonical === 'ISOLATED') return canonical;
+  if (canonical === 'WORKING_DIRECTORY') {
+    return config.workgroupMemberWorktreeModeWriteCanonical ? 'WORKING_DIRECTORY' : 'WORKSPACE';
+  }
+  return canonical;
+}
+
 export function isWorktreeScope(value: unknown): value is WorkgroupWorktreeScope {
   return typeof value === 'string' && WORKTREE_SCOPE_SET.has(value);
 }
@@ -52,17 +63,18 @@ function assertWorktreeMode(value: unknown): WorktreeMode {
   return value;
 }
 
-/** 成员级覆盖请求解析（缺省 INHERIT；非法值回带允许集合） */
+/** 成员级覆盖请求解析（缺省 INHERIT；旧 WORKSPACE 归一为 WORKING_DIRECTORY；非法值回带允许集合） */
 export function resolveMemberWorktreeMode(value: unknown): WorkgroupMemberWorktreeMode {
   if (value === undefined || value === null) return 'INHERIT';
-  if (!isMemberWorktreeMode(value)) {
+  const normalized = normalizeMemberWorktreeMode(value);
+  if (!normalized) {
     throw new WorkgroupError(
       'INVALID_PARAMS',
-      `worktree_mode 仅支持 ${WORKGROUP_MEMBER_WORKTREE_MODES.join(' / ')}（当前：${String(value)}）`,
-      { allowed: WORKGROUP_MEMBER_WORKTREE_MODES },
+      `worktree_mode 仅支持 INHERIT / ISOLATED / WORKING_DIRECTORY（当前：${String(value)}）`,
+      { allowed: ['INHERIT', 'ISOLATED', 'WORKING_DIRECTORY'] },
     );
   }
-  return value;
+  return normalized;
 }
 
 /** 兼容映射：true → PER_MEMBER；false → NONE */
@@ -128,7 +140,7 @@ export function resolveMemberWorktreeScope(
   memberMode: WorkgroupMemberWorktreeMode,
 ): WorkgroupWorktreeScope | null {
   if (memberMode === 'ISOLATED') return 'MEMBER_ISOLATED';
-  if (memberMode === 'WORKSPACE') return null;
+  if (memberMode === 'WORKING_DIRECTORY' || memberMode === 'WORKSPACE') return null;
   // INHERIT：跟随组策略
   if (groupMode === 'GROUP_SHARED') return 'GROUP_SHARED';
   if (groupMode === 'PER_MEMBER') return 'MEMBER_ISOLATED';

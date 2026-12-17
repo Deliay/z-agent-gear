@@ -233,7 +233,7 @@ export class CheckpointService {
               { $set: { reverted: false } },
             ).catch(() => {});
           }
-          const error = '代码回退失败，请手动检查工作区后再恢复会话';
+          const error = '代码回退失败，请手动检查运行目录后再恢复会话';
           await this.publishCheckpointEvent(sessionId, 'rebuild-failed', {
             preRevertCheckpointId,
             error,

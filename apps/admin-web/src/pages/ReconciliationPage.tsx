@@ -21,7 +21,7 @@ const LINES = [
   { value: 'events', label: '事件对账' },
   { value: 'rollups', label: '汇总对账' },
   { value: 'apiCalls', label: '模型调用对账' },
-  { value: 'containerInvoices', label: '容器凭证对账' },
+  { value: 'containerInvoices', label: '云容器凭证对账' },
 ] as const
 
 const LINE_LABELS: Record<string, string> = Object.fromEntries(
@@ -59,7 +59,7 @@ export default function ReconciliationPage() {
         <div>
           <h1 className="font-heading text-xl font-semibold text-foreground">对账中心</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            按资金、计量、资源、事件、汇总、模型调用与容器凭证七条线运行对账，差异项醒目展示。
+            按资金、计量、资源、事件、汇总、模型调用与云容器凭证七条线运行对账，差异项醒目展示。
           </p>
         </div>
         <Button onClick={() => run()} disabled={running}>

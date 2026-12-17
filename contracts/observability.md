@@ -69,7 +69,7 @@
 | `OTEL_TRACES_SAMPLER_ARG` | `1.0` | 采样比例（`0`~`1`） |
 | `OTEL_METRICS_ENABLED` | `true`（有 endpoint 时） | `false` = 关闭基础指标（只出 trace） |
 | `OTEL_EXPORT_TIMEOUT_MS` | `5000` | 单次导出超时（毫秒），超时丢弃本批、不重试放大 |
-| `ZAG_INIT_TRACEPARENT` | 空 | **非人工配置**：cloud-controller 创建云电脑 Job 时生成并注入，容器内 `agent-gear` 用于把 `startup` span 以 link 关联创建链路 |
+| `ZAG_INIT_TRACEPARENT` | 空 | **非人工配置**：cloud-controller 创建云容器 Job 时生成并注入，容器内 `agent-gear` 用于把 `startup` span 以 link 关联创建链路 |
 
 ---
 
@@ -182,7 +182,7 @@ rawToken  *.rawToken         # 个人访问令牌（PAT）创建响应一次性�
 
 ---
 
-## 8. 云电脑 Job env 注入（摘要）
+## 8. 云容器 Job env 注入（摘要）
 
 cloud-controller 创建 Job 时经 `buildHarnessJobEnv` 注入（详见 `cloud-controller-websocket.md` 附录 B）：
 

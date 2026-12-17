@@ -27,7 +27,7 @@ describe('useCloudHostProvisioning', () => {
       data: {
         createCloudHost: {
           id: 'cloud-1',
-          name: '云电脑 A',
+          name: '云容器 A',
           controllerId: 'ctrl-cloud',
           status: 'STARTING',
           harnessKeys: ['opencode'],
@@ -48,7 +48,7 @@ describe('useCloudHostProvisioning', () => {
 
     await act(async () => {
       await result.current.start({
-        name: '云电脑 A',
+        name: '云容器 A',
         harnessKeys: ['opencode'],
         specId,
         project,
@@ -59,7 +59,7 @@ describe('useCloudHostProvisioning', () => {
     expect(mockCreateCloudHost).toHaveBeenCalledWith({
       variables: {
         input: {
-          name: '云电脑 A',
+          name: '云容器 A',
           harnessKeys: ['opencode'],
           specId,
           workloadIds: ['wl-docker'],
@@ -76,7 +76,7 @@ describe('useCloudHostProvisioning', () => {
     const { result } = renderHook(() => useCloudHostProvisioning())
     await act(async () => {
       await result.current.start({
-        name: '云电脑 A',
+        name: '云容器 A',
         harnessKeys: ['opencode'],
         specId,
         project,
@@ -92,7 +92,7 @@ describe('useCloudHostProvisioning', () => {
   it('单 Harness 时 setup 传 createSession=true 并记录 operationId', async () => {
     const { result } = renderHook(() => useCloudHostProvisioning())
     await act(async () => {
-      await result.current.start({ name: '云电脑 A', harnessKeys: ['opencode'], specId, project })
+      await result.current.start({ name: '云容器 A', harnessKeys: ['opencode'], specId, project })
     })
 
     await act(async () => {
@@ -136,7 +136,7 @@ describe('useCloudHostProvisioning', () => {
   it('reset 清空编排状态', async () => {
     const { result } = renderHook(() => useCloudHostProvisioning())
     await act(async () => {
-      await result.current.start({ name: '云电脑 A', harnessKeys: ['opencode'], specId, project })
+      await result.current.start({ name: '云容器 A', harnessKeys: ['opencode'], specId, project })
     })
 
     act(() => result.current.reset())

@@ -119,7 +119,7 @@ export class CommitIdentityManager {
       .finally(() => this.scheduleNext());
   }
 
-  /** 停止周期同步（进程退出 / 云主机 shutdown）。 */
+  /** 停止周期同步（进程退出 / 云容器 shutdown）。 */
   stop(): void {
     this.stopped = true;
     this.started = false;

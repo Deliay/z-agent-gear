@@ -444,6 +444,7 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     const select = await screen.findByTestId('git-checkpoint-select');
     await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(3));
     expect(select.querySelector('option[value="ck-pre"]')).toBeNull();
+    expect(select.textContent).toContain('（至当前运行目录）');
 
     fireEvent.change(select, { target: { value: 'ck-1' } });
     expect(await screen.findByText('src/base.ts')).toBeInTheDocument();

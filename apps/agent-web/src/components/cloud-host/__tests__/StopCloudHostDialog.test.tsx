@@ -11,7 +11,7 @@ vi.mock('@apollo/client/react', () => ({
   useMutation: () => [mockStopCloudHost],
 }));
 
-const cloudHost = { id: 'cloud-1', name: '云电脑 A' };
+const cloudHost = { id: 'cloud-1', name: '云容器 A' };
 
 function mockImpact(
   activeSessionCount: number,
@@ -40,7 +40,7 @@ describe('StopCloudHostDialog', () => {
       data: {
         stopCloudHost: {
           id: 'cloud-1',
-          name: '云电脑 A',
+          name: '云容器 A',
           status: 'STOPPED',
           harnessTypes: ['OPENCODE'],
           activeSessionCount: 0,
@@ -93,7 +93,7 @@ describe('StopCloudHostDialog', () => {
         variables: { id: 'cloud-1', force: false },
       });
     });
-    expect(screen.queryByText('停止云主机会导致所有会话永久丢失，是否继续')).not.toBeInTheDocument();
+    expect(screen.queryByText('停止云容器会导致所有会话永久丢失，是否继续')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(onStopped).toHaveBeenCalledWith(expect.objectContaining({ status: 'STOPPED' }));
     });
@@ -110,7 +110,7 @@ describe('StopCloudHostDialog', () => {
       <StopCloudHostDialog open cloudHost={cloudHost} onClose={onClose} onStopped={vi.fn()} />,
     );
 
-    expect(await screen.findByText('停止云主机会导致所有会话永久丢失，是否继续')).toBeInTheDocument();
+    expect(await screen.findByText('停止云容器会导致所有会话永久丢失，是否继续')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
 
     expect(mockStopCloudHost).not.toHaveBeenCalled();
@@ -183,7 +183,7 @@ describe('StopCloudHostDialog', () => {
       <StopCloudHostDialog open cloudHost={cloudHost} onClose={vi.fn()} onStopped={onStopped} />,
     );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('停止云电脑失败，请重试');
+    expect(await screen.findByRole('alert')).toHaveTextContent('停止云容器失败，请重试');
     expect(onStopped).not.toHaveBeenCalled();
     expect(mockRefetch).toHaveBeenCalled();
     const retryButton = screen.getByRole('button', { name: '继续停止' });
@@ -202,7 +202,7 @@ describe('StopCloudHostDialog', () => {
     );
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '停止云主机会导致所有会话永久丢失，是否继续',
+      '停止云容器会导致所有会话永久丢失，是否继续',
     );
     expect(onStopped).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '继续停止' })).not.toBeDisabled();

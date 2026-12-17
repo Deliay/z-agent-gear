@@ -6,7 +6,9 @@ import {
   expectNoHorizontalOverflow,
 } from '@/test/browser';
 import {
-  GET_CONTROLLER_WORKSPACES,
+  DETECT_GIT_REPO,
+  GET_ACP_CAPABILITIES,
+  GET_ENABLED_WORKING_DIRECTORIES,
   GET_CUSTOM_MCP_SERVERS,
   GET_MCP_SERVERS,
   GET_MODELS,
@@ -24,10 +26,10 @@ const controller = {
 
 const mocks = [
   {
-    request: { query: GET_CONTROLLER_WORKSPACES, variables: { controllerId: 'ctrl-1' } },
+    request: { query: GET_ENABLED_WORKING_DIRECTORIES, variables: { controllerId: 'ctrl-1' } },
     result: {
       data: {
-        controllerWorkspaces: [
+        workingDirectories: [
           { id: 'ws-1', controllerId: 'ctrl-1', path: '/workspace/demo', name: 'demo', isGitRepo: false, defaultBranch: null },
         ],
       },
@@ -99,6 +101,78 @@ describe('NewSessionDialog (L2 real Chromium layout guard)', () => {
 
     // 移动端视口同样无横向溢出
     await setViewport('MOBILE');
+    expectNoHorizontalOverflow();
+  });
+
+  it('工作目录选择器展示已选工作目录且无横向溢出', async () => {
+    await setViewport({ width: 1280, height: 720 });
+    const filledMocks = [
+      ...mocks,
+      {
+        request: { query: GET_ACP_CAPABILITIES, variables: { controllerId: 'ctrl-1' } },
+        result: { data: { acpCapabilities: [] } },
+      },
+      {
+        request: { query: DETECT_GIT_REPO, variables: { controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' } },
+        result: { data: { detectGitRepo: { isGitRepo: false } } },
+      },
+    ];
+    const screen = await renderWithProviders(
+      <NewSessionDialog
+        controllers={[controller]}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        existingControllerId="ctrl-1"
+        existingWorkingDirectoryId="ws-1"
+      />,
+      { mocks: filledMocks },
+    );
+    const select = screen.getByRole('combobox', { name: '工作目录' });
+    await expect.element(select).toBeVisible();
+    await expect.element(select).toHaveTextContent('demo');
+    expectNoHorizontalOverflow();
+  });
+
+  it('工作目录空态与云容器未运行提示文案可见且窄视口无横向溢出', async () => {
+    await setViewport('MOBILE_NARROW');
+    const cloudController = {
+      id: 'ctrl-cloud',
+      name: '云容器主机',
+      status: 'online',
+      type: 'cloud',
+      cloudHost: { id: 'cloud-host-1', name: '云容器一', status: 'STOPPED', deletedAt: null },
+    };
+    const emptyMocks = [
+      {
+        request: { query: GET_ENABLED_WORKING_DIRECTORIES, variables: { controllerId: 'ctrl-cloud' } },
+        result: { data: { workingDirectories: [] } },
+      },
+      {
+        request: { query: GET_ACP_CAPABILITIES, variables: { controllerId: 'ctrl-cloud' } },
+        result: { data: { acpCapabilities: [] } },
+      },
+      ...mocks.filter(
+        (mock) =>
+          mock.request.query === GET_MCP_SERVERS || mock.request.query === GET_CUSTOM_MCP_SERVERS,
+      ),
+    ];
+    const screen = await renderWithProviders(
+      <NewSessionDialog
+        controllers={[cloudController as never]}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        existingControllerId="ctrl-cloud"
+      />,
+      { mocks: emptyMocks },
+    );
+
+    await expect.element(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent(
+      '该云容器未运行，无法创建会话',
+    );
+    await expect.element(screen.getByText(/^工作目录$/)).toBeVisible();
+    await expect.element(
+      screen.getByText('暂无工作目录，请先在设置中管理工作目录'),
+    ).toBeVisible();
     expectNoHorizontalOverflow();
   });
 });

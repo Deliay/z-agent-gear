@@ -21,7 +21,7 @@ export default function SessionPage() {
   const handleCreateSession = async (
     controllerId: string,
     acpServerType: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     enableWorktree?: boolean,
     worktreeBranchSuffix?: string,
     mcpServerIds?: string[],
@@ -37,7 +37,7 @@ export default function SessionPage() {
           input: {
             controllerId,
             acpServerType,
-            workspaceId,
+            workingDirectoryId,
             enableWorktree: existingWorktreePath ? false : (enableWorktree || false),
             worktreeBranchSuffix: worktreeBranchSuffix || null,
             // 显式空数组 = 不注入；undefined 走控制器默认

@@ -1,10 +1,24 @@
 import dotenv from 'dotenv';
+import { logger } from '../observability/logger.js';
 
 dotenv.config();
 
 function toBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value.trim() === '') return fallback;
-  return value.toLowerCase() === 'true' || value === '1';
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  return fallback;
+}
+
+/** 可选布尔兼容开关：非法值按安全缺省 false 并显式告警。 */
+function toOptionalBooleanWithWarn(name: string, value: string | undefined, fallback = false): boolean {
+  if (value === undefined || value.trim() === '') return fallback;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  logger.warn({ envVar: name, invalidValue: value }, 'invalid boolean env value, falling back to default');
+  return fallback;
 }
 
 function toPositiveInt(value: string | undefined, fallback: number): number {
@@ -60,8 +74,15 @@ export const config = {
   // 费用中心：agent-api 不直写计费库，经 admin-api `/internal/billing/*` 转发（缺失时不 fail-fast）
   adminApiUrl: process.env.ADMIN_API_URL || '',
   internalApiToken: process.env.INTERNAL_API_TOKEN || '',
-  // 前台云电脑（harness）：默认关闭，由发布参数/灰度打开
+  // 前台云容器（harness）：默认关闭，由发布参数/灰度打开
   harnessEnabled: toBool(process.env.HARNESS_ENABLED, false),
+  // 兼容窗口临时开关：true 时 workgroupmembers.worktreeMode 新写入 canonical WORKING_DIRECTORY，
+  // false（默认）写旧值 WORKSPACE 以兼容滚动期旧实例；同时门控迁移 047。
+  workgroupMemberWorktreeModeWriteCanonical: toOptionalBooleanWithWarn(
+    'WORKGROUP_MEMBER_WORKTREE_MODE_WRITE_CANONICAL',
+    process.env.WORKGROUP_MEMBER_WORKTREE_MODE_WRITE_CANONICAL,
+    false,
+  ),
   // 云存储能力开关：默认开启；关闭时隐藏入口并拦截创建/挂载（存量仍可只读展示）
   cloudStorageEnabled: toBool(process.env.CLOUD_STORAGE_ENABLED, true),
   // ARCHIVING 对账周期（回调最终丢失兜底），默认 5 分钟
@@ -70,7 +91,7 @@ export const config = {
   // cloud-controller 内部 API
   cloudControllerUrl: process.env.CLOUD_CONTROLLER_URL || '',
   // 容器内标准连接地址与模型网关地址（随创建请求下发，不落库）
-  // PUBLIC：浏览器可达地址（如 PTY endpoint 下发）；INTERNAL：云主机/容器内可达地址，
+  // PUBLIC：浏览器可达地址（如 PTY endpoint 下发）；INTERNAL：云容器/容器内可达地址，
   // 未配置时回退 PUBLIC（单地址部署保持既有行为）。
   controllerApiPublicEndpoint: process.env.CONTROLLER_API_PUBLIC_WS_ENDPOINT || '',
   controllerApiInternalEndpoint:
@@ -83,7 +104,7 @@ export const config = {
   // 平台级 providers/* 灰度与一键止损开关（缺省关闭：全部会话走文件同步）
   providersSyncEnabled: toBool(process.env.ACP_PROVIDERS_SYNC_ENABLED, false),
   cloudHostDefaultWorkspace: process.env.CLOUD_HOST_DEFAULT_WORKSPACE || '/home/worker/workspace',
-  // agent-gear 最新版本（云电脑设置页版本展示 / 立即升级）：
+  // agent-gear 最新版本（云容器设置页版本展示 / 立即升级）：
   // - registry 元数据来源（包级 URL，读取 dist-tags.latest；内网部署可指向 Nexus 代理）
   // - 刷新周期（ms；0 = 关闭定时刷新，查询路径仍可 single-flight 触发单次抓取）
   // - 透出给前端的自动升级检查周期（分钟，须与 worker ZAG_AGENT_GEAR_AUTO_UPDATE_INTERVAL_MS 一致）
@@ -104,7 +125,7 @@ export const config = {
     60_000,
   ),
   sessionReviewSweepBatchSize: toPositiveInt(process.env.SESSION_REVIEW_SWEEP_BATCH_SIZE, 200),
-  // 云主机操作单步超时（等待工作负载执行完成，默认 10 分钟）
+  // 云容器操作单步超时（等待工作负载执行完成，默认 10 分钟）
   cloudHostSetupStepTimeoutMs: toPositiveInt(
     process.env.CLOUD_HOST_SETUP_STEP_TIMEOUT_MS,
     600_000,

@@ -441,7 +441,7 @@ export const ADMIN_REMOVE_TENANT_MEMBER = gql`
   }
 `
 
-// ---------- 容器规格（contracts/admin-cloud-spec.graphql） ----------
+// ---------- 云容器规格（contracts/admin-cloud-spec.graphql） ----------
 
 const CLOUD_SPEC_FIELDS = gql`
   fragment AdminCloudSpecFields on AdminCloudSpec {

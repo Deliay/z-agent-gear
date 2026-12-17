@@ -169,7 +169,7 @@ export default function HandoffSessionDialog({
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-foreground">交接到其他 Agent</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              在同一工作区拉起目标 Agent 的新会话，并自动带入当前任务上下文。
+              在同一租户工作区拉起目标 Agent 的新会话，并自动带入当前任务上下文。
             </p>
           </div>
         </div>

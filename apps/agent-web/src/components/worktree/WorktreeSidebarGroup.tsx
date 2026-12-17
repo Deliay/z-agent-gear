@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { NavLink } from 'react-router-dom'
-import type { WorkspaceWorktreeData, ControllerData, SessionData } from '@/graphql/types'
+import type { WorkingDirectoryWorktreeData, ControllerData, SessionData } from '@/graphql/types'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -20,18 +20,18 @@ import {
 } from 'lucide-react'
 
 interface WorktreeSidebarGroupProps {
-  workspaceId: string
+  workingDirectoryId: string
   controllerId: string
-  workspaceName: string
+  workingDirectoryName: string
   controllers: ControllerData[]
-  /** 由 homeOverview.workspaces.worktrees 下传的 Worktree 列表（纯展示，不再独立查询） */
-  worktrees: WorkspaceWorktreeData[]
+  /** 由 homeOverview.workingDirectories.worktrees 下传的 Worktree 列表（纯展示，不再独立查询） */
+  worktrees: WorkingDirectoryWorktreeData[]
   /** worktree 会话平铺展示的回退数据（无 worktree 时使用） */
   fallbackSessions: SessionData[]
   onCreate: (
     controllerId: string,
     acpServerType: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     enableWorktree?: boolean,
     worktreeBranchSuffix?: string,
     mcpServerIds?: string[],
@@ -46,16 +46,16 @@ interface WorktreeSidebarGroupProps {
 }
 
 export default function WorktreeSidebarGroup({
-  workspaceId,
+  workingDirectoryId,
   controllerId,
-  workspaceName,
+  workingDirectoryName,
   controllers,
   worktrees,
   fallbackSessions,
   onCreate,
 }: WorktreeSidebarGroupProps) {
   const [expandedWorktrees, setExpandedWorktrees] = useState<Set<string>>(new Set())
-  const [deleteTarget, setDeleteTarget] = useState<WorkspaceWorktreeData | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<WorkingDirectoryWorktreeData | null>(null)
   const [showNewSession, setShowNewSession] = useState(false)
   const [showInstantiateWorkflow, setShowInstantiateWorkflow] = useState(false)
   const [newSessionWorktreePath, setNewSessionWorktreePath] = useState<string | undefined>()
@@ -77,7 +77,7 @@ export default function WorktreeSidebarGroup({
     setShowNewSession(true)
   }
 
-  const getBranchDisplay = (wt: WorkspaceWorktreeData) => {
+  const getBranchDisplay = (wt: WorkingDirectoryWorktreeData) => {
     return wt.branch || wt.path.split('/').filter(Boolean).pop() || 'unknown'
   }
 
@@ -171,10 +171,10 @@ export default function WorktreeSidebarGroup({
               if (!open) setDeleteTarget(null)
             }}
             controllerId={controllerId}
-            workspaceId={workspaceId}
+            workingDirectoryId={workingDirectoryId}
             worktreePath={deleteTarget.path}
             sessionCount={deleteTarget.sessionCount}
-            workspaceName={workspaceName}
+            workingDirectoryName={workingDirectoryName}
           />
         )}
 
@@ -185,11 +185,11 @@ export default function WorktreeSidebarGroup({
               setShowNewSession(false)
               setNewSessionWorktreePath(undefined)
             }}
-            onCreate={(controllerId, acpServerType, workspaceId, enableWorktree, worktreeBranchSuffix, mcpServerIds, existingWorktreePath, modeId, modelId, customMcpServerIds, systemPrompt) => {
+            onCreate={(controllerId, acpServerType, workingDirectoryId, enableWorktree, worktreeBranchSuffix, mcpServerIds, existingWorktreePath, modeId, modelId, customMcpServerIds, systemPrompt) => {
               onCreate(
                 controllerId,
                 acpServerType,
-                workspaceId,
+                workingDirectoryId,
                 enableWorktree,
                 worktreeBranchSuffix,
                 mcpServerIds,
@@ -204,28 +204,28 @@ export default function WorktreeSidebarGroup({
             }}
             existingWorktreePath={newSessionWorktreePath}
             existingControllerId={controllerId}
-            existingWorkspaceId={workspaceId}
+            existingWorkingDirectoryId={workingDirectoryId}
           />
         )}
 
         <InstantiateWorkflowDialog
           open={showInstantiateWorkflow}
           onOpenChange={setShowInstantiateWorkflow}
-          workspaceId={workspaceId}
+          workingDirectoryId={workingDirectoryId}
           controllerId={controllerId}
         />
       </>
     )
   }
 
-  // 场景 2：无 worktree - 显示默认工作区条目
+  // 场景 2：无 worktree - 显示默认工作目录条目
   return (
     <>
       <li>
         <div className="flex items-center gap-2 rounded px-3 py-1.5 text-sm">
           <GitFork className="size-3 shrink-0 text-muted-foreground" />
           <span className="truncate text-left text-muted-foreground">
-            {workspaceName}（默认）
+            {workingDirectoryName}（默认）
           </span>
         </div>
       </li>

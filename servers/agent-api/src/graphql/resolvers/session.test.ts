@@ -74,8 +74,8 @@ vi.mock('../../config/index.js', () => ({
   config: { controllerApiPublicEndpoint: 'http://localhost:35273' },
 }));
 
-vi.mock('../../services/controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('../../services/working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));
@@ -152,12 +152,13 @@ vi.mock('../../services/session-queue-steering.js', () => ({
 }));
 
 import { sessionResolvers } from './session.js';
+import { workingDirectoryResolvers } from './working-directory.js';
 import { GitChangesError } from '../../services/git-changes-service.js';
 import { checkpointService } from '../../services/checkpoint-service.js';
 import { sessionService } from '../../services/session.js';
 import { sessionImportService } from '../../services/session-import.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { workingDirectoryService } from '../../services/working-directory.js';
 import { modelService } from '../../services/model.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
@@ -480,7 +481,7 @@ describe('sessionResolvers 会话归档与只读（T-RES1~3）', () => {
       sessionResolvers.Mutation.archiveSession({}, { id: 's-1', archived: true }, anon),
     ).rejects.toThrow('Not authenticated');
     await expect(
-      sessionResolvers.Mutation.workspaceArchiveImpact({}, { id: 'ws-1' }, anon),
+      workingDirectoryResolvers.Mutation.workspaceArchiveImpact({}, { id: 'ws-1' }, anon),
     ).rejects.toThrow('Not authenticated');
     await expect(sessionResolvers.Query.sessions({}, {}, anon)).rejects.toThrow(
       'Not authenticated',
@@ -532,7 +533,7 @@ describe('sessionResolvers 会话归档与只读（T-RES1~3）', () => {
   });
 
   it('T-RES2b: workspaceArchiveImpact 与连带共用匹配函数，仅计未归档会话', async () => {
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue({
       id: 'ws-1',
       controllerId: 'ctrl-1',
       path: '/home/user/project',
@@ -545,7 +546,7 @@ describe('sessionResolvers 会话归档与只读（T-RES1~3）', () => {
     ] as never);
 
     await expect(
-      sessionResolvers.Mutation.workspaceArchiveImpact({}, { id: 'ws-1' }, context),
+      workingDirectoryResolvers.Mutation.workspaceArchiveImpact({}, { id: 'ws-1' }, context),
     ).resolves.toEqual({ sessionCount: 2 });
 
     expect(sessionService.matchWorkspaceSessions).toHaveBeenCalledWith(
@@ -553,9 +554,9 @@ describe('sessionResolvers 会话归档与只读（T-RES1~3）', () => {
       'user-1',
     );
 
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue(null);
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue(null);
     await expect(
-      sessionResolvers.Mutation.workspaceArchiveImpact({}, { id: 'ws-1' }, context),
+      workingDirectoryResolvers.Mutation.workspaceArchiveImpact({}, { id: 'ws-1' }, context),
     ).rejects.toThrow('Workspace not found');
   });
 

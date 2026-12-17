@@ -209,14 +209,14 @@ describe('KnowledgeBaseSection（T-KBW1~4）', () => {
   it('T-RKB2-WEB1 平台库空 + hosts 非空 → 不出现「暂无知识库」，仓库分组正常展示', () => {
     setupWorkspace('admin');
     mockHosts([
-      { cloudHostId: 'h1', cloudHostName: '云电脑一', workspaceId: 'ws-1', scanSupported: true },
+      { cloudHostId: 'h1', cloudHostName: '云容器一', workspaceId: 'ws-1', scanSupported: true },
     ]);
     mockTree([]);
     renderSection();
 
     expect(screen.queryByText('暂无知识库')).not.toBeInTheDocument();
     expect(screen.getByTestId('repo-knowledge-base-section')).toBeInTheDocument();
-    expect(screen.getByText('云电脑一')).toBeInTheDocument();
+    expect(screen.getByText('云容器一')).toBeInTheDocument();
   });
 
   it('T-RKB2-WEB2 平台库空 + hosts 已定态为空 → 出现「暂无知识库」', () => {

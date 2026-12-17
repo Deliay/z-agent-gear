@@ -40,7 +40,7 @@ describe('RepoWorkflowPromptDialog（T-RW-WEB4）', () => {
       <RepoWorkflowPromptDialog
         open
         onOpenChange={onOpenChange}
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         templates={templates}
         onConfigure={onConfigure}
       />,
@@ -63,7 +63,7 @@ describe('RepoWorkflowPromptDialog（T-RW-WEB4）', () => {
       <RepoWorkflowPromptDialog
         open
         onOpenChange={onOpenChange}
-        workspaceId="ws-2"
+        workingDirectoryId="ws-2"
         templates={templates}
         onConfigure={vi.fn()}
       />,

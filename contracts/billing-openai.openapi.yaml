@@ -6,9 +6,9 @@ info:
     平台对外提供的独立模型调用入口，兼容 OpenAI 风格的请求/响应与错误格式。
 
     - 鉴权：`Authorization: Bearer zag_sk_<32 hex>`（API Key 仅生成时完整可见）。
-    - Key 范围：`account`（用户设置页生成）、`cloud_host`（云电脑运行专用，绑定 `cloudHostId`）
+    - Key 范围：`account`（用户设置页生成）、`cloud_host`（云容器运行专用，绑定 `cloudHostId`）
       与 `session`（ACP 会话级网关代理 Token，绑定 `sessionId`，TTL 24h）。
-      `cloud_host` Key **随容器回收**（不设固定有效期）：云电脑不存在/已软删除/状态非 `RUNNING`
+      `cloud_host` Key **随容器回收**（不设固定有效期）：云容器不存在/已软删除/状态非 `RUNNING`
       或显式撤销后一律返回 `401 invalid_api_key`；历史遗留的 `expiresAt` 若已过期同样拒绝。
       `session` Key 随会话终态实时失效（会话结束/删除即吊销），过期或已吊销同样返回 `401 invalid_api_key`。
     - 模型范围：`cloud_host` Key 的 `/v1/models` 返回系统启用模型 ∪ 用户启用模型（含自定义模型）；
@@ -135,7 +135,7 @@ components:
       bearerFormat: zag_sk_<hex>
   responses:
     Unauthorized:
-      description: API Key 无效、已吊销、已过期，或 `cloud_host` Key 对应云电脑非 RUNNING/已删除，或 `session` Key 对应会话已终态/已删除
+      description: API Key 无效、已吊销、已过期，或 `cloud_host` Key 对应云容器非 RUNNING/已删除，或 `session` Key 对应会话已终态/已删除
       content:
         application/json:
           schema:
@@ -159,7 +159,7 @@ components:
         owned_by:
           type: string
           description: |
-            模型归属显示名（与云电脑内 harness 分组口径一致）：
+            模型归属显示名（与云容器内 harness 分组口径一致）：
             - `scope=global`（平台内置模型）→ `Agent Gear`
             - `scope=user`（含存量无 scope）→ 该模型绑定的供应商名称（provider.name）
             - 使用账户 Key（account Key）列举时恒为 `Agent Gear`

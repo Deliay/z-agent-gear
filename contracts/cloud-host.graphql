@@ -1,4 +1,4 @@
-# 前台云电脑（Cloud Host）契约
+# 前台云容器（Cloud Host）契约
 #
 # 鉴权要求：所有 Query/Mutation 需要 `Authorization: Bearer <front user JWT>`；
 # 未认证返回 `Not authenticated`。
@@ -6,17 +6,17 @@
 # 生命周期：创建即启动 → 停止即销毁。
 #   STARTING → RUNNING → STOPPING → STOPPED（终态，不可重新运行）
 #   启动/运行失败 → FAILED（终态）
-# 无 `startCloudHost`；需要新云电脑时重新 `createCloudHost`。
+# 无 `startCloudHost`；需要新云容器时重新 `createCloudHost`。
 #
 # 计费：创建收取一次性创建费（余额不足拒绝、拉起失败自动退款）；运行期按分钟计费（口径不变）。
-# Github 帐号：创建时可选绑定，创建后首次 Git 项目设置可选定一次，选定后不可修改（跟随云电脑）。
+# Github 帐号：创建时可选绑定，创建后首次 Git 项目设置可选定一次，选定后不可修改（跟随云容器）。
 #
 # 工作组件（agent-gear）版本与立即升级：
 # - `CloudHost.agentGearVersion.currentVersion` = worker `register` 上报并落库的版本（最近已知；
 #   非运行状态按最近已知展示，未上报过为 null）；
 # - `latestVersion` = agent-api 每 10 分钟从 npm registry 刷新（Redis `agent-gear:latest-version`），
 #   尚未成功抓取时为 null；
-# - 版本不一致且云电脑 RUNNING 时可调用 `upgradeCloudHostAgentGear`：云电脑收到升级指令后
+# - 版本不一致且云容器 RUNNING 时可调用 `upgradeCloudHostAgentGear`：云容器收到升级指令后
 #   优雅退出（退出码 0），由入口保活链路钉版安装并以新版本重启，期间短暂断连（秒级）；
 # - 自动升级检查周期由 `autoUpdateIntervalMinutes` 透出（与 worker 侧生效周期一致，默认 10）。
 
@@ -44,7 +44,7 @@ type CloudHostHarnessOption {
 # Harness 标识口径：`harnessKey`（小写 slug，`^[a-z][a-z0-9_-]{0,31}$`）同时是 ACP server type；
 # 内置 key：`opencode` / `kimi_code` / `deepseek_harness`。历史 `HarnessType` 大写枚举已 deprecated，
 # 仅作为旧客户端/回滚兼容投影（`CloudHost.harnessTypes` 只投影内置 key）。
-# `harnessKeys` / `harnessTypes` **可为空数组**（harness 为可选工作负载，可在云电脑设置-工作负载中后期补装）：
+# `harnessKeys` / `harnessTypes` **可为空数组**（harness 为可选工作负载，可在云容器设置-工作负载中后期补装）：
 # 0 个 harness 时容器照常就绪、不默认创建会话、会话工具范围不限制（A-11 门仅在非空时生效）；
 # 恰好 1 个时沿用默认会话规则（有默认工作区时创建并进入会话）。
 # 运行期成功安装 harness 负载后，读模型的 `harnessKeys` / 容器 `harnessTypes` 追加该 key（去重）。
@@ -58,7 +58,7 @@ type CloudHostHarnessOption {
 # - `cloudHostWorkloads` 返回「可见目录 ∪ 本机已安装」，已安装项即使后来隐藏仍返回并标记 installed=true；
 # - `installCloudHostWorkload` 目标负载不可见/不存在统一 `Workload not found`。
 
-# 工作负载分类：standard = 运行环境/工具（Aspire/Docker/.NET/Github 等），harness = 云电脑 harness（如 OpenCode / Kimi Code / DeepSeek Harness）
+# 工作负载分类：standard = 运行环境/工具（Aspire/Docker/.NET/Github 等），harness = 云容器 harness（如 OpenCode / Kimi Code / DeepSeek Harness）
 enum CloudWorkloadKind {
   STANDARD
   HARNESS
@@ -72,7 +72,7 @@ enum CloudHostStatus {
   FAILED
 }
 
-# 云电脑挂载的云存储摘要（见 contracts/cloud-storage.graphql）
+# 云容器挂载的云存储摘要（见 contracts/cloud-storage.graphql）
 type CloudStorageSummary {
   id: ID!
   name: String!
@@ -82,7 +82,7 @@ type CloudStorageSummary {
   hourlyCredits: Float!
 }
 
-# 云电脑工作组件（agent-gear）版本信息
+# 云容器工作组件（agent-gear）版本信息
 type CloudHostAgentGearVersion {
   # 当前运行版本（worker register 上报并落库；未上报/离线前未上报过为 null）
   currentVersion: String
@@ -94,13 +94,13 @@ type CloudHostAgentGearVersion {
   autoUpdateIntervalMinutes: Int!
 }
 
-# 云电脑工作组件立即升级结果
+# 云容器工作组件立即升级结果
 type CloudHostAgentGearUpgradeResult {
-  # 升级指令已被云电脑接受（随后自动重启生效）；false 不会出现在成功响应（失败走错误）
+  # 升级指令已被云容器接受（随后自动重启生效）；false 不会出现在成功响应（失败走错误）
   accepted: Boolean!
 }
 
-# 云电脑规格（前台可见性过滤后的只读视图）
+# 云容器规格（前台可见性过滤后的只读视图）
 # 可见性口径：whitelistEnabled=false 或当前租户 ∈ allowedTenantIds；空名单且开启白名单 = 无租户可见。
 type CloudHostSpec {
   id: ID!
@@ -152,16 +152,23 @@ type CloudHost {
   # 软删除时间；非空表示已从列表隐藏。删除后该记录不再通过 Controller.cloudHost 返回，
   # 会话/消息留档保留；前端只读判定应使用 Session.cloudHost（可返回软删对象）。
   deletedAt: String
-  # 云电脑默认工作区路径（workspaceId → ControllerWorkspace.path；缺失回退 /home/worker/workspace）
-  defaultWorkspace: String!
-  # 是否已创建默认工作区（workspaceId != null）；创建期恒为 false，Git 项目设置 clone 成功后即创建默认工作区并回写 workspaceId（与 createSession 开关及会话创建成败无关）并翻转为 true。
-  # 用于区分「未创建工作区」与「默认会话创建失败」。
-  hasDefaultWorkspace: Boolean!
+  # 工作目录 id（原 DB workspaceId → WorkingDirectory；旧行仅含 workspaceId 时服务端 fallback 读取）
+  workingDirectoryId: ID
+  # 默认工作目录路径（workingDirectoryId → WorkingDirectory.path；缺失回退 /home/worker/workspace）
+  defaultWorkingDirectory: String!
+  # 是否已创建工作目录（workingDirectoryId != null）；创建期恒为 false，Git 项目设置 clone 成功后即创建工作目录并回写 workingDirectoryId（与 createSession 开关及会话创建成败无关）并翻转为 true。
+  # 用于区分「未创建工作目录」与「默认会话创建失败」。
+  hasDefaultWorkingDirectory: Boolean!
+  # @deprecated 兼容别名：与 defaultWorkingDirectory 同值
+  defaultWorkspace: String! @deprecated(reason: "use defaultWorkingDirectory")
+  # @deprecated 兼容别名：与 hasDefaultWorkingDirectory 同值
+  hasDefaultWorkspace: Boolean! @deprecated(reason: "use hasDefaultWorkingDirectory")
   # 当前正在 runtime 安装的工作负载名；null 表示空闲
   workloadInstalling: String
-  # 云电脑锁定的 Github 帐号；null = 未选定（可在首次 Git 项目设置时选定一次），一经绑定不可修改
+  # 云容器锁定的 Github 帐号；null = 未选定（可在首次 Git 项目设置时选定一次），一经绑定不可修改
   githubAccountId: ID
-  # 所属租户工作区 id（多租户二期）；创建时由服务端取当前工作区上下文，不在入参暴露
+  # 所属租户工作区 id（多租户二期；映射 resourceWorkspaceId）；创建时由服务端取当前工作区上下文，不在入参暴露。
+  # 注意：这是租户 Workspace 语义（保持不变），工作目录引用走 workingDirectoryId。
   workspaceId: ID!
   # 创建时挂载的云存储；未挂载为 null
   storage: CloudStorageSummary
@@ -170,17 +177,17 @@ type CloudHost {
   # 工作组件版本信息（字段级组装；单字段失败降级为 null，不拖垮查询）
   agentGearVersion: CloudHostAgentGearVersion!
   # 创建时的规格快照（依据 cloudhosts.spec* 字段装配，不回查规格表：规格删除后仍可展示）；
-  # 旧版云电脑（无规格快照）返回 null
+  # 旧版云容器（无规格快照）返回 null
   spec: CloudHostSpec
 }
 
-# 云电脑创建/运行报价（金额单位 credits，来自 admin-api 价目档）
+# 云容器创建/运行报价（金额单位 credits，来自 admin-api 价目档）
 # 注：挂载云存储的每小时存储费用不计入创建报价，由 cloudStorageBillingQuote 单独展示。
 type CloudHostBillingQuote {
   # 一次性创建费（credits）；创建确认即扣费
   createCredits: Float!
-  # 运行期每分钟费用（credits）；仅旧版云电脑展示语义（新版按规格小时计费），deprecated
-  perMinuteCredits: Float! @deprecated(reason: "新版云电脑按规格小时计费，仅旧版云电脑详情保留展示")
+  # 运行期每分钟费用（credits）；仅旧版云容器展示语义（新版按规格小时计费），deprecated
+  perMinuteCredits: Float! @deprecated(reason: "新版云容器按规格小时计费，仅旧版云容器详情保留展示")
   # 当前可用余额（credits）；计费不可用/查询失败为 null（前端仅提示，不阻断创建）
   availableBalance: Float
 }
@@ -264,8 +271,10 @@ type CloudHostCapabilities {
 type CloudHostIssuesLinkage {
   id: ID!
   controllerId: ID!
-  # 本地控制器绑定的项目工作区（本地必填、1 仓库 + 1 已存在工作区）；云电脑为 null（走 CloudHost.workspaceId 推导）
-  controllerWorkspaceId: ID
+  # 本地控制器绑定的工作目录（本地必填、1 仓库 + 1 已存在工作目录）；云容器为 null（走 CloudHost.workingDirectoryId 推导）
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：与 workingDirectoryId 同值
+  controllerWorkspaceId: ID @deprecated(reason: "use workingDirectoryId")
   configuredWorkflowId: ID!
   # 工作流名称快照（配置删除后仍可读）
   configuredWorkflowName: String!
@@ -279,11 +288,14 @@ type CloudHostIssuesLinkage {
 input CloudHostIssuesLinkageInput {
   # update 时忽略（以 id 定位）
   controllerId: ID!
-  # 本地控制器必填且须属于该控制器、repoFullNames 恰好 1 个；云电脑可空缺省由 CloudHost.workspaceId 推导
-  controllerWorkspaceId: ID
+  # 本地控制器必填且须属于该控制器、repoFullNames 恰好 1 个；云容器可空缺省由 CloudHost.workingDirectoryId 推导
+  # Optional 组归一：workingDirectoryId / controllerWorkspaceId 均缺失保持 null 进入服务层校验；仅一或同值归一；冲突双传 BAD_USER_INPUT
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：请使用 workingDirectoryId
+  controllerWorkspaceId: ID @deprecated(reason: "use workingDirectoryId")
   configuredWorkflowId: ID!
   labelName: String!
-  # 云电脑：至少 1 个、去重后 ≤50；本地：恰好 1 个
+  # 云容器：至少 1 个、去重后 ≤50；本地：恰好 1 个
   repoFullNames: [String!]!
 }
 
@@ -296,7 +308,7 @@ type CloudHostIssuesLabelCleanupResult {
 
 input CreateCloudHostInput {
   name: String!
-  # 云电脑 harness key 列表（小写 slug，**可为空数组**）；自定义 Harness 只能走该字段。
+  # 云容器 harness key 列表（小写 slug，**可为空数组**）；自定义 Harness 只能走该字段。
   # 与 `harnessTypes` 互斥：同时非空返回 `harnessTypes and harnessKeys are mutually exclusive`。
   harnessKeys: [String!]
   # 历史字段：deprecated，与 harnessKeys 互斥
@@ -309,12 +321,12 @@ input CreateCloudHostInput {
   # 可选：创建时锁定 Github 帐号（勾选「配置 Github 项目」时前端必传）；必须是当前用户已绑定帐号；
   # 缺省 = 创建时未选定（后续首次 Git 项目设置时选定并锁定）
   githubAccountId: ID
-  # 可选：创建时挂载当前工作区 IDLE/ARCHIVED 云存储；必须与云电脑同一工作区。
+  # 可选：创建时挂载当前工作区 IDLE/ARCHIVED 云存储；必须与云容器同一工作区。
   # 缺省 = 不挂载，报文与现状完全一致。挂载失败（被抢占/状态变化）抛 `storage is not attachable`，
   # 已扣的创建费按既有「拉起失败自动退款」路径退回。
   storageId: ID
   # 必填：容器规格 ID，必须对当前租户可见（不可见/不存在抛 `spec not found`）。
-  # 规格以快照方式随云电脑落库并贯通到容器资源下发与分段计费（旧版云电脑无该字段）。
+  # 规格以快照方式随云容器落库并贯通到容器资源下发与分段计费（旧版云容器无该字段）。
   specId: ID!
 }
 
@@ -327,7 +339,7 @@ input InstallCloudHostWorkloadInput {
 
 input SetupCloudHostGithubProjectInput {
   controllerId: ID!
-  # 云电脑已锁定帐号时必须等于锁定帐号（否则 `github account is locked`）；未锁定时本次设置将其锁定
+  # 云容器已锁定帐号时必须等于锁定帐号（否则 `github account is locked`）；未锁定时本次设置将其锁定
   accountId: ID!
   repoFullName: String!
   # 语义：clone 前缀地址（工作根目录），不是最终目录。
@@ -343,19 +355,19 @@ input SetupCloudHostGithubProjectInput {
 extend type Query {
   cloudHostCapabilities: CloudHostCapabilities!
   myCloudHosts: [CloudHost!]!
-  # 进度对话框轮询云电脑启动状态（1.5s 级）；仅返回当前用户的云电脑（软删除仍返回，供只读回看）
+  # 进度对话框轮询云容器启动状态（1.5s 级）；仅返回当前用户的云容器（软删除仍返回，供只读回看）
   cloudHost(id: ID!): CloudHost
   cloudHostStopImpact(id: ID!): CloudHostStopImpact!
   # 返回 standard **与 harness** 全量可安装工作负载；harness 条目为可选（非必须）工作负载，
   # `installed` 口径与 standard 一致（成功安装后回填）
   cloudHostWorkloads(controllerId: ID!): [CloudHostWorkloadItem!]!
-  # 无主机上下文的 **standard** 负载目录（创建云电脑时勾选；installed 固定 false）。
+  # 无主机上下文的 **standard** 负载目录（创建云容器时勾选；installed 固定 false）。
   # 创建期 harness 选择走 `harnessTypes` 多选（不在此目录，避免双入口）
   cloudHostWorkloadCatalog: [CloudHostWorkloadItem!]!
   cloudHostSetupOperation(id: ID!): CloudHostSetupOperation
-  # 控制器 GitHub Issues 联动配置列表（云电脑与本地控制器；无配置返回 []）
+  # 控制器 GitHub Issues 联动配置列表（云容器与本地控制器；无配置返回 []）
   cloudHostIssuesLinkages(controllerId: ID!): [CloudHostIssuesLinkage!]!
-  # 云电脑创建/运行报价（服务端权威价目；计费不可用时 availableBalance=null、价格回退默认值）
+  # 云容器创建/运行报价（服务端权威价目；计费不可用时 availableBalance=null、价格回退默认值）
   cloudHostBillingQuote: CloudHostBillingQuote!
   # 当前租户可见的规格列表（白名单过滤），按 cpu/memoryGi/ephemeralStorageGi 降序
   cloudHostSpecs: [CloudHostSpec!]!
@@ -385,10 +397,10 @@ extend type Mutation {
   createCloudHostIssuesLinkage(input: CloudHostIssuesLinkageInput!): CloudHostIssuesLinkage!
   updateCloudHostIssuesLinkage(id: ID!, input: CloudHostIssuesLinkageInput!): CloudHostIssuesLinkage!
   deleteCloudHostIssuesLinkage(id: ID!): Boolean!
-  # 销毁云电脑前清理平台同步过的标签（逐配置 × 仓库；404 视为成功）
+  # 销毁云容器前清理平台同步过的标签（逐配置 × 仓库；404 视为成功）
   cleanupCloudHostIssuesLabels(controllerId: ID!): CloudHostIssuesLabelCleanupResult!
-  # 立即升级云电脑工作组件：版本不一致且 RUNNING 时可用；
-  # 触发后云电脑短暂断连并以新版本恢复在线
+  # 立即升级云容器工作组件：版本不一致且 RUNNING 时可用；
+  # 触发后云容器短暂断连并以新版本恢复在线
   # 错误白名单（逐字透传，未命中收敛 `internal error`）：
   #   Not authenticated
   #   Cloud host not found
@@ -400,6 +412,6 @@ extend type Mutation {
 }
 
 extend type Controller {
-  # cloud 类型主机返回其云电脑；local/github 返回 null
+  # cloud 类型主机返回其云容器；local/github 返回 null
   cloudHost: CloudHost
 }

@@ -21,7 +21,7 @@
 # - `invalid tenant in whitelist`（allowedTenantIds 含不存在租户）
 # - 白名单上限：`allowedTenantIds` ≤ 200（超出同报 `invalid tenant in whitelist`）
 #
-# 规格修改/删除只影响后续创建：已创建云电脑以 `cloudhosts` 快照为准（不回查本集合）。
+# 规格修改/删除只影响后续创建：已创建云容器以 `cloudhosts` 快照为准（不回查本集合）。
 
 """容器规格（admin-api 唯一写方）"""
 type AdminCloudSpec {

@@ -28,7 +28,7 @@ function authorized(req: Request): boolean {
  * - POST /internal/cloud-hosts/:id/ready
  * - POST /internal/cloud-hosts/:id/terminal
  *
- * Bearer INTERNAL_API_TOKEN；幂等；未知/非 harness 云电脑返回 404。
+ * Bearer INTERNAL_API_TOKEN；幂等；未知/非 harness 云容器返回 404。
  */
 export const internalCloudHostRouter = Router();
 
@@ -38,7 +38,7 @@ interface CredentialAuthResult {
   error?: string;
   controllerId?: string;
   userId?: string;
-  /** 鉴权主体所属租户（云电脑/绑定查询的显式隔离维度；团队租户 tenantId != userId）。 */
+  /** 鉴权主体所属租户（云容器/绑定查询的显式隔离维度；团队租户 tenantId != userId）。 */
   tenantId?: string;
 }
 
@@ -147,7 +147,7 @@ internalCloudHostRouter.post(
 
       // 显式双条件：controllerId + tenantId。
       // 不能再用 userId：多租户二期团队租户 tenantId != userId，且 binding.userId 是
-      // Git 设置发起者，可能不是云电脑创建者/凭据申请者。
+      // Git 设置发起者，可能不是云容器创建者/凭据申请者。
       const tenantId = auth.tenantId ?? auth.userId;
       const host = await CloudHost.findOne({
         controllerId,
@@ -163,7 +163,7 @@ internalCloudHostRouter.post(
         return;
       }
 
-      // 绑定以云主机为边界 + 显式租户隔离。一机多项目：`{controllerId, repoFullName}` 唯一。
+      // 绑定以云容器为边界 + 显式租户隔离。一机多项目：`{controllerId, repoFullName}` 唯一。
       const bindingFilter = {
         controllerId,
         ...(tenantId ? { tenantId } : {}),
@@ -237,7 +237,7 @@ internalCloudHostRouter.post(
  * - 双鉴权与 `github-credential` 完全一致（`INTERNAL_API_TOKEN` 或本机 Controller key）；
  * - **永不 404**：任何无法下发有效身份的场景一律 `200 {"mode":"unset"}`（鉴权失败仍 401/403）；
  *   主机不存在 / 已软删同样返回 `unset`，不再解析 bot（无主机的容器不应写入身份）；
- * - **恒 bot**：有效云电脑自身的身份无视成员个人设置，恒为平台 bot（保留 `mode` 包络兼容 2.11.x）。
+ * - **恒 bot**：有效云容器自身的身份无视成员个人设置，恒为平台 bot（保留 `mode` 包络兼容 2.11.x）。
  */
 internalCloudHostRouter.post(
   '/:controllerId/commit-identity',
@@ -279,7 +279,7 @@ internalCloudHostRouter.use((req: Request, res: Response, next) => {
 
 async function findHarnessHost(id: string, res: Response): Promise<Record<string, unknown> | Response> {
   const host = await cloudHostService.findRawHost(id);
-  // `cloudhosts` 集合本身即云电脑（harness 宿主）；0-harness 与自定义 Harness 都必须放行 ready/terminal。
+  // `cloudhosts` 集合本身即云容器（harness 宿主）；0-harness 与自定义 Harness 都必须放行 ready/terminal。
   if (!host) {
     return res.status(404).json({ error: 'NOT_FOUND' });
   }

@@ -11,6 +11,7 @@ import { WorkflowTemplate } from './workflow-template.js';
 import { GitHubAccount } from './github-account.js';
 import { CloudStorage } from './cloud-storage.js';
 import { UserCommitSetting } from './user-commit-setting.js';
+import { Workgroup } from './workgroup.js';
 import { Provider } from './provider.js';
 import { Model } from './model.js';
 import { KnowledgeBase } from './knowledge-base.js';
@@ -255,11 +256,14 @@ describe('workspace-isolation 矩阵（T-WS，真库）', () => {
   });
 
   it('工作流域字段名与项目工作区语义零冲突', () => {
-    expect(WorkflowInstance.schema.path('workspaceId')?.options.ref).toBe('ControllerWorkspace');
+    expect(WorkflowInstance.schema.path('workingDirectoryId')?.options.ref).toBe('WorkingDirectory');
     expect(WorkflowInstance.schema.path('resourceWorkspaceId')?.options.ref).toBe('Workspace');
-    expect(CloudHost.schema.path('workspaceId')?.options.ref).toBe('ControllerWorkspace');
+    expect(CloudHost.schema.path('workingDirectoryId')?.options.ref).toBe('WorkingDirectory');
     expect(CloudHost.schema.path('resourceWorkspaceId')?.options.ref).toBe('Workspace');
     expect(Session.schema.path('workspaceId')?.options.ref).toBe('Workspace');
+    expect(Session.schema.path('workingDirectoryId')?.options.ref).toBe('WorkingDirectory');
+    expect(Workgroup.schema.path('workingDirectoryId')?.options.ref).toBe('WorkingDirectory');
+    expect(Workgroup.schema.path('workspaceId')?.options.ref).toBe('Workspace');
   });
 
   it('三集合不挂作用域插件（不在迁移回填清单）', () => {

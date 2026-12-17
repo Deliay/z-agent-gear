@@ -103,8 +103,8 @@ interface SessionHeaderProps {
   onOpenTerminal?: () => void;
   /** 终端令牌申请中 */
   terminalOpening?: boolean;
-  /** 所属工作区名称（契约未下发时以工作目录末段兜底） */
-  workspaceName?: string | null;
+  /** 所属工作目录名称（契约未下发时以路径末段兜底） */
+  workingDirectoryName?: string | null;
   /** 顶栏就地改名（返回 Agent 归一化后的标题；不传则不渲染编辑入口） */
   onRenameTitle?: (title: string) => Promise<{ title: string; syncedToAgent: boolean } | null>;
   /** 分叉会话（能力门控由本组件按 session.fork 判定；不传则不渲染入口） */
@@ -357,7 +357,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 data-testid="session-env-capsule"
                 aria-label="环境信息"
                 aria-haspopup="dialog"
-                title="环境信息：控制器 / Harness / 工作目录 / Worktree / 创建时间"
+                title="环境信息：控制器 / Harness / 运行目录 / Worktree / 创建时间"
                 className="flex min-w-0 max-w-60 shrink items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span
@@ -400,7 +400,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 )}
                 {session?.cwd && (
                   <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">工作目录</dt>
+                    <dt className="shrink-0 text-muted-foreground">运行目录</dt>
                     <dd className="min-w-0 break-all text-right font-mono text-popover-foreground" title={session.cwd}>
                       {session.cwd}
                     </dd>

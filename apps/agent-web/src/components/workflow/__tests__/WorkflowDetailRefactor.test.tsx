@@ -72,13 +72,13 @@ function makeInstance(): WorkflowInstanceData {
     id: 'inst-1',
     configuredWorkflowId: 'cfg-1',
     controllerId: 'ctrl-1',
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     name: 'UI 重构全流程',
     currentNodeNames: ['人类终审'],
     lastNodeName: null,
     lastNodeStatus: null,
     archived: false,
-    workspace: { id: 'ws-1', name: 'z-agent-gear' },
+    workingDirectory: { id: 'ws-1', name: 'z-agent-gear' },
     controller: { id: 'ctrl-1', name: 'cloud-dev-01' },
     workflowWorktreePath: '/repo/.worktrees/ui-refactor',
     workflowWorktreeBranch: 'feat/ui-refactor',
@@ -140,6 +140,9 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
     const capsuleContent = screen.getByTestId('env-capsule-content');
     expect(capsuleContent).toBeInTheDocument();
     expect(within(capsuleContent).getByText('cloud-dev-01')).toBeInTheDocument();
+    expect(within(capsuleContent).getByText('工作目录')).toBeInTheDocument();
+    expect(within(capsuleContent).getByText('z-agent-gear')).toBeInTheDocument();
+    expect(within(capsuleContent).queryByText('运行目录')).not.toBeInTheDocument();
     expect(within(capsuleContent).getByText('feat/ui-refactor')).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: '画布' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: '列表' })).toBeInTheDocument();

@@ -11,7 +11,7 @@ import { TenantMember } from '../models/tenant-member.js';
 import { WorkspaceMember } from '../models/workspace-member.js';
 import { actorFilter, getWorkspaceContext, WORKSPACE_READ_ONLY_MESSAGE } from './workspace-context.js';
 import { getRedisClient } from '../middleware/redis.js';
-import { findBoundRepoFullName } from './workspace-default-branch.js';
+import { findBoundRepoFullName } from './working-directory-default-branch.js';
 
 /** PR 事实（双通道归一；GraphQL `SessionPullRequest`）。 */
 export interface SessionPullRequestFact {
@@ -55,7 +55,7 @@ const ENCRYPTION_ALGORITHM = 'aes-256-gcm';
 
 /** Issues 联动同步标签的固定颜色与描述（用于识别平台同步过的标签） */
 export const ISSUES_LINKAGE_LABEL_COLOR = '0e8a16';
-export const ISSUES_LINKAGE_LABEL_DESCRIPTION = '由 z-agent-gear 云电脑 Issues 联动同步';
+export const ISSUES_LINKAGE_LABEL_DESCRIPTION = '由 z-agent-gear 云容器 Issues 联动同步';
 
 const GITHUB_API = 'https://api.github.com';
 
@@ -631,7 +631,7 @@ export class GitHubService {
   async getRepoDefaultBranch(userId: string, repoFullName: string): Promise<string | null> {
     try {
       const token = await this.repoToken(userId, repoFullName);
-      const response = await fetch(`${GITHUB_API}/repos/${repoFullName}`, {
+      const response = await fetch(`${githubApiBase()}/repos/${repoFullName}`, {
         headers: this.githubHeaders(token),
       });
       if (!response.ok) return null;
@@ -647,7 +647,7 @@ export class GitHubService {
   /** 确保仓库存在同名标签（存在即返回；并发创建 422 视为幂等成功）。 */
   async ensureIssueLabel(userId: string, repoFullName: string, name: string): Promise<void> {
     const token = await this.repoToken(userId, repoFullName);
-    const base = `${GITHUB_API}/repos/${repoFullName}/labels`;
+    const base = `${githubApiBase()}/repos/${repoFullName}/labels`;
     const existing = await fetch(`${base}/${encodeURIComponent(name)}`, {
       headers: this.githubHeaders(token),
     });
@@ -671,7 +671,7 @@ export class GitHubService {
   async deleteIssueLabel(userId: string, repoFullName: string, name: string): Promise<void> {
     const token = await this.repoToken(userId, repoFullName);
     const response = await fetch(
-      `${GITHUB_API}/repos/${repoFullName}/labels/${encodeURIComponent(name)}`,
+      `${githubApiBase()}/repos/${repoFullName}/labels/${encodeURIComponent(name)}`,
       { method: 'DELETE', headers: this.githubHeaders(token) },
     );
     if (!response.ok && response.status !== 404) {
@@ -688,7 +688,7 @@ export class GitHubService {
   ): Promise<number> {
     const token = await this.repoToken(userId, repoFullName);
     const response = await fetch(
-      `${GITHUB_API}/repos/${repoFullName}/issues/${issueNumber}/comments`,
+      `${githubApiBase()}/repos/${repoFullName}/issues/${issueNumber}/comments`,
       {
         method: 'POST',
         headers: this.githubHeaders(token),
@@ -985,7 +985,7 @@ export class GitHubService {
   }
 
   /**
-   * PR 三来源仓库解析：origin 归一（授权快照命中优先）→ 云电脑绑定仓库；均未命中返回 null（走 gh 回退）。
+   * PR 三来源仓库解析：origin 归一（授权快照命中优先）→ 云容器绑定仓库；均未命中返回 null（走 gh 回退）。
    */
   async resolveRepoFullNameForSession(
     userId: string,

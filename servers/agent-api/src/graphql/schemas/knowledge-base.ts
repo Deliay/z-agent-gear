@@ -90,8 +90,10 @@ export const knowledgeBaseTypeDefs = `#graphql
     controllerType: ControllerType!
     cloudHostId: ID! @deprecated(reason: "use controllerId")
     cloudHostName: String! @deprecated(reason: "use controllerName")
-    workspaceId: ID!
-    workspaceName: String!
+    workingDirectoryId: ID!
+    workspaceId: ID! @deprecated(reason: "use workingDirectoryId")
+    workingDirectoryName: String!
+    workspaceName: String! @deprecated(reason: "use workingDirectoryName")
     scanSupported: Boolean!
   }
 
@@ -101,7 +103,8 @@ export const knowledgeBaseTypeDefs = `#graphql
     description: String!
     source: RepoKnowledgeBaseSource!
     folder: String!
-    workspaceId: ID!
+    workingDirectoryId: ID!
+    workspaceId: ID! @deprecated(reason: "use workingDirectoryId")
     controllerId: ID!
     controllerName: String!
     cloudHostId: ID! @deprecated(reason: "use controllerId")
@@ -138,7 +141,7 @@ export const knowledgeBaseTypeDefs = `#graphql
     knowledgeBaseEvents(knowledgeBaseId: ID!, path: String, limit: Int, before: String): [KnowledgeBaseEvent!]!
 
     repoKnowledgeBaseHosts: [RepoKnowledgeBaseHost!]!
-    repoKnowledgeBases(workspaceId: ID!, refresh: Boolean): [RepoKnowledgeBase!]!
+    repoKnowledgeBases(workingDirectoryId: ID, workspaceId: ID, refresh: Boolean): [RepoKnowledgeBase!]!
     repoKnowledgeBaseDocumentChildren(id: ID!, path: String): [RepoKnowledgeBaseNode!]!
     repoKnowledgeBaseDocument(id: ID!, path: String!): RepoKnowledgeBaseDocument
   }

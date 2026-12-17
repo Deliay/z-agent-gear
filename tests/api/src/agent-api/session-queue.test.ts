@@ -973,7 +973,11 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
       {
         reason: 'WORKSPACE_MISSING',
         prepare: async (_sessionId, controllerId) => {
-          await db!.collection('controllerworkspaces').deleteMany({ controllerId: oid(controllerId) });
+          const filter = { controllerId: oid(controllerId) };
+          await Promise.all([
+            db!.collection('workingdirectories').deleteMany(filter),
+            db!.collection('controllerworkspaces').deleteMany(filter),
+          ]);
         },
       },
     ];

@@ -4,7 +4,7 @@ import { HomeOverviewContext } from '@/stores/homeOverview'
 import {
   DETECT_GIT_REPO,
   GET_ACP_CAPABILITIES,
-  GET_WORKSPACES,
+  GET_VISIBLE_WORKING_DIRECTORIES,
 } from '@/graphql/queries'
 import {
   renderWithProviders,
@@ -30,7 +30,7 @@ const configuredWorkflow = {
   sourceTemplateVersion: null,
   sourceKind: 'PLATFORM',
   sourceRepoPath: null,
-  sourceWorkspaceId: null,
+  sourceWorkingDirectoryId: null,
   createdBy: 'AI',
   createdAt: '',
   updatedAt: '',
@@ -115,7 +115,7 @@ const homeValue = {
       },
     ],
     controllers: [],
-    workspaces: [],
+    workingDirectories: [],
   },
   loading: false,
   error: undefined,
@@ -124,10 +124,10 @@ const homeValue = {
 
 const mocks = [
   {
-    request: { query: GET_WORKSPACES },
+    request: { query: GET_VISIBLE_WORKING_DIRECTORIES },
     result: {
       data: {
-        workspaces: [
+        visibleWorkingDirectories: [
           {
             id: 'ws-1',
             controllerId: 'ctrl-1',
@@ -143,7 +143,7 @@ const mocks = [
     },
   },
   {
-    request: { query: DETECT_GIT_REPO, variables: { controllerId: 'ctrl-1', workspaceId: 'ws-1' } },
+    request: { query: DETECT_GIT_REPO, variables: { controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' } },
     result: { data: { detectGitRepo: { isGitRepo: true } } },
   },
   {
@@ -161,7 +161,7 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
           open
           onOpenChange={() => {}}
           controllerId="ctrl-1"
-          workspaceId="ws-1"
+          workingDirectoryId="ws-1"
         />
       </HomeOverviewContext.Provider>,
       { mocks },
@@ -169,6 +169,8 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
 
     await view.getByRole('button', { name: '工作流一' }).click()
     await expect.element(view.getByTestId('instantiate-summary')).toBeVisible()
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toBeVisible()
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('研发工作区')
     expectNoHorizontalOverflow()
 
     await view.getByRole('button', { name: '高级：微调节点配置' }).click()
@@ -182,6 +184,28 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
   })
 })
 
+describe('InstantiateWorkflowDialog 工作目录空态（T-WFB2c）', () => {
+  it('无可用工作目录时摘要提示选择工作目录且窄视口无横向溢出', async () => {
+    await setViewport({ width: 375, height: 800 })
+    const emptyMocks = mocks.map((mock) =>
+      mock.request.query === GET_VISIBLE_WORKING_DIRECTORIES
+        ? { ...mock, result: { data: { visibleWorkingDirectories: [] } } }
+        : mock,
+    )
+    const view = await renderWithProviders(
+      <HomeOverviewContext.Provider value={homeValue as never}>
+        <InstantiateWorkflowDialog open onOpenChange={() => {}} controllerId="ctrl-1" />
+      </HomeOverviewContext.Provider>,
+      { mocks: emptyMocks },
+    )
+
+    await view.getByRole('button', { name: '工作流一' }).click()
+    await expect.element(view.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作目录')
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toBeVisible()
+    expectNoHorizontalOverflow()
+  })
+})
+
 describe('InstantiateWorkflowDialog 模板第二步阻断态（T-WFB2b）', () => {
   it('375px 下模板第二步展示缺 Harness 原因且无横向溢出', async () => {
     await setViewport({ width: 375, height: 800 })
@@ -191,7 +215,7 @@ describe('InstantiateWorkflowDialog 模板第二步阻断态（T-WFB2b）', () =
           open
           onOpenChange={() => {}}
           controllerId="ctrl-1"
-          workspaceId="ws-1"
+          workingDirectoryId="ws-1"
         />
       </HomeOverviewContext.Provider>,
       { mocks },

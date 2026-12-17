@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 export const EXIT_OK = 0;
 /** 当前目录不是 Github 项目（wrapper 需静默降级）。 */
 export const EXIT_NOT_PROJECT = 3;
-/** 项目未在平台初始化 / 云主机无绑定。 */
+/** 项目未在平台初始化 / 云容器无绑定。 */
 export const EXIT_NOT_BOUND = 4;
 /** 当前账号无该项目权限。 */
 export const EXIT_UNAUTHORIZED = 5;
@@ -239,7 +239,7 @@ export async function requestProjectToken(
       message:
         errorCode === 'PROJECT_NOT_BOUND'
           ? '该项目尚未在平台初始化'
-          : '云主机未绑定 Github 项目',
+          : '云容器未绑定 Github 项目',
     };
   }
   if (status === 403) {

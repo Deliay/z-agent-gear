@@ -35,7 +35,7 @@ export interface AppConfig {
   agentApiTimeoutMs: number;
   /** admin-api 内部地址（`ADMIN_API_URL`，可空；配置后启用模型 Key 撤销）。 */
   adminApiUrl: string;
-  /** 云电脑 Job 临时存储上限（`JOB_EPHEMERAL_STORAGE`，默认 10Gi）。 */
+  /** 云容器 Job 临时存储上限（`JOB_EPHEMERAL_STORAGE`，默认 10Gi）。 */
   jobEphemeralStorage: string;
   /** 云存储默认 StorageClass（`CLOUD_STORAGE_CLASS`，空 = 集群默认）。 */
   cloudStorageClass: string;

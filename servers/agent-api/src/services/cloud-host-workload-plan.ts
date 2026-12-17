@@ -1,7 +1,7 @@
 import type { CloudWorkloadCatalogItem, WorkloadParamField } from './cloud-workload-catalog.js';
 
 /**
- * 创建云电脑时的 workloadPlan 展开（纯函数，无 IO）。
+ * 创建云容器时的 workloadPlan 展开（纯函数，无 IO）。
  *
  * 与 cloud-controller 的 `resolveFallbackWorkloadPlan` / admin-api 的 `buildWorkloadPlan` 同口径
  * （后序 DFS、依赖先行、去重、环检测、显式优先于隐式、默认参数按类型归一），
