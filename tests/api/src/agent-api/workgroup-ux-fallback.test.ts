@@ -66,6 +66,7 @@ describe.skipIf(!MONGODB_URI)(
     const sessions = () => db.collection('sessions');
     const controllers = () => db.collection('controllers');
     const controllerWorkspaces = () => db.collection('controllerworkspaces');
+    const workingDirectories = () => db.collection('workingdirectories');
 
     async function freshGroup(
       input: Record<string, unknown> = {},
@@ -588,7 +589,9 @@ describe.skipIf(!MONGODB_URI)(
       it('API-WGFB22: 重试失败回写 FAILED，不卡 CREATING；恢复后可再次重试', async () => {
         const { wg } = await freshGroup({ worktreeMode: 'PER_MEMBER' }, { withMember: false });
         const failed = await createFailedMemberWithoutSession(wg, 'dev');
+        const workspaceId = new mongoose.Types.ObjectId(wg.controllerWorkspaceId);
         const workspaceDoc = await readControllerWorkspace(wg.controllerWorkspaceId);
+        const workingDirectoryDoc = await workingDirectories().findOne({ _id: workspaceId });
         await deleteControllerWorkspace(wg.controllerWorkspaceId);
 
         const error = await gqlError(
@@ -604,7 +607,8 @@ describe.skipIf(!MONGODB_URI)(
         expect(String(failedRow?.failReason ?? '')).not.toBe('');
         expect(failedRow?.state).not.toBe('CREATING');
 
-        await controllerWorkspaces().insertOne(workspaceDoc as never);
+        if (workspaceDoc) await controllerWorkspaces().insertOne(workspaceDoc as never);
+        if (workingDirectoryDoc) await workingDirectories().insertOne(workingDirectoryDoc as never);
         const retried = await retryMemberUx(userA.token, wg.id, failed.id);
         expect(retried.state).toBe('ACTIVE');
       }, 120_000);

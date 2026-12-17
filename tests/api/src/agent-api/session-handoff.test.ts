@@ -801,8 +801,10 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
 
     // WORKSPACE_MISSING：指向不存在的工作区
     const workspaceMissing = await createSource({ worktree: true });
+    const missingWorkspaceId = new mongoose.Types.ObjectId();
     await updateSessionDb(workspaceMissing, {
-      controllerWorkspaceId: new mongoose.Types.ObjectId(),
+      workingDirectoryId: missingWorkspaceId,
+      controllerWorkspaceId: missingWorkspaceId,
       worktreePath: null,
       cwd: '/tmp/api-hof-missing-workspace',
     });

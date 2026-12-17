@@ -3253,10 +3253,12 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
             availableModels: MODEL_OPTIONS,
             modes: MODE_OPTIONS,
           });
-          // 删除项目工作区行 → 只读留档（WORKSPACE_MISSING）
-          await mongoose.connection
-            .collection('controllerworkspaces')
-            .deleteOne({ _id: oid(workspaceId) });
+          // 删除工作目录行（新旧集合）→ 只读留档（WORKSPACE_MISSING）
+          const workspaceOid = oid(workspaceId);
+          await Promise.all([
+            mongoose.connection.collection('workingdirectories').deleteOne({ _id: workspaceOid }),
+            mongoose.connection.collection('controllerworkspaces').deleteOne({ _id: workspaceOid }),
+          ]);
           roFake.events.length = 0;
           roFake.eventLog.length = 0;
           roFake.setModels.length = 0;

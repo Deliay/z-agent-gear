@@ -325,9 +325,9 @@ export async function setGroupSharedRemoved(groupId: string): Promise<void> {
 }
 
 export async function deleteControllerWorkspace(id: string): Promise<void> {
-  await dbOf()
-    .collection('controllerworkspaces')
-    .deleteOne({ _id: new mongoose.Types.ObjectId(id) });
+  const _id = new mongoose.Types.ObjectId(id);
+  await dbOf().collection('workingdirectories').deleteOne({ _id });
+  await dbOf().collection('controllerworkspaces').deleteOne({ _id });
 }
 
 export async function deleteController(id: string): Promise<void> {

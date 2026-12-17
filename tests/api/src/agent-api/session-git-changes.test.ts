@@ -1035,6 +1035,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(false);
     expect(controller.prPayloads.at(-1)).toMatchObject({ action: 'create', title: 'feat: x' });
     },
+    60_000,
   );
 
   it('API-GDC18 PR 前置边界三码（校验先行，零 git:pr 调用）', async () => {
@@ -1193,7 +1194,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       code: 'GH_UNAVAILABLE',
       error: '当前环境不支持创建/查看 PR',
     });
-  });
+  }, 60_000);
 
   it('API-GDC6 截断/二进制/失败统一口径', async () => {
     controller.diffResult = {

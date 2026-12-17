@@ -818,6 +818,41 @@ describe('API-WDC4~8 入参归一矩阵与读模型', () => {
       );
       expect(notFound.message).toBe('Working directory not found');
       expect(notFound.code).toBe('WORKING_DIRECTORY_NOT_FOUND');
+      const updateConflict = await gqlError(
+        `mutation($id: ID!, $input: CloudHostIssuesLinkageInput!) { updateCloudHostIssuesLinkage(id: $id, input: $input) { id } }`,
+        {
+          id: n.id,
+          input: {
+            ...base,
+            labelName: 'start-wdc-upd-conflict',
+            workingDirectoryId: w1.id,
+            controllerWorkspaceId: w2.id,
+          },
+        },
+        user.token,
+      );
+      expect(updateConflict.code).toBe('BAD_USER_INPUT');
+      const updateMissing = await gqlError(
+        `mutation($id: ID!, $input: CloudHostIssuesLinkageInput!) { updateCloudHostIssuesLinkage(id: $id, input: $input) { id } }`,
+        { id: n.id, input: { ...base, labelName: 'start-wdc-upd-missing' } },
+        user.token,
+      );
+      expect(updateMissing.message).toBe('Working directory not found');
+      expect(updateMissing.code).toBe('WORKING_DIRECTORY_NOT_FOUND');
+      const updateNotFound = await gqlError(
+        `mutation($id: ID!, $input: CloudHostIssuesLinkageInput!) { updateCloudHostIssuesLinkage(id: $id, input: $input) { id } }`,
+        {
+          id: n.id,
+          input: {
+            ...base,
+            labelName: 'start-wdc-upd-notfound',
+            workingDirectoryId: new mongoose.Types.ObjectId().toString(),
+          },
+        },
+        user.token,
+      );
+      expect(updateNotFound.message).toBe('Working directory not found');
+      expect(updateNotFound.code).toBe('WORKING_DIRECTORY_NOT_FOUND');
       expect(
         await countDocs('cloud_host_issues_linkages', {
           controllerId: new mongoose.Types.ObjectId(fake.controllerId),
@@ -943,6 +978,32 @@ describe('API-WDC9~13 工作目录行为回归', () => {
       const legacyDetected = await detectGitRepo(user.token, fake.controllerId, w.id, true);
       expect(legacyDetected.isGitRepo).toBe(true);
 
+      const wOther = await createWorkingDirectory(user.token, fake.controllerId, `${HOME_DIR}/git-b`);
+      const detectMissing = await gqlError(
+        `query($controllerId: ID!) { detectGitRepo(controllerId: $controllerId) { isGitRepo } }`,
+        { controllerId: fake.controllerId },
+        user.token,
+      );
+      expect(detectMissing.code).toBe('BAD_USER_INPUT');
+      const detectConflict = await gqlError(
+        `query($controllerId: ID!, $workingDirectoryId: ID, $workspaceId: ID) { detectGitRepo(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, workspaceId: $workspaceId) { isGitRepo } }`,
+        { controllerId: fake.controllerId, workingDirectoryId: w.id, workspaceId: wOther.id },
+        user.token,
+      );
+      expect(detectConflict.code).toBe('BAD_USER_INPUT');
+      const initMissing = await gqlError(
+        `mutation($controllerId: ID!) { initGitRepo(controllerId: $controllerId) }`,
+        { controllerId: fake.controllerId },
+        user.token,
+      );
+      expect(initMissing.code).toBe('BAD_USER_INPUT');
+      const initConflict = await gqlError(
+        `mutation($controllerId: ID!, $workingDirectoryId: ID, $workspaceId: ID) { initGitRepo(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, workspaceId: $workspaceId) }`,
+        { controllerId: fake.controllerId, workingDirectoryId: w.id, workspaceId: wOther.id },
+        user.token,
+      );
+      expect(initConflict.code).toBe('BAD_USER_INPUT');
+
       const offlineFake = await withController(user.token, 'wdc10-offline', { isGitRepo: true });
       const wOff = await createWorkingDirectory(user.token, offlineFake.controllerId, `${HOME_DIR}/git-off`);
       offlineFake.disconnect();
@@ -980,6 +1041,39 @@ describe('API-WDC9~13 工作目录行为回归', () => {
       expect(shape(listNew)).toEqual(shape(listOld));
       expect(listNew.some((item) => item.path === wt1 && item.branch === 'feat-x')).toBe(true);
       expect(Array.isArray(listNew[0].sessions)).toBe(true);
+
+      const worktreesMissing = await gqlError(
+        `query($controllerId: ID!) { workingDirectoryWorktrees(controllerId: $controllerId) { path } }`,
+        { controllerId: fake.controllerId },
+        user.token,
+      );
+      expect(worktreesMissing.code).toBe('BAD_USER_INPUT');
+      const worktreesConflict = await gqlError(
+        `query($controllerId: ID!, $workingDirectoryId: ID, $workspaceId: ID) { workingDirectoryWorktrees(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, workspaceId: $workspaceId) { path } }`,
+        {
+          controllerId: fake.controllerId,
+          workingDirectoryId: w.id,
+          workspaceId: new mongoose.Types.ObjectId().toString(),
+        },
+        user.token,
+      );
+      expect(worktreesConflict.code).toBe('BAD_USER_INPUT');
+      const legacyWorktreesMissing = await gqlError(
+        `query($controllerId: ID!) { workspaceWorktrees(controllerId: $controllerId) { path } }`,
+        { controllerId: fake.controllerId },
+        user.token,
+      );
+      expect(legacyWorktreesMissing.code).toBe('BAD_USER_INPUT');
+      const legacyWorktreesConflict = await gqlError(
+        `query($controllerId: ID!, $workingDirectoryId: ID, $workspaceId: ID) { workspaceWorktrees(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, workspaceId: $workspaceId) { path } }`,
+        {
+          controllerId: fake.controllerId,
+          workingDirectoryId: w.id,
+          workspaceId: new mongoose.Types.ObjectId().toString(),
+        },
+        user.token,
+      );
+      expect(legacyWorktreesConflict.code).toBe('BAD_USER_INPUT');
 
       const removedNew = await deleteWorktree(user.token, fake.controllerId, w.id, wt1);
       expect(removedNew.success).toBe(true);
@@ -1054,6 +1148,19 @@ describe('API-WDC9~13 工作目录行为回归', () => {
         { $set: { workingDirectoryId: ghost, controllerWorkspaceId: ghost } },
       );
       expect((await querySession(user.token, session.id)).readOnlyReason).toBe('WORKSPACE_MISSING');
+
+      const wDel = await createWorkingDirectory(user.token, fake.controllerId, `${HOME_DIR}/ro-del`);
+      const sessionDel = await createSession(user.token, {
+        controllerId: fake.controllerId,
+        acpServerType: 'opencode',
+        workingDirectoryId: wDel.id,
+      });
+      expect(await deleteWorkingDirectory(user.token, wDel.id)).toBe(true);
+      const deletedRow = await db.collection('sessions').findOne({
+        _id: new mongoose.Types.ObjectId(sessionDel.id),
+      });
+      expect(deletedRow?.archivedAt).toBeTruthy();
+      expect((await querySession(user.token, sessionDel.id)).readOnlyReason).toBe('WORKSPACE_MISSING');
 
       const w2 = await createWorkingDirectory(user.token, fake.controllerId, `${HOME_DIR}/ro-b`);
       const fresh = await createSession(user.token, {
@@ -1201,6 +1308,9 @@ describe('API-WDC14~18 工作流 / 工作组 / 知识库', () => {
       const byOld = await queryWorkflowInstances(user.token, { workspaceId: w.id });
       expect(byNew.map((r) => r.id)).toEqual(byOld.map((r) => r.id));
       expect(byNew.map((r) => r.id)).toEqual(expect.arrayContaining([i1.id, i2.id]));
+      // Optional 组：两参皆缺失不按目录过滤，且不得误报 BAD_USER_INPUT
+      const unfiltered = await queryWorkflowInstances(user.token, {});
+      expect(unfiltered.map((r) => r.id)).toEqual(expect.arrayContaining([i1.id, i2.id]));
       const db = await readDb();
       const row = await db.collection('workflowinstances').findOne({ _id: new mongoose.Types.ObjectId(i2.id) });
       expect(String(row?.workingDirectoryId)).toBe(w.id);
@@ -1407,7 +1517,12 @@ describe('API-WDC14~18 工作流 / 工作组 / 知识库', () => {
       expect(fetched.workspaceId).not.toBe(w.id);
       const summaries = await queryWorkgroupSummaries(user.token);
       expect(summaries.some((g) => g.id === group.id)).toBe(true);
-      expect(summaries.find((g) => g.id === group.id)).not.toHaveProperty('workingDirectory');
+      const summaryWithDirectory = await gqlRaw(
+        `query { workgroupSummaries { workingDirectory { id } } }`,
+        undefined,
+        user.token,
+      );
+      expect(summaryWithDirectory.errors?.length ?? 0).toBeGreaterThan(0);
       const orchestrator = fetched.members.find((m: any) => m.slug === 'orchestrator');
       expect(orchestrator?.sessionId).toBeTruthy();
       const orchestratorSession = await querySession(user.token, orchestrator.sessionId);
@@ -1493,19 +1608,36 @@ describe('API-WDC14~18 工作流 / 工作组 / 知识库', () => {
       expect(ttl).toBeGreaterThan(0);
       expect(ttl).toBeLessThanOrEqual(300);
 
-      // 旧键只读 fallback：删除新键，只写旧键，查询可返回并回填新键
+      // 旧键只读 fallback：删除新键，旧键写入可区分内容；必须直接读旧键且不得触发重扫
+      const legacyPayload = JSON.parse(cached as string) as { knowledgeBases: Array<Record<string, unknown>> };
+      legacyPayload.knowledgeBases = [
+        { ...legacyPayload.knowledgeBases[0], name: 'legacy-cache-marker' },
+      ];
       await redisDel(key);
-      await redisSet(legacyKey, cached as string);
+      await redisSet(legacyKey, JSON.stringify(legacyPayload));
+      const scansBeforeFallback = fake.scans.length;
       const fallback = await repoKnowledgeBases(user.token, { workingDirectoryId: w.id });
-      expect(fallback.length).toBe(newQuery.length);
+      expect(fallback.length).toBe(1);
+      expect(fallback[0].name).toBe('legacy-cache-marker');
+      expect(fake.scans.length).toBe(scansBeforeFallback);
       expect(await redisGet(key)).toBeTruthy();
 
       // refresh 清理新旧键并重扫写入新键
-      await redisSet(legacyKey, cached as string);
+      await redisSet(legacyKey, JSON.stringify(legacyPayload));
       await repoKnowledgeBases(user.token, { workingDirectoryId: w.id, refresh: true });
       expect(await redisGet(key)).toBeTruthy();
       expect(await redisGet(legacyKey)).toBeNull();
       await redisDel(key, legacyKey);
+
+      // 扫描失败统一错误口径
+      const failFake = await withController(user.token, 'wdc18-fail', { scanFailure: true });
+      const wFail = await createWorkingDirectory(user.token, failFake.controllerId, `${HOME_DIR}/kb-18-fail`);
+      const scanFailed = await gqlError(
+        `query($workingDirectoryId: ID) { repoKnowledgeBases(workingDirectoryId: $workingDirectoryId) { id } }`,
+        { workingDirectoryId: wFail.id },
+        user.token,
+      );
+      expect(scanFailed.message).toBe('repo knowledge base scan failed');
     },
     60_000,
   );
@@ -2284,6 +2416,9 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
           workflowinstances: await scoped('workflowinstances'),
           workgroups: await scoped('workgroups'),
           workingdirectories: await scoped('workingdirectories'),
+          controllerworkspaces: await scoped('controllerworkspaces'),
+          configuredworkflows: await scoped('configuredworkflows'),
+          cloud_host_issues_linkages: await scoped('cloud_host_issues_linkages'),
         };
       };
       const baseline = await snapshotCollections();
@@ -2411,6 +2546,42 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
               controllerWorkspaceId: w.id,
               worktreeMode: 'GROUP_SHARED',
             },
+            devHeaders,
+          ),
+        // 旧别名写入口同样必须在副作用前拒绝
+        () =>
+          gql(
+            `mutation($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id } }`,
+            { input: { controllerId: fake.controllerId, path: `${HOME_DIR}/ro-global-old` } },
+            developer.token,
+            devHeaders,
+          ),
+        () =>
+          gql(
+            `mutation($id: ID!) { toggleWorkspace(id: $id) { id } }`,
+            { id: w.id },
+            developer.token,
+            devHeaders,
+          ),
+        () =>
+          gql(
+            `mutation($id: ID!, $defaultBranch: String!) { setWorkspaceDefaultBranch(id: $id, defaultBranch: $defaultBranch) { id } }`,
+            { id: w.id, defaultBranch: 'hack' },
+            developer.token,
+            devHeaders,
+          ),
+        () =>
+          gql(
+            `mutation($controllerId: ID!) { clearWorkspaces(controllerId: $controllerId) }`,
+            { controllerId: fake.controllerId },
+            developer.token,
+            devHeaders,
+          ),
+        () =>
+          gql(
+            `mutation($id: ID!) { deleteWorkspace(id: $id) }`,
+            { id: w.id },
+            developer.token,
             devHeaders,
           ),
       ];
@@ -2601,6 +2772,9 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
       expect(
         await countDocs('workingdirectories', { tenantId: teamObjectId }),
       ).toBe(baselineCounts.workingdirectories);
+      expect(
+        await countDocs('controllerworkspaces', { tenantId: teamObjectId }),
+      ).toBe(baseline.controllerworkspaces.length);
       expect(fake.starts.length).toBe(baselineCounts.starts);
       expect(fake.gitInits.length).toBe(baselineCounts.gitInits);
       expect(fake.fsMkdirs.length).toBe(baselineCounts.fsMkdirs);
@@ -2615,13 +2789,29 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
 
   it('API-WDC27 未登录/缺少 Token 拒绝', async () => {
     const queries: Array<[string, Record<string, unknown> | undefined]> = [
+      ['query { workingDirectories(controllerId: "507f1f77bcf86cd799439011") { id } }', undefined],
       ['query { visibleWorkingDirectories { id } }', undefined],
       ['query { controllerWorkspaces(controllerId: "507f1f77bcf86cd799439011") { id } }', undefined],
+      ['query { workspaces { id } }', undefined],
       ['mutation($input: CreateWorkingDirectoryInput!) { createWorkingDirectory(input: $input) { id } }', {
         input: { controllerId: '507f1f77bcf86cd799439011', path: '/tmp/x' },
       }],
+      ['mutation($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id } }', {
+        input: { controllerId: '507f1f77bcf86cd799439011', path: '/tmp/x' },
+      }],
       ['mutation($id: ID!) { toggleWorkspace(id: $id) { id } }', { id: '507f1f77bcf86cd799439011' }],
+      ['mutation($id: ID!) { deleteWorkspace(id: $id) }', { id: '507f1f77bcf86cd799439011' }],
+      ['mutation($controllerId: ID!) { clearWorkspaces(controllerId: $controllerId) }', {
+        controllerId: '507f1f77bcf86cd799439011',
+      }],
+      ['mutation($id: ID!, $defaultBranch: String!) { setWorkspaceDefaultBranch(id: $id, defaultBranch: $defaultBranch) { id } }', {
+        id: '507f1f77bcf86cd799439011',
+        defaultBranch: 'main',
+      }],
       ['mutation($id: ID!) { workingDirectoryArchiveImpact(id: $id) { sessionCount } }', {
+        id: '507f1f77bcf86cd799439011',
+      }],
+      ['mutation($id: ID!) { workspaceArchiveImpact(id: $id) { sessionCount } }', {
         id: '507f1f77bcf86cd799439011',
       }],
       ['query { session(id: "507f1f77bcf86cd799439011") { id workingDirectoryId } }', undefined],
@@ -2649,6 +2839,7 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
       expect(res.status).toBe(401);
       const text = await res.text();
       expect(text).not.toMatch(/cloudHost|secret|token=/i);
+      expect(JSON.parse(text)).toEqual({ error: 'unauthorized', code: 'PAT_INVALID' });
     }
   });
 
@@ -2855,10 +3046,20 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
       expect(badRole.data.code).toBe('INVALID_PARAMS');
       expect(await db.collection('workgroupmembers').countDocuments({ workgroupId })).toBe(beforeRole + 2);
 
+      // 存量 WORKSPACE 行读取归一为 WORKING_DIRECTORY；存量 WORKING_DIRECTORY 行保持 canonical
+      await db.collection('workgroupmembers').updateOne(
+        { workgroupId, slug: 'wd-old' },
+        { $set: { worktreeMode: 'WORKING_DIRECTORY' } },
+      );
       const fetched = await queryWorkgroup(user.token, group.view.id);
+      expect(fetched.members.find((m: any) => m.slug === 'orchestrator')?.worktreeMode).toBe(
+        'WORKING_DIRECTORY',
+      );
+      expect(fetched.members.find((m: any) => m.slug === 'wd-old')?.worktreeMode).toBe(
+        'WORKING_DIRECTORY',
+      );
       for (const member of fetched.members) {
         expect(member.worktreeMode).not.toBe('WORKSPACE');
-        expect(['INHERIT', 'ISOLATED', 'WORKING_DIRECTORY']).toContain(member.worktreeMode);
       }
       const membersList = await callPlatformTool(
         fake,
@@ -2875,7 +3076,7 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
   );
 
   it.skipIf(!HAS_ADMIN_API || !process.env.INTERNAL_API_TOKEN)(
-    'API-WDC30 admin-api 云容器文案与错误码回归 (需 ADMIN_API_URL)',
+    'API-WDC30 admin-api 云容器文案与错误码回归 (需 ADMIN_API_URL/INTERNAL_API_TOKEN)',
     async () => {
       const res = await adminInternalRequest('POST', '/internal/billing/api-keys', {
         ownerType: 'tenant',
@@ -2949,6 +3150,7 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
       });
       const host3 = await queryCloudHost(user.token, h3);
       expect(host3.workingDirectoryId).toBe(missingId.toString());
+      expect(host3.hasDefaultWorkingDirectory).toBe(true);
       expect(host3.defaultWorkingDirectory).toBeTruthy();
       expect(host3.defaultWorkingDirectory).not.toBe('');
       expect(host3.workspaceId).toBe(tenantWs);
