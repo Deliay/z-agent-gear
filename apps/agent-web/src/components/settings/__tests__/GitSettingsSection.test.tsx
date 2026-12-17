@@ -87,11 +87,11 @@ describe('GitSettingsSection', () => {
 
   // T-FE-G1：区块展示 / 保存 / 未设置
   describe('T-FE-G1 保存与未设置', () => {
-    it('渲染「Git」区块标题、云电脑提示与默认「未设置」', () => {
+    it('渲染「Git」区块标题、云容器提示与默认「未设置」', () => {
       render(<GitSettingsSection />);
 
       expect(screen.getByRole('heading', { name: 'Git' })).toBeInTheDocument();
-      expect(screen.getByText('对云电脑与本地 Worktree 生效')).toBeInTheDocument();
+      expect(screen.getByText('对云容器与本地 Worktree 生效')).toBeInTheDocument();
       expect(typeGroup().getByRole('radio', { name: '未设置' })).toBeChecked();
       expect(typeGroup().getByRole('radio', { name: '自定义' })).not.toBeChecked();
       expect(screen.queryByLabelText('用户名')).not.toBeInTheDocument();

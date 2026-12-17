@@ -292,7 +292,7 @@ function installQueryMocks(overrides: QueryOverrides = {}) {
 }
 
 function submitButton() {
-  return screen.getByRole('button', { name: '创建云电脑' });
+  return screen.getByRole('button', { name: '创建云容器' });
 }
 
 function mockCreatedHost() {
@@ -300,7 +300,7 @@ function mockCreatedHost() {
     data: {
       createCloudHost: {
         id: 'cloud-1',
-        name: '云电脑 A',
+        name: '云容器 A',
         controllerId: 'ctrl-cloud',
         status: 'STARTING',
         harnessTypes: ['OPENCODE'],
@@ -340,7 +340,7 @@ describe('NewCloudHostDialog', () => {
   it('T-AW3 名称为空时禁用提交并提示', () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    expect(screen.getByText('请输入云电脑名称')).toBeInTheDocument();
+    expect(screen.getByText('请输入云容器名称')).toBeInTheDocument();
     expect(submitButton()).toBeDisabled();
   });
 
@@ -349,14 +349,14 @@ describe('NewCloudHostDialog', () => {
 
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: '   ' } });
 
-    expect(screen.getByText('请输入云电脑名称')).toBeInTheDocument();
+    expect(screen.getByText('请输入云容器名称')).toBeInTheDocument();
     expect(submitButton()).toBeDisabled();
   });
 
   it('T-WEB3 未选择 Harness 也可提交（0 个 harness）+ 补装提示', async () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
 
     // 不再有「请至少选择一种 Harness」拦截
     expect(screen.queryByText('请至少选择一种 Harness')).not.toBeInTheDocument();
@@ -367,7 +367,7 @@ describe('NewCloudHostDialog', () => {
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
-        variables: { input: { name: '云电脑 A', harnessKeys: [], specId: 'spec-8c' } },
+        variables: { input: { name: '云容器 A', harnessKeys: [], specId: 'spec-8c' } },
       });
     });
   });
@@ -375,14 +375,14 @@ describe('NewCloudHostDialog', () => {
   it('不提供「创建默认工作区」勾选，单 Harness 提示就绪后不会自动创建会话', () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '  云电脑 A  ' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '  云容器 A  ' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
 
     // 默认工作区只在「Git 项目设置」初始化时创建：普通创建不会自动建会话
     expect(screen.queryByLabelText('创建默认工作区')).not.toBeInTheDocument();
     expect(screen.queryByText('将自动创建会话')).not.toBeInTheDocument();
     expect(
-      screen.getByText('就绪后不会自动创建会话，需先创建或绑定工作区'),
+      screen.getByText('就绪后不会自动创建会话，需先创建或绑定工作目录'),
     ).toBeInTheDocument();
     expect(submitButton()).not.toBeDisabled();
   });
@@ -391,14 +391,14 @@ describe('NewCloudHostDialog', () => {
     const onCreated = vi.fn();
     render(<NewCloudHostDialog {...defaultProps} onCreated={onCreated} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '  云电脑 A  ' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '  云容器 A  ' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(submitButton());
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
-          input: { name: '云电脑 A', harnessKeys: ['opencode'], specId: 'spec-8c' },
+          input: { name: '云容器 A', harnessKeys: ['opencode'], specId: 'spec-8c' },
         },
       });
     });
@@ -427,7 +427,7 @@ describe('NewCloudHostDialog', () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(screen.getByLabelText('Claude Code'));
 
@@ -448,7 +448,7 @@ describe('NewCloudHostDialog', () => {
 
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(submitButton());
 
@@ -467,7 +467,7 @@ describe('NewCloudHostDialog', () => {
 
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(submitButton());
 
@@ -489,7 +489,7 @@ describe('NewCloudHostDialog', () => {
       '合计运行费用：820 credits/小时',
     );
     expect(screen.queryByText(/credit\/分钟/)).not.toBeInTheDocument();
-    expect(screen.getByText('余额不足持续 10 分钟云电脑将被强制销毁')).toBeInTheDocument();
+    expect(screen.getByText('余额不足持续 10 分钟云容器将被强制销毁')).toBeInTheDocument();
   });
 
   it('T-AW17: 报价查询失败时降级提示且不阻断提交', () => {
@@ -498,7 +498,7 @@ describe('NewCloudHostDialog', () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
     expect(screen.getByText('创建与运行将产生费用，详见账单')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     expect(submitButton()).not.toBeDisabled();
   });
@@ -511,7 +511,7 @@ describe('NewCloudHostDialog', () => {
     expect(
       screen.getByText('当前可用余额：1 credits，余额不足，请联系管理员充值'),
     ).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     expect(submitButton()).not.toBeDisabled();
   });
@@ -535,7 +535,7 @@ describe('NewCloudHostDialog', () => {
   it('T-WEB-N2: 勾选 Docker 后提交携带 workloadIds 并提示耗时', async () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(screen.getByLabelText('Docker'));
 
@@ -547,7 +547,7 @@ describe('NewCloudHostDialog', () => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
           input: {
-            name: '云电脑 A',
+            name: '云容器 A',
             harnessKeys: ['opencode'],
             specId: 'spec-8c',
             workloadIds: ['wl-docker'],
@@ -560,14 +560,14 @@ describe('NewCloudHostDialog', () => {
   it('T-WEB-N3: 不勾选负载时提交不含 workloadIds', async () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(submitButton());
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
-          input: { name: '云电脑 A', harnessKeys: ['opencode'], specId: 'spec-8c' },
+          input: { name: '云容器 A', harnessKeys: ['opencode'], specId: 'spec-8c' },
         },
       });
     });
@@ -582,7 +582,7 @@ describe('NewCloudHostDialog', () => {
     expect(screen.queryByLabelText('Docker')).not.toBeInTheDocument();
     expect(screen.getByText('暂无可预装工作负载')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     expect(submitButton()).not.toBeDisabled();
   });
@@ -600,7 +600,7 @@ describe('NewCloudHostDialog', () => {
 
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(submitButton());
 
@@ -672,7 +672,7 @@ describe('NewCloudHostDialog 规格选择与总价', () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
     expect(screen.getByText('暂无可用规格，请联系管理员')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     expect(submitButton()).toBeDisabled();
   });
 
@@ -681,7 +681,7 @@ describe('NewCloudHostDialog 规格选择与总价', () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
     expect(screen.getByText('暂无可用规格，请联系管理员')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     expect(submitButton()).toBeDisabled();
   });
 
@@ -689,13 +689,13 @@ describe('NewCloudHostDialog 规格选择与总价', () => {
     installQueryMocks();
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByRole('radio', { name: '2C 4G 10G' }));
     fireEvent.click(submitButton());
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
-        variables: { input: { name: '云电脑 A', harnessKeys: [], specId: 'spec-2c' } },
+        variables: { input: { name: '云容器 A', harnessKeys: [], specId: 'spec-2c' } },
       });
     });
   });
@@ -739,7 +739,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
     installQueryMocks({ githubAccounts: [] });
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(screen.getByLabelText('配置 Github 项目'));
 
@@ -750,7 +750,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
   it('选择项目后提交 createDefaultSession=false 并进入启动进度框', async () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(screen.getByLabelText('配置 Github 项目'));
 
@@ -767,7 +767,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
           input: {
-            name: '云电脑 A',
+            name: '云容器 A',
             harnessKeys: ['opencode'],
             specId: 'spec-8c',
             githubAccountId: 'acc-1',
@@ -784,7 +784,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
   it('项目已选但仓库为空时禁用提交', async () => {
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(screen.getByLabelText('配置 Github 项目'));
 
@@ -811,7 +811,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
     const kimi = screen.getByLabelText('Kimi Code');
     expect(kimi).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'Kimi 云电脑' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'Kimi 云容器' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(kimi);
 
@@ -845,7 +845,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
     const deepseek = screen.getByLabelText('DeepSeek Harness');
     expect(deepseek).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'DeepSeek 云电脑' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'DeepSeek 云容器' } });
     fireEvent.click(deepseek);
     fireEvent.click(screen.getByLabelText('OpenCode'));
     expect(screen.getByText('不自动创建会话')).toBeInTheDocument();
@@ -902,7 +902,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
     });
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('挂载云存储'));
 
     expect(screen.getByRole('option', { name: /待挂载存储 · 20Gi · 待挂载 · 15 credits\/小时 · alice/ })).toBeInTheDocument();
@@ -924,7 +924,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
     });
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('挂载云存储'));
     fireEvent.change(screen.getByLabelText('云存储'), { target: { value: 'st-archived' } });
 
@@ -948,7 +948,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
           input: {
-            name: '云电脑 A',
+            name: '云容器 A',
             harnessKeys: [],
             specId: 'spec-8c',
             storageId: 'st-archived',
@@ -962,7 +962,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
     installQueryMocks({ storageEnabled: true, storages: [] });
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('挂载云存储'));
     fireEvent.click(screen.getByRole('button', { name: '新建…' }));
 
@@ -977,7 +977,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
           input: {
-            name: '云电脑 A',
+            name: '云容器 A',
             harnessKeys: [],
             specId: 'spec-8c',
             storageId: 'st-new',
@@ -991,14 +991,14 @@ describe('NewCloudHostDialog 云存储区块', () => {
     installQueryMocks({ storageEnabled: true, storages: [makeStorage()] });
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(submitButton());
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalled();
     });
     const input = mockCreateCloudHost.mock.calls[0][0].variables.input;
-    expect(input).toEqual({ name: '云电脑 A', harnessKeys: [], specId: 'spec-8c' });
+    expect(input).toEqual({ name: '云容器 A', harnessKeys: [], specId: 'spec-8c' });
     expect(Object.keys(input).sort()).toEqual(['harnessKeys', 'name', 'specId']);
   })
 
@@ -1043,14 +1043,14 @@ describe('NewCloudHostDialog Harness 选项（harnessKeys）', () => {
     expect(screen.getByText('内置')).toBeInTheDocument();
     expect(screen.getByText('自定义')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('My Agent'));
     fireEvent.click(submitButton());
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
-          input: { name: '云电脑 A', harnessKeys: ['my_agent'], specId: 'spec-8c' },
+          input: { name: '云容器 A', harnessKeys: ['my_agent'], specId: 'spec-8c' },
         },
       });
     });
@@ -1093,7 +1093,7 @@ describe('NewCloudHostDialog Harness 选项（harnessKeys）', () => {
 
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
     fireEvent.click(submitButton());
 

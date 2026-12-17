@@ -110,7 +110,7 @@ describe('CloudHostSpecsPage', () => {
     });
     render(<CloudHostSpecsPage />);
 
-    expect(screen.getByRole('heading', { name: '容器规格' })).toBeDefined();
+    expect(screen.getByRole('heading', { name: '云容器规格' })).toBeDefined();
     expect(screen.getByText('8C 16G 20G')).toBeDefined();
     expect(screen.getByText('可见租户 2')).toBeDefined();
     // 「预制」列头 + 预制规格行徽标
@@ -124,7 +124,7 @@ describe('CloudHostSpecsPage', () => {
     setup({ specs: [] });
     render(<CloudHostSpecsPage />);
 
-    expect(screen.getByText('暂无容器规格')).toBeDefined();
+    expect(screen.getByText('暂无云容器规格')).toBeDefined();
   });
 
   it('T-SPWEB2: new spec defaults to all-zero resources with whitelist enabled', () => {
@@ -330,7 +330,7 @@ describe('CloudHostSpecsPage', () => {
     render(<CloudHostSpecsPage />);
 
     fireEvent.click(screen.getByRole('button', { name: '删除 8C 16G 20G' }));
-    expect(screen.getByText('删除容器规格')).toBeDefined();
+    expect(screen.getByText('删除云容器规格')).toBeDefined();
     expect(mocks.remove).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));

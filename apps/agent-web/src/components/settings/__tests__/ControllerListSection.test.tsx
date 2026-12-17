@@ -170,12 +170,12 @@ describe('ControllerListSection cloud controller operations', () => {
     expect(within(cloudRow).queryByText('通道类型')).toBeNull();
   });
 
-  it('T-CLS-EMPTY: 空态解释「新建云电脑」与「生成 Key」两个入口', () => {
+  it('T-CLS-EMPTY: 空态解释「新建云容器」与「生成 Key」两个入口', () => {
     mockQueries([]);
     render(<ControllerListSection cloudHostEnabled />);
 
     expect(
-      screen.getByText(/暂无控制器.*\+ 新建云电脑.*生成 Key/),
+      screen.getByText(/暂无控制器.*\+ 新建云容器.*生成 Key/),
     ).toBeInTheDocument();
   });
 

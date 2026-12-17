@@ -93,7 +93,7 @@ const members: WorkgroupMemberData[] = [
     state: 'FAILED',
     sessionId: null,
     agentConfig: null,
-    worktreeMode: 'WORKSPACE',
+    worktreeMode: 'WORKING_DIRECTORY',
     worktreeScope: null,
     worktreePath: null,
     worktreeBranch: null,
@@ -280,7 +280,7 @@ describe('WorkgroupDashboardTab', () => {
     expect(screen.queryByTestId('workgroup-member-config-human')).not.toBeInTheDocument();
   });
 
-  it('T-WGWTM-WEB6: 成员卡展示工作目录类型与生效范围（跟随 / 独立 / 直接工作区 / 共享复用）', () => {
+  it('T-WGWTM-WEB6: 成员卡展示工作目录类型与生效范围（跟随 / 独立 / 直接工作目录 / 共享复用）', () => {
     const sharedMember: WorkgroupMemberData = {
       ...members[1],
       id: 'm-shared',
@@ -307,8 +307,8 @@ describe('WorkgroupDashboardTab', () => {
     expect(backend).toHaveTextContent('成员独立 · 独立副本');
 
     const frontend = screen.getByTestId('workgroup-member-worktree-frontend');
-    expect(frontend).toHaveTextContent('直接工作区');
-    expect(frontend).toHaveTextContent('直接使用项目工作区目录');
+    expect(frontend).toHaveTextContent('直接工作目录');
+    expect(frontend).toHaveTextContent('直接使用工作目录');
 
     const shared = screen.getByTestId('workgroup-member-worktree-shared');
     expect(shared).toHaveTextContent('跟随组默认');
@@ -400,7 +400,7 @@ describe('WorkgroupDashboardTab', () => {
       sessionId: `s-${slug}`,
       failReason: '控制器离线',
       agentConfig: null,
-      worktreeMode: 'WORKSPACE',
+      worktreeMode: 'WORKING_DIRECTORY',
       worktreeScope: null,
       worktreePath: null,
       worktreeBranch: null,

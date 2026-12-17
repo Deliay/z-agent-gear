@@ -19,20 +19,20 @@ interface DeleteWorktreeConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   controllerId: string
-  workspaceId: string
+  workingDirectoryId: string
   worktreePath: string
   sessionCount: number
-  workspaceName?: string
+  workingDirectoryName?: string
 }
 
 export default function DeleteWorktreeConfirmDialog({
   open,
   onOpenChange,
   controllerId,
-  workspaceId,
+  workingDirectoryId,
   worktreePath,
   sessionCount,
-  workspaceName,
+  workingDirectoryName,
 }: DeleteWorktreeConfirmDialogProps) {
   const [deleting, setDeleting] = useState(false)
 
@@ -46,7 +46,7 @@ export default function DeleteWorktreeConfirmDialog({
     setDeleting(true)
     try {
       const { data } = await deleteWorktree({
-        variables: { controllerId, workspaceId, worktreePath },
+        variables: { controllerId, workingDirectoryId, worktreePath },
         refetchQueries: [{ query: HOME_OVERVIEW }],
       })
 
@@ -83,7 +83,7 @@ export default function DeleteWorktreeConfirmDialog({
         <DialogHeader>
           <DialogTitle>确认删除 Worktree</DialogTitle>
           <DialogDescription>
-            确定要删除{workspaceName ? <> Workspace <span className="font-medium text-foreground">{workspaceName}</span> 下的</> : ''} worktree <span className="font-medium text-foreground">{branchName}</span> 吗？此操作将
+            确定要删除{workingDirectoryName ? <> Working Directory <span className="font-medium text-foreground">{workingDirectoryName}</span> 下的</> : ''} worktree <span className="font-medium text-foreground">{branchName}</span> 吗？此操作将
             <span className="text-destructive-text font-medium"> 彻底删除 </span>
             worktree 及其关联数据，且
             <span className="text-destructive-text font-medium"> 不可恢复</span>。

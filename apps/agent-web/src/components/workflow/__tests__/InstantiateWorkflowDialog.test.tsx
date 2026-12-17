@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   home: vi.fn(),
   navigate: vi.fn(),
   refetchHome: vi.fn(),
-  refetchWorkspaces: vi.fn(),
+  refetchWorkingDirectories: vi.fn(),
 }))
 
 vi.mock('@apollo/client/react', () => ({
@@ -101,7 +101,7 @@ const CONFIGURED = [
     sourceTemplateVersion: null,
     sourceKind: 'PLATFORM',
     sourceRepoPath: null,
-    sourceWorkspaceId: null,
+    sourceWorkingDirectoryId: null,
     createdBy: 'AI',
     createdAt: '',
     updatedAt: '',
@@ -115,7 +115,7 @@ const CONFIGURED = [
     sourceTemplateVersion: null,
     sourceKind: 'PLATFORM',
     sourceRepoPath: null,
-    sourceWorkspaceId: null,
+    sourceWorkingDirectoryId: null,
     createdBy: 'AI',
     createdAt: '',
     updatedAt: '',
@@ -157,7 +157,7 @@ function setup(options: {
   gitIsRepo?: boolean
   configuredWorkflows?: typeof CONFIGURED
   capabilities?: Array<{ type: string; available: boolean }>
-  workspaces?: typeof WORKSPACES
+  workingDirectories?: typeof WORKSPACES
   templates?: typeof TEMPLATES
   controllers?: Array<Record<string, unknown>>
 } = {}) {
@@ -168,7 +168,7 @@ function setup(options: {
       { type: 'opencode', available: true },
       { type: 'kimi_code', available: true },
     ],
-    workspaces = WORKSPACES,
+    workingDirectories = WORKSPACES,
     templates = TEMPLATES,
     controllers = [],
   } = options
@@ -177,7 +177,7 @@ function setup(options: {
       configuredWorkflows,
       workflowTemplates: templates,
       controllers,
-      workspaces: [],
+      workingDirectories: [],
     },
     loading: false,
     refetch: h.refetchHome,
@@ -185,7 +185,7 @@ function setup(options: {
   h.useQuery.mockImplementation((doc: unknown, queryOptions?: { skip?: boolean }) => {
     if (queryOptions?.skip) return { data: undefined, loading: false }
     const name = queryName(doc)
-    if (name === 'GetWorkspaces') return { data: { workspaces }, refetch: h.refetchWorkspaces }
+    if (name === 'GetVisibleWorkingDirectories') return { data: { visibleWorkingDirectories: workingDirectories }, refetch: h.refetchWorkingDirectories }
     if (name === 'DetectGitRepo') return { data: { detectGitRepo: { isGitRepo: gitIsRepo } } }
     if (name === 'GetAcpCapabilities') return { data: { acpCapabilities: capabilities }, loading: false }
     return { data: undefined, loading: false }
@@ -198,7 +198,7 @@ function renderDialog(props: Partial<Parameters<typeof InstantiateWorkflowDialog
       open
       onOpenChange={vi.fn()}
       controllerId="ctrl-1"
-      workspaceId="ws-1"
+      workingDirectoryId="ws-1"
       {...props}
     />,
   )
@@ -259,7 +259,7 @@ describe('InstantiateWorkflowDialog 一步直达与状态保持（T-WFI1~8）', 
       source: 'CONFIGURED',
       configuredWorkflowId: 'cw-1',
       controllerId: 'ctrl-1',
-      workspaceId: 'ws-1',
+      workingDirectoryId: 'ws-1',
       name: '工作流一',
     })
     expect(h.navigate).toHaveBeenCalledWith('/workflows/inst-1')
@@ -325,7 +325,7 @@ describe('InstantiateWorkflowDialog 一步直达与状态保持（T-WFI1~8）', 
         open={false}
         onOpenChange={vi.fn()}
         controllerId="ctrl-1"
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
       />,
     )
     rerender(
@@ -333,7 +333,7 @@ describe('InstantiateWorkflowDialog 一步直达与状态保持（T-WFI1~8）', 
         open
         onOpenChange={vi.fn()}
         controllerId="ctrl-1"
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
       />,
     )
     await selectConfigured('工作流一')
@@ -365,7 +365,7 @@ describe('InstantiateWorkflowDialog 一步直达与状态保持（T-WFI1~8）', 
     renderDialog()
     await selectConfigured('工作流一')
 
-    expect(screen.getByText('当前工作区不支持 Git，无法实例化需要 Worktree 的工作流')).toBeInTheDocument()
+    expect(screen.getByText('当前工作目录不支持 Git，无法实例化需要 Worktree 的工作流')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
   })
 
@@ -433,7 +433,7 @@ describe('InstantiateWorkflowDialog 以受控开关验证每次打开重置', ()
             open={open}
             onOpenChange={setOpen}
             controllerId="ctrl-1"
-            workspaceId="ws-1"
+            workingDirectoryId="ws-1"
           />
         </>
       )
@@ -516,11 +516,11 @@ describe('InstantiateWorkflowDialog 摘要阻断主按钮（T-WFI9~11）', () =>
   })
 
   it('T-WFI11b 未选工作区时主按钮禁用并给出原因', async () => {
-    setup({ workspaces: [] })
-    renderDialog({ workspaceId: '' })
+    setup({ workingDirectories: [] })
+    renderDialog({ workingDirectoryId: '' })
     await selectConfigured('工作流一')
 
-    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作区')
+    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作目录')
     expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
   })
 })
@@ -565,7 +565,7 @@ describe('InstantiateWorkflowDialog 执行模式选择与能力降级（T-WFRS-W
 
   const cloudSupported = {
     id: 'ctrl-1',
-    name: '云电脑',
+    name: '云容器',
     type: 'cloud',
     status: 'online',
     resourceScopeCapabilities: {
@@ -576,7 +576,7 @@ describe('InstantiateWorkflowDialog 执行模式选择与能力降级（T-WFRS-W
     },
   }
 
-  it('云电脑默认子工作隔离模式并随实例化提交 isolationMode', async () => {
+  it('云容器默认子工作隔离模式并随实例化提交 isolationMode', async () => {
     setup({ controllers: [cloudSupported] })
     renderDialog()
     await selectConfigured('工作流一')

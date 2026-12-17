@@ -272,7 +272,7 @@ export default function TerminalCard({
       </div>
       {terminal.cwd && (
         <div className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-          <span className="shrink-0">工作目录</span>
+          <span className="shrink-0">运行目录</span>
           <span data-testid="terminal-cwd" title={terminal.cwd} className="min-w-0 truncate font-mono">
             {terminal.cwd}
           </span>

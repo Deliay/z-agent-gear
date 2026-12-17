@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import Sidebar from '../Sidebar';
 import { logger } from '../../lib/logger';
-import type { CloudHostData, HomeOverviewData, HomeOverviewControllerData, HomeOverviewWorkspaceData, SessionData } from '../../graphql/types';
+import type { CloudHostData, HomeOverviewData, HomeOverviewControllerData, HomeOverviewWorkingDirectoryData, SessionData } from '../../graphql/types';
 import type { WorkflowInstanceSummaryData } from '../../graphql/workflow';
 
 const mockUseMutation = vi.fn();
@@ -51,7 +51,7 @@ vi.mock('../cloud-host/NewCloudHostDialog', () => ({
         type="button"
         onClick={() => onCreated({
           id: 'cloud-host-new',
-          name: '新云电脑',
+          name: '新云容器',
           controllerId: 'ctrl-cloud-new',
           status: 'STARTING',
           harnessTypes: ['OPENCODE'],
@@ -61,9 +61,9 @@ vi.mock('../cloud-host/NewCloudHostDialog', () => ({
           deletedAt: null,
         })}
       >
-        提交云电脑
+        提交云容器
       </button>
-      <button type="button" onClick={onClose}>关闭云电脑对话框</button>
+      <button type="button" onClick={onClose}>关闭云容器对话框</button>
     </div>
   ) : null,
 }));
@@ -77,7 +77,7 @@ vi.mock('../cloud-host/GithubProjectSetupDialog', () => ({
   }) => open ? (
     <div data-testid="github-setup-dialog" data-controller-id={controllerId}>
       <span>{cloudHost.name}</span>
-      <span data-testid="github-setup-host-default-workspace">{cloudHost.defaultWorkspace}</span>
+      <span data-testid="github-setup-host-default-workspace">{cloudHost.defaultWorkingDirectory}</span>
       <button type="button" onClick={onClose}>关闭 Github 对话框</button>
     </div>
   ) : null,
@@ -126,7 +126,7 @@ function makeController(overrides: Partial<HomeOverviewControllerData> = {}): Ho
   };
 }
 
-function makeWorkspace(overrides: Partial<HomeOverviewWorkspaceData> = {}): HomeOverviewWorkspaceData {
+function makeWorkspace(overrides: Partial<HomeOverviewWorkingDirectoryData> = {}): HomeOverviewWorkingDirectoryData {
   return {
     id: 'ws-1',
     userId: 'user-1',
@@ -167,13 +167,13 @@ function makeInstance(overrides: Partial<WorkflowInstanceSummaryData> = {}): Wor
     id: 'inst-1',
     configuredWorkflowId: null,
     controllerId: 'ctrl-1',
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     name: '需求A开发',
     currentNodeNames: [],
     lastNodeName: null,
     lastNodeStatus: null,
     archived: false,
-    workspace: { id: 'ws-1', name: 'project' },
+    workingDirectory: { id: 'ws-1', name: 'project' },
     controller: { id: 'ctrl-1', name: '测试控制器' },
     createdAt: '',
     updatedAt: '',
@@ -184,7 +184,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceSummaryData> = {}): Wor
 function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
   return {
     id: 'cloud-host-1',
-    name: '云电脑',
+    name: '云容器',
     controllerId: 'ctrl-1',
     status: 'RUNNING',
     harnessTypes: ['OPENCODE'],
@@ -192,7 +192,7 @@ function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
     activeSessionCount: 0,
     failureReason: null,
     deletedAt: null,
-    hasDefaultWorkspace: true,
+    hasDefaultWorkingDirectory: true,
     ...overrides,
   };
 }
@@ -229,7 +229,7 @@ function mockHome(overrides: Partial<HomeOverviewData> = {}) {
     controllers: [makeController()],
     sessions: [],
     sessionTotalCount: 0,
-    workspaces: [],
+    workingDirectories: [],
     workflowInstances: [],
     todos: [],
     unreadTodoCount: 0,
@@ -267,7 +267,7 @@ function mockCapabilities(enabled = true, supportedHarnesses: CloudHostData['har
   });
 }
 
-/** 渲染侧边栏（默认聚焦「主机」领域以覆盖存量主机/云电脑/网关用例，其余用例按需传入 activeDomain） */
+/** 渲染侧边栏（默认聚焦「主机」领域以覆盖存量主机/云容器/网关用例，其余用例按需传入 activeDomain） */
 function renderSidebar(props: { mobile?: boolean; activeDomain?: 'sessions' | 'workflows' | 'knowledgeBases' | 'hosts' } = {}) {
   const { activeDomain = 'hosts', ...rest } = props;
   return render(<Sidebar name="testuser" activeDomain={activeDomain} {...rest} />);
@@ -285,7 +285,7 @@ describe('Sidebar 集成测试', () => {
 
   it('U-5: Sidebar 的新建会话回调 10 参映射到 CreateSessionInput', async () => {
     mockHome({
-      workspaces: [makeWorkspace()],
+      workingDirectories: [makeWorkspace()],
     });
     renderSidebar();
 
@@ -335,7 +335,7 @@ describe('Sidebar 集成测试', () => {
     it('按 activeDomain 聚焦渲染主机/工作流/会话/知识库，且主机领域保留工作区与网关分组', () => {
       const { rerender } = renderSidebar({ activeDomain: 'hosts' });
       expect(screen.getByTestId('context-panel-domain-hosts')).toBeInTheDocument();
-      expect(screen.getByText('工作区')).toBeInTheDocument();
+      expect(screen.getByText('工作目录')).toBeInTheDocument();
       expect(screen.getByTestId('hosts-gateway-subsection')).toBeInTheDocument();
       expect(screen.queryByTestId('context-panel-domain-sessions')).not.toBeInTheDocument();
 
@@ -385,7 +385,7 @@ describe('Sidebar 集成测试', () => {
     it('显示最深匹配的工作区名', () => {
       mockHome({
         sessions: [makeSession({ id: 'session-1', title: '深层会话', cwd: '/home/user/project/sub/deep' })],
-        workspaces: [
+        workingDirectories: [
           makeWorkspace({ id: 'ws-1', name: 'project', path: '/home/user/project' }),
           makeWorkspace({ id: 'ws-2', name: 'project-sub', path: '/home/user/project/sub' }),
         ],
@@ -400,13 +400,13 @@ describe('Sidebar 集成测试', () => {
     it('不匹配任何工作区时显示未知工作区', () => {
       mockHome({
         sessions: [makeSession({ id: 'session-1', title: '孤立会话', cwd: '/unknown/path' })],
-        workspaces: [makeWorkspace({ id: 'ws-1', name: 'project', path: '/home/user' })],
+        workingDirectories: [makeWorkspace({ id: 'ws-1', name: 'project', path: '/home/user' })],
       });
 
       renderSidebar({ activeDomain: 'sessions' });
 
       expect(screen.getByText('孤立会话')).toBeInTheDocument();
-      expect(screen.getByText('未知工作区')).toBeInTheDocument();
+      expect(screen.getByText('未知工作目录')).toBeInTheDocument();
     });
   });
 
@@ -419,10 +419,10 @@ describe('Sidebar 集成测试', () => {
 
     it('集中平铺展示全部实例并标注所属工作区与状态（不按工作区分组）', () => {
       mockHome({
-        workspaces: [makeWorkspace({ id: 'ws-1', name: 'project' })],
+        workingDirectories: [makeWorkspace({ id: 'ws-1', name: 'project' })],
         workflowInstances: [
-          makeInstance({ id: 'inst-1', name: '实例一', workspace: { id: 'ws-1', name: 'project' } }),
-          makeInstance({ id: 'inst-2', name: '实例二', workspaceId: 'ws-deleted', workspace: null }),
+          makeInstance({ id: 'inst-1', name: '实例一', workingDirectory: { id: 'ws-1', name: 'project' } }),
+          makeInstance({ id: 'inst-2', name: '实例二', workingDirectoryId: 'ws-deleted', workingDirectory: null }),
         ],
       });
 
@@ -434,7 +434,7 @@ describe('Sidebar 集成测试', () => {
       const cards = screen.getAllByTestId('workflow-instance-card');
       expect(cards[0]).toHaveTextContent('project');
       expect(cards[0]).not.toHaveTextContent('测试控制器');
-      expect(screen.getByText('未知工作区')).toBeInTheDocument();
+      expect(screen.getByText('未知工作目录')).toBeInTheDocument();
       expect(screen.getByText('实例一').closest('a')?.getAttribute('href')).toBe('/workflows/inst-1');
     });
 
@@ -471,7 +471,7 @@ describe('Sidebar 集成测试', () => {
     it('无工作区时不显示「无工作区」，工作区分组仍可展开为空', () => {
       renderSidebar({ activeDomain: 'hosts' });
       expect(screen.queryByText('无工作区')).not.toBeInTheDocument();
-      expect(screen.getByText('工作区')).toBeInTheDocument();
+      expect(screen.getByText('工作目录')).toBeInTheDocument();
     });
   });
 
@@ -716,8 +716,8 @@ describe('Sidebar 集成测试', () => {
     });
   });
 
-  describe('云电脑体验（Phase 8）', () => {
-    it('T-AW1 云电脑显示云图标，普通主机不显示', () => {
+  describe('云容器体验（Phase 8）', () => {
+    it('T-AW1 云容器显示云图标，普通主机不显示', () => {
       mockHome({
         controllers: [
           makeController({ id: 'ctrl-cloud', type: 'cloud', cloudHost: makeCloudHost() }),
@@ -734,9 +734,9 @@ describe('Sidebar 集成测试', () => {
       ['STARTING', '启动中'],
       ['RUNNING', '运行中'],
       ['STOPPING', '停止中'],
-      ['STOPPED', '已销毁'],
+      ['STOPPED', '已停止'],
       ['FAILED', '失败'],
-    ] as const)('T-AW6 %s 映射为「%s」且已销毁仍可进入', (status, label) => {
+    ] as const)('T-AW6 %s 映射为「%s」且已停止仍可进入', (status, label) => {
       mockHome({
         controllers: [
           makeController({ id: 'ctrl-cloud', type: 'cloud', cloudHost: makeCloudHost({ status }) }),
@@ -766,24 +766,24 @@ describe('Sidebar 集成测试', () => {
       expect(screen.getByTestId('cloud-host-status')).toHaveTextContent('失败 · container exited');
     });
 
-    it('T-AW2 capabilities.enabled=false 时隐藏新建云电脑入口', () => {
+    it('T-AW2 capabilities.enabled=false 时隐藏新建云容器入口', () => {
       mockCapabilities(false, []);
       renderSidebar();
 
-      expect(screen.queryByLabelText('新建云电脑')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('新建云容器')).not.toBeInTheDocument();
     });
 
-    it('T-AW2 无活跃云电脑时显示新建入口并可打开对话框', () => {
+    it('T-AW2 无活跃云容器时显示新建入口并可打开对话框', () => {
       renderSidebar();
 
-      const entry = screen.getByLabelText('新建云电脑');
+      const entry = screen.getByLabelText('新建云容器');
       expect(entry).not.toBeDisabled();
       fireEvent.click(entry);
 
       expect(screen.getByTestId('new-cloud-host-dialog')).toBeInTheDocument();
     });
 
-    it('T-AW2 已有 RUNNING 云电脑时入口仍可点击并打开对话框', () => {
+    it('T-AW2 已有 RUNNING 云容器时入口仍可点击并打开对话框', () => {
       mockHome({
         controllers: [
           makeController({ id: 'ctrl-cloud', type: 'cloud', cloudHost: makeCloudHost({ status: 'RUNNING' }) }),
@@ -792,9 +792,9 @@ describe('Sidebar 集成测试', () => {
 
       renderSidebar();
 
-      const entry = screen.getByLabelText('新建云电脑');
+      const entry = screen.getByLabelText('新建云容器');
       expect(entry).not.toBeDisabled();
-      expect(entry).toHaveAttribute('title', '新建云电脑');
+      expect(entry).toHaveAttribute('title', '新建云容器');
       fireEvent.click(entry);
       expect(screen.getByTestId('new-cloud-host-dialog')).toBeInTheDocument();
     });
@@ -808,27 +808,27 @@ describe('Sidebar 集成测试', () => {
 
       renderSidebar();
 
-      expect(screen.getByLabelText('新建云电脑')).not.toBeDisabled();
+      expect(screen.getByLabelText('新建云容器')).not.toBeDisabled();
     });
 
     it('T-AW4 新建成功后 refetch HOME_OVERVIEW 并进入主机配置页', () => {
       renderSidebar();
 
-      fireEvent.click(screen.getByLabelText('新建云电脑'));
-      fireEvent.click(screen.getByText('提交云电脑'));
+      fireEvent.click(screen.getByLabelText('新建云容器'));
+      fireEvent.click(screen.getByText('提交云容器'));
 
       expect(mockRefetch).toHaveBeenCalled();
       expect(mockNavigate).toHaveBeenCalledWith('/settings?controllerId=ctrl-cloud-new');
       expect(screen.queryByTestId('new-cloud-host-dialog')).not.toBeInTheDocument();
     });
 
-    it('T-AW14 mobile Sidebar 同样可达新建云电脑入口', () => {
+    it('T-AW14 mobile Sidebar 同样可达新建云容器入口', () => {
       renderSidebar({ mobile: true });
 
-      expect(screen.getByLabelText('新建云电脑')).toBeInTheDocument();
+      expect(screen.getByLabelText('新建云容器')).toBeInTheDocument();
     });
 
-    it('已销毁条目置灰但仍可进入', () => {
+    it('已停止条目置灰但仍可进入', () => {
       mockHome({
         controllers: [
           makeController({ id: 'ctrl-cloud', type: 'cloud', cloudHost: makeCloudHost({ status: 'STOPPED' }) }),
@@ -935,7 +935,7 @@ describe('Sidebar 集成测试', () => {
       );
     });
 
-    it('无默认工作区的 RUNNING 云电脑展示无工作区提示且不展示默认会话失败', () => {
+    it('无默认工作区的 RUNNING 云容器展示无工作区提示且不展示默认会话失败', () => {
       mockHome({
         controllers: [
           makeController({
@@ -944,7 +944,7 @@ describe('Sidebar 集成测试', () => {
             cloudHost: makeCloudHost({
               status: 'RUNNING',
               defaultSessionId: null,
-              hasDefaultWorkspace: false,
+              hasDefaultWorkingDirectory: false,
             }),
           }),
         ],
@@ -953,7 +953,7 @@ describe('Sidebar 集成测试', () => {
       renderSidebar();
 
       expect(screen.getByTestId('cloud-host-no-workspace-hint')).toHaveTextContent(
-        '未创建默认工作区，请先创建或绑定工作区',
+        '未创建默认工作目录，请先创建或绑定工作目录',
       );
       expect(screen.queryByTestId('cloud-host-default-session-hint')).not.toBeInTheDocument();
     });
@@ -967,11 +967,11 @@ describe('Sidebar 集成测试', () => {
             cloudHost: makeCloudHost({
               status: 'RUNNING',
               defaultSessionId: null,
-              hasDefaultWorkspace: false,
+              hasDefaultWorkingDirectory: false,
             }),
           }),
         ],
-        workspaces: [
+        workingDirectories: [
           makeWorkspace({ id: 'ws-1', controllerId: 'ctrl-cloud', name: 'workspace', path: '/root/workspace' }),
         ],
       });
@@ -982,13 +982,13 @@ describe('Sidebar 集成测试', () => {
       expect(screen.queryByTestId('cloud-host-default-session-hint')).not.toBeInTheDocument();
     });
 
-    it('无默认工作区时展示 Github 入口与新建工作区入口并跳转设置页', () => {
+    it('无默认工作区时展示 Github 入口与新建工作目录入口并跳转设置页', () => {
       mockHome({
         controllers: [
           makeController({
             id: 'ctrl-cloud',
             type: 'cloud',
-            cloudHost: makeCloudHost({ status: 'RUNNING', hasDefaultWorkspace: false }),
+            cloudHost: makeCloudHost({ status: 'RUNNING', hasDefaultWorkingDirectory: false }),
           }),
         ],
       });
@@ -996,21 +996,21 @@ describe('Sidebar 集成测试', () => {
       const { rerender } = renderSidebar();
 
       expect(screen.getByLabelText('Github 项目设置')).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('新建工作区'));
+      fireEvent.click(screen.getByLabelText('新建工作目录'));
       expect(mockNavigate).toHaveBeenCalledWith('/settings?controllerId=ctrl-cloud');
 
-      // 有工作区时不展示「新建工作区」入口（避免与已建工作区语义冲突）
+      // 有工作区时不展示「新建工作目录」入口（避免与已建工作区语义冲突）
       mockHome({
         controllers: [
           makeController({
             id: 'ctrl-cloud',
             type: 'cloud',
-            cloudHost: makeCloudHost({ status: 'RUNNING', hasDefaultWorkspace: true }),
+            cloudHost: makeCloudHost({ status: 'RUNNING', hasDefaultWorkingDirectory: true }),
           }),
         ],
       });
       rerender(<Sidebar name="testuser" />);
-      expect(screen.queryByLabelText('新建工作区')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('新建工作目录')).not.toBeInTheDocument();
     });
 
     it('多 Harness 且无默认会话时不展示任何失败/无工作区提示', () => {
@@ -1034,7 +1034,7 @@ describe('Sidebar 集成测试', () => {
       expect(screen.queryByTestId('cloud-host-default-session-hint')).not.toBeInTheDocument();
     });
 
-    it('云电脑未运行时禁用新建会话入口并提示', () => {
+    it('云容器未运行时禁用新建会话入口并提示', () => {
       mockHome({
         controllers: [
           makeController({ id: 'ctrl-cloud', type: 'cloud', cloudHost: makeCloudHost({ status: 'STOPPED' }) }),
@@ -1044,18 +1044,18 @@ describe('Sidebar 集成测试', () => {
       renderSidebar();
 
       const buttons = screen.getAllByLabelText('新建会话');
-      const sectionButton = buttons.find((button) => button.getAttribute('title') === '云电脑未运行，无法创建会话');
+      const sectionButton = buttons.find((button) => button.getAttribute('title') === '云容器未运行，无法创建会话');
       expect(sectionButton).toBeDefined();
       expect(sectionButton).toBeDisabled();
     });
 
-    it('T-AW-G1 仅 RUNNING 云电脑的工作区展示 Github 入口，local/STOPPED 不展示', () => {
+    it('T-AW-G1 仅 RUNNING 云容器的工作区展示 Github 入口，local/STOPPED 不展示', () => {
       mockHome({
         controllers: [
           makeController({
             id: 'ctrl-cloud',
             type: 'cloud',
-            cloudHost: makeCloudHost({ defaultWorkspace: '/root/workspace' }),
+            cloudHost: makeCloudHost({ defaultWorkingDirectory: '/root/workspace' }),
           }),
           makeController({ id: 'ctrl-local', type: 'local' }),
           makeController({
@@ -1071,13 +1071,13 @@ describe('Sidebar 集成测试', () => {
       expect(screen.getAllByLabelText('Github 项目设置')).toHaveLength(1);
     });
 
-    it('T-AW-G2 点击 Github 入口打开设置弹窗并固定当前云电脑', () => {
+    it('T-AW-G2 点击 Github 入口打开设置弹窗并固定当前云容器', () => {
       mockHome({
         controllers: [
           makeController({
             id: 'ctrl-cloud',
             type: 'cloud',
-            cloudHost: makeCloudHost({ defaultWorkspace: '/root/workspace' }),
+            cloudHost: makeCloudHost({ defaultWorkingDirectory: '/root/workspace' }),
           }),
         ],
       });

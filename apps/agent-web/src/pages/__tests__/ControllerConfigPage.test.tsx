@@ -34,11 +34,11 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 
-vi.mock('@/components/settings/WorkspaceSection', () => ({
-  default: ({ onWorkspaceCreated }: { onWorkspaceCreated?: (w: { id: string }) => void }) => (
+vi.mock('@/components/settings/WorkingDirectorySection', () => ({
+  default: ({ onWorkingDirectoryCreated }: { onWorkingDirectoryCreated?: (w: { id: string }) => void }) => (
     <div data-testid="workspace-section">
-      WorkspaceSection
-      <button type="button" onClick={() => onWorkspaceCreated?.({ id: 'ws-1' })}>
+      WorkingDirectorySection
+      <button type="button" onClick={() => onWorkingDirectoryCreated?.({ id: 'ws-1' })}>
         mock-workspace-created
       </button>
     </div>
@@ -112,7 +112,7 @@ vi.mock('@/components/workflow/ConfigureRepoWorkflowDialog', () => ({
 function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
   return {
     id: 'cloud-1',
-    name: '云电脑 A',
+    name: '云容器 A',
     controllerId: 'ctrl-1',
     status: 'RUNNING',
     harnessTypes: ['OPENCODE'],
@@ -173,7 +173,7 @@ describe('ControllerConfigPage', () => {
     expect(onBack).toHaveBeenCalledOnce();
   });
 
-  it('T-SET-BC: 面包屑「设置中心 / 控制器与云电脑 / 主机名」+ 顶部 Tabs 切换（T-UIUX-CTRL1）', () => {
+  it('T-SET-BC: 面包屑「设置中心 / 控制器与云容器 / 主机名」+ 顶部 Tabs 切换（T-UIUX-CTRL1）', () => {
     mockControllers([makeController({ id: 'ctrl-1', name: '生产主机-01' })]);
     const onBack = vi.fn();
 
@@ -182,7 +182,7 @@ describe('ControllerConfigPage', () => {
     const breadcrumb = screen.getByTestId('controller-config-breadcrumb');
     expect(breadcrumb).toBeDefined();
     expect(breadcrumb.textContent).toContain('设置中心');
-    expect(breadcrumb.textContent).toContain('控制器与云电脑');
+    expect(breadcrumb.textContent).toContain('控制器与云容器');
     expect(breadcrumb.textContent).toContain('生产主机-01');
 
     fireEvent.click(screen.getByTestId('breadcrumb-back-settings'));
@@ -208,7 +208,7 @@ describe('ControllerConfigPage', () => {
     expect(screen.getByText('加载中...')).toBeDefined();
   });
 
-  it('should render WorkspaceSection by default', () => {
+  it('should render WorkingDirectorySection by default', () => {
     mockControllers([]);
 
     render(<ControllerConfigPage {...defaultProps} />);
@@ -228,13 +228,13 @@ describe('ControllerConfigPage', () => {
     expect(screen.queryByTestId('workspace-section')).toBeNull();
   });
 
-  it('should switch back to WorkspaceSection when clicking workspace nav', () => {
+  it('should switch back to WorkingDirectorySection when clicking workspace nav', () => {
     mockControllers([]);
 
     render(<ControllerConfigPage {...defaultProps} />);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
-    fireEvent.click(screen.getByRole('tab', { name: '工作区' }));
+    fireEvent.click(screen.getByRole('tab', { name: '工作目录' }));
 
     expect(screen.getByTestId('workspace-section')).toBeDefined();
   });
@@ -244,12 +244,12 @@ describe('ControllerConfigPage', () => {
 
     render(<ControllerConfigPage {...defaultProps} />);
 
-    expect(screen.getByRole('tab', { name: '工作区' })).toBeDefined();
+    expect(screen.getByRole('tab', { name: '工作目录' })).toBeDefined();
     expect(screen.getByRole('tab', { name: 'Harness 工具' })).toBeDefined();
   });
 
-  describe('云电脑配置页', () => {
-    it('T-AW6/T-AW12 RUNNING 云电脑展示状态、活动会话数、停止按钮，且工作区/Harness 两栏一致', () => {
+  describe('云容器配置页', () => {
+    it('T-AW6/T-AW12 RUNNING 云容器展示状态、活动会话数、停止按钮，且工作区/Harness 两栏一致', () => {
       mockControllers([
         makeController({
           type: 'cloud',
@@ -262,15 +262,15 @@ describe('ControllerConfigPage', () => {
       expect(screen.getByTestId('cloud-host-panel')).toBeInTheDocument();
       expect(screen.getByText('运行中')).toBeInTheDocument();
       expect(screen.getByText('2')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: '停止云电脑' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: '删除云电脑' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '停止云容器' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '删除云容器' })).not.toBeInTheDocument();
       expect(screen.getByTestId('workspace-section')).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
       expect(screen.getByTestId('harness-section')).toBeInTheDocument();
     });
 
-    it('T-HW-DETAIL1 自定义 Harness 云电脑展示 harnessKey 而非空', () => {
+    it('T-HW-DETAIL1 自定义 Harness 云容器展示 harnessKey 而非空', () => {
       mockControllers([
         makeController({
           type: 'cloud',
@@ -307,22 +307,22 @@ describe('ControllerConfigPage', () => {
       expect(screen.getByText('OpenCode, my_agent')).toBeInTheDocument();
     });
 
-    it('T-AW9 STOPPED 云电脑展示删除入口、无停止入口', () => {
+    it('T-AW9 STOPPED 云容器展示删除入口、无停止入口', () => {
       mockControllers([
         makeController({ type: 'cloud', cloudHost: makeCloudHost({ status: 'STOPPED' }) }),
       ]);
 
       render(<ControllerConfigPage {...defaultProps} />);
 
-      expect(screen.getByText('已销毁')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: '删除云电脑' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: '停止云电脑' })).not.toBeInTheDocument();
+      expect(screen.getByText('已停止')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '删除云容器' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '停止云容器' })).not.toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: '删除云电脑' }));
+      fireEvent.click(screen.getByRole('button', { name: '删除云容器' }));
       expect(screen.getByTestId('delete-cloud-host-dialog')).toBeInTheDocument();
     });
 
-    it('FAILED 云电脑展示失败原因并可删除', () => {
+    it('FAILED 云容器展示失败原因并可删除', () => {
       mockControllers([
         makeController({
           type: 'cloud',
@@ -333,7 +333,7 @@ describe('ControllerConfigPage', () => {
       render(<ControllerConfigPage {...defaultProps} />);
 
       expect(screen.getByTestId('cloud-host-failure-reason')).toHaveTextContent('失败原因：container exited');
-      expect(screen.getByRole('button', { name: '删除云电脑' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '删除云容器' })).toBeInTheDocument();
     });
 
     it('T-AW9 RUNNING 无删除入口，点击停止打开停止对话框', () => {
@@ -343,22 +343,22 @@ describe('ControllerConfigPage', () => {
 
       render(<ControllerConfigPage {...defaultProps} />);
 
-      expect(screen.queryByRole('button', { name: '删除云电脑' })).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: '停止云电脑' }));
+      expect(screen.queryByRole('button', { name: '删除云容器' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '停止云容器' }));
       expect(screen.getByTestId('stop-cloud-host-dialog')).toBeInTheDocument();
     });
 
-    it('T-AW11 普通主机不展示云电脑面板/停止/删除', () => {
+    it('T-AW11 普通主机不展示云容器面板/停止/删除', () => {
       mockControllers([makeController({ type: 'local' })]);
 
       render(<ControllerConfigPage {...defaultProps} />);
 
       expect(screen.queryByTestId('cloud-host-panel')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: '停止云电脑' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: '删除云电脑' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '停止云容器' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '删除云容器' })).not.toBeInTheDocument();
     });
 
-    it('RUNNING/STOPPED 云电脑展示已挂载云存储并可跳转设置', () => {
+    it('RUNNING/STOPPED 云容器展示已挂载云存储并可跳转设置', () => {
       const onOpenStorage = vi.fn();
       mockControllers([
         makeController({
@@ -417,7 +417,7 @@ describe('ControllerConfigPage', () => {
       expect(block).toHaveTextContent('820 credits/小时');
     });
 
-    it('STARTING 云电脑不展示已挂载云存储', () => {
+    it('STARTING 云容器不展示已挂载云存储', () => {
       mockControllers([
         makeController({
           type: 'cloud',
@@ -440,7 +440,7 @@ describe('ControllerConfigPage', () => {
       expect(screen.queryByTestId('cloud-host-storage')).not.toBeInTheDocument();
     });
 
-    it('T-AW-G1/G12 云电脑展示工作负载页签与 Github 页签入口', () => {
+    it('T-AW-G1/G12 云容器展示工作负载页签与 Github 页签入口', () => {
       mockControllers([
         makeController({ type: 'cloud', cloudHost: makeCloudHost({ status: 'RUNNING' }) }),
       ]);
@@ -458,7 +458,7 @@ describe('ControllerConfigPage', () => {
       expect(screen.getByTestId('github-setup-dialog')).toHaveAttribute('data-controller-id', 'ctrl-1');
     });
 
-    it('T-AW-G13 非 RUNNING 云电脑的 Github 入口禁用', () => {
+    it('T-AW-G13 非 RUNNING 云容器的 Github 入口禁用', () => {
       mockControllers([
         makeController({ type: 'cloud', cloudHost: makeCloudHost({ status: 'STOPPED' }) }),
       ]);
@@ -504,7 +504,7 @@ describe('ControllerConfigPage', () => {
       render(<ControllerConfigPage {...defaultProps} />);
 
       const scrollArea = screen.getByTestId('mobile-section-scroll');
-      const workspaceTab = screen.getByRole('tab', { name: '工作区' });
+      const workspaceTab = screen.getByRole('tab', { name: '工作目录' });
       const harnessTab = screen.getByRole('tab', { name: 'Harness 工具' });
 
       expect(scrollArea).not.toContainElement(workspaceTab);
@@ -518,7 +518,7 @@ describe('ControllerConfigPage', () => {
       expect(screen.getByTestId('workspace-section')).toBeInTheDocument();
     });
 
-    it('云电脑移动端 Github 页签展示设置入口，工作负载页签无入口', () => {
+    it('云容器移动端 Github 页签展示设置入口，工作负载页签无入口', () => {
       mockIsMobile.mockReturnValue(true);
       mockControllers([
         makeController({ type: 'cloud', cloudHost: makeCloudHost({ status: 'RUNNING' }) }),
@@ -533,13 +533,13 @@ describe('ControllerConfigPage', () => {
       expect(screen.getByRole('button', { name: 'GitHub 项目设置' })).toBeInTheDocument();
     });
 
-    it('普通主机移动端同样渲染 2 个 tab 且不展示云电脑面板', () => {
+    it('普通主机移动端同样渲染 2 个 tab 且不展示云容器面板', () => {
       mockIsMobile.mockReturnValue(true);
       mockControllers([makeController({ type: 'local' })]);
 
       render(<ControllerConfigPage {...defaultProps} />);
 
-      expect(screen.getByRole('tab', { name: '工作区' })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: '工作目录' })).toBeInTheDocument();
       expect(screen.getByRole('tab', { name: 'Harness 工具' })).toBeInTheDocument();
       expect(screen.queryByTestId('cloud-host-panel')).not.toBeInTheDocument();
     });
@@ -633,7 +633,7 @@ describe('ControllerConfigPage 工作流页签（T-RW-WEB6）', () => {
         version: '2.18.0',
         cloudHost: makeCloudHost({
           status: 'RUNNING',
-          defaultWorkspace: '/home/worker/workspace/project',
+          defaultWorkingDirectory: '/home/worker/workspace/project',
         }),
       }),
     ]);
@@ -659,21 +659,21 @@ describe('ControllerConfigPage 工作流页签（T-RW-WEB6）', () => {
     });
   });
 
-  it('GitHub 项目设置成功 → 按 defaultWorkspace 定位工作区并检测提示', async () => {
+  it('GitHub 项目设置成功 → 按 defaultWorkingDirectory 定位工作区并检测提示', async () => {
     mockControllers([
       makeController({
         type: 'cloud',
         version: '2.18.0',
         cloudHost: makeCloudHost({
           status: 'RUNNING',
-          defaultWorkspace: '/home/worker/workspace/project',
+          defaultWorkingDirectory: '/home/worker/workspace/project',
         }),
       }),
     ]);
     mockClientQuery
       .mockResolvedValueOnce({
         data: {
-          controllerWorkspaces: [
+          workingDirectories: [
             { id: 'ws-default', path: '/home/worker/workspace/project' },
           ],
         },
@@ -882,7 +882,7 @@ describe('ControllerConfigPage 工作组件版本区块（T-UPG-W）', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
     await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith('云电脑未在线，请稍后重试或等待自动升级'),
+      expect(mockToastError).toHaveBeenCalledWith('云容器未在线，请稍后重试或等待自动升级'),
     );
     expect(screen.getByRole('button', { name: '立即升级' })).toBeEnabled();
   });
@@ -953,7 +953,7 @@ describe('ControllerConfigPage 本地控制器能力开放（#613）', () => {
     expect(screen.queryByRole('button', { name: 'GitHub 项目设置' })).toBeNull();
   });
 
-  it('T-LIL-WEB3 云电脑 GitHub tab 保持「项目设置 + Issues 联动」', () => {
+  it('T-LIL-WEB3 云容器 GitHub tab 保持「项目设置 + Issues 联动」', () => {
     mockControllers([
       makeController({
         type: 'cloud',

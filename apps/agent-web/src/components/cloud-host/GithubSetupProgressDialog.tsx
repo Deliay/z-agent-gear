@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react'
 import { useNavigate } from 'react-router-dom'
-import { CLOUD_HOST, CLOUD_HOST_SETUP_OPERATION, GET_CONTROLLER_WORKSPACES_ENABLED } from '../../graphql/queries'
+import { CLOUD_HOST, CLOUD_HOST_SETUP_OPERATION, GET_ENABLED_WORKING_DIRECTORIES } from '../../graphql/queries'
 import { RETRY_CLOUD_HOST_SETUP_OPERATION } from '../../graphql/mutations'
 import type {
   CloudHostData,
@@ -29,11 +29,11 @@ interface GithubSetupProgressDialogProps {
   operationId: string | null
   onClose: () => void
   /**
-   * 可选前置阶段「启动云电脑」：新建云电脑 + Git 项目编排时传入，
+   * 可选前置阶段「启动云容器」：新建云容器 + Git 项目编排时传入，
    * 由本对话框以 1.5s 轮询 `cloudHost(id)` 驱动；旧入口不传，保持三阶段。
    */
   hostId?: string
-  /** 云电脑启动成功（RUNNING）时回调一次，供调用方发起项目准备 */
+  /** 云容器启动成功（RUNNING）时回调一次，供调用方发起项目准备 */
   onHostRunning?: (host: CloudHostData) => void
   /** 启动失败时点击「返回新建」的回调（回到新建表单，不自动重建实例） */
   onStartupFailed?: () => void
@@ -46,7 +46,7 @@ interface GithubSetupProgressDialogProps {
 }
 
 const STEP_LABELS: Record<string, string> = {
-  startup: '启动云电脑',
+  startup: '启动云容器',
   workload: '工作负载设置',
   gitSetup: 'Git 项目设置',
   session: '会话创建',
@@ -75,31 +75,31 @@ function getErrorMessage(error: unknown): string {
   return '重试失败，请稍后重试'
 }
 
-/** 云电脑状态 → 「启动云电脑」阶段展示 */
+/** 云容器状态 → 「启动云容器」阶段展示 */
 function startupStepFromHost(host: CloudHostData): {
   status: CloudHostSetupStepStatus
   detail: string | null
 } {
-  if (host.deletedAt) return { status: 'FAILED', detail: '云电脑已删除' }
+  if (host.deletedAt) return { status: 'FAILED', detail: '云容器已删除' }
   switch (host.status) {
     case 'RUNNING':
       return { status: 'SUCCEEDED', detail: null }
     case 'FAILED':
-      return { status: 'FAILED', detail: host.failureReason ?? '云电脑启动失败' }
+      return { status: 'FAILED', detail: host.failureReason ?? '云容器启动失败' }
     case 'STOPPING':
-      return { status: 'FAILED', detail: '云电脑正在停止' }
+      return { status: 'FAILED', detail: '云容器正在停止' }
     case 'STOPPED':
-      return { status: 'FAILED', detail: '云电脑已停止' }
+      return { status: 'FAILED', detail: '云容器已停止' }
     default:
       return { status: 'RUNNING', detail: null }
   }
 }
 
 /**
- * Git 项目设置 / 工作负载安装 / 新建云电脑编排的进度对话框。
+ * Git 项目设置 / 工作负载安装 / 新建云容器编排的进度对话框。
  *
  * 每 1.5s 轮询 operation；加载分支只认 `loading && !data`，轮询期间不卸载内容。
- * 传入 `hostId` 时额外展示「启动云电脑」前置阶段（同样 1.5s 轮询），旧入口保持三阶段。
+ * 传入 `hostId` 时额外展示「启动云容器」前置阶段（同样 1.5s 轮询），旧入口保持三阶段。
  * 前端只展示步骤状态与后端给出的可读 detail/error，不展示 token 或脚本命令。
  */
 export default function GithubSetupProgressDialog({
@@ -156,7 +156,7 @@ export default function GithubSetupProgressDialog({
     }
   }, [open])
 
-  // 云电脑启动成功：每个 hostId 只通知调用方一次（避免轮询重复触发 setup）
+  // 云容器启动成功：每个 hostId 只通知调用方一次（避免轮询重复触发 setup）
   useEffect(() => {
     if (!open || !hostId || !host) return
     if (host.status !== 'RUNNING' || host.deletedAt) return
@@ -185,8 +185,8 @@ export default function GithubSetupProgressDialog({
     if (operation.status !== 'SUCCEEDED' || !operation.sessionId) return
     if (navigatedRef.current) return
     navigatedRef.current = true
-    // Git 项目设置成功后工作区列表新增条目：刷新首页与控制器工作区查询
-    void Promise.resolve(client.refetchQueries({ include: [GET_CONTROLLER_WORKSPACES_ENABLED] }))
+    // Git 项目设置成功后工作区列表新增条目：刷新首页与工作目录查询
+    void Promise.resolve(client.refetchQueries({ include: [GET_ENABLED_WORKING_DIRECTORIES] }))
       .catch(() => undefined)
       .then(() => Promise.resolve(refetchHome()).catch(() => undefined))
       .finally(() => {
@@ -243,7 +243,7 @@ export default function GithubSetupProgressDialog({
             {operation?.kind === 'INSTALL_WORKLOAD'
               ? '正在安装工作负载...'
               : hostId && !operationId
-                ? '正在启动云电脑...'
+                ? '正在启动云容器...'
                 : '正在配置仓库与会话...'}
           </DialogDescription>
         </DialogHeader>
@@ -316,7 +316,7 @@ export default function GithubSetupProgressDialog({
 
             {startupFailed && (
               <p role="alert" className="break-words text-sm text-destructive-text">
-                云电脑启动失败，请删除后重新创建
+                云容器启动失败，请删除后重新创建
               </p>
             )}
 

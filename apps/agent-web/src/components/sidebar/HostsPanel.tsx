@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Cloud, GitBranch, Plus, Settings } from 'lucide-react';
 import type {
   HomeOverviewControllerData,
-  HomeOverviewWorkspaceData,
+  HomeOverviewWorkingDirectoryData,
   SessionData,
 } from '@/graphql/types';
 import {
@@ -17,13 +17,13 @@ import GatewayItem from '../GatewayItem';
 
 export interface HostsPanelProps {
   controllers: HomeOverviewControllerData[];
-  allWorkspaces: HomeOverviewWorkspaceData[];
+  allWorkingDirectories: HomeOverviewWorkingDirectoryData[];
   sessions: SessionData[];
-  resolveWorkspaceName: (session: SessionData) => string;
+  resolveWorkingDirectoryName: (session: SessionData) => string;
   onCreateSession: (
     controllerId: string,
     acpServerType: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     enableWorktree?: boolean,
     worktreeBranchSuffix?: string,
     mcpServerIds?: string[],
@@ -68,12 +68,12 @@ function OnlineControllerPicker({
   );
 }
 
-/** 主机与网关领域专视图：控制器/云电脑 → 工作区 → Worktree 树 + 在线主机端口转发网关 */
+/** 主机与网关领域专视图：控制器/云容器 → 工作目录 → Worktree 树 + 在线主机端口转发网关 */
 export default function HostsPanel({
   controllers,
-  allWorkspaces,
+  allWorkingDirectories,
   sessions,
-  resolveWorkspaceName,
+  resolveWorkingDirectoryName,
   onCreateSession,
   onOpenNewSession,
   onOpenGithubSetup,
@@ -109,7 +109,7 @@ export default function HostsPanel({
       className="min-h-0 flex-1 overflow-y-auto p-2"
     >
       {controllers.length === 0 ? (
-        <p className="px-3 py-6 text-center text-xs text-muted-foreground">暂无主机或云电脑</p>
+        <p className="px-3 py-6 text-center text-xs text-muted-foreground">暂无主机或云容器</p>
       ) : (
         <ul className="space-y-1" data-testid="sidebar-host-list">
           {controllers.map((controller) => {
@@ -121,7 +121,7 @@ export default function HostsPanel({
             const cloudHostRunning = isCloud && cloudHost?.status === 'RUNNING' && !cloudHost.deletedAt;
             const dimmed = isCloud ? cloudTerminal : isOffline;
             const controllerSessions = sessions.filter((s) => s.controllerId === controller.id);
-            const controllerWorkspaces = allWorkspaces.filter(
+            const controllerWorkingDirectories = allWorkingDirectories.filter(
               (w) => w.controllerId === controller.id && w.isEnabled,
             );
 
@@ -167,17 +167,17 @@ export default function HostsPanel({
                               : ''}
                           </span>
                           {cloudHostRunning &&
-                            cloudHost.hasDefaultWorkspace === false &&
-                            controllerWorkspaces.length === 0 && (
+                            cloudHost.hasDefaultWorkingDirectory === false &&
+                            controllerWorkingDirectories.length === 0 && (
                               <span
                                 className="truncate text-xs text-muted-foreground"
                                 data-testid="cloud-host-no-workspace-hint"
                               >
-                                未创建默认工作区，请先创建或绑定工作区
+                                未创建默认工作目录，请先创建或绑定工作目录
                               </span>
                             )}
                           {cloudHostRunning &&
-                            cloudHost.hasDefaultWorkspace !== false &&
+                            cloudHost.hasDefaultWorkingDirectory !== false &&
                             (cloudHost.harnessKeys ?? cloudHost.harnessTypes).length === 1 &&
                             !cloudHost.defaultSessionId && (
                               <span
@@ -193,7 +193,7 @@ export default function HostsPanel({
                   </button>
                   <button
                     type="button"
-                    title={isCloud && !cloudHostRunning ? '云电脑未运行，无法创建会话' : '新建会话'}
+                    title={isCloud && !cloudHostRunning ? '云容器未运行，无法创建会话' : '新建会话'}
                     aria-label="新建会话"
                     disabled={isCloud && !cloudHostRunning}
                     onClick={(e) => {
@@ -232,9 +232,9 @@ export default function HostsPanel({
                 {isExpanded && (
                   <div className="mt-0.5 space-y-0.5">
                     <TreeSection
-                      title="工作区"
-                      count={controllerWorkspaces.length}
-                      hasContent={controllerWorkspaces.length > 0}
+                      title="工作目录"
+                      count={controllerWorkingDirectories.length}
+                      hasContent={controllerWorkingDirectories.length > 0}
                       level={1}
                       actions={
                         cloudHostRunning ? (
@@ -248,11 +248,11 @@ export default function HostsPanel({
                             >
                               <GitBranch className="size-3" />
                             </button>
-                            {cloudHost?.hasDefaultWorkspace === false && (
+                            {cloudHost?.hasDefaultWorkingDirectory === false && (
                               <button
                                 type="button"
-                                aria-label="新建工作区"
-                                title="新建工作区"
+                                aria-label="新建工作目录"
+                                title="新建工作目录"
                                 onClick={() => navigate(`/settings?controllerId=${controller.id}`)}
                                 className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
                               >
@@ -263,16 +263,16 @@ export default function HostsPanel({
                         ) : undefined
                       }
                     >
-                      {controllerWorkspaces.map((ws) => (
+                      {controllerWorkingDirectories.map((ws) => (
                         <WorktreeSidebarGroup
                           key={ws.id}
-                          workspaceId={ws.id}
+                          workingDirectoryId={ws.id}
                           controllerId={controller.id}
-                          workspaceName={ws.name}
+                          workingDirectoryName={ws.name}
                           controllers={controllers}
                           worktrees={ws.worktrees ?? []}
                           fallbackSessions={controllerSessions.filter((s) => {
-                            if (s.worktreePath && resolveWorkspaceName(s) === ws.name) {
+                            if (s.worktreePath && resolveWorkingDirectoryName(s) === ws.name) {
                               return true;
                             }
                             if (s.cwd && s.cwd === ws.path) {

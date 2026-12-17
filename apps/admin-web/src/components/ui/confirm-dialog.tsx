@@ -21,7 +21,7 @@ interface ConfirmDialogProps {
 
 /**
  * 统一的破坏性操作二次确认对话框（替代 window.confirm），
- * 与基础镜像 / 云端容器销毁的交互保持一致。
+ * 与基础镜像 / 容器运行时实例销毁的交互保持一致。
  */
 export function ConfirmDialog({
   open,

@@ -20,6 +20,7 @@ export const KNOWLEDGE_BASE_ERROR_MESSAGES: Record<string, string> = {
   'invalid document content': '内容最多 262144 个字符',
   'invalid knowledge base permission mode': '权限模式不合法',
   'workspace not found': '当前工作区不存在或已失效',
+  'Working directory not found': '工作目录不存在或已失效',
   'Not authenticated': '请先登录',
 };
 

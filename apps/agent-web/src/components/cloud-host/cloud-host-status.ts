@@ -1,7 +1,7 @@
 import type { CloudHostData, CloudHostStatus } from '../../graphql/types'
 import { CLOUD_HOST_STATUS_MATRIX, cloudHostStatusVisual } from '../../lib/status-matrix'
 
-/** 云电脑状态文案：唯一来源 `src/lib/status-matrix.ts`（规范 §2.4 / D2） */
+/** 云容器状态文案：唯一来源 `src/lib/status-matrix.ts`（规范 §2.4 / D2） */
 export const CLOUD_HOST_STATUS_LABELS: Record<CloudHostStatus, string> = Object.fromEntries(
   (Object.keys(CLOUD_HOST_STATUS_MATRIX) as CloudHostStatus[]).map((status) => [
     status,
@@ -36,13 +36,13 @@ export function isActiveCloudHost(cloudHost?: CloudHostData | null): boolean {
   return Boolean(cloudHost && !cloudHost.deletedAt && CLOUD_HOST_ACTIVE_STATUSES.includes(cloudHost.status))
 }
 
-/** 终态：已销毁 / 失败 / 已软删除 */
+/** 终态：已停止 / 失败 / 已软删除 */
 export function isTerminalCloudHost(cloudHost?: CloudHostData | null): boolean {
   if (!cloudHost) return false
   return Boolean(cloudHost.deletedAt) || cloudHost.status === 'STOPPED' || cloudHost.status === 'FAILED'
 }
 
-/** 云电脑终态时会话只读回看（无输入/继续/恢复） */
+/** 云容器终态时会话只读回看（无输入/继续/恢复） */
 export function isReadOnlyCloudHost(cloudHost?: CloudHostData | null): boolean {
   return isTerminalCloudHost(cloudHost)
 }

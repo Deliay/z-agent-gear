@@ -22,8 +22,8 @@ import {
   SelectItem,
   SelectItemText,
 } from '@/components/ui/select'
-import { DETECT_GIT_REPO, GET_ACP_CAPABILITIES, GET_WORKSPACES } from '@/graphql/queries'
-import type { DetectGitRepoQuery, GetAcpCapabilitiesQuery, GetWorkspacesQuery } from '@/graphql/types'
+import { DETECT_GIT_REPO, GET_ACP_CAPABILITIES, GET_VISIBLE_WORKING_DIRECTORIES } from '@/graphql/queries'
+import type { DetectGitRepoQuery, GetAcpCapabilitiesQuery, GetVisibleWorkingDirectoriesQuery } from '@/graphql/types'
 import {
   INSTANTIATE_WORKFLOW,
   type InstantiateSource,
@@ -67,14 +67,14 @@ const SOURCES: { value: InstantiateSource; label: string; desc: string }[] = [
 interface InstantiateWorkflowDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  workspaceId?: string
+  workingDirectoryId?: string
   controllerId: string
 }
 
 export default function InstantiateWorkflowDialog({
   open,
   onOpenChange,
-  workspaceId,
+  workingDirectoryId,
   controllerId,
 }: InstantiateWorkflowDialogProps) {
   const navigate = useNavigate()
@@ -82,7 +82,7 @@ export default function InstantiateWorkflowDialog({
   const [source, setSource] = useState<InstantiateSource>('CONFIGURED')
   const [sourceId, setSourceId] = useState('')
   const [name, setName] = useState('')
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(workspaceId || '')
+  const [selectedWorkingDirectoryId, setSelectedWorkingDirectoryId] = useState<string>(workingDirectoryId || '')
   // 节点草稿：TEMPLATE/BLANK 第二步编辑；CONFIGURED 一步直达摘要 / 快速覆盖 / 高级微调共用
   const [draftNodes, setDraftNodes] = useState<EditableNode[]>([])
   const [draftKey, setDraftKey] = useState('')
@@ -99,13 +99,13 @@ export default function InstantiateWorkflowDialog({
   const [refreshFailed, setRefreshFailed] = useState(false)
 
   const { data: homeData, refetch: refetchHome } = useHomeOverview()
-  const { data: workspacesData, refetch: refetchWorkspaces } = useQuery<GetWorkspacesQuery>(
-    GET_WORKSPACES,
+  const { data: workingDirectoriesData, refetch: refetchWorkingDirectories } = useQuery<GetVisibleWorkingDirectoriesQuery>(
+    GET_VISIBLE_WORKING_DIRECTORIES,
     { fetchPolicy: 'cache-and-network' },
   )
   const { data: gitData } = useQuery<DetectGitRepoQuery>(DETECT_GIT_REPO, {
-    variables: { controllerId, workspaceId: selectedWorkspaceId },
-    skip: !selectedWorkspaceId,
+    variables: { controllerId, workingDirectoryId: selectedWorkingDirectoryId },
+    skip: !selectedWorkingDirectoryId,
   })
   const {
     data: capabilitiesData,
@@ -124,8 +124,8 @@ export default function InstantiateWorkflowDialog({
     (workflow) => workflow.controllerId === controllerId,
   )
   const templates = homeData?.workflowTemplates ?? []
-  const allWorkspaces = workspacesData?.workspaces ?? []
-  const enabledWorkspaces = allWorkspaces.filter(
+  const allWorkingDirectories = workingDirectoriesData?.visibleWorkingDirectories ?? []
+  const enabledWorkingDirectories = allWorkingDirectories.filter(
     (w) => w.controllerId === controllerId && w.isEnabled,
   )
   const availableAcpTypes = (capabilitiesData?.acpCapabilities ?? [])
@@ -162,7 +162,7 @@ export default function InstantiateWorkflowDialog({
     setRefreshFailed(false)
     Promise.all([
       Promise.resolve(refetchHome?.()),
-      Promise.resolve(refetchWorkspaces?.()),
+      Promise.resolve(refetchWorkingDirectories?.()),
     ]).catch(() => setRefreshFailed(true))
     // refetch 引用稳定；仅在打开时刷新一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -179,8 +179,8 @@ export default function InstantiateWorkflowDialog({
     setDraftNodes([])
     setDraftKey('')
     setAdvancedOpen(false)
-    // 设置默认工作区：优先使用传入值，否则使用第一个 enabled 工作区
-    setSelectedWorkspaceId(workspaceId || enabledWorkspaces[0]?.id || '')
+    // 设置默认工作目录：优先使用传入值，否则使用第一个 enabled 工作目录
+    setSelectedWorkingDirectoryId(workingDirectoryId || enabledWorkingDirectories[0]?.id || '')
     // 每次打开都重新计算默认值：不继承上一次打开时的取消勾选 / 执行模式选择
     userTouchedWorktreeRef.current = false
     setCreateWorkflowWorktree(isGitRepo)
@@ -191,12 +191,12 @@ export default function InstantiateWorkflowDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  // enabledWorkspaces 查询延迟返回时，补充设置默认工作区
+  // enabledWorkingDirectories 查询延迟返回时，补充设置默认工作目录
   useEffect(() => {
-    if (open && !selectedWorkspaceId && enabledWorkspaces.length > 0) {
-      setSelectedWorkspaceId(enabledWorkspaces[0].id)
+    if (open && !selectedWorkingDirectoryId && enabledWorkingDirectories.length > 0) {
+      setSelectedWorkingDirectoryId(enabledWorkingDirectories[0].id)
     }
-  }, [open, selectedWorkspaceId, enabledWorkspaces])
+  }, [open, selectedWorkingDirectoryId, enabledWorkingDirectories])
 
   // isGitRepo 查询延迟返回时，用户未手动操作则跟随探测结果设置默认值
   useEffect(() => {
@@ -225,16 +225,16 @@ export default function InstantiateWorkflowDialog({
     () =>
       summarizeNodes(draftNodes, {
         name,
-        hasWorkspace: Boolean(selectedWorkspaceId),
+        hasWorkingDirectory: Boolean(selectedWorkingDirectoryId),
         availableServerTypes: capabilitiesLoading ? [] : availableAcpTypes,
         capabilitiesLoaded: !capabilitiesLoading && Boolean(capabilitiesData),
         isGitRepo,
       }),
-    [draftNodes, name, selectedWorkspaceId, capabilitiesLoading, availableAcpTypes, capabilitiesData, isGitRepo],
+    [draftNodes, name, selectedWorkingDirectoryId, capabilitiesLoading, availableAcpTypes, capabilitiesData, isGitRepo],
   )
 
   const draftReady = draftKey === sourceKey
-  // 摘要阻断原因即主按钮禁用原因（名称/工作区/缺 Harness/不可用 Harness/非 Git 需 Worktree）
+  // 摘要阻断原因即主按钮禁用原因（名称/工作目录/缺 Harness/不可用 Harness/非 Git 需 Worktree）
   const blockedBySummary = summary.blockedReason !== null
 
   const handleSourceChange = (next: InstantiateSource) => {
@@ -269,7 +269,7 @@ export default function InstantiateWorkflowDialog({
   const validateTarget = (): string | null => {
     const nameError = validateWorkflowName(name)
     if (nameError) return nameError
-    if (!selectedWorkspaceId) return '请选择一个工作区'
+    if (!selectedWorkingDirectoryId) return '请选择一个工作目录'
     if (source === 'CONFIGURED' && !sourceId) return '请选择一个已配置工作流'
     if (source === 'TEMPLATE' && !sourceId) return '请选择一个模板'
     return null
@@ -306,7 +306,7 @@ export default function InstantiateWorkflowDialog({
       nodesToSubmit.some((node) => node.requiresWorktree && node.agentConfig?.initNewWorktree) &&
       !isGitRepo
     ) {
-      setError('当前工作区不支持 Git，无法实例化需要 Worktree 的工作流')
+      setError('当前工作目录不支持 Git，无法实例化需要 Worktree 的工作流')
       return
     }
     const nextErrors = validateConfiguredNodes(nodesToSubmit)
@@ -322,7 +322,7 @@ export default function InstantiateWorkflowDialog({
         configuredWorkflowId: source === 'CONFIGURED' ? sourceId : null,
         templateId: source === 'TEMPLATE' ? sourceId : null,
         controllerId,
-        workspaceId: selectedWorkspaceId,
+        workingDirectoryId: selectedWorkingDirectoryId,
         name: name.trim(),
         nodes: nodesToSubmit.map(toConfiguredNodeInput),
         createWorkflowWorktree: isGitRepo ? createWorkflowWorktree : false,
@@ -365,7 +365,7 @@ export default function InstantiateWorkflowDialog({
       )}
       {!isGitRepo && (
         <div className="text-xs text-muted-foreground">
-          当前工作区不是 Git 仓库，无法创建 Worktree
+          当前工作目录不是 Git 仓库，无法创建 Worktree
         </div>
       )}
     </>
@@ -569,23 +569,23 @@ export default function InstantiateWorkflowDialog({
               </div>
 
               <div className="space-y-1.5">
-                <Label>工作区</Label>
+                <Label>工作目录</Label>
                 <Select
-                  value={selectedWorkspaceId}
-                  onValueChange={(value) => setSelectedWorkspaceId(value || '')}
+                  value={selectedWorkingDirectoryId}
+                  onValueChange={(value) => setSelectedWorkingDirectoryId(value || '')}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue>
-                      {selectedWorkspaceId
-                        ? enabledWorkspaces.find((ws) => ws.id === selectedWorkspaceId)?.name || selectedWorkspaceId
-                        : '选择工作区'}
+                      {selectedWorkingDirectoryId
+                        ? enabledWorkingDirectories.find((ws) => ws.id === selectedWorkingDirectoryId)?.name || selectedWorkingDirectoryId
+                        : '选择工作目录'}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    {enabledWorkspaces.length === 0 ? (
-                      <SelectItem value="" disabled>无可用工作区</SelectItem>
+                    {enabledWorkingDirectories.length === 0 ? (
+                      <SelectItem value="" disabled>无可用工作目录</SelectItem>
                     ) : (
-                      enabledWorkspaces.map((ws) => (
+                      enabledWorkingDirectories.map((ws) => (
                         <SelectItem key={ws.id} value={ws.id}>
                           <SelectItemText>{ws.name}</SelectItemText>
                         </SelectItem>

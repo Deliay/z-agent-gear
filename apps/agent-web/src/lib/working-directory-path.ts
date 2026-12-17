@@ -1,5 +1,5 @@
 /**
- * 工作区路径预览（纯展示，与服务端 `servers/agent-api/src/services/workspace-path.ts` 同规则）。
+ * 工作目录路径预览（纯展示，与服务端 `servers/agent-api/src/services/workspace-path.ts` 同规则）。
  *
  * 只用于 UI 预览与提交前校验；最终目录一律由服务端用 `path.posix.join` 权威计算。
  * 容错返回 `null` 而非抛错，避免输入过程中的中间态打断渲染。

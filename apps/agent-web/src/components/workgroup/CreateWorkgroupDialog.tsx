@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
-import { GET_ACP_CAPABILITIES, GET_ACP_SERVER_OPTIONS, GET_CONTROLLER_WORKSPACES_ENABLED, GET_CONTROLLERS } from '@/graphql/queries';
+import { GET_ACP_CAPABILITIES, GET_ACP_SERVER_OPTIONS, GET_ENABLED_WORKING_DIRECTORIES, GET_CONTROLLERS } from '@/graphql/queries';
 import {
   CREATE_WORKGROUP,
   GET_WORKGROUP_SUMMARIES,
@@ -20,7 +20,7 @@ import {
 import type {
   AcpServerOptionsData,
   ControllerData,
-  ControllerWorkspaceData,
+  WorkingDirectoryData,
   GetAcpServerOptionsQuery,
 } from '@/graphql/types';
 import { Button } from '@/components/ui/button';
@@ -54,9 +54,9 @@ const WORKTREE_MODE_OPTIONS: Array<{
 }> = [
   {
     value: 'NONE',
-    title: '不建 Worktree（直接使用项目工作区目录）',
+    title: '不建 Worktree（直接使用工作目录）',
     description:
-      '全部角色直接在所选项目工作区目录工作：不产生额外副本与分支，但会占用主目录当前分支与未提交改动，并行改动可能互相干扰。',
+      '全部角色直接在所选工作目录工作：不产生额外副本与分支，但会占用主目录当前分支与未提交改动，并行改动可能互相干扰。',
   },
   {
     value: 'GROUP_SHARED',
@@ -75,8 +75,8 @@ const WORKTREE_MODE_OPTIONS: Array<{
 /**
  * 用户主动创建工作组的对话框（PRD 功能点 1）。
  *
- * 字段与 `NewSessionDialog` 对齐：名称 / 目标 / 控制器（online + 云电脑 RUNNING）/
- * Harness / 项目工作区 / 模式·模型（可选，「默认」不传）。
+ * 字段与 `NewSessionDialog` 对齐：名称 / 目标 / 控制器（online + 云容器 RUNNING）/
+ * Harness / 工作目录 / 模式·模型（可选，「默认」不传）。
  */
 export default function CreateWorkgroupDialog({
   onClose,
@@ -87,7 +87,7 @@ export default function CreateWorkgroupDialog({
   const [goal, setGoal] = useState('');
   const [controllerId, setControllerId] = useState('');
   const [acpServerType, setAcpServerType] = useState('');
-  const [controllerWorkspaceId, setControllerWorkspaceId] = useState('');
+  const [workingDirectoryId, setWorkingDirectoryId] = useState('');
   const [modeId, setModeId] = useState('');
   const [modelId, setModelId] = useState('');
   const [worktreeMode, setWorktreeMode] = useState<WorktreeMode>('PER_MEMBER');
@@ -137,13 +137,13 @@ export default function CreateWorkgroupDialog({
   const harnesses = (acpData?.acpCapabilities ?? []).filter((item) => item.available);
 
   const { data: workspaceData, loading: workspacesLoading } = useQuery<{
-    controllerWorkspaces: ControllerWorkspaceData[];
-  }>(GET_CONTROLLER_WORKSPACES_ENABLED, {
+    workingDirectories: WorkingDirectoryData[];
+  }>(GET_ENABLED_WORKING_DIRECTORIES, {
     variables: { controllerId },
     skip: !controllerId,
     fetchPolicy: 'cache-and-network',
   });
-  const workspaces = workspaceData?.controllerWorkspaces ?? [];
+  const workspaces = workspaceData?.workingDirectories ?? [];
 
   const { data: optionsData } = useQuery<GetAcpServerOptionsQuery>(GET_ACP_SERVER_OPTIONS, {
     variables: { controllerId, acpServerType },
@@ -158,10 +158,10 @@ export default function CreateWorkgroupDialog({
   }, [harnesses, acpServerType]);
 
   useEffect(() => {
-    if (workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === controllerWorkspaceId)) {
-      setControllerWorkspaceId(workspaces[0].id);
+    if (workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === workingDirectoryId)) {
+      setWorkingDirectoryId(workspaces[0].id);
     }
-  }, [workspaces, controllerWorkspaceId]);
+  }, [workspaces, workingDirectoryId]);
 
   // 新建后立即刷新侧边栏摘要（#763）：DocumentNode 直传，不显式给 variables，
   // 由 Apollo 按活跃/已展开的归档查询各自变量重取；不再拉取全量 workgroups。
@@ -175,7 +175,7 @@ export default function CreateWorkgroupDialog({
     goal.trim() !== '' &&
     controllerId !== '' &&
     acpServerType !== '' &&
-    controllerWorkspaceId !== '' &&
+    workingDirectoryId !== '' &&
     !submitting;
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -190,7 +190,7 @@ export default function CreateWorkgroupDialog({
             goal: goal.trim(),
             controllerId,
             acpServerType,
-            controllerWorkspaceId,
+            workingDirectoryId,
             modeId: modeId || null,
             modelId: modelId || null,
             worktreeMode,
@@ -289,7 +289,7 @@ export default function CreateWorkgroupDialog({
               onChange={(event) => {
                 setControllerId(event.target.value);
                 setAcpServerType('');
-                setControllerWorkspaceId('');
+                setWorkingDirectoryId('');
                 setModeId('');
                 setModelId('');
                 userTouchedIsolationRef.current = false;
@@ -337,18 +337,18 @@ export default function CreateWorkgroupDialog({
 
           <div>
             <label htmlFor="wg-workspace" className="mb-1 block text-sm font-medium text-card-foreground">
-              项目工作区
+              工作目录
             </label>
             <select
               id="wg-workspace"
-              aria-label="项目工作区"
-              value={controllerWorkspaceId}
+              aria-label="工作目录"
+              value={workingDirectoryId}
               disabled={!controllerId || workspacesLoading}
-              onChange={(event) => setControllerWorkspaceId(event.target.value)}
+              onChange={(event) => setWorkingDirectoryId(event.target.value)}
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
               required
             >
-              <option value="">选择项目工作区</option>
+              <option value="">选择工作目录</option>
               {workspaces.map((workspace) => (
                 <option key={workspace.id} value={workspace.id}>
                   {workspace.name}（{workspace.path}）
@@ -356,7 +356,7 @@ export default function CreateWorkgroupDialog({
               ))}
             </select>
             {!workspacesLoading && controllerId && workspaces.length === 0 && (
-              <p className="mt-1 text-xs text-muted-foreground">该控制器暂无可用工作区</p>
+              <p className="mt-1 text-xs text-muted-foreground">该控制器暂无可用工作目录</p>
             )}
           </div>
 

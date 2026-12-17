@@ -68,7 +68,7 @@ export default function WorkflowTopBar({
 
   const envLabel =
     instance.controller?.name ||
-    instance.workspace?.name ||
+    instance.workingDirectory?.name ||
     instance.workflowWorktreeBranch ||
     null;
 
@@ -148,7 +148,7 @@ export default function WorkflowTopBar({
       {envLabel && (
         <EnvCapsulePopover
           hostName={envLabel}
-          cwd={instance.controller?.name && instance.workspace?.name ? instance.workspace.name : null}
+          cwd={instance.controller?.name && instance.workingDirectory?.name ? instance.workingDirectory.name : null}
           worktreePath={instance.workflowWorktreePath}
           branch={instance.workflowWorktreeBranch}
           className="hidden max-w-48 sm:inline-flex"

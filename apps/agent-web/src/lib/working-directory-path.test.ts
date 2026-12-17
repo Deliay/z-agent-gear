@@ -3,7 +3,7 @@ import {
   normalizeWorkspacePrefixForPreview,
   previewClonePath,
   workspacePrefixError,
-} from './workspace-path'
+} from './working-directory-path'
 
 describe('normalizeWorkspacePrefixForPreview', () => {
   it('保留标准前缀并合并重复斜杠/末斜杠', () => {

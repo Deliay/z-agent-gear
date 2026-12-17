@@ -32,9 +32,9 @@ import WorkflowGraphEditor from './WorkflowGraphEditor'
 interface ConfigureRepoWorkflowDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** 项目工作区（ControllerWorkspace）：服务端推导 controllerId 与来源路径 */
-  workspaceId: string
-  /** 云电脑控制器 id（固定，不提供控制器选择） */
+  /** 工作目录（WorkingDirectory）：服务端推导 controllerId 与来源路径 */
+  workingDirectoryId: string
+  /** 云容器控制器 id（固定，不提供控制器选择） */
   controllerId: string
   /** 扫描得到的模板（以 nodes 预填编辑器） */
   template: RepoWorkflowTemplateData | null
@@ -54,7 +54,7 @@ function defaultName(template: RepoWorkflowTemplateData): string {
 export default function ConfigureRepoWorkflowDialog({
   open,
   onOpenChange,
-  workspaceId,
+  workingDirectoryId,
   controllerId,
   template,
   onConfigured,
@@ -123,7 +123,7 @@ export default function ConfigureRepoWorkflowDialog({
     }
 
     const input: ConfigureRepoWorkflowInput = {
-      workspaceId,
+      workingDirectoryId,
       fileName: template.fileName,
       name: name.trim(),
       nodes: nodes.map(toConfiguredNodeInput),

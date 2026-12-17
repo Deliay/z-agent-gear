@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
-import { CLOUD_HOST, GET_CONTROLLERS, GET_CONTROLLER_WORKSPACES } from '@/graphql/queries';
+import { CLOUD_HOST, GET_CONTROLLERS, GET_WORKING_DIRECTORIES } from '@/graphql/queries';
 import { UPGRADE_CLOUD_HOST_AGENT_GEAR } from '@/graphql/mutations';
 import type {
   CloudHostData,
   CloudHostQuery,
   CloudHostSetupOperationData,
-  GetControllerWorkspacesQuery,
+  GetWorkingDirectoriesQuery,
   GetControllersQuery,
   UpgradeCloudHostAgentGearMutation,
 } from '@/graphql/types';
-import WorkspaceSection from '@/components/settings/WorkspaceSection';
+import WorkingDirectorySection from '@/components/settings/WorkingDirectorySection';
 import HarnessToolsSection from '@/components/settings/HarnessToolsSection';
 import StopCloudHostDialog from '@/components/cloud-host/StopCloudHostDialog';
 import DeleteCloudHostDialog from '@/components/cloud-host/DeleteCloudHostDialog';
@@ -53,13 +53,13 @@ import { toast } from 'sonner';
 interface ControllerConfigPageProps {
   controllerId: string;
   onBack: () => void;
-  /** 跳转到设置页「云存储」区块（云电脑配置页已挂载存储入口） */
+  /** 跳转到设置页「云存储」区块（云容器配置页已挂载存储入口） */
   onOpenStorage?: () => void;
 }
 
 /**
- * 云电脑信息面板：状态 / 失败原因 / 活动会话数 / 停止 / 删除。
- * 工作区与 Harness 工具两栏与普通主机完全一致，面板只做额外汇总。
+ * 云容器信息面板：状态 / 失败原因 / 活动会话数 / 停止 / 删除。
+ * 工作目录与 Harness 工具两栏与普通主机完全一致，面板只做额外汇总。
  */
 function CloudHostPanel({
   cloudHost,
@@ -74,7 +74,7 @@ function CloudHostPanel({
   onStop: () => void;
   onDelete: () => void;
   onOpenStorage: () => void;
-  /** 升级成功后刷新控制器/云电脑数据（版本信息收敛） */
+  /** 升级成功后刷新控制器/云容器数据（版本信息收敛） */
   onUpgraded?: () => void;
 }) {
   const stoppable = canStopCloudHost(cloudHost);
@@ -162,7 +162,7 @@ function CloudHostPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Cloud className="size-4 shrink-0 text-muted-foreground" />
-          <span className="font-medium">云电脑</span>
+          <span className="font-medium">云容器</span>
           <StatusBadge
             domain="cloudHost"
             status={cloudHost.status}
@@ -177,12 +177,12 @@ function CloudHostPanel({
               onClick={onStop}
               disabled={!stoppable || cloudHost.status === 'STOPPING'}
             >
-              {cloudHost.status === 'STOPPING' ? '停止中...' : '停止云电脑'}
+              {cloudHost.status === 'STOPPING' ? '停止中...' : '停止云容器'}
             </Button>
           )}
           {deletable && (
             <Button variant="outline" size="sm" onClick={onDelete}>
-              删除云电脑
+              删除云容器
             </Button>
           )}
         </div>
@@ -350,22 +350,22 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
   const { refetch: refetchHome } = useHomeOverview();
   const controller = controllerData?.controllers.find((c) => c.id === controllerId);
   const cloudHost = controller?.type === 'cloud' ? controller.cloudHost : null;
-  /** 非云专属能力对本地控制器开放（#613）：云电脑与原「仅云」能力门控统一由该判定承接 */
+  /** 非云专属能力对本地控制器开放（#613）：云容器与原「仅云」能力门控统一由该判定承接 */
   const supportsRepoFeatures = controller?.type === 'cloud' || controller?.type === 'local';
   const isLocal = controller?.type === 'local';
   const isMobile = useIsMobile();
 
-  const [activeSection, setActiveSection] = useState<'workspace' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow'>('workspace');
+  const [activeSection, setActiveSection] = useState<'working-directory' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow'>('working-directory');
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [githubSetupOpen, setGithubSetupOpen] = useState(false);
   const client = useApolloClient();
   const [repoPrompt, setRepoPrompt] = useState<{
-    workspaceId: string;
+    workingDirectoryId: string;
     templates: RepoWorkflowTemplateData[];
   } | null>(null);
   const [repoConfigure, setRepoConfigure] = useState<{
-    workspaceId: string;
+    workingDirectoryId: string;
     template: RepoWorkflowTemplateData;
   } | null>(null);
 
@@ -375,52 +375,52 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
   };
 
   /**
-   * 检测项目工作流模板（D4/D5）：云电脑 RUNNING / 本地控制器在线且版本支持、同会话未提示过时发起一次；
+   * 检测项目工作流模板（D4/D5）：云容器 RUNNING / 本地控制器在线且版本支持、同会话未提示过时发起一次；
    * 存在合法模板才弹提示（空结果/失败/版本不足均不打扰）。
    */
-  const detectRepoWorkflow = async (workspaceId: string) => {
+  const detectRepoWorkflow = async (workingDirectoryId: string) => {
     const cloudHostReady = Boolean(cloudHost && cloudHost.status === 'RUNNING' && !cloudHost.deletedAt);
     const localReady = isLocal && controller?.status === 'online';
     if (!cloudHostReady && !localReady) return;
     if (!isRepoTemplateScanSupported(controller?.version)) return;
-    if (hasPromptedRepoWorkflow(workspaceId)) return;
+    if (hasPromptedRepoWorkflow(workingDirectoryId)) return;
     try {
       const result = await client.query<{ repoWorkflowTemplates: RepoWorkflowTemplateData[] }>({
         query: REPO_WORKFLOW_TEMPLATES,
-        variables: { workspaceId },
+        variables: { workingDirectoryId },
         fetchPolicy: 'network-only',
       });
       const valid = (result.data?.repoWorkflowTemplates ?? []).filter((item) => item.valid);
       if (valid.length === 0) return;
-      markRepoWorkflowPrompted(workspaceId);
-      setRepoPrompt({ workspaceId, templates: valid });
+      markRepoWorkflowPrompted(workingDirectoryId);
+      setRepoPrompt({ workingDirectoryId, templates: valid });
     } catch {
       // 扫描失败降级不打扰（可手动在「工作流」区块重新检测）
     }
   };
 
-  /** GitHub 项目设置成功：refetch 工作区列表，按 path === defaultWorkspace 定位后检测（D4）。 */
+  /** GitHub 项目设置成功：refetch 工作目录列表，按 path === defaultWorkingDirectory 定位后检测（D4）。 */
   const handleGithubFinished = async (operation: CloudHostSetupOperationData) => {
-    if (operation.status !== 'SUCCEEDED' || !cloudHost?.defaultWorkspace) return;
+    if (operation.status !== 'SUCCEEDED' || !cloudHost?.defaultWorkingDirectory) return;
     try {
-      const result = await client.query<GetControllerWorkspacesQuery>({
-        query: GET_CONTROLLER_WORKSPACES,
+      const result = await client.query<GetWorkingDirectoriesQuery>({
+        query: GET_WORKING_DIRECTORIES,
         variables: { controllerId },
         fetchPolicy: 'network-only',
       });
-      const workspace = (result.data?.controllerWorkspaces ?? []).find(
-        (item) => item.path === cloudHost.defaultWorkspace,
+      const workingDirectory = (result.data?.workingDirectories ?? []).find(
+        (item) => item.path === cloudHost.defaultWorkingDirectory,
       );
-      if (workspace) void detectRepoWorkflow(workspace.id);
+      if (workingDirectory) void detectRepoWorkflow(workingDirectory.id);
     } catch {
-      // 工作区列表取数失败不打扰
+      // 工作目录列表取数失败不打扰
     }
   };
 
   const workloadsSection = cloudHost ? (
     <div className="min-w-0 space-y-4">
       <p className="text-sm text-muted-foreground">
-        安装后立即在云电脑内生效，不提供卸载。
+        安装后立即在云容器内生效，不提供卸载。
       </p>
       <CloudHostWorkloadsSection
         controllerId={controllerId}
@@ -435,7 +435,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       {cloudHost && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
-            GitHub 项目设置：安装后自动克隆仓库并初始化项目工作区。
+            GitHub 项目设置：安装后自动克隆仓库并初始化工作目录。
           </p>
           <Button
             type="button"
@@ -489,11 +489,11 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
         onOpenChange={(open) => {
           if (!open) setRepoPrompt(null);
         }}
-        workspaceId={repoPrompt?.workspaceId ?? ''}
+        workingDirectoryId={repoPrompt?.workingDirectoryId ?? ''}
         templates={repoPrompt?.templates ?? []}
         onConfigure={(template) => {
           if (!repoPrompt) return;
-          setRepoConfigure({ workspaceId: repoPrompt.workspaceId, template });
+          setRepoConfigure({ workingDirectoryId: repoPrompt.workingDirectoryId, template });
           setRepoPrompt(null);
         }}
       />
@@ -502,7 +502,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
         onOpenChange={(open) => {
           if (!open) setRepoConfigure(null);
         }}
-        workspaceId={repoConfigure?.workspaceId ?? ''}
+        workingDirectoryId={repoConfigure?.workingDirectoryId ?? ''}
         controllerId={controllerId}
         template={repoConfigure?.template ?? null}
       />
@@ -555,7 +555,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       className="shrink-0"
     >
       <TabsList className="max-w-full overflow-x-auto" aria-label="控制器配置分区">
-        <TabsTrigger value="workspace" data-testid="config-tab-workspace">工作区</TabsTrigger>
+        <TabsTrigger value="working-directory" data-testid="config-tab-workspace">工作目录</TabsTrigger>
         <TabsTrigger value="harness" data-testid="config-tab-harness">Harness 工具</TabsTrigger>
         <TabsTrigger value="mcp" data-testid="config-tab-mcp">默认 MCP</TabsTrigger>
         {cloudHost && (
@@ -573,11 +573,11 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
 
   const sectionBody = (
     <>
-      {activeSection === 'workspace' && (
-        <WorkspaceSection
+      {activeSection === 'working-directory' && (
+        <WorkingDirectorySection
           controllerId={controllerId}
           controllerOnline={controller?.status === 'online'}
-          onWorkspaceCreated={(workspace) => void detectRepoWorkflow(workspace.id)}
+          onWorkingDirectoryCreated={(workspace) => void detectRepoWorkflow(workspace.id)}
         />
       )}
       {activeSection === 'harness' && <HarnessToolsSection controllerId={controllerId} />}
@@ -633,7 +633,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
             onClick={onBack}
             className="cursor-pointer hover:text-foreground hover:underline"
           >
-            控制器与云电脑
+            控制器与云容器
           </button>
           <span aria-hidden="true">/</span>
           <span className="flex items-center gap-2 font-medium text-foreground">

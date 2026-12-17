@@ -4,8 +4,8 @@ import { toast } from 'sonner'
 import { RefreshCw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { GET_CONTROLLER_WORKSPACES } from '@/graphql/queries'
-import type { ControllerWorkspaceData, GetControllerWorkspacesQuery } from '@/graphql/types'
+import { GET_WORKING_DIRECTORIES } from '@/graphql/queries'
+import type { WorkingDirectoryData, GetWorkingDirectoriesQuery } from '@/graphql/types'
 import {
   DELETE_CONFIGURED_WORKFLOW,
   REPO_WORKFLOW_TEMPLATES,
@@ -29,19 +29,19 @@ export interface RepoWorkflowSectionProps {
   controllerVersion?: string | null
   /** 本地控制器连接态（非 cloud 时用于「在线才可检测」判定） */
   controllerStatus?: string | null
-  /** 云电脑运行态（type=cloud 时传入；本地控制器为 null） */
+  /** 云容器运行态（type=cloud 时传入；本地控制器为 null） */
   cloudHost?: {
     status: string
     deletedAt?: string | null
-    defaultWorkspace?: string | null
+    defaultWorkingDirectory?: string | null
   } | null
   /** 配置/删除后通知父级刷新 */
   onChanged?: () => void
 }
 
 /**
- * 控制器配置页「工作流」区块（云电脑 / 本地控制器统一）：
- * 项目工作区选择 → 扫描仓库 `.zag/workflow/templates/*.json` → 模板列表（合法可配置、不合法标示原因）→
+ * 控制器配置页「工作流」区块（云容器 / 本地控制器统一）：
+ * 工作目录选择 → 扫描仓库 `.zag/workflow/templates/*.json` → 模板列表（合法可配置、不合法标示原因）→
  * 已配置的项目来源工作流列表（sourceKind=REPO，展示来源路径，可删除）。
  */
 export default function RepoWorkflowSection({
@@ -52,51 +52,51 @@ export default function RepoWorkflowSection({
   cloudHost,
   onChanged,
 }: RepoWorkflowSectionProps) {
-  const [workspaceId, setWorkspaceId] = useState<string>('')
+  const [workingDirectoryId, setWorkingDirectoryId] = useState<string>('')
   const [configureTemplate, setConfigureTemplate] = useState<RepoWorkflowTemplateData | null>(null)
   const [configureOpen, setConfigureOpen] = useState(false)
 
-  // 类型优先（已删除云电脑 cloudHost=null 时仍按云文案）；旧调用方未传类型时回退 cloudHost 存在性
+  // 类型优先（已删除云容器 cloudHost=null 时仍按云文案）；旧调用方未传类型时回退 cloudHost 存在性
   const isCloud = controllerType ? controllerType === 'cloud' : Boolean(cloudHost)
   const running = isCloud
     ? Boolean(cloudHost && cloudHost.status === 'RUNNING' && !cloudHost.deletedAt)
     : controllerStatus === 'online'
   const versionSupported = isRepoTemplateScanSupported(controllerVersion)
 
-  const { data: workspacesData, loading: workspacesLoading } = useQuery<GetControllerWorkspacesQuery>(
-    GET_CONTROLLER_WORKSPACES,
+  const { data: workspacesData, loading: workspacesLoading } = useQuery<GetWorkingDirectoriesQuery>(
+    GET_WORKING_DIRECTORIES,
     { variables: { controllerId } },
   )
   const workspaces = useMemo(
-    () => workspacesData?.controllerWorkspaces ?? [],
+    () => workspacesData?.workingDirectories ?? [],
     [workspacesData],
   )
-  // 本地控制器只允许选/扫启用工作区（云电脑保持现状口径：#613 Phase 2）
+  // 本地控制器只允许选/扫启用工作目录（云容器保持现状口径：#613 Phase 2）
   const selectableWorkspaces = useMemo(
     () => (isCloud ? workspaces : workspaces.filter((ws) => ws.isEnabled !== false)),
     [workspaces, isCloud],
   )
 
-  // 默认匹配云电脑 defaultWorkspace；未命中回退第一个启用工作区（本地按启用过滤）
+  // 默认匹配云容器 defaultWorkingDirectory；未命中回退第一个启用工作目录（本地按启用过滤）
   useEffect(() => {
     if (selectableWorkspaces.length === 0) {
-      setWorkspaceId('')
+      setWorkingDirectoryId('')
       return
     }
-    if (workspaceId && selectableWorkspaces.some((ws) => ws.id === workspaceId)) return
-    const preferred = cloudHost?.defaultWorkspace
-      ? selectableWorkspaces.find((ws) => ws.path === cloudHost.defaultWorkspace)
+    if (workingDirectoryId && selectableWorkspaces.some((ws) => ws.id === workingDirectoryId)) return
+    const preferred = cloudHost?.defaultWorkingDirectory
+      ? selectableWorkspaces.find((ws) => ws.path === cloudHost.defaultWorkingDirectory)
       : undefined
-    setWorkspaceId((preferred ?? selectableWorkspaces[0]).id)
-  }, [selectableWorkspaces, workspaceId, cloudHost?.defaultWorkspace])
+    setWorkingDirectoryId((preferred ?? selectableWorkspaces[0]).id)
+  }, [selectableWorkspaces, workingDirectoryId, cloudHost?.defaultWorkingDirectory])
 
-  const scanEnabled = running && versionSupported && Boolean(workspaceId)
+  const scanEnabled = running && versionSupported && Boolean(workingDirectoryId)
   const {
     data: templatesData,
     loading: templatesLoading,
     refetch: refetchTemplates,
   } = useQuery<RepoWorkflowTemplatesQuery>(REPO_WORKFLOW_TEMPLATES, {
-    variables: { workspaceId },
+    variables: { workingDirectoryId },
     skip: !scanEnabled,
     fetchPolicy: 'cache-and-network',
   })
@@ -153,20 +153,20 @@ export default function RepoWorkflowSection({
 
       <div className="space-y-1.5">
         <label className="text-xs text-muted-foreground" htmlFor="repo-workflow-workspace">
-          项目工作区
+          工作目录
         </label>
         <select
           id="repo-workflow-workspace"
-          aria-label="项目工作区"
+          aria-label="工作目录"
           className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-          value={workspaceId}
-          onChange={(e) => setWorkspaceId(e.target.value)}
+          value={workingDirectoryId}
+          onChange={(e) => setWorkingDirectoryId(e.target.value)}
           disabled={selectableWorkspaces.length === 0}
         >
           {selectableWorkspaces.length === 0 ? (
-            <option value="">暂无工作区</option>
+            <option value="">暂无工作目录</option>
           ) : (
-            selectableWorkspaces.map((ws: ControllerWorkspaceData) => (
+            selectableWorkspaces.map((ws: WorkingDirectoryData) => (
               <option key={ws.id} value={ws.id}>
                 {ws.name}（{ws.path}）
               </option>
@@ -177,11 +177,11 @@ export default function RepoWorkflowSection({
 
       {!running ? (
         <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-          {isCloud ? '云电脑运行中才可检测与配置' : '本地控制器在线才可检测与配置'}
+          {isCloud ? '云容器运行中才可检测与配置' : '本地控制器在线才可检测与配置'}
         </div>
       ) : !versionSupported ? (
         <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-          {isCloud ? '升级云电脑工作组件后可检测项目模板' : '升级本地控制器 agent-gear 后可检测项目模板'}
+          {isCloud ? '升级云容器工作组件后可检测项目模板' : '升级本地控制器 agent-gear 后可检测项目模板'}
         </div>
       ) : (
         <div className="space-y-2" data-testid="repo-workflow-templates">
@@ -259,7 +259,7 @@ export default function RepoWorkflowSection({
       <ConfigureRepoWorkflowDialog
         open={configureOpen}
         onOpenChange={setConfigureOpen}
-        workspaceId={workspaceId}
+        workingDirectoryId={workingDirectoryId}
         controllerId={controllerId}
         template={configureTemplate}
         onConfigured={() => {

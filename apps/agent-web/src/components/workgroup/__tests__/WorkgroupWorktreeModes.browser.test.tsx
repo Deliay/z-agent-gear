@@ -81,7 +81,7 @@ const members: WorkgroupMemberData[] = [
     state: 'ACTIVE',
     sessionId: 's-2',
     agentConfig: null,
-    worktreeMode: 'WORKSPACE',
+    worktreeMode: 'WORKING_DIRECTORY',
     worktreeScope: null,
     worktreePath: null,
     worktreeBranch: null,
@@ -107,10 +107,10 @@ function installQueries() {
       if (name === 'GetAcpCapabilities') {
         return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
       }
-      if (name === 'GetControllerWorkspacesEnabled') {
+      if (name === 'GetEnabledWorkingDirectories') {
         return {
           data: {
-            controllerWorkspaces: [
+            workingDirectories: [
               { id: 'ws-1', name: '项目 A', path: '/tmp/a', controllerId: 'c-local' },
             ],
           },

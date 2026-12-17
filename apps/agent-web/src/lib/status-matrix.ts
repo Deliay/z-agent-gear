@@ -8,7 +8,7 @@ import type {
 } from '@/graphql/workgroup'
 
 /**
- * 跨领域状态语义矩阵：会话 / 云电脑 / 工作流节点的状态 → 视觉与文案唯一映射。
+ * 跨领域状态语义矩阵：会话 / 云容器 / 工作流节点的状态 → 视觉与文案唯一映射。
  *
  * 设计依据：`docs/engineering/prototypes/20261127-ui-specification.md` §2.4
  * 与实现计划裁决 D2（多领域状态口径收敛为单一实现，`session/status-colors.ts`、
@@ -138,7 +138,7 @@ export function terminalStatusVisual(
   return TERMINAL_STATUS_MATRIX.completed;
 }
 
-/** 规范 §2.4：云电脑 5 态 */
+/** 规范 §2.4：云容器 5 态 */
 export const CLOUD_HOST_STATUS_MATRIX: Record<CloudHostStatus, StatusVisual> = {
   STARTING: {
     dot: 'bg-warning animate-pulse',
@@ -158,7 +158,7 @@ export const CLOUD_HOST_STATUS_MATRIX: Record<CloudHostStatus, StatusVisual> = {
   STOPPED: {
     dot: 'bg-muted-foreground',
     badge: 'bg-muted text-muted-foreground',
-    label: '已销毁',
+    label: '已停止',
   },
   FAILED: {
     dot: 'bg-destructive',

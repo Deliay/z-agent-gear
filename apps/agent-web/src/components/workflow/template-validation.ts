@@ -221,8 +221,8 @@ export interface NodeSummary {
 export interface SummarizeNodesOptions {
   /** 实例名称（传入时参与阻断判断） */
   name?: string
-  /** 是否已选择工作区（传入时参与阻断判断） */
-  hasWorkspace?: boolean
+  /** 是否已选择工作目录（传入时参与阻断判断） */
+  hasWorkingDirectory?: boolean
   /**
    * 目标控制器可用 Harness 清单。
    * 为空且 `capabilitiesLoaded` 为 true 时表示控制器确实没有可用 Harness；
@@ -231,13 +231,13 @@ export interface SummarizeNodesOptions {
   availableServerTypes?: string[]
   /** 能力清单是否已返回（区分「加载中」与「确实为空」） */
   capabilitiesLoaded?: boolean
-  /** 目标工作区是否 Git 仓库（传入时参与 Worktree 阻断判断） */
+  /** 目标工作目录是否 Git 仓库（传入时参与 Worktree 阻断判断） */
   isGitRepo?: boolean
 }
 
 /**
  * 实例化前紧凑摘要（纯函数，无 React 依赖）。
- * 阻断原因优先级：名称 → 工作区 → 缺 Harness → Harness 不可用 → 非 Git 需 Worktree。
+ * 阻断原因优先级：名称 → 工作目录 → 缺 Harness → Harness 不可用 → 非 Git 需 Worktree。
  */
 export function summarizeNodes(
   nodes: EditableNode[],
@@ -276,8 +276,8 @@ export function summarizeNodes(
   let blockedReason: string | null = null
   if (options.name !== undefined && !options.name.trim()) {
     blockedReason = '实例名称不能为空'
-  } else if (options.hasWorkspace === false) {
-    blockedReason = '请选择一个工作区'
+  } else if (options.hasWorkingDirectory === false) {
+    blockedReason = '请选择一个工作目录'
   } else if (missingHarness.length > 0) {
     blockedReason = `以下 AI 节点缺少 Harness：${missingHarness.join('、')}`
   } else if (options.capabilitiesLoaded === true && available.length === 0) {
@@ -285,7 +285,7 @@ export function summarizeNodes(
   } else if (unavailableHarness.length > 0) {
     blockedReason = `以下 AI 节点的 Harness 在当前控制器不可用：${unavailableHarness.join('、')}`
   } else if (options.isGitRepo === false && worktreeRequired.length > 0) {
-    blockedReason = '当前工作区不支持 Git，无法实例化需要 Worktree 的工作流'
+    blockedReason = '当前工作目录不支持 Git，无法实例化需要 Worktree 的工作流'
   }
 
   return {

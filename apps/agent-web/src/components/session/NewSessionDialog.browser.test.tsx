@@ -6,7 +6,7 @@ import {
   expectNoHorizontalOverflow,
 } from '@/test/browser';
 import {
-  GET_CONTROLLER_WORKSPACES,
+  GET_ENABLED_WORKING_DIRECTORIES,
   GET_CUSTOM_MCP_SERVERS,
   GET_MCP_SERVERS,
   GET_MODELS,
@@ -24,10 +24,10 @@ const controller = {
 
 const mocks = [
   {
-    request: { query: GET_CONTROLLER_WORKSPACES, variables: { controllerId: 'ctrl-1' } },
+    request: { query: GET_ENABLED_WORKING_DIRECTORIES, variables: { controllerId: 'ctrl-1' } },
     result: {
       data: {
-        controllerWorkspaces: [
+        workingDirectories: [
           { id: 'ws-1', controllerId: 'ctrl-1', path: '/workspace/demo', name: 'demo', isGitRepo: false, defaultBranch: null },
         ],
       },

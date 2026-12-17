@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
-import { GET_CONTROLLER_WORKSPACES, GET_GITHUB_ACCOUNTS } from '../../graphql/queries'
+import { GET_WORKING_DIRECTORIES, GET_GITHUB_ACCOUNTS } from '../../graphql/queries'
 import { useHomeOverview } from '../../stores/homeOverview'
 import {
   CREATE_CLOUD_HOST_ISSUES_LINKAGE,
@@ -9,7 +9,7 @@ import {
 import type {
   CloudHostIssuesLinkageData,
   CreateCloudHostIssuesLinkageMutation,
-  GetControllerWorkspacesQuery,
+  GetWorkingDirectoriesQuery,
   GetGithubAccountsQuery,
   UpdateCloudHostIssuesLinkageMutation,
 } from '../../graphql/types'
@@ -30,7 +30,7 @@ const LABEL_MAX = 50
 interface IssuesLinkageDialogProps {
   open: boolean
   controllerId: string
-  /** 控制器类型：local 时要求项目工作区 + 仓库单选 */
+  /** 控制器类型：local 时要求工作目录 + 仓库单选 */
   controllerType?: string
   /** 编辑态：传入现有配置；新建为 null/undefined */
   linkage?: CloudHostIssuesLinkageData | null
@@ -77,12 +77,12 @@ export default function IssuesLinkageDialog({
   const { data: accountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
     skip: !open,
   })
-  const { data: workspacesData } = useQuery<GetControllerWorkspacesQuery>(
-    GET_CONTROLLER_WORKSPACES,
+  const { data: workspacesData } = useQuery<GetWorkingDirectoriesQuery>(
+    GET_WORKING_DIRECTORIES,
     { variables: { controllerId }, skip: !open || !isLocal },
   )
   const workspaces = useMemo(
-    () => (workspacesData?.controllerWorkspaces ?? []).filter((ws) => ws.isEnabled !== false),
+    () => (workspacesData?.workingDirectories ?? []).filter((ws) => ws.isEnabled !== false),
     [workspacesData],
   )
 
@@ -113,11 +113,11 @@ export default function IssuesLinkageDialog({
     setWorkflowId(linkage?.configuredWorkflowId ?? '')
     setLabelName(linkage?.labelName ?? '')
     setLabelDirty(Boolean(linkage))
-    setWorkspaceId(linkage?.controllerWorkspaceId ?? '')
+    setWorkspaceId(linkage?.workingDirectoryId ?? '')
     setSelectedRepos(linkage?.repoFullNames ?? [])
   }, [open, linkage, refetchHome])
 
-  // 本地：默认选中首个启用工作区（编辑态已回填）
+  // 本地：默认选中首个启用工作目录（编辑态已回填）
   useEffect(() => {
     if (!open || !isLocal || workspaceId) return
     if (workspaces.length > 0) setWorkspaceId(workspaces[0].id)
@@ -137,7 +137,7 @@ export default function IssuesLinkageDialog({
 
   const labelError = validateLinkageLabel(labelName)
   const repoError = isLocal && selectedRepos.length !== 1 ? '本地控制器需且仅需选择 1 个仓库' : null
-  const workspaceError = isLocal && !workspaceId ? '请选择项目工作区' : null
+  const workspaceError = isLocal && !workspaceId ? '请选择工作目录' : null
   const canSubmit =
     !submitting &&
     Boolean(workflowId) &&
@@ -166,7 +166,7 @@ export default function IssuesLinkageDialog({
     setError(null)
     const input = {
       controllerId,
-      ...(isLocal ? { controllerWorkspaceId: workspaceId } : {}),
+      ...(isLocal ? { workingDirectoryId: workspaceId } : {}),
       configuredWorkflowId: workflowId,
       labelName: labelName.trim(),
       repoFullNames: selectedRepos,
@@ -224,16 +224,16 @@ export default function IssuesLinkageDialog({
           {isLocal && (
             <div>
               <label htmlFor="issue-linkage-workspace" className="text-sm font-medium">
-                项目工作区
+                工作目录
               </label>
               {workspaces.length === 0 ? (
                 <p className="mt-1 text-sm text-muted-foreground">
-                  暂无可用项目工作区，请先在「工作区」页签创建或绑定工作区。
+                  暂无可用工作目录，请先在「工作目录」页签创建或绑定工作目录。
                 </p>
               ) : (
                 <select
                   id="issue-linkage-workspace"
-                  aria-label="项目工作区"
+                  aria-label="工作目录"
                   className="mt-1 flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
                   value={workspaceId}
                   onChange={(event) => setWorkspaceId(event.target.value)}

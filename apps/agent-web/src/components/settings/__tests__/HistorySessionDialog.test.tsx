@@ -38,8 +38,8 @@ describe('HistorySessionDialog', () => {
     open: true,
     onOpenChange: vi.fn(),
     controllerId: 'ctrl-1',
-    workspaceId: 'ws-1',
-    workspaceName: 'My Project',
+    workingDirectoryId: 'ws-1',
+    workingDirectoryName: 'My Project',
   };
 
   it('should show loading state', () => {
@@ -136,7 +136,7 @@ describe('HistorySessionDialog', () => {
     mockUseQuery.mockReset();
     mockUseQuery.mockReturnValue(mockQuery());
 
-    render(<HistorySessionDialog {...defaultProps} open={false} workspaceId="" />);
+    render(<HistorySessionDialog {...defaultProps} open={false} workingDirectoryId="" />);
 
     expect(screen.queryByText('历史会话 - My Project')).toBeNull();
   });

@@ -15,14 +15,14 @@ describe('repo-knowledge-base id（T-RKB-WEB-L1）', () => {
   it('三段解码（folder decodeURIComponent）', () => {
     expect(
       decodeRepoKnowledgeBaseId('repo:ws-1:docs:%E5%9B%A2%E9%98%9F%20%E8%A7%84%E8%8C%83'),
-    ).toEqual({ workspaceId: 'ws-1', source: 'DOCS', folder: '团队 规范' });
+    ).toEqual({ workingDirectoryId: 'ws-1', source: 'DOCS', folder: '团队 规范' });
     expect(decodeRepoKnowledgeBaseId('repo:ws-1:zag:a')).toEqual({
-      workspaceId: 'ws-1',
+      workingDirectoryId: 'ws-1',
       source: 'ZAG',
       folder: 'a',
     });
     expect(decodeRepoKnowledgeBaseId('repo:ws-1:docs-root:guides')).toEqual({
-      workspaceId: 'ws-1',
+      workingDirectoryId: 'ws-1',
       source: 'DOCS_ROOT',
       folder: 'guides',
     });

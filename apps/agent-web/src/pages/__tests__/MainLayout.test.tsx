@@ -109,7 +109,7 @@ function homeWithCloudHost(
       controllers: [
         {
           id: 'ctrl-cloud',
-          name: '云电脑 A',
+          name: '云容器 A',
           hostname: 'cloud-host-1',
           type: 'cloud',
           status: 'online',
@@ -121,7 +121,7 @@ function homeWithCloudHost(
           gateways: { gateways: [], total: 0, limit: 0 },
           cloudHost: {
             id: 'host-1',
-            name: '云电脑 A',
+            name: '云容器 A',
             controllerId: 'ctrl-cloud',
             status,
             harnessTypes: ['OPENCODE'],

@@ -164,8 +164,8 @@ export interface ConfiguredWorkflowData {
   sourceKind: ConfiguredWorkflowSourceKind
   /** REPO 来源：模板文件相对仓库根的路径 */
   sourceRepoPath: string | null
-  /** REPO 来源：模板所在项目工作区 id */
-  sourceWorkspaceId: string | null
+  /** REPO 来源：模板所在工作目录 id */
+  sourceWorkingDirectoryId: string | null
   nodes: ConfiguredWorkflowNodeData[]
   createdBy: ResourceCreatedBy
   /** 所属租户工作区（跟随控制器，多租户二期） */
@@ -267,9 +267,9 @@ export type WorkflowInstanceUnavailableReason =
 
 export interface WorkflowContinuationData {
   fromControllerId: string
-  fromWorkspaceId: string
+  fromWorkingDirectoryId: string
   toControllerId: string
-  toWorkspaceId: string
+  toWorkingDirectoryId: string
   at: string
 }
 
@@ -286,8 +286,8 @@ export interface WorkflowInstanceSummaryData {
   // 统一实例化三来源中仅 CONFIGURED 来源保证存在，故可空
   configuredWorkflowId: string | null
   controllerId: string
-  /** 项目工作区（ControllerWorkspace）id；注意不是租户工作区 */
-  workspaceId: string
+  /** 工作目录（WorkingDirectory）id；注意不是租户工作区 */
+  workingDirectoryId: string
   /** 租户工作区 id（多租户二期） */
   resourceWorkspaceId?: string
   name: string
@@ -305,8 +305,8 @@ export interface WorkflowInstanceSummaryData {
   isolationMode?: ResourceScopeIsolationMode | null
   /** 派生布尔（服务端单一来源）：是否仍持有未释放资源；列表不装配完整 resourceScope */
   resourceUnreleased?: boolean | null
-  // 归属对象（集中列表展示所属工作区/控制器）；可能已被删除，消费方须判空
-  workspace: { id: string; name: string } | null
+  // 归属对象（集中列表展示所属工作目录/控制器）；可能已被删除，消费方须判空
+  workingDirectory: { id: string; name: string } | null
   controller: { id: string; name: string } | null
   createdAt: string
   updatedAt: string
@@ -379,7 +379,7 @@ export interface ConfigureWorkflowInput {
 
 /** 从项目（仓库）模板配置工作流入参 */
 export interface ConfigureRepoWorkflowInput {
-  workspaceId: string
+  workingDirectoryId: string
   fileName: string
   name: string
   nodes: ConfiguredWorkflowNodeInput[]
@@ -392,13 +392,13 @@ export interface InstantiateWorkflowInput {
   // source=TEMPLATE 必填
   templateId?: string | null
   controllerId: string
-  workspaceId: string
+  workingDirectoryId: string
   name: string
   // 实例化前配置界面编辑后的最终节点图（服务端以此为准校验并快照落库）
   nodes: ConfiguredWorkflowNodeInput[]
   // 是否为工作流创建独立 Worktree（默认 false）
   createWorkflowWorktree?: boolean | null
-  /** 执行模式；缺省由服务端按控制器环境解析（云电脑默认 SUB_WORKER，非云电脑默认 SHARED） */
+  /** 执行模式；缺省由服务端按控制器环境解析（云容器默认 SUB_WORKER，非云容器默认 SHARED） */
   isolationMode?: ResourceScopeIsolationMode | null
 }
 
@@ -413,7 +413,7 @@ export interface NodeHarnessMappingInput {
 
 export interface ContinueWorkflowInstanceInput {
   controllerId: string
-  workspaceId: string
+  workingDirectoryId: string
   /** 缺省 true */
   createWorkflowWorktree?: boolean | null
   harnessMappings: NodeHarnessMappingInput[]
@@ -571,7 +571,7 @@ export const GET_CONFIGURED_WORKFLOWS = gql`
       sourceTemplateVersion
       sourceKind
       sourceRepoPath
-      sourceWorkspaceId
+      sourceWorkingDirectoryId
       nodes {
         ...ConfiguredNodeFields
         agentConfig {
@@ -595,8 +595,8 @@ export const GET_CONFIGURED_WORKFLOWS = gql`
  * 节点图用于配置弹窗预填。
  */
 export const REPO_WORKFLOW_TEMPLATES = gql`
-  query RepoWorkflowTemplates($workspaceId: ID!) {
-    repoWorkflowTemplates(workspaceId: $workspaceId) {
+  query RepoWorkflowTemplates($workingDirectoryId: ID!) {
+    repoWorkflowTemplates(workingDirectoryId: $workingDirectoryId) {
       fileName
       name
       description
@@ -620,7 +620,7 @@ export const WORKFLOW_INSTANCE_LIST_FIELDS = gql`
     id
     configuredWorkflowId
     controllerId
-    workspaceId
+    workingDirectoryId
     resourceWorkspaceId
     name
     currentNodeNames
@@ -631,7 +631,7 @@ export const WORKFLOW_INSTANCE_LIST_FIELDS = gql`
     resourceScopeRelation
     isolationMode
     resourceUnreleased
-    workspace { id name }
+    workingDirectory { id name }
     controller { id name }
     nodes { id type status }
     createdAt
@@ -641,14 +641,14 @@ export const WORKFLOW_INSTANCE_LIST_FIELDS = gql`
 
 export const GET_WORKFLOW_INSTANCES = gql`
   query GetWorkflowInstances(
-    $workspaceId: ID
+    $workingDirectoryId: ID
     $controllerId: ID
     $archived: Boolean
     $first: Int
     $after: String
   ) {
     workflowInstances(
-      workspaceId: $workspaceId
+      workingDirectoryId: $workingDirectoryId
       controllerId: $controllerId
       archived: $archived
       first: $first
@@ -670,7 +670,7 @@ export const GET_WORKFLOW_INSTANCE = gql`
       id
       configuredWorkflowId
       controllerId
-      workspaceId
+      workingDirectoryId
       resourceWorkspaceId
       name
       currentNodeNames
@@ -684,7 +684,7 @@ export const GET_WORKFLOW_INSTANCE = gql`
       resourceScope {
         ...ResourceScopeFields
       }
-      workspace { id name }
+      workingDirectory { id name }
       controller { id name }
       workflowWorktreePath
       workflowWorktreeBranch
@@ -748,9 +748,9 @@ export const GET_WORKFLOW_INSTANCE = gql`
       pendingInteractionSessionIds
       continuationHistory {
         fromControllerId
-        fromWorkspaceId
+        fromWorkingDirectoryId
         toControllerId
-        toWorkspaceId
+        toWorkingDirectoryId
         at
       }
       pullRequestLinks {
@@ -821,7 +821,7 @@ export const CONFIGURE_REPO_WORKFLOW = gql`
       controllerId
       sourceKind
       sourceRepoPath
-      sourceWorkspaceId
+      sourceWorkingDirectoryId
     }
   }
 `
@@ -877,7 +877,7 @@ export const INSTANTIATE_WORKFLOW = gql`
     instantiateWorkflow(input: $input) {
       id
       name
-      workspaceId
+      workingDirectoryId
       currentNodeNames
     }
   }

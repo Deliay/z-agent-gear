@@ -26,10 +26,10 @@ function renderDialog(props: Partial<Parameters<typeof DeleteWorktreeConfirmDial
       open
       onOpenChange={vi.fn()}
       controllerId="ctrl-1"
-      workspaceId="ws-1"
+      workingDirectoryId="ws-1"
       worktreePath="/repo/.worktrees/feat-a"
       sessionCount={1}
-      workspaceName="my-repo"
+      workingDirectoryName="my-repo"
       {...props}
     />,
   );

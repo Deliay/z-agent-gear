@@ -11,7 +11,7 @@ const HOME_WORKFLOW_INSTANCE_FIELDS = gql`
     id
     configuredWorkflowId
     controllerId
-    workspaceId
+    workingDirectoryId
     resourceWorkspaceId
     name
     currentNodeNames
@@ -29,7 +29,7 @@ const HOME_WORKFLOW_INSTANCE_FIELDS = gql`
       type
       status
     }
-    workspace {
+    workingDirectory {
       id
       name
     }
@@ -106,7 +106,7 @@ export const HOME_OVERVIEW = gql`
         endedAt
       }
       sessionTotalCount
-      workspaces {
+      workingDirectories {
         id
         userId
         controllerId
@@ -201,7 +201,7 @@ export const HOME_OVERVIEW = gql`
         sourceTemplateVersion
         sourceKind
         sourceRepoPath
-        sourceWorkspaceId
+        sourceWorkingDirectoryId
         nodes {
           ...ConfiguredNodeFields
           agentConfig {

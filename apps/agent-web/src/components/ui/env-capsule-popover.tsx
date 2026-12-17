@@ -54,7 +54,7 @@ function EnvCapsulePopover({
       <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3">
         <dl className="flex flex-col gap-2.5" data-testid="env-capsule-content">
           <Row label="主机" value={hostName} />
-          {cwd ? <Row label="工作目录" value={cwd} /> : null}
+          {cwd ? <Row label="运行目录" value={cwd} /> : null}
           {worktreePath ? <Row label="Worktree" value={worktreePath} /> : null}
           {branch ? <Row label="分支" value={branch} /> : null}
           {harnessType ? <Row label="Harness" value={harnessType} /> : null}

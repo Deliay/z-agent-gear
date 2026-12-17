@@ -41,7 +41,7 @@ function makeSession(overrides: Partial<SessionData> = {}): SessionData {
     id: 'session-1',
     userId: 'user-1',
     controllerId: 'ctrl-cloud',
-    controllerName: '云电脑 A',
+    controllerName: '云容器 A',
     controllerType: 'cloud',
     cloudHost: makeCloudHost(),
     acpServerType: 'opencode',
@@ -62,7 +62,7 @@ function makeSession(overrides: Partial<SessionData> = {}): SessionData {
 function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
   return {
     id: 'cloud-1',
-    name: '云电脑 A',
+    name: '云容器 A',
     controllerId: 'ctrl-cloud',
     status: 'STOPPED',
     harnessTypes: ['OPENCODE'],
@@ -77,7 +77,7 @@ function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
 function makeController(overrides: Partial<ControllerData> = {}): ControllerData {
   return {
     id: 'ctrl-cloud',
-    name: '云电脑 A',
+    name: '云容器 A',
     hostname: 'cloud-host',
     type: 'cloud',
     status: 'offline',
@@ -103,7 +103,7 @@ function mockQueries(session: SessionData, controllers: ControllerData[]) {
   });
 }
 
-describe('SessionView 云电脑只读回看', () => {
+describe('SessionView 云容器只读回看', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -112,7 +112,7 @@ describe('SessionView 云电脑只读回看', () => {
   it.each([
     { status: 'STOPPED' as const, failureReason: null },
     { status: 'FAILED' as const, failureReason: 'container exited' },
-  ])('T-AW10 云电脑终态($status)时隐藏输入/发送/继续，保留历史消息', ({ status, failureReason }) => {
+  ])('T-AW10 云容器终态($status)时隐藏输入/发送/继续，保留历史消息', ({ status, failureReason }) => {
     // 关键：controllers 列表不包含该 controller（真实 GET_CONTROLLERS 可能已过滤/尚未加载）
     mockQueries(
       makeSession({ cloudHost: makeCloudHost({ status, failureReason }), readOnlyReason: 'CLOUD_HOST_DESTROYED' }),
@@ -127,7 +127,7 @@ describe('SessionView 云电脑只读回看', () => {
     expect(screen.getByTestId('cloud-host-readonly-notice')).toBeInTheDocument();
   });
 
-  it('T-AW10 软删除云电脑（controller 被列表过滤）仍按只读渲染', () => {
+  it('T-AW10 软删除云容器（controller 被列表过滤）仍按只读渲染', () => {
     mockQueries(
       makeSession({
         cloudHost: makeCloudHost({ deletedAt: '2026-01-02T00:00:00Z' }),
@@ -144,7 +144,7 @@ describe('SessionView 云电脑只读回看', () => {
     expect(screen.getByTestId('cloud-host-readonly-notice')).toBeInTheDocument();
   });
 
-  it('T-AW10 云电脑记录缺失（cloudHost=null）时按只读兜底', () => {
+  it('T-AW10 云容器记录缺失（cloudHost=null）时按只读兜底', () => {
     mockQueries(makeSession({ cloudHost: null, readOnlyReason: 'CLOUD_HOST_DESTROYED' }), []);
 
     render(<SessionView sessionId="session-1" />);
@@ -181,7 +181,7 @@ describe('SessionView 云电脑只读回看', () => {
     expect(screen.queryByTestId('cloud-host-readonly-notice')).not.toBeInTheDocument();
   });
 
-  it('T-AW11 云电脑 RUNNING 时已结束会话仍可恢复（不依赖 controller 列表）', () => {
+  it('T-AW11 云容器 RUNNING 时已结束会话仍可恢复（不依赖 controller 列表）', () => {
     mockQueries(makeSession({ cloudHost: makeCloudHost({ status: 'RUNNING' }) }), []);
 
     render(<SessionView sessionId="session-1" />);

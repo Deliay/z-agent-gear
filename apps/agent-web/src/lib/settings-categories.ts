@@ -33,7 +33,7 @@ export const SETTINGS_CATEGORIES: CategoryDef[] = [
   { key: 'account', label: '账号与安全', description: '个人资料、访问令牌、第三方登录绑定与 Harness 登录', icon: User, heavyOnMobile: false },
   { key: 'git', label: 'Git 与 GitHub', description: 'GitHub 账号绑定与提交者信息', icon: GitBranch, heavyOnMobile: false },
   { key: 'models', label: '模型与供应商', description: '供应商接入与可用模型管理', icon: Boxes, heavyOnMobile: true },
-  { key: 'controllers', label: '控制器与云电脑', description: '本地控制器密钥与在线状态', icon: Server, heavyOnMobile: false },
+  { key: 'controllers', label: '控制器与云容器', description: '本地控制器密钥与在线状态', icon: Server, heavyOnMobile: false },
   { key: 'mcp', label: 'MCP 与自定义工具', description: 'MCP 注册表、密钥库、自定义 MCP 与工具', icon: Puzzle, heavyOnMobile: true },
   { key: 'workflows', label: '工作流编排', description: '工作流模板与配置', icon: Workflow, heavyOnMobile: true },
   { key: 'storage', label: '云存储', description: '云存储的创建、详情与 Fork', icon: HardDrive, heavyOnMobile: true },

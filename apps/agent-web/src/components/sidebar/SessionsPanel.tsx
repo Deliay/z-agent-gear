@@ -17,7 +17,7 @@ export interface SessionsPanelProps {
   controllers: HomeOverviewControllerData[];
   filterQuery: string;
   onClearFilter: () => void;
-  resolveWorkspaceName: (session: SessionData) => string;
+  resolveWorkingDirectoryName: (session: SessionData) => string;
   /** 首页聚合待办（D-01/D-05 待介入徽标 + D-12 移动端待审批横幅同源数据） */
   todos?: TodoItemData[];
   /** 移动端布局（仅移动端展示置顶审批横幅） */
@@ -34,20 +34,20 @@ export function SessionListEntry({
   session,
   controllerLabel,
   title,
-  resolveWorkspaceName,
+  resolveWorkingDirectoryName,
   pendingApproval = false,
   mobile = false,
 }: {
   session: SessionData;
   controllerLabel?: string;
   title: string | undefined;
-  resolveWorkspaceName: (session: SessionData) => string;
+  resolveWorkingDirectoryName: (session: SessionData) => string;
   /** 存在待处理权限/问询（D-01/D-05，与桌面会话卡同源判定） */
   pendingApproval?: boolean;
   /** 移动端卡：状态文字徽标 + 时间下沉行 2；桌面保持 Stitch 02 布局 */
   mobile?: boolean;
 }) {
-  const wsName = resolveWorkspaceName(session);
+  const wsName = resolveWorkingDirectoryName(session);
   const displayTitle = session.title || '未命名会话';
   const relativeTime = relativeTimeOf(session.updatedAt || session.createdAt);
   const statusVisual = sessionStatusVisual(session.status);
@@ -103,7 +103,7 @@ export function SessionListEntry({
               {wsName ? (
                 <span>{wsName}</span>
               ) : (
-                <span className="font-sans text-muted-foreground/60">未知工作区</span>
+                <span className="font-sans text-muted-foreground/60">未知工作目录</span>
               )}
             </span>
             {mobile && relativeTime && (
@@ -146,7 +146,7 @@ export default function SessionsPanel({
   controllers,
   filterQuery,
   onClearFilter,
-  resolveWorkspaceName,
+  resolveWorkingDirectoryName,
   todos = [],
   mobile = false,
 }: SessionsPanelProps) {
@@ -163,10 +163,10 @@ export default function SessionsPanel({
     if (!normalizedQuery) return sortedSessions;
     return sortedSessions.filter((session) => {
       const title = (session.title || '未命名会话').toLowerCase();
-      const wsName = resolveWorkspaceName(session).toLowerCase();
+      const wsName = resolveWorkingDirectoryName(session).toLowerCase();
       return title.includes(normalizedQuery) || wsName.includes(normalizedQuery);
     });
-  }, [sortedSessions, normalizedQuery, resolveWorkspaceName]);
+  }, [sortedSessions, normalizedQuery, resolveWorkingDirectoryName]);
 
   return (
     <div
@@ -210,7 +210,7 @@ export default function SessionsPanel({
                         ? `${session.title || '未命名会话'} · ${controllerLabel}`
                         : undefined
                     }
-                    resolveWorkspaceName={resolveWorkspaceName}
+                    resolveWorkingDirectoryName={resolveWorkingDirectoryName}
                     pendingApproval={pendingSessionIds.has(session.id)}
                     mobile={mobile}
                   />

@@ -175,7 +175,7 @@ function WorkloadParamFields({
 }
 
 /**
- * 云电脑工作负载设置区：标准负载列表 + 参数表单 + 安装进度。
+ * 云容器工作负载设置区：标准负载列表 + 参数表单 + 安装进度。
  * 已安装项仅展示徽标并禁用安装；产品口径不提供卸载入口。
  */
 export default function CloudHostWorkloadsSection({
@@ -202,13 +202,13 @@ export default function CloudHostWorkloadsSection({
     () => new Map(workloads.map((workload) => [workload.workloadId, workload.name])),
     [workloads],
   )
-  // 按 workloadKind 分组：standard = 运行环境/工具，harness = 云电脑（Harness，可选工作负载）
+  // 按 workloadKind 分组：standard = 运行环境/工具，harness = 云容器（Harness，可选工作负载）
   const groups = useMemo(() => {
     const standard = workloads.filter((workload) => (workload.workloadKind ?? 'STANDARD') === 'STANDARD')
     const harness = workloads.filter((workload) => workload.workloadKind === 'HARNESS')
     return [
       { key: 'STANDARD', title: '运行环境 / 工具', items: standard },
-      { key: 'HARNESS', title: '云电脑（Harness）', items: harness },
+      { key: 'HARNESS', title: '云容器（Harness）', items: harness },
     ].filter((group) => group.items.length > 0)
   }, [workloads])
 
@@ -275,7 +275,7 @@ export default function CloudHostWorkloadsSection({
       </div>
 
       {!hostRunning && (
-        <p className="text-sm text-muted-foreground">等待云电脑运行中</p>
+        <p className="text-sm text-muted-foreground">等待云容器运行中</p>
       )}
 
       {loading && !data ? (

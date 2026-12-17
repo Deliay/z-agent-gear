@@ -3,7 +3,7 @@ import { useQuery, useLazyQuery, useMutation } from '@apollo/client/react';
 import {
   GET_ACP_CAPABILITIES,
   GET_ACP_SERVER_OPTIONS,
-  GET_CONTROLLER_WORKSPACES_ENABLED,
+  GET_ENABLED_WORKING_DIRECTORIES,
   DETECT_GIT_REPO,
   GET_MCP_SERVERS,
   GET_CUSTOM_MCP_SERVERS,
@@ -14,7 +14,7 @@ import type {
   AcpServerOptionsData,
   CloudHostData,
   ControllerDefaultMcpData,
-  ControllerWorkspaceData,
+  WorkingDirectoryData,
   CustomMcpServerData,
   GetAcpServerOptionsQuery,
   GitRepoInfoData,
@@ -35,7 +35,7 @@ interface Controller {
   id: string;
   name: string;
   status: string;
-  /** cloud 类型主机携带云电脑；普通主机为 undefined/null */
+  /** cloud 类型主机携带云容器；普通主机为 undefined/null */
   type?: string;
   cloudHost?: CloudHostData | null;
   /** 新建会话默认注入的 MCP（历史控制器归一为 useAllEnabled=true） */
@@ -73,7 +73,7 @@ interface NewSessionDialogProps {
   onCreate: (
     controllerId: string,
     acpServerType: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     enableWorktree?: boolean,
     worktreeBranchSuffix?: string,
     mcpServerIds?: string[],
@@ -87,7 +87,7 @@ interface NewSessionDialogProps {
   ) => void;
   existingWorktreePath?: string;
   existingControllerId?: string;
-  existingWorkspaceId?: string;
+  existingWorkingDirectoryId?: string;
 }
 
 /** Radix Select 不接受空字符串 value；用哨兵表示「不传」 */
@@ -99,12 +99,12 @@ export default function NewSessionDialog({
   onCreate,
   existingWorktreePath,
   existingControllerId,
-  existingWorkspaceId,
+  existingWorkingDirectoryId,
 }: NewSessionDialogProps) {
-  const isPreselected = Boolean(existingWorktreePath && existingControllerId && existingWorkspaceId);
+  const isPreselected = Boolean(existingWorktreePath && existingControllerId && existingWorkingDirectoryId);
   const [selectedController, setSelectedController] = useState<string>(existingControllerId ?? '');
   const [selectedAcpServer, setSelectedAcpServer] = useState<string>('');
-  const [selectedWorkspace, setSelectedWorkspace] = useState<string>(existingWorkspaceId ?? '');
+  const [selectedWorkspace, setSelectedWorkspace] = useState<string>(existingWorkingDirectoryId ?? '');
   const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>([]);
   // #669：自定义 MCP 支持控制器默认注入；两组勾选独立（与个人级 MCP 正交）
   const [selectedCustomMcpIds, setSelectedCustomMcpIds] = useState<string[]>([]);
@@ -143,7 +143,7 @@ export default function NewSessionDialog({
       c.status === 'online' &&
       (c.type !== 'cloud' || (c.cloudHost?.status === 'RUNNING' && !c.cloudHost.deletedAt)),
   );
-  // 云电脑仅 RUNNING 可创建会话：当前选中/预选的云电脑不可用时给出提示
+  // 云容器仅 RUNNING 可创建会话：当前选中/预选的云容器不可用时给出提示
   const preselectedController = controllers.find((c) => c.id === existingControllerId);
   const preselectedControllerUnavailable =
     preselectedController?.type === 'cloud' &&
@@ -195,20 +195,20 @@ export default function NewSessionDialog({
     data: wsData,
     loading: wsLoading,
     refetch: refetchWorkspaces,
-  } = useQuery<{ controllerWorkspaces: ControllerWorkspaceData[] }>(
-    GET_CONTROLLER_WORKSPACES_ENABLED,
+  } = useQuery<{ workingDirectories: WorkingDirectoryData[] }>(
+    GET_ENABLED_WORKING_DIRECTORIES,
     {
       variables: { controllerId: selectedController },
       skip: !selectedController,
-      // 统一策略：缓存优先 + 打开/切控制器时后台刷新（Git 设置新增的工作区随即可见）
+      // 统一策略：缓存优先 + 打开/切控制器时后台刷新（Git 设置新增的工作目录随即可见）
       fetchPolicy: 'cache-and-network',
     },
   );
 
   const acpServers = acpData?.acpCapabilities?.filter((s) => s.available) ?? [];
-  const workspaces = wsData?.controllerWorkspaces ?? [];
+  const workspaces = wsData?.workingDirectories ?? [];
 
-  // 「+」打开 / 切换控制器时刷新工作区列表；失败保留旧列表并提示，不阻断提交
+  // 「+」打开 / 切换控制器时刷新工作目录列表；失败保留旧列表并提示，不阻断提交
   useEffect(() => {
     if (!selectedController) return;
     setWorkspacesRefreshError(false);
@@ -339,7 +339,7 @@ export default function NewSessionDialog({
       setIsGitRepo(false);
       setEnableWorktree(false);
       detectGitRepo({
-        variables: { controllerId: selectedController, workspaceId: selectedWorkspace },
+        variables: { controllerId: selectedController, workingDirectoryId: selectedWorkspace },
       }).then((res) => {
         if (res.data?.detectGitRepo?.isGitRepo) {
           setIsGitRepo(true);
@@ -349,7 +349,7 @@ export default function NewSessionDialog({
         }
       });
     }
-    // workspaces 仅用于旧逻辑查找工作区名；不在依赖中，避免列表 refetch 重置 Worktree 开关
+    // workingDirectories 仅用于旧逻辑查找工作目录名；不在依赖中，避免列表 refetch 重置 Worktree 开关
   }, [selectedWorkspace, selectedController, detectGitRepo, isPreselected]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -419,11 +419,11 @@ export default function NewSessionDialog({
             )}
             {preselectedControllerUnavailable ? (
               <p className="mt-1 text-sm text-destructive-text" data-testid="cloud-host-unavailable-hint">
-                该云电脑未运行，无法创建会话
+                该云容器未运行，无法创建会话
               </p>
             ) : selectedCloudHostUnavailable ? (
               <p className="mt-1 text-sm text-muted-foreground" data-testid="cloud-host-unavailable-hint">
-                云电脑未运行，暂不可创建会话
+                云容器未运行，暂不可创建会话
               </p>
             ) : null}
           </div>
@@ -587,10 +587,10 @@ export default function NewSessionDialog({
                 工作目录
               </label>
               {wsLoading && !wsData ? (
-                <p className="text-sm text-muted-foreground">加载工作区中...</p>
+                <p className="text-sm text-muted-foreground">加载工作目录中...</p>
               ) : workspaces.length === 0 ? (
                 <div className="rounded-md border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
-                  暂无工作区，请先在设置中管理工作区
+                  暂无工作目录，请先在设置中管理工作目录
                 </div>
               ) : (
                 <SelectRoot
@@ -599,13 +599,13 @@ export default function NewSessionDialog({
                   disabled={isPreselected}
                 >
                   <SelectTrigger
-                    aria-label="工作区"
+                    aria-label="工作目录"
                     className={`w-full${isPreselected ? ' opacity-50 cursor-not-allowed' : ''}`}
                   >
                     <SelectValue>
                       {selectedWorkspace
                         ? workspaces.find((w) => w.id === selectedWorkspace)?.name || selectedWorkspace
-                        : '选择工作区'}
+                        : '选择工作目录'}
                     </SelectValue>
                     <SelectIcon />
                   </SelectTrigger>
@@ -652,7 +652,7 @@ export default function NewSessionDialog({
                   onChange={(e) => setEnableWorktree(e.target.checked)}
                   className="h-4 w-4"
                 />
-                <span className="text-sm text-foreground">启用 Git Worktree 隔离工作目录</span>
+                <span className="text-sm text-foreground">启用 Git Worktree 隔离运行目录</span>
               </label>
               {enableWorktree && (
                 <div>

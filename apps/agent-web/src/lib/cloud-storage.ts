@@ -137,7 +137,7 @@ export const CLOUD_STORAGE_ERROR_MESSAGES: Record<string, string> = {
   'no archive to retry': '当前没有可重试的归档',
   'storage is not destroyable': '当前状态不可销毁云存储',
   'storage is archiving': '归档仍在进行中，暂不可操作',
-  'storage is attached': '云存储仍被云电脑挂载，无法操作',
+  'storage is attached': '云存储仍被云容器挂载，无法操作',
   'storage is not archivable': '仅待挂载状态可归档',
   'storage is not restorable': '当前状态不可复原到归档',
   'storage has no archive': '当前没有可用的归档',

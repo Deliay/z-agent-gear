@@ -115,9 +115,9 @@ const READ_ONLY_CASES: Array<{
   notice: string;
   cloud?: boolean;
 }> = [
-  { reason: 'WORKSPACE_MISSING', notice: '工作区已不存在，会话记录仅供只读回看。' },
+  { reason: 'WORKSPACE_MISSING', notice: '工作目录已不存在，会话记录仅供只读回看。' },
   { reason: 'CONTROLLER_MISSING', notice: '控制器已不存在，会话记录仅供只读回看。' },
-  { reason: 'CLOUD_HOST_DESTROYED', notice: '云电脑已销毁，会话记录仅供只读回看。', cloud: true },
+  { reason: 'CLOUD_HOST_DESTROYED', notice: '云容器已销毁，会话记录仅供只读回看。', cloud: true },
   { reason: 'WORKGROUP_MEMBER_DESTROYED', notice: '角色已销毁，会话记录仅供只读回看。' },
   { reason: 'WORKGROUP_ARCHIVED', notice: '工作组已归档，会话记录仅供只读回看。' },
 ];
@@ -151,7 +151,7 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
       expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument();
       expect(screen.getByTestId('message-list')).toBeInTheDocument();
       if (cloud) {
-        // 云电脑场景回归：旧 testid 保留且含文案（D10）
+        // 云容器场景回归：旧 testid 保留且含文案（D10）
         expect(screen.getByTestId('cloud-host-readonly-notice')).toHaveTextContent(notice);
       } else {
         expect(screen.queryByTestId('cloud-host-readonly-notice')).not.toBeInTheDocument();

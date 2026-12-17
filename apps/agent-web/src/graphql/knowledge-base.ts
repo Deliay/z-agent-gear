@@ -310,7 +310,7 @@ export type RepoKnowledgeBaseSourceData = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
 export type RepoKnowledgeBaseNodeKindData = 'FOLDER' | 'DOCUMENT';
 
 export interface RepoKnowledgeBaseHostData {
-  /** 通用归属字段：云电脑 = CloudHost id/name；本地 = Controller id/name */
+  /** 通用归属字段：云容器 = CloudHost id/name；本地 = Controller id/name */
   controllerId: string;
   controllerName: string;
   /** 控制器类型：cloud / local（版本提示文案依据） */
@@ -319,9 +319,9 @@ export interface RepoKnowledgeBaseHostData {
   cloudHostId: string;
   /** @deprecated 使用 controllerName（本地场景与 controllerName 同值） */
   cloudHostName: string;
-  workspaceId: string;
-  /** 项目工作区展示名：本地 = ControllerWorkspace.name；云电脑为空串 */
-  workspaceName: string;
+  workingDirectoryId: string;
+  /** 工作目录展示名：本地 = WorkingDirectory.name；云容器为空串 */
+  workingDirectoryName: string;
   scanSupported: boolean;
 }
 
@@ -331,8 +331,8 @@ export interface RepoKnowledgeBaseData {
   description: string;
   source: RepoKnowledgeBaseSourceData;
   folder: string;
-  workspaceId: string;
-  /** 通用归属字段：云电脑 = CloudHost id/name；本地 = Controller id/name */
+  workingDirectoryId: string;
+  /** 通用归属字段：云容器 = CloudHost id/name；本地 = Controller id/name */
   controllerId: string;
   controllerName: string;
   /** @deprecated 使用 controllerId（本地场景与 controllerId 同值） */
@@ -367,22 +367,22 @@ export const GET_REPO_KNOWLEDGE_BASE_HOSTS = gql`
       controllerType
       cloudHostId
       cloudHostName
-      workspaceId
-      workspaceName
+      workingDirectoryId
+      workingDirectoryName
       scanSupported
     }
   }
 `;
 
 export const GET_REPO_KNOWLEDGE_BASES = gql`
-  query GetRepoKnowledgeBases($workspaceId: ID!, $refresh: Boolean) {
-    repoKnowledgeBases(workspaceId: $workspaceId, refresh: $refresh) {
+  query GetRepoKnowledgeBases($workingDirectoryId: ID!, $refresh: Boolean) {
+    repoKnowledgeBases(workingDirectoryId: $workingDirectoryId, refresh: $refresh) {
       id
       name
       description
       source
       folder
-      workspaceId
+      workingDirectoryId
       controllerId
       controllerName
       cloudHostId

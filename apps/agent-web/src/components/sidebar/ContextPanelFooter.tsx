@@ -13,7 +13,7 @@ export interface ContextPanelFooterProps {
   /** 控制器列表（用于已归档会话标题与副行信息） */
   controllers?: Array<{ id: string; name: string; hostname: string }>;
   /** 解析会话所属工作区名称 */
-  resolveWorkspaceName?: (session: SessionData) => string;
+  resolveWorkingDirectoryName?: (session: SessionData) => string;
   /** Review 可见性数据源（`HOME_OVERVIEW.sessionReviews`） */
   sessionReviews?: SessionReviewSummaryData[];
 }
@@ -27,7 +27,7 @@ export interface ContextPanelFooterProps {
 export default function ContextPanelFooter({
   activeDomain = 'sessions',
   controllers = [],
-  resolveWorkspaceName = () => '',
+  resolveWorkingDirectoryName = () => '',
   sessionReviews = [],
 }: ContextPanelFooterProps) {
   const [archivedOpen, setArchivedOpen] = useState(false);
@@ -97,7 +97,7 @@ export default function ContextPanelFooter({
                         ? `${session.title || '未命名会话'} · ${controllerLabel}`
                         : undefined
                     }
-                    resolveWorkspaceName={resolveWorkspaceName}
+                    resolveWorkingDirectoryName={resolveWorkingDirectoryName}
                   />
                 );
               })}

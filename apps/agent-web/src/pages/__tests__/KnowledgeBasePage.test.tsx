@@ -189,7 +189,7 @@ describe('KnowledgeBasePage', () => {
                 folder: 'a-base',
                 workspaceId: 'ws-1',
                 cloudHostId: 'h1',
-                cloudHostName: '云电脑一',
+                cloudHostName: '云容器一',
                 valid: true,
                 errors: [],
                 documentCount: 1,

@@ -19,33 +19,33 @@ describe('useGithubProjectForm 前缀默认值', () => {
     mockQueries()
   })
 
-  it('hasDefaultWorkspace=true 预填 defaultWorkspace', async () => {
+  it('hasDefaultWorkingDirectory=true 预填 defaultWorkingDirectory', async () => {
     const { result } = renderHook(() =>
       useGithubProjectForm({
         open: true,
         controllerId: 'ctrl-1',
-        defaultWorkspace: '/home/worker/custom',
-        hasDefaultWorkspace: true,
+        defaultWorkingDirectory: '/home/worker/custom',
+        hasDefaultWorkingDirectory: true,
       }),
     )
 
     await waitFor(() => expect(result.current.targetPath).toBe('/home/worker/custom'))
   })
 
-  it('hasDefaultWorkspace=false 预填 ~/workspace', async () => {
+  it('hasDefaultWorkingDirectory=false 预填 ~/workspace', async () => {
     const { result } = renderHook(() =>
       useGithubProjectForm({
         open: true,
         controllerId: 'ctrl-1',
-        defaultWorkspace: null,
-        hasDefaultWorkspace: false,
+        defaultWorkingDirectory: null,
+        hasDefaultWorkingDirectory: false,
       }),
     )
 
     await waitFor(() => expect(result.current.targetPath).toBe('~/workspace'))
   })
 
-  it('未传 hasDefaultWorkspace（新建云电脑）预填 ~/workspace', async () => {
+  it('未传 hasDefaultWorkingDirectory（新建云容器）预填 ~/workspace', async () => {
     const { result } = renderHook(() =>
       useGithubProjectForm({ open: true, controllerId: 'ctrl-1' }),
     )

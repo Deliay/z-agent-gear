@@ -20,7 +20,7 @@ describe('lib/harness-login', () => {
     expect(HARNESS_TYPE_FOR_SERVER.kimi_code).toBe('KIMI_CODE');
   });
 
-  it('候选判定：在线 + 版本；云电脑需 KIMI_CODE 且未软删', () => {
+  it('候选判定：在线 + 版本；云容器需 KIMI_CODE 且未软删', () => {
     const local = { status: 'online', type: 'local', version: '2.26.0' };
     expect(isHarnessLoginCandidate(local)).toBe(true);
     expect(isHarnessLoginCandidate({ ...local, status: 'offline' })).toBe(false);

@@ -14,7 +14,7 @@ import {
   STOP_CLOUD_HOST,
 } from '../mutations';
 
-describe('云电脑 GraphQL 文档（T-AW15）', () => {
+describe('云容器 GraphQL 文档（T-AW15）', () => {
   it('T-WEB-HOME1 HOME_OVERVIEW 选择集不含归档字段、含三分支', () => {
     const document = print(HOME_OVERVIEW);
 
@@ -49,13 +49,13 @@ describe('云电脑 GraphQL 文档（T-AW15）', () => {
     expect(print(GET_CONTROLLERS)).toContain('cloudHost');
   });
 
-  it('云电脑查询字段与契约一致', () => {
+  it('云容器查询字段与契约一致', () => {
     expect(print(CLOUD_HOST_CAPABILITIES)).toContain('supportedHarnesses');
     expect(print(MY_CLOUD_HOSTS)).toContain('myCloudHosts');
     expect(print(CLOUD_HOST_STOP_IMPACT)).toContain('sessionsWillBeLost');
   });
 
-  it('云电脑 mutation 变量与契约一致', () => {
+  it('云容器 mutation 变量与契约一致', () => {
     expect(print(CREATE_CLOUD_HOST)).toContain('createCloudHost(input: $input)');
     expect(print(STOP_CLOUD_HOST)).toContain(
       'stopCloudHost(id: $id, force: $force, archiveStorage: $archiveStorage)',

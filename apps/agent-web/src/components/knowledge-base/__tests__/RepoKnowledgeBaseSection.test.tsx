@@ -55,12 +55,12 @@ vi.mock('sonner', () => ({
 function host(overrides: Partial<RepoKnowledgeBaseHostData> = {}): RepoKnowledgeBaseHostData {
   return {
     controllerId: 'h1',
-    controllerName: '云电脑一',
+    controllerName: '云容器一',
     controllerType: 'cloud',
     cloudHostId: 'h1',
-    cloudHostName: '云电脑一',
-    workspaceId: 'ws-1',
-    workspaceName: '',
+    cloudHostName: '云容器一',
+    workingDirectoryId: 'ws-1',
+    workingDirectoryName: '',
     scanSupported: true,
     ...overrides,
   };
@@ -73,11 +73,11 @@ function kb(overrides: Partial<RepoKnowledgeBaseData> = {}): RepoKnowledgeBaseDa
     description: '',
     source: 'ZAG',
     folder: 'a-base',
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     controllerId: 'h1',
-    controllerName: '云电脑一',
+    controllerName: '云容器一',
     cloudHostId: 'h1',
-    cloudHostName: '云电脑一',
+    cloudHostName: '云容器一',
     valid: true,
     errors: [],
     documentCount: 2,
@@ -132,7 +132,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
       },
       refetch: mockRefetchBases,
     };
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
 
     expect(screen.getByTestId('repo-kb-truncated-badge')).toBeInTheDocument();
     expect(screen.getByTestId('repo-kb-error')).toHaveTextContent('非法 JSON');
@@ -156,7 +156,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     renderSection();
 
     expect(screen.getByTestId('repo-knowledge-base-section')).toBeInTheDocument();
-    expect(screen.getByText('云电脑一')).toBeInTheDocument();
+    expect(screen.getByText('云容器一')).toBeInTheDocument();
     expect(queryCalls).not.toContain('GetRepoKnowledgeBaseHosts');
     // skip:true 时不发起 bases 请求（hook 调用存在但无网络请求）
     expect(queryOptions.GetRepoKnowledgeBases).toEqual(
@@ -164,7 +164,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     );
     expect(queryCalls).not.toContain('GetRepoKnowledgeBaseChildren');
 
-    const hostButton = screen.getByRole('button', { name: /云电脑一/ });
+    const hostButton = screen.getByRole('button', { name: /云容器一/ });
     expect(hostButton).toHaveAttribute('aria-expanded', 'false');
   });
 
@@ -173,9 +173,9 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     const { rerender } = renderSection([host({ scanSupported: false })]);
 
     expect(screen.getByTestId('repo-kb-upgrade-hint')).toHaveTextContent(
-      '升级云电脑工作组件后可加载',
+      '升级云容器工作组件后可加载',
     );
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
     expect(queryOptions.GetRepoKnowledgeBases).toEqual(expect.objectContaining({ skip: true }));
     expect(screen.queryByTestId('repo-kb-refresh')).not.toBeInTheDocument();
 
@@ -183,7 +183,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     expect(screen.queryByTestId('repo-knowledge-base-section')).not.toBeInTheDocument();
   });
 
-  it('T-RKB-WEB3 展开云电脑才发 bases 查询；来源 Badge/文档数；不合法库灰显 errors[0]；空态', () => {
+  it('T-RKB-WEB3 展开云容器才发 bases 查询；来源 Badge/文档数；不合法库灰显 errors[0]；空态', () => {
     setup([host()]);
     queryResults.GetRepoKnowledgeBases = {
       data: {
@@ -210,7 +210,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     };
     renderSection();
 
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
 
     expect(queryCalls).toContain('GetRepoKnowledgeBases');
     expect(screen.getByText('甲库')).toBeInTheDocument();
@@ -223,8 +223,8 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     expect(screen.getByRole('button', { name: /b-bad/ })).toBeDisabled();
 
     queryResults.GetRepoKnowledgeBases = { data: { repoKnowledgeBases: [] } };
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
     expect(screen.getByText('未检测到仓库知识库')).toBeInTheDocument();
   });
 
@@ -240,7 +240,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     };
     renderSection();
 
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
     expect(queryCalls).not.toContain('GetRepoKnowledgeBaseChildren');
     fireEvent.click(screen.getByRole('button', { name: /甲库/ }));
 
@@ -258,7 +258,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     queryResults.GetRepoKnowledgeBaseChildren = { error: new Error('boom') };
     renderSection();
 
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
     fireEvent.click(screen.getByRole('button', { name: /甲库/ }));
     expect(screen.getByTestId('repo-kb-retry')).toBeInTheDocument();
   });
@@ -266,7 +266,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
   it('T-RKB-WEB6 全层级只读：渲染范围内无「+」与设置齿轮', () => {
     setup([host()]);
     renderSection();
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
 
     expect(screen.queryByRole('button', { name: /新建|设置/ })).not.toBeInTheDocument();
   });
@@ -284,7 +284,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     await waitFor(() => {
       expect(mockClientQuery).toHaveBeenCalledWith(
         expect.objectContaining({
-          variables: { workspaceId: 'ws-1', refresh: true },
+          variables: { workingDirectoryId: 'ws-1', refresh: true },
           fetchPolicy: 'network-only',
         }),
       );
@@ -305,12 +305,12 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     );
     renderSection();
 
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
     const refresh = screen.getByTestId('repo-kb-refresh');
     fireEvent.click(refresh);
 
     await waitFor(() => {
-      expect(mockRefetchBases).toHaveBeenCalledWith({ workspaceId: 'ws-1', refresh: true });
+      expect(mockRefetchBases).toHaveBeenCalledWith({ workingDirectoryId: 'ws-1', refresh: true });
     });
     expect(refresh).toBeDisabled();
     expect(refresh.querySelector('.animate-spin')).toBeTruthy();
@@ -339,7 +339,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     };
     renderSection();
 
-    fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
     expect(screen.getByTestId('repo-kb-truncated-badge')).toHaveTextContent('已截断');
 
     fireEvent.click(screen.getByRole('button', { name: /甲库/ }));
@@ -357,8 +357,8 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
         controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
-        workspaceId: 'ws-a',
-        workspaceName: '项目甲',
+        workingDirectoryId: 'ws-a',
+        workingDirectoryName: '项目甲',
         scanSupported: false,
       }),
       host({
@@ -367,8 +367,8 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
         controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
-        workspaceId: 'ws-b',
-        workspaceName: '项目乙',
+        workingDirectoryId: 'ws-b',
+        workingDirectoryName: '项目乙',
         scanSupported: false,
       }),
     ];

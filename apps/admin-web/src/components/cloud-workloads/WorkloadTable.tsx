@@ -33,7 +33,7 @@ export default function WorkloadTable({ workloads, onEdit, onDelete }: WorkloadT
         <EmptyState
           icon={Boxes}
           title="暂无工作负载"
-          description="点击「新建工作负载」定义初始化/清理脚本，供启动容器时挂载"
+          description="点击「新建工作负载」定义初始化/清理脚本，供启动容器运行时实例时挂载"
         />
       </div>
     );

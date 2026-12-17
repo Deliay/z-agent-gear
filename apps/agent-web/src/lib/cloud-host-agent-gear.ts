@@ -10,17 +10,17 @@ export const AGENT_GEAR_UPGRADE_TIMEOUT_MS = 3 * 60 * 1000
 export const AGENT_GEAR_UPGRADE_TIMEOUT_MESSAGE = '升级超时，可重试或等待自动升级'
 
 /**
- * 云电脑工作组件升级错误文案中文映射（单一来源，对齐 contracts/cloud-host.graphql
+ * 云容器工作组件升级错误文案中文映射（单一来源，对齐 contracts/cloud-host.graphql
  * `upgradeCloudHostAgentGear` 六条错误白名单 + `internal error` 兜底）。
  * 未命中的文案原样展示。
  */
 export const CLOUD_HOST_AGENT_GEAR_ERROR_MESSAGES: Record<string, string> = {
   'Not authenticated': '登录状态已失效，请重新登录',
-  'Cloud host not found': '云电脑不存在或无权访问',
-  'cloud host is not running': '云电脑未在运行，无法升级工作组件',
-  'container is not online': '云电脑未在线，请稍后重试或等待自动升级',
+  'Cloud host not found': '云容器不存在或无权访问',
+  'cloud host is not running': '云容器未在运行，无法升级工作组件',
+  'container is not online': '云容器未在线，请稍后重试或等待自动升级',
   'agent-gear upgrade is not supported by the current version':
-    '当前工作组件版本不支持立即升级，请等待自动升级或重建云电脑',
+    '当前工作组件版本不支持立即升级，请等待自动升级或重建云容器',
   'agent-gear upgrade already in progress': '工作组件升级已在进行中，请稍候',
   'internal error': '工作组件升级失败，请稍后重试',
 }
@@ -39,7 +39,7 @@ export function agentGearUpgradeErrorMessage(
 
 /**
  * 「立即升级」可见性门（服务端仍为权威）：
- * 版本不一致 + 云电脑 RUNNING + 未软删除。
+ * 版本不一致 + 云容器 RUNNING + 未软删除。
  */
 export function isAgentGearUpgradeAvailable(
   host?: Pick<CloudHostData, 'status' | 'deletedAt' | 'agentGearVersion'> | null,

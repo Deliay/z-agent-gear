@@ -29,7 +29,7 @@ flowchart TD
 | **L2 前端单元 (`unit`)** | Vitest (`jsdom`) + React Testing Library | `apps/*/src/**/*.test.{ts,tsx}`（排除 `*.browser.test.*`） | 数秒 | 纯函数、Zustand Store、Custom Hook、状态推导与轻量组件逻辑 |
 | **L2 真实浏览器 (`browser`)** | Vitest Browser Mode（Playwright Chromium headless + Tailwind v4） | `apps/*/src/**/*.browser.test.{ts,tsx}` | 数秒～数十秒 | 真实 CSS 布局与横向溢出、窄视口响应式、复杂页面交互、loading/empty/error 异常态、关键视觉回归 |
 | **L3 后端 API 集成** | `tests/api`（针对真实后端服务 + MongoDB/Redis） | `tests/api/src/` | 1–3 分钟 | 后端业务分支、鉴权/租户隔离、计费/配额、数据库约束、并发/时序竞态、WS/SSE 协议流 |
-| **L4 全栈 E2E** | Playwright（`isolated` 并行 / `serial` 串行 / `@smoke`） | `tests/e2e/src/*.spec.ts` | `@smoke` 分钟级；全量并行显著提速 | 跨服务核心业务闭环（登录鉴权、Session 对话、Controller/云主机、关键设置与核心管理后台链路） |
+| **L4 全栈 E2E** | Playwright（`isolated` 并行 / `serial` 串行 / `@smoke`） | `tests/e2e/src/*.spec.ts` | `@smoke` 分钟级；全量并行显著提速 | 跨服务核心业务闭环（登录鉴权、Session 对话、Controller/云容器、关键设置与核心管理后台链路） |
 
 ---
 
@@ -162,7 +162,7 @@ Vitest Browser Mode 支持在真实 Chromium 中进行截图快照比对（`toMa
 
 ### 6.3 `@smoke` 核心黄金路径分级
 
-- **定位**：高频快速门禁（PR 合并前 / 本地冒烟验证），聚焦 P0 核心跨服务闭环（登录鉴权、Session 对话、Controller/云主机、关键设置、核心管理后台链路），总规模控制在 **20–30 条**以内（当前基线为 25 条 / 22 个 spec，以 `--workers=1` 顺序运行以兼容其中含管理后台的链路）。
+- **定位**：高频快速门禁（PR 合并前 / 本地冒烟验证），聚焦 P0 核心跨服务闭环（登录鉴权、Session 对话、Controller/云容器、关键设置、核心管理后台链路），总规模控制在 **20–30 条**以内（当前基线为 25 条 / 22 个 spec，以 `--workers=1` 顺序运行以兼容其中含管理后台的链路）。
 - **准入标准**：只有系统 P0 主干链路可打 `@smoke` 标签；常规局部功能迭代不随意扩大 `@smoke` 集合。
 
 ### 6.4 标准执行命令

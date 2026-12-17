@@ -7,21 +7,21 @@ import {
 } from '@/components/ui/dialog';
 import DirectoryPicker from '../ui/DirectoryPicker';
 
-interface AddWorkspaceDialogProps {
+interface AddWorkingDirectoryDialogProps {
   controllerId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (path: string) => void;
 }
 
-export default function AddWorkspaceDialog({ controllerId, open, onOpenChange, onSelect }: AddWorkspaceDialogProps) {
+export default function AddWorkingDirectoryDialog({ controllerId, open, onOpenChange, onSelect }: AddWorkingDirectoryDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>添加工作区</DialogTitle>
+          <DialogTitle>添加工作目录</DialogTitle>
           <DialogDescription>
-            选择要添加到工作区的目录
+            选择要添加到工作目录的目录
           </DialogDescription>
         </DialogHeader>
         <DirectoryPicker

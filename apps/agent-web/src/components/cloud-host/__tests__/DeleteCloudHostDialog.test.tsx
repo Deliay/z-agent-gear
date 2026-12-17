@@ -18,7 +18,7 @@ vi.mock('@apollo/client/react', () => ({
 
 const stoppedHost = {
   id: 'cloud-1',
-  name: '云电脑 A',
+  name: '云容器 A',
   status: 'STOPPED' as const,
   deletedAt: null,
 };
@@ -60,7 +60,7 @@ describe('DeleteCloudHostDialog', () => {
       />,
     );
 
-    expect(screen.getByText(/不可删除，请先停止云电脑/)).toBeInTheDocument();
+    expect(screen.getByText(/不可删除，请先停止云容器/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '确认删除' })).not.toBeInTheDocument();
     expect(mockDeleteCloudHost).not.toHaveBeenCalled();
   });

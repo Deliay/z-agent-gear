@@ -195,7 +195,7 @@ describe('ResourceScopePanel（T-WFRS-WEB5）', () => {
         staleBindings: [
           {
             controllerId: 'ctrl-old',
-            controllerName: '旧云电脑',
+            controllerName: '旧云容器',
             status: 'RELEASED',
             error: null,
             recordedAt: '2026-12-14T00:00:00Z',
@@ -205,7 +205,7 @@ describe('ResourceScopePanel（T-WFRS-WEB5）', () => {
     );
     const history = screen.getByTestId('resource-scope-stale-history');
     expect(history).toHaveTextContent('已清理的旧控制器记录（1）');
-    expect(history).toHaveTextContent('旧云电脑');
+    expect(history).toHaveTextContent('旧云容器');
   });
 
   it('点击立即释放调用 releaseResourceScope，mutation 返回最新状态即时收敛并回调 onScopeUpdated', async () => {

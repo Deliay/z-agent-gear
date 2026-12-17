@@ -373,7 +373,7 @@ describe('summarizeNodes 摘要（T-WFN4~5）', () => {
 
     const summary = summarizeNodes(nodes, {
       name: '实例',
-      hasWorkspace: true,
+      hasWorkingDirectory: true,
       availableServerTypes: ['opencode'],
       isGitRepo: true,
     })
@@ -388,21 +388,21 @@ describe('summarizeNodes 摘要（T-WFN4~5）', () => {
     expect(summary.blockedReason).toBeNull()
 
     // 阻断优先级：名称 → 工作区 → 缺 Harness → 不可用 → 非 Git 需 Worktree
-    expect(summarizeNodes(nodes, { name: ' ', hasWorkspace: false }).blockedReason).toBe('实例名称不能为空')
-    expect(summarizeNodes(nodes, { name: '实例', hasWorkspace: false }).blockedReason).toBe('请选择一个工作区')
+    expect(summarizeNodes(nodes, { name: ' ', hasWorkingDirectory: false }).blockedReason).toBe('实例名称不能为空')
+    expect(summarizeNodes(nodes, { name: '实例', hasWorkingDirectory: false }).blockedReason).toBe('请选择一个工作目录')
     const missing = summarizeNodes(
       [humanNode(), aiNode({ agentConfig: { acpServerType: '', modeId: '', modelId: '', initNewWorktree: false } })],
-      { name: '实例', hasWorkspace: true },
+      { name: '实例', hasWorkingDirectory: true },
     )
     expect(missing.blockedReason).toContain('缺少 Harness')
     const unavailable = summarizeNodes(nodes, {
       name: '实例',
-      hasWorkspace: true,
+      hasWorkingDirectory: true,
       availableServerTypes: ['cursor'],
     })
     expect(unavailable.blockedReason).toContain('不可用')
-    expect(summarizeNodes(nodes, { name: '实例', hasWorkspace: true, isGitRepo: false }).blockedReason).toBe(
-      '当前工作区不支持 Git，无法实例化需要 Worktree 的工作流',
+    expect(summarizeNodes(nodes, { name: '实例', hasWorkingDirectory: true, isGitRepo: false }).blockedReason).toBe(
+      '当前工作目录不支持 Git，无法实例化需要 Worktree 的工作流',
     )
   })
 
@@ -429,7 +429,7 @@ describe('summarizeNodes 能力清单空态（T-WFN4b）', () => {
     expect(
       summarizeNodes(nodes, {
         name: '实例',
-        hasWorkspace: true,
+        hasWorkingDirectory: true,
         availableServerTypes: [],
         capabilitiesLoaded: true,
       }).blockedReason,
@@ -438,7 +438,7 @@ describe('summarizeNodes 能力清单空态（T-WFN4b）', () => {
     expect(
       summarizeNodes(nodes, {
         name: '实例',
-        hasWorkspace: true,
+        hasWorkingDirectory: true,
         availableServerTypes: [],
         capabilitiesLoaded: false,
       }).blockedReason,

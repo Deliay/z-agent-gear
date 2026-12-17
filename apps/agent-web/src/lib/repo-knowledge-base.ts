@@ -1,14 +1,14 @@
 /**
  * 仓库内建知识库 id 编解码（与服务端 `repo-knowledge-bases.ts` 同口径）。
  *
- * id 形态：`repo:<workspaceId>:<source>:<encodeURIComponent(folder)>`，
+ * id 形态：`repo:<workingDirectoryId>:<source>:<encodeURIComponent(folder)>`，
  * source ∈ `zag | docs | docs-root`；仅以 `repo:` 前缀与平台知识库 ObjectId 区分。
  */
 
 export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
 
 export interface DecodedRepoKnowledgeBaseId {
-  workspaceId: string;
+  workingDirectoryId: string;
   source: RepoKnowledgeBaseSource;
   folder: string;
 }
@@ -28,7 +28,7 @@ export function decodeRepoKnowledgeBaseId(id: string): DecodedRepoKnowledgeBaseI
   const rest = id.slice('repo:'.length);
   const first = rest.indexOf(':');
   if (first <= 0) return null;
-  const workspaceId = rest.slice(0, first);
+  const workingDirectoryId = rest.slice(0, first);
   const rest2 = rest.slice(first + 1);
   const second = rest2.indexOf(':');
   if (second <= 0) return null;
@@ -41,7 +41,7 @@ export function decodeRepoKnowledgeBaseId(id: string): DecodedRepoKnowledgeBaseI
     return null;
   }
   if (folder.trim() === '') return null;
-  return { workspaceId, source, folder };
+  return { workingDirectoryId, source, folder };
 }
 
 /** 来源目录展示标识 */

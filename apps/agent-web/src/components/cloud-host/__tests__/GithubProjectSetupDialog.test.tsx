@@ -24,11 +24,11 @@ vi.mock('../GithubSetupProgressDialog', () => ({
 
 const cloudHost = {
   id: 'cloud-1',
-  name: '云电脑 A',
+  name: '云容器 A',
   status: 'RUNNING' as const,
   deletedAt: null,
-  defaultWorkspace: '/home/worker/workspace',
-  hasDefaultWorkspace: true,
+  defaultWorkingDirectory: '/home/worker/workspace',
+  hasDefaultWorkingDirectory: true,
 }
 
 const accounts: GitHubAccountData[] = [
@@ -133,7 +133,7 @@ function mockQueries(
   })
 }
 
-function renderDialog(overrides: Partial<Pick<CloudHostData, 'name' | 'status' | 'deletedAt' | 'defaultWorkspace' | 'hasDefaultWorkspace'>> = {}) {
+function renderDialog(overrides: Partial<Pick<CloudHostData, 'name' | 'status' | 'deletedAt' | 'defaultWorkingDirectory' | 'hasDefaultWorkingDirectory'>> = {}) {
   return render(
     <GithubProjectSetupDialog
       open
@@ -204,7 +204,7 @@ describe('GithubProjectSetupDialog', () => {
     expect(screen.getByLabelText('Node.js')).not.toBeChecked()
   })
 
-  it('T-AW-G6 默认前缀等于 cloudHost.defaultWorkspace 且可编辑', async () => {
+  it('T-AW-G6 默认前缀等于 cloudHost.defaultWorkingDirectory 且可编辑', async () => {
     renderDialog()
 
     const input = screen.getByLabelText('前缀地址')
@@ -215,7 +215,7 @@ describe('GithubProjectSetupDialog', () => {
   })
 
   it('无默认工作区时预填 ~/workspace，且可直接提交', async () => {
-    renderDialog({ hasDefaultWorkspace: false })
+    renderDialog({ hasDefaultWorkingDirectory: false })
 
     const input = screen.getByLabelText('前缀地址')
     await waitFor(() => expect(input).toHaveValue('~/workspace'))
@@ -227,8 +227,8 @@ describe('GithubProjectSetupDialog', () => {
     expect(submitButton()).not.toBeDisabled()
   })
 
-  it('有默认工作区时仍预填 cloudHost.defaultWorkspace', async () => {
-    renderDialog({ hasDefaultWorkspace: true })
+  it('有默认工作区时仍预填 cloudHost.defaultWorkingDirectory', async () => {
+    renderDialog({ hasDefaultWorkingDirectory: true })
 
     await waitFor(() => expect(screen.getByLabelText('前缀地址')).toHaveValue('/home/worker/workspace'))
   })
@@ -277,7 +277,7 @@ describe('GithubProjectSetupDialog', () => {
     await waitFor(() => expect(screen.getByLabelText('Github 账号')).toHaveValue('acc-1'))
     fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'alice/repo-a' } })
 
-    expect(screen.getByText('云电脑未运行，无法设置 Git 项目')).toBeInTheDocument()
+    expect(screen.getByText('云容器未运行，无法设置 Git 项目')).toBeInTheDocument()
     expect(submitButton()).toBeDisabled()
   })
 
@@ -305,7 +305,7 @@ describe('GithubProjectSetupDialog', () => {
   })
 
   it('T-CH-WS1 前端将 ~/workspace 展开为 /home/worker/workspace 后提交', async () => {
-    renderDialog({ hasDefaultWorkspace: false })
+    renderDialog({ hasDefaultWorkingDirectory: false })
     await selectRepo()
     fireEvent.change(screen.getByLabelText('前缀地址'), { target: { value: '~/workspace' } })
     fireEvent.click(submitButton())

@@ -20,12 +20,12 @@ function unavailableReasonLabel(reason: WorkflowInstanceUnavailableReason | unde
 
 /**
  * 工作流卡片（PRD 功能点 7）：
- * 第一行 名称（强调）+（不可用徽标）+ 状态徽标；第二行 工作区名称。控制器名移入 hover tooltip。
+ * 第一行 名称（强调）+（不可用徽标）+ 状态徽标；第二行 工作目录名称。控制器名移入 hover tooltip。
  * 不可用实例额外提供「接续」图标入口：不嵌套进 NavLink（保持导航语义），点击跳转 `?continue=1`。
  */
 export default function WorkflowInstanceCard({ instance }: WorkflowInstanceCardProps) {
   const navigate = useNavigate()
-  const workspaceName = instance.workspace?.name
+  const workingDirectoryName = instance.workingDirectory?.name
   const controllerName = instance.controller?.name
   const status = instance.currentNodeNames.length > 0
     ? 'RUNNING'
@@ -92,7 +92,7 @@ export default function WorkflowInstanceCard({ instance }: WorkflowInstanceCardP
               data-testid="workflow-instance-workspace"
               className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
             >
-              {workspaceName ?? <span className="text-muted-foreground/50">未知工作区</span>}
+              {workingDirectoryName ?? <span className="text-muted-foreground/50">未知工作目录</span>}
             </div>
             {shouldShowUnreleasedBadge(instance.resourceUnreleased) && (
               <span

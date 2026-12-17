@@ -129,7 +129,7 @@ export default function HarnessConfigsPage() {
                         {updatedAt ? ` · 更新于 ${updatedAt}` : ''}
                       </p>
                       <p className="break-words text-xs text-muted-foreground">
-                        {config.displayName} 云电脑恢复原始会话时的压缩指令
+                        {config.displayName} 云容器恢复原始会话时的压缩指令
                       </p>
                     </div>
                   </div>

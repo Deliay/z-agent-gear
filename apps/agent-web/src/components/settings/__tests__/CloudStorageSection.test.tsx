@@ -110,12 +110,12 @@ describe('CloudStorageSection', () => {
     mockRefetch.mockResolvedValue({ data: { cloudStorages: [] } })
   })
 
-  it('T-WEB1 主列表展示名称/容量/状态/占用/费用/创建人/创建时间/挂载云电脑', () => {
+  it('T-WEB1 主列表展示名称/容量/状态/占用/费用/创建人/创建时间/挂载云容器', () => {
     mockStorages([
       makeStorage({
         status: 'ATTACHED',
         attachedCloudHostId: 'host-1',
-        attachedCloudHostName: '我的云电脑',
+        attachedCloudHostName: '我的云容器',
         usageBytes: 2 * 1024 * 1024,
       }),
     ])
@@ -128,7 +128,7 @@ describe('CloudStorageSection', () => {
     expect(screen.getByText('2.0 MiB')).toBeInTheDocument()
     expect(screen.getByText('15 credits')).toBeInTheDocument()
     expect(screen.getByText('alice')).toBeInTheDocument()
-    expect(screen.getByText('我的云电脑')).toBeInTheDocument()
+    expect(screen.getByText('我的云容器')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '查看 设计资料 详情' })).toBeInTheDocument()
   })
 

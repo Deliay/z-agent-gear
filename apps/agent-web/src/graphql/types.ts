@@ -124,7 +124,7 @@ export interface CloudHostHarnessOptionData {
   available: boolean
 }
 
-/** 工作负载分类：standard = 运行环境/工具，harness = 云电脑 harness */
+/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness */
 export type CloudWorkloadKind = 'STANDARD' | 'HARNESS'
 
 export type CloudHostStatus = 'STARTING' | 'RUNNING' | 'STOPPING' | 'STOPPED' | 'FAILED'
@@ -205,7 +205,7 @@ export interface CloudStorageData {
   destroyedAt: string | null
 }
 
-/** 云电脑挂载的云存储摘要（contracts/cloud-host.graphql） */
+/** 云容器挂载的云存储摘要（contracts/cloud-host.graphql） */
 export interface CloudStorageSummaryData {
   id: string
   name: string
@@ -280,7 +280,7 @@ export interface ForkCloudStorageMutation {
   forkCloudStorage: CloudStorageData
 }
 
-/** 云电脑工作组件（agent-gear）版本信息（contracts/cloud-host.graphql） */
+/** 云容器工作组件（agent-gear）版本信息（contracts/cloud-host.graphql） */
 export interface CloudHostAgentGearVersionData {
   /** worker register 上报并落库的当前版本；未上报过为 null */
   currentVersion: string | null
@@ -292,7 +292,7 @@ export interface CloudHostAgentGearVersionData {
   autoUpdateIntervalMinutes: number
 }
 
-/** 前台云电脑（contracts/cloud-host.graphql）；非云电脑控制器为 null */
+/** 前台云容器（contracts/cloud-host.graphql）；非云容器控制器为 null */
 export interface CloudHostData {
   id: string
   name: string
@@ -311,13 +311,15 @@ export interface CloudHostData {
   failureReason?: string | null
   /** 软删除时间；非空表示已从列表隐藏，仅用于前端只读判定 */
   deletedAt?: string | null
-  /** 默认工作区路径（workspaceId → ControllerWorkspace.path；缺失回退 /root/workspace） */
-  defaultWorkspace?: string
-  /** 是否已创建默认工作区（workspaceId != null）；用于区分「未创建工作区」与「默认会话创建失败」 */
-  hasDefaultWorkspace?: boolean
+  /** 默认工作目录路径（workingDirectoryId → WorkingDirectory.path；缺失回退 /root/workspace） */
+  defaultWorkingDirectory?: string
+  /** 是否已创建默认工作目录（workingDirectoryId != null）；用于区分「未创建工作目录」与「默认会话创建失败」 */
+  hasDefaultWorkingDirectory?: boolean
+  /** 工作目录 id（原 CloudHost DB workspaceId 字段；旧数据缺失时由服务端 fallback） */
+  workingDirectoryId?: string | null
   /** 当前正在 runtime 安装的工作负载名；null 表示空闲 */
   workloadInstalling?: string | null
-  /** 云电脑锁定的 Github 帐号；null=未选定（首次 Git 项目设置可选定一次，之后不可改） */
+  /** 云容器锁定的 Github 帐号；null=未选定（首次 Git 项目设置可选定一次，之后不可改） */
   githubAccountId?: string | null
   /** 所属租户工作区 id（多租户二期）；缺失/未选择时为 undefined */
   workspaceId?: string | null
@@ -325,13 +327,13 @@ export interface CloudHostData {
   storage?: CloudStorageSummaryData | null
   /** STARTING 且存储正在从归档恢复数据 */
   storageRestoring?: boolean
-  /** 创建时的规格快照（规格删除后仍可展示）；旧版云电脑为 null */
+  /** 创建时的规格快照（规格删除后仍可展示）；旧版云容器为 null */
   spec?: CloudHostSpecData | null
   /** 工作组件版本信息；旧服务端未返回时为 undefined */
   agentGearVersion?: CloudHostAgentGearVersionData | null
 }
 
-/** 云电脑创建/运行报价（金额单位 credits） */
+/** 云容器创建/运行报价（金额单位 credits） */
 export interface CloudHostBillingQuoteData {
   createCredits: number
   perMinuteCredits: number
@@ -534,11 +536,11 @@ export interface ControllerData {
   updatedAt: string
   /** 新建会话默认注入的 MCP（历史控制器归一为 useAllEnabled=true） */
   defaultMcp?: ControllerDefaultMcpData | null
-  /** cloud 类型主机返回其云电脑；local/github 为 null */
+  /** cloud 类型主机返回其云容器；local/github 为 null */
   cloudHost?: CloudHostData | null
   /** 进程域隔离能力（旧版/未上报为 null，视为不支持） */
   resourceScopeCapabilities?: ControllerResourceScopeCapabilitiesData | null
-  /** agent-gear 版本信息：仅 type=local 求值（云主机走 CloudHost.agentGearVersion） */
+  /** agent-gear 版本信息：仅 type=local 求值（云容器走 CloudHost.agentGearVersion） */
   agentGearVersion?: AgentGearVersionData | null
 }
 
@@ -549,7 +551,7 @@ export interface AgentGearVersionData {
   upgradeAvailable: boolean
 }
 
-export interface ControllerWorkspaceData {
+export interface WorkingDirectoryData {
   id: string
   userId: string
   controllerId: string
@@ -569,13 +571,13 @@ export interface GitRepoInfoData {
   defaultBranch?: string | null
 }
 
-/** 删除工作区影响预查询（contracts/agent-session.graphql）：连带归档的普通会话数 */
-export interface WorkspaceArchiveImpactData {
+/** 删除工作目录影响预查询（contracts/agent-session.graphql）：连带归档的普通会话数 */
+export interface WorkingDirectoryArchiveImpactData {
   sessionCount: number
 }
 
-export interface WorkspaceArchiveImpactQuery {
-  workspaceArchiveImpact: WorkspaceArchiveImpactData
+export interface WorkingDirectoryArchiveImpactQuery {
+  workingDirectoryArchiveImpact: WorkingDirectoryArchiveImpactData
 }
 
 export interface GitInitResultData {
@@ -782,9 +784,9 @@ export interface SessionData {
   userId: string
   controllerId: string
   controllerName: string
-  /** 控制器类型；云电脑软删除后 controller 可能不在列表结果中，以此判定只读 */
+  /** 控制器类型；云容器软删除后 controller 可能不在列表结果中，以此判定只读 */
   controllerType?: string | null
-  /** 会话所属云电脑（含软删除留档）；普通主机为 null */
+  /** 会话所属云容器（含软删除留档）；普通主机为 null */
   cloudHost?: CloudHostData | null
   acpServerType: string
   status: string
@@ -795,7 +797,9 @@ export interface SessionData {
   worktreeBranch: string | null
   /** 归档状态（true=已归档，收纳进侧边栏「已归档」分组） */
   archived: boolean
-  /** 只读原因：null=可写；三场景（工作区/控制器缺失、云电脑终态）由服务端统一计算 */
+  /** 工作目录 id */
+  workingDirectoryId?: string | null
+  /** 只读原因：null=可写；三场景（工作目录/控制器缺失、云容器终态）由服务端统一计算 */
   readOnlyReason?: SessionReadOnlyReason | null
   /** 所属控制器是否支持交互式 PTY 终端（服务端派生：Controller.ptyAvailable 且已配置 endpoint） */
   ptyAvailable?: boolean
@@ -980,12 +984,12 @@ export interface GetControllersQuery {
   controllers: ControllerData[]
 }
 
-export interface GetControllerWorkspacesQuery {
-  controllerWorkspaces: ControllerWorkspaceData[]
+export interface GetWorkingDirectoriesQuery {
+  workingDirectories: WorkingDirectoryData[]
 }
 
-export interface GetWorkspacesQuery {
-  workspaces: ControllerWorkspaceData[]
+export interface GetVisibleWorkingDirectoriesQuery {
+  visibleWorkingDirectories: WorkingDirectoryData[]
 }
 
 export interface GetProvidersQuery {
@@ -1094,12 +1098,12 @@ export interface RegenerateControllerKeyMutation {
   }
 }
 
-export interface CreateWorkspaceMutation {
-  createWorkspace: ControllerWorkspaceData
+export interface CreateWorkingDirectoryMutation {
+  createWorkingDirectory: WorkingDirectoryData
 }
 
-export interface ToggleWorkspaceMutation {
-  toggleWorkspace: ControllerWorkspaceData
+export interface ToggleWorkingDirectoryMutation {
+  toggleWorkingDirectory: WorkingDirectoryData
 }
 
 export interface CreateSessionMutation {
@@ -1208,20 +1212,20 @@ export interface DeleteHistorySessionMutation {
   }
 }
 
-export interface GetControllerWorkspacesQuery {
-  controllerWorkspaces: ControllerWorkspaceData[]
+export interface GetWorkingDirectoriesQuery {
+  workingDirectories: WorkingDirectoryData[]
 }
 
-export interface CreateWorkspaceMutation {
-  createWorkspace: ControllerWorkspaceData
+export interface CreateWorkingDirectoryMutation {
+  createWorkingDirectory: WorkingDirectoryData
 }
 
-export interface ToggleWorkspaceMutation {
-  toggleWorkspace: ControllerWorkspaceData
+export interface ToggleWorkingDirectoryMutation {
+  toggleWorkingDirectory: WorkingDirectoryData
 }
 
-export interface SetWorkspaceDefaultBranchMutation {
-  setWorkspaceDefaultBranch: ControllerWorkspaceData
+export interface SetWorkingDirectoryDefaultBranchMutation {
+  setWorkingDirectoryDefaultBranch: WorkingDirectoryData
 }
 
 export interface DetectGitRepoQuery {
@@ -1516,7 +1520,7 @@ export interface UnbindGitHubAccountMutation {
 /** 提交人类型：仅自定义 / 未设置（GITHUB_ACCOUNT 已移除） */
 export type CommitterType = 'CUSTOM' | 'UNSET'
 
-/** 成员级提交人设置（对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定；成员独立、无共享/继承） */
+/** 成员级提交人设置（对云容器与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定；成员独立、无共享/继承） */
 export interface CommitSettings {
   committerType: CommitterType
   /** committerType = CUSTOM 时为自定义用户名/邮箱，其余为 null */
@@ -1558,22 +1562,22 @@ export interface RefreshGitHubInstallationsMutation {
   refreshGitHubInstallations: GitHubAccountData
 }
 
-export interface WorkspaceWorktreeSessionData {
+export interface WorkingDirectoryWorktreeSessionData {
   id: string
   title: string | null
   status: string
   worktreePath: string | null
 }
 
-export interface WorkspaceWorktreeData {
+export interface WorkingDirectoryWorktreeData {
   path: string
   branch: string | null
   sessionCount: number
-  sessions: WorkspaceWorktreeSessionData[]
+  sessions: WorkingDirectoryWorktreeSessionData[]
 }
 
-export interface GetWorkspaceWorktreesQuery {
-  workspaceWorktrees: WorkspaceWorktreeData[]
+export interface GetWorkingDirectoryWorktreesQuery {
+  workingDirectoryWorktrees: WorkingDirectoryWorktreeData[]
 }
 
 export interface WorktreeDeleteFailureData {
@@ -1606,9 +1610,9 @@ export interface HomeOverviewControllerData extends ControllerData {
   gateways: GatewayListData
 }
 
-export interface HomeOverviewWorkspaceData extends ControllerWorkspaceData {
+export interface HomeOverviewWorkingDirectoryData extends WorkingDirectoryData {
   /** 嵌套惰性字段：经 Redis relay 扇出，离线或失败/超时为空列表 */
-  worktrees: WorkspaceWorktreeData[]
+  worktrees: WorkingDirectoryWorktreeData[]
 }
 
 export interface HomeOverviewData {
@@ -1616,7 +1620,7 @@ export interface HomeOverviewData {
   /** 未归档活跃会话（服务端已按未归档过滤，D12） */
   sessions: SessionData[]
   sessionTotalCount: number
-  workspaces: HomeOverviewWorkspaceData[]
+  workingDirectories: HomeOverviewWorkingDirectoryData[]
   workflowInstances: WorkflowInstanceSummaryData[]
   todos: TodoItemData[]
   unreadTodoCount: number
@@ -1892,12 +1896,12 @@ export interface GetMyBillingApiCallsQuery {
   myBillingApiCalls: MyBillingApiCallData[]
 }
 
-/** 云电脑 GitHub Issues 联动配置（对齐 contracts/cloud-host.graphql） */
+/** 云容器 GitHub Issues 联动配置（对齐 contracts/cloud-host.graphql） */
 export interface CloudHostIssuesLinkageData {
   id: string
   controllerId: string
-  /** 本地控制器绑定的项目工作区；云电脑为 null */
-  controllerWorkspaceId: string | null
+  /** 本地控制器绑定的工作目录；云容器为 null */
+  workingDirectoryId: string | null
   configuredWorkflowId: string
   configuredWorkflowName: string
   labelName: string
@@ -1912,8 +1916,8 @@ export interface CloudHostIssuesLinkagesQuery {
 
 export interface CloudHostIssuesLinkageInput {
   controllerId: string
-  /** 本地控制器必填（属于该控制器）；云电脑忽略 */
-  controllerWorkspaceId?: string | null
+  /** 本地控制器必填（属于该控制器）；云容器忽略 */
+  workingDirectoryId?: string | null
   configuredWorkflowId: string
   labelName: string
   repoFullNames: string[]

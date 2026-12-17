@@ -9,7 +9,7 @@ export default function ModelConfigPage() {
       <div>
         <h1 className="font-heading text-xl font-semibold text-foreground">模型配置</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          管理模型供应商、可用模型与计费单价；变更可实时下发至云电脑。
+          管理模型供应商、可用模型与计费单价；变更可实时下发至云容器。
         </p>
       </div>
       <ProviderSection />

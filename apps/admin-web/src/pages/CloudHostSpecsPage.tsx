@@ -66,13 +66,13 @@ export default function CloudHostSpecsPage() {
         variables: { id: editing.id, input },
         refetchQueries: [ADMIN_CLOUD_SPECS],
       });
-      toast.success('容器规格已更新');
+      toast.success('云容器规格已更新');
     } else {
       await createSpec({
         variables: { input },
         refetchQueries: [ADMIN_CLOUD_SPECS],
       });
-      toast.success('容器规格已创建');
+      toast.success('云容器规格已创建');
     }
     setEditing(null);
   };
@@ -85,7 +85,7 @@ export default function CloudHostSpecsPage() {
         variables: { id: deleting.id },
         refetchQueries: [ADMIN_CLOUD_SPECS],
       });
-      toast.success('容器规格已删除');
+      toast.success('云容器规格已删除');
       setDeleting(null);
     } catch (err) {
       toast.error(mapSpecError(err instanceof Error ? err.message : ''));
@@ -98,9 +98,9 @@ export default function CloudHostSpecsPage() {
     <div className="mx-auto max-w-6xl space-y-6 p-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h1 className="font-heading text-xl font-semibold text-foreground">容器规格</h1>
+          <h1 className="font-heading text-xl font-semibold text-foreground">云容器规格</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            维护云电脑算力档位；开启白名单后仅所选租户可见，未开启时全部租户可见。
+            维护云容器算力档位；开启白名单后仅所选租户可见，未开启时全部租户可见。
           </p>
         </div>
         <Button size="sm" onClick={handleCreate}>

@@ -130,7 +130,7 @@ function StorageRow({ storage, onDetail, onDestroy, onArchive, onRestore, onFork
         <div>创建人：<span className="text-foreground">{storage.createdBy.name}</span></div>
         <div>创建时间：<span className="text-foreground">{formatDateTime(storage.createdAt)}</span></div>
         <div>
-          挂载的云电脑：
+          挂载的云容器：
           <span className="text-foreground">{storage.attachedCloudHostName ?? '无'}</span>
         </div>
       </dl>
@@ -281,7 +281,7 @@ export default function CloudStorageSection() {
         <div className="min-w-0">
           <h3 className="text-lg font-medium text-foreground">云存储</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            云存储归属当前工作区，创建成功即开始按小时计费；销毁云电脑时自动归档。
+            云存储归属当前工作区，创建成功即开始按小时计费；销毁云容器时自动归档。
           </p>
         </div>
         <Button type="button" onClick={() => setCreateOpen(true)}>
@@ -304,7 +304,7 @@ export default function CloudStorageSection() {
         <div className="rounded-lg border border-dashed border-border p-6 text-center">
           <p className="text-sm font-medium text-foreground">暂无云存储</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            创建云存储后可在新建云电脑时挂载为 /home/worker 主目录。
+            创建云存储后可在新建云容器时挂载为 /home/worker 主目录。
           </p>
           <Button type="button" className="mt-3" onClick={() => setCreateOpen(true)}>
             新建云存储

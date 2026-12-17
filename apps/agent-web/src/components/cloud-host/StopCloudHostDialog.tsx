@@ -25,7 +25,7 @@ interface StopCloudHostDialogProps {
   onStopped: (cloudHost: CloudHostData) => void
 }
 
-const LOSS_WARNING = '停止云主机会导致所有会话永久丢失，是否继续'
+const LOSS_WARNING = '停止云容器会导致所有会话永久丢失，是否继续'
 
 /** 服务端契约错误 → 前台中文文案（与 NewCloudHostDialog 口径一致，R2-22） */
 const SERVER_ERROR_MESSAGES: Record<string, string> = {
@@ -37,11 +37,11 @@ function getErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) {
     return SERVER_ERROR_MESSAGES[error.message.trim()] ?? error.message
   }
-  return '停止云电脑失败，请稍后重试'
+  return '停止云容器失败，请稍后重试'
 }
 
 /**
- * 停止云电脑：打开时查询停止影响。
+ * 停止云容器：打开时查询停止影响。
  * - 有活动会话：展示逐字告警，确认后传 force=true；
  * - 无活动会话：不弹告警，直接 stopCloudHost(force=false)。
  */
@@ -104,7 +104,7 @@ export default function StopCloudHostDialog({
       const stopped = result?.stopCloudHost
       if (!stopped) {
         // 契约返回空值：不能停留在「停止中」，回到可重试状态并刷新影响数据
-        setError('停止云电脑失败，请重试')
+        setError('停止云容器失败，请重试')
         if (!force) {
           setAutoStopFailed(true)
           void refetch()
@@ -144,7 +144,7 @@ export default function StopCloudHostDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>停止云电脑</DialogTitle>
+          <DialogTitle>停止云容器</DialogTitle>
           <DialogDescription>
             {cloudHost.name}
           </DialogDescription>
@@ -195,7 +195,7 @@ export default function StopCloudHostDialog({
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {storage ? '请确认停止选项后继续' : '正在停止云电脑...'}
+            {storage ? '请确认停止选项后继续' : '正在停止云容器...'}
           </p>
         )}
 

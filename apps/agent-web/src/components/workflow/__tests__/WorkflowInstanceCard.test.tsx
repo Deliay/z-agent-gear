@@ -19,13 +19,13 @@ function makeInstance(overrides: Partial<WorkflowInstanceSummaryData> = {}): Wor
     id: 'wf-1',
     configuredWorkflowId: null,
     controllerId: 'ctrl-1',
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     name: 'UI 优化四期',
     currentNodeNames: [],
     lastNodeName: '实现',
     lastNodeStatus: 'DONE',
     archived: false,
-    workspace: { id: 'ws-1', name: 'z-agent-gear' },
+    workingDirectory: { id: 'ws-1', name: 'z-agent-gear' },
     controller: { id: 'ctrl-1', name: '我的主机' },
     createdAt: '',
     updatedAt: '',
@@ -52,9 +52,9 @@ describe('WorkflowInstanceCard', () => {
     expect(container.querySelector('a')?.getAttribute('title')).toContain('控制器：我的主机')
   })
 
-  it('T-UI4-IC3 工作区判空回退「未知工作区」', () => {
-    render(<ul><WorkflowInstanceCard instance={makeInstance({ workspace: null })} /></ul>)
-    expect(screen.getByTestId('workflow-instance-workspace')).toHaveTextContent('未知工作区')
+  it('T-UI4-IC3 工作区判空回退「未知工作目录」', () => {
+    render(<ul><WorkflowInstanceCard instance={makeInstance({ workingDirectory: null })} /></ul>)
+    expect(screen.getByTestId('workflow-instance-workspace')).toHaveTextContent('未知工作目录')
   })
 
   it('T-UI4-IC4 执行中显示执行中徽标（配色随状态体系）', () => {
