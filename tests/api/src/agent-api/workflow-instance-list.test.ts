@@ -728,8 +728,10 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       workflow_instance_resource_controller_active_created_id: { resourceWorkspaceId: 1, controllerId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
       workflow_instance_resource_archived_created_id: { resourceWorkspaceId: 1, createdAt: -1, _id: -1 },
     };
+    // 仅统计迁移 041 的游标分页索引；资源进程域索引（#829
+    // workflow_instance_resource_scope）不属于分页索引，避免前缀匹配误收。
     const paginationIndexes = pageIndexes.filter((index) =>
-      /^workflow_instance_(user|resource)_/.test(index.name ?? ''),
+      /^workflow_instance_(user|resource)_.*_created_id$/.test(index.name ?? ''),
     );
     expect(paginationIndexes.map((index) => index.name).sort()).toEqual(
       Object.keys(expected).sort(),
