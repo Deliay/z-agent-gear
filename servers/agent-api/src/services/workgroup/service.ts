@@ -1065,6 +1065,7 @@ export class WorkgroupService {
     callerSessionId: string,
     input: { name: unknown; goal: unknown; worktreeMode?: unknown },
   ): Promise<{ workgroupId: string; name: string }> {
+    this.assertWritable();
     const name = requireText(input.name, 'name', WORKGROUP_NAME_MAX_LENGTH);
     const goal = requireText(input.goal, 'goal', WORKGROUP_GOAL_MAX_LENGTH);
     const worktreeMode = resolveGroupWorktreeMode({ worktreeMode: input.worktreeMode });
@@ -1263,6 +1264,7 @@ export class WorkgroupService {
     worktreeMode: WorkgroupMemberWorktreeMode;
     worktreeScope: WorkgroupWorktreeScope | null;
   }> {
+    this.assertWritable();
     const slug = assertSlug(input.slug, 'slug');
     if (slug === ORCHESTRATOR_SLUG) {
       throw new WorkgroupError('INVALID_PARAMS', `slug「${ORCHESTRATOR_SLUG}」为编排者保留标识`);

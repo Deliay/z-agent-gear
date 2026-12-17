@@ -77,6 +77,7 @@ import {
   updateIssuesLinkage,
   workingDirectoryArchiveImpact,
   workingDirectoryWorktrees,
+  waitFor,
   type MockGithubLabelsServer,
   type WdcFakeController,
 } from './working-directory-cloud-container-support.js';
@@ -663,7 +664,7 @@ describe('API-WDC4~8 入参归一矩阵与读模型', () => {
     'API-WDC7 CloudHost 默认工作目录字段与租户 workspaceId 区分 (需 MONGODB_URI)',
     async () => {
       const user = await createFrontUser();
-      const fake = await withController(user.token, 'wdc7');
+      const fake = await withController(user.token, 'wdc7', { type: 'cloud' });
       const w = await createWorkingDirectory(user.token, fake.controllerId, `${HOME_DIR}/host-default`);
       const tenantWs = await personalWorkspaceId(user.token);
       const hostId = await seedCloudHost(user, { controllerId: fake.controllerId, workingDirectoryId: w.id });
@@ -676,15 +677,25 @@ describe('API-WDC4~8 入参归一矩阵与读模型', () => {
       expect(host.workspaceId).toBe(tenantWs);
       expect(host.workspaceId).not.toBe(w.id);
 
+      // local 控制器夹具：cloudHost 必须为 null
+      const localFake = await withController(user.token, 'wdc7-local');
       const home = await gql<any>(
-        `query { homeOverview { controllers { id cloudHost { id workingDirectoryId } } } }`,
+        `query { homeOverview { controllers { id cloudHost { id workingDirectoryId defaultWorkingDirectory hasDefaultWorkingDirectory workspaceId } } } }`,
         undefined,
         user.token,
-      ).catch(() => null);
-      if (home) {
-        const found = home.homeOverview.controllers.find((c: any) => c.id === fake.controllerId);
-        if (found?.cloudHost) expect(found.cloudHost.id).toBe(hostId);
-      }
+      );
+      const cloudController = home.homeOverview.controllers.find((c: any) => c.id === fake.controllerId);
+      expect(cloudController, `homeOverview.controllers 应包含 cloud 控制器 ${fake.controllerId}`).toBeTruthy();
+      expect(cloudController.cloudHost).toMatchObject({
+        id: hostId,
+        workingDirectoryId: w.id,
+        defaultWorkingDirectory: `${HOME_DIR}/host-default`,
+        hasDefaultWorkingDirectory: true,
+        workspaceId: tenantWs,
+      });
+      const localController = home.homeOverview.controllers.find((c: any) => c.id === localFake.controllerId);
+      expect(localController, `homeOverview.controllers 应包含 local 控制器 ${localFake.controllerId}`).toBeTruthy();
+      expect(localController.cloudHost).toBeNull();
 
       // 旧行仅 workspaceId 无 workingDirectoryId：双读 fallback
       const legacyHostId = await seedCloudHost(user, { controllerId: fake.controllerId, legacyWorkspaceId: w.id });
@@ -2183,99 +2194,290 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
     120_000,
   );
 
-  it('API-WDC26 全局只读工作区写路径零副作用', async () => {
-    const admin = await createFrontUser();
-    const team = await createTeamWorkspaceFixture(admin.token, admin.username, 'admin');
-    const developer = await createTeamUser(admin.token, team);
-    const globalHeaders = { 'x-workspace-id': team.globalWorkspaceId };
-    const fake = await withController(admin.token, 'wdc26', {
-      workspaceIdHeader: team.globalWorkspaceId,
-    });
-    const w = await createWorkingDirectory(admin.token, fake.controllerId, `${HOME_DIR}/ro-global`, globalHeaders);
-    const wt = `${HOME_DIR}/ro-global/.wt-ro`;
-    setFakeWorktrees(fake, [{ path: wt, branch: 'ro' }]);
-    const group = await createWorkgroup(admin.token, {
-      name: 'wdc26-group',
-      goal: 'ro',
-      controllerId: fake.controllerId,
-      acpServerType: 'opencode',
-      workingDirectoryId: w.id,
-      worktreeMode: 'NONE',
-    }, globalHeaders);
-    const devHeaders = { 'x-workspace-id': team.globalWorkspaceId };
-    const countsBefore = {
-      dirs: (await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).length,
-      starts: fake.starts.length,
-      gitInits: fake.gitInits.length,
-      fsMkdirs: fake.fsMkdirs.length,
-      removes: fake.worktreeRemoves.length,
-    };
-    expect(countsBefore.dirs).toBeGreaterThan(0);
-    const writes: Array<() => Promise<any>> = [
-      () => gql(`mutation($input: CreateWorkingDirectoryInput!) { createWorkingDirectory(input: $input) { id } }`, {
-        input: { controllerId: fake.controllerId, path: `${HOME_DIR}/ro-global-new` },
-      }, developer.token, devHeaders),
-      () => toggleWorkingDirectory(developer.token, w.id, devHeaders),
-      () => deleteWorkingDirectory(developer.token, w.id, devHeaders),
-      () => clearWorkingDirectories(developer.token, fake.controllerId, devHeaders),
-      () => setDefaultBranch(developer.token, w.id, 'hack', devHeaders),
-      () => initGitRepo(developer.token, fake.controllerId, w.id, devHeaders),
-      () => createFolder(developer.token, fake.controllerId, HOME_DIR, 'ro-folder', devHeaders),
-      () => deleteWorktree(developer.token, fake.controllerId, w.id, wt, devHeaders),
-      () => detectGitRepo(developer.token, fake.controllerId, w.id, false, devHeaders),
-      () => createSession(developer.token, {
-        controllerId: fake.controllerId,
-        acpServerType: 'opencode',
-        workingDirectoryId: w.id,
-      }, devHeaders),
-      () => createSession(developer.token, {
-        controllerId: fake.controllerId,
-        acpServerType: 'opencode',
-        workspaceId: w.id,
-      }, devHeaders),
-      () => instantiateWorkflow(developer.token, {
-        source: 'BLANK',
-        controllerId: fake.controllerId,
-        workingDirectoryId: w.id,
-        name: 'wdc26-wf',
-        nodes: defaultWorkflowNodes(),
-      }, devHeaders),
-      () => createWorkgroup(developer.token, {
-        name: 'wdc26-wg-dev',
-        goal: 'ro',
-        controllerId: fake.controllerId,
-        acpServerType: 'opencode',
-        workingDirectoryId: w.id,
-        worktreeMode: 'NONE',
-      }, devHeaders),
-    ];
-    for (const write of writes) {
-      await expect(write(), '只读全局工作区写操作必须拒绝').rejects.toThrow('global workspace is read-only');
-    }
-    // 只读查询仍可用
-    expect((await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).map((r) => r.id)).toContain(w.id);
-    expect((await queryVisibleWorkingDirectories(developer.token, devHeaders)).map((r) => r.id)).toContain(w.id);
-    expect((await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).length).toBe(countsBefore.dirs);
-    expect(fake.starts.length).toBe(countsBefore.starts);
-    expect(fake.gitInits.length).toBe(countsBefore.gitInits);
-    expect(fake.fsMkdirs.length).toBe(countsBefore.fsMkdirs);
-    expect(fake.worktreeRemoves.length).toBe(countsBefore.removes);
-    expect(fake.starts.length).toBe(countsBefore.starts);
+  it.skipIf(!HAS_MONGO)(
+    'API-WDC26 全局只读工作区写路径零副作用 (需 MONGODB_URI)',
+    async () => {
+      const admin = await createFrontUser();
+      const team = await createTeamWorkspaceFixture(admin.token, admin.username, 'admin');
+      const developer = await createTeamUser(admin.token, team);
+      const globalHeaders = { 'x-workspace-id': team.globalWorkspaceId };
+      const devHeaders = { 'x-workspace-id': team.globalWorkspaceId };
+      const fake = await withController(admin.token, 'wdc26', {
+        workspaceIdHeader: team.globalWorkspaceId,
+      });
+      const w = await createWorkingDirectory(
+        admin.token,
+        fake.controllerId,
+        `${HOME_DIR}/ro-global`,
+        globalHeaders,
+      );
+      const wt = `${HOME_DIR}/ro-global/.wt-ro`;
+      setFakeWorktrees(fake, [{ path: wt, branch: 'ro' }]);
+      // admin 先创建管理员会话与工作组（含 orchestrator 会话），后续降级为 developer 复用其会话 token 验证平台 MCP 只读拒绝
+      const adminSession = await createSession(
+        admin.token,
+        {
+          controllerId: fake.controllerId,
+          acpServerType: 'opencode',
+          workingDirectoryId: w.id,
+        },
+        globalHeaders,
+      );
+      await waitFor(
+        () => fake.starts.find((entry) => entry.sessionId === adminSession.id),
+        15_000,
+        `admin session acp:start ${adminSession.id}`,
+      );
+      const adminSessionToken = fake.sessionToken(adminSession.id);
+      const group = await createWorkgroupWithOrchestrator(
+        admin.token,
+        fake,
+        {
+          name: 'wdc26-group',
+          goal: 'ro',
+          controllerId: fake.controllerId,
+          acpServerType: 'opencode',
+          workingDirectoryId: w.id,
+          worktreeMode: 'NONE',
+        },
+        globalHeaders,
+      );
 
-    // MCP 控制面只读工作区 create_session → READ_ONLY_WORKSPACE
-    const pat = await createPat(developer.token, team.globalWorkspaceId, undefined, devHeaders);
-    const mcpResult = await controlPlaneCall(pat.rawToken, 'create_session', {
-      workspaceId: team.globalWorkspaceId,
-      controllerId: fake.controllerId,
-      workingDirectoryId: w.id,
-    });
-    expect(mcpResult.isError).toBe(true);
-    expect(mcpResult.data.code).toBe('READ_ONLY_WORKSPACE');
-    expect(mcpResult.data.message).toBe('global workspace is read-only');
-    expect(fake.starts.length).toBe(countsBefore.starts);
-    const groupFetched = await queryWorkgroup(admin.token, group.id, globalHeaders);
-    expect(groupFetched.id).toBe(group.id);
-  }, 120_000);
+      const db = await readDb();
+      const teamObjectId = new mongoose.Types.ObjectId(team.tenantId);
+      const snapshotCollections = async () => {
+        const scoped = async (name: string) =>
+          db
+            .collection(name)
+            .find({ tenantId: teamObjectId })
+            .sort({ _id: 1 })
+            .toArray();
+        return {
+          sessions: await scoped('sessions'),
+          workflowinstances: await scoped('workflowinstances'),
+          workgroups: await scoped('workgroups'),
+          workingdirectories: await scoped('workingdirectories'),
+        };
+      };
+      const baseline = await snapshotCollections();
+      expect(baseline.sessions.length).toBeGreaterThan(0);
+      expect(baseline.workgroups.length).toBeGreaterThan(0);
+      expect(baseline.workingdirectories.length).toBeGreaterThan(0);
+      const baselineCounts = {
+        sessions: baseline.sessions.length,
+        workflowinstances: baseline.workflowinstances.length,
+        workgroups: baseline.workgroups.length,
+        workingdirectories: baseline.workingdirectories.length,
+        dirs: (await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).length,
+        starts: fake.starts.length,
+        gitInits: fake.gitInits.length,
+        fsMkdirs: fake.fsMkdirs.length,
+        removes: fake.worktreeRemoves.length,
+        worktreeAdds: fake.worktreeAdds.length,
+        coauthors: fake.coauthors.length,
+      };
+      expect(baselineCounts.dirs).toBeGreaterThan(0);
+      const writes: Array<() => Promise<any>> = [
+        () =>
+          gql(
+            `mutation($input: CreateWorkingDirectoryInput!) { createWorkingDirectory(input: $input) { id } }`,
+            { input: { controllerId: fake.controllerId, path: `${HOME_DIR}/ro-global-new` } },
+            developer.token,
+            devHeaders,
+          ),
+        () => toggleWorkingDirectory(developer.token, w.id, devHeaders),
+        () => deleteWorkingDirectory(developer.token, w.id, devHeaders),
+        () => clearWorkingDirectories(developer.token, fake.controllerId, devHeaders),
+        () => setDefaultBranch(developer.token, w.id, 'hack', devHeaders),
+        () => initGitRepo(developer.token, fake.controllerId, w.id, devHeaders),
+        () => createFolder(developer.token, fake.controllerId, HOME_DIR, 'ro-folder', devHeaders),
+        () => deleteWorktree(developer.token, fake.controllerId, w.id, wt, devHeaders),
+        () => detectGitRepo(developer.token, fake.controllerId, w.id, false, devHeaders),
+        () =>
+          createSession(
+            developer.token,
+            {
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              workingDirectoryId: w.id,
+            },
+            devHeaders,
+          ),
+        () =>
+          createSession(
+            developer.token,
+            {
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              workspaceId: w.id,
+            },
+            devHeaders,
+          ),
+        () =>
+          createSession(
+            developer.token,
+            {
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              workingDirectoryId: w.id,
+              enableWorktree: true,
+              worktreeBranchSuffix: 'ro-branch',
+            },
+            devHeaders,
+          ),
+        () =>
+          createSession(
+            developer.token,
+            {
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              workingDirectoryId: w.id,
+              existingWorktreePath: wt,
+            },
+            devHeaders,
+          ),
+        () =>
+          instantiateWorkflow(
+            developer.token,
+            {
+              source: 'BLANK',
+              controllerId: fake.controllerId,
+              workingDirectoryId: w.id,
+              name: 'wdc26-wf',
+              nodes: defaultWorkflowNodes(),
+            },
+            devHeaders,
+          ),
+        () =>
+          instantiateWorkflow(
+            developer.token,
+            {
+              source: 'BLANK',
+              controllerId: fake.controllerId,
+              workspaceId: w.id,
+              name: 'wdc26-wf-old',
+              nodes: defaultWorkflowNodes(),
+            },
+            devHeaders,
+          ),
+        () =>
+          createWorkgroup(
+            developer.token,
+            {
+              name: 'wdc26-wg-dev',
+              goal: 'ro',
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              workingDirectoryId: w.id,
+              worktreeMode: 'GROUP_SHARED',
+            },
+            devHeaders,
+          ),
+        () =>
+          createWorkgroup(
+            developer.token,
+            {
+              name: 'wdc26-wg-dev-old',
+              goal: 'ro',
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              controllerWorkspaceId: w.id,
+              worktreeMode: 'GROUP_SHARED',
+            },
+            devHeaders,
+          ),
+      ];
+      for (const write of writes) {
+        await expect(write(), '只读全局工作区写操作必须拒绝').rejects.toThrow(
+          'global workspace is read-only',
+        );
+      }
+      // 只读查询仍可用
+      expect(
+        (await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).map(
+          (r) => r.id,
+        ),
+      ).toContain(w.id);
+      expect(
+        (await queryVisibleWorkingDirectories(developer.token, devHeaders)).map((r) => r.id),
+      ).toContain(w.id);
+      expect(
+        (await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).length,
+      ).toBe(baselineCounts.dirs);
+
+      // MCP 控制面只读工作区 create_session → READ_ONLY_WORKSPACE
+      const pat = await createPat(developer.token, team.globalWorkspaceId, undefined, devHeaders);
+      const mcpResult = await controlPlaneCall(pat.rawToken, 'create_session', {
+        workspaceId: team.globalWorkspaceId,
+        controllerId: fake.controllerId,
+        workingDirectoryId: w.id,
+      });
+      expect(mcpResult.isError).toBe(true);
+      expect(mcpResult.data.code).toBe('READ_ONLY_WORKSPACE');
+      expect(mcpResult.data.message).toBe('global workspace is read-only');
+
+      // 平台 MCP 只读 workgroup_create / role_create（复用 admin 既有会话 token，降级后上下文 readOnly）
+      await updateDbDoc(
+        'tenantmembers',
+        {
+          tenantId: new mongoose.Types.ObjectId(team.tenantId),
+          userId: new mongoose.Types.ObjectId(admin.userId),
+        },
+        { $set: { role: 'developer' } },
+      );
+      const wgCreate = await callPlatformTool(
+        fake,
+        adminSessionToken,
+        adminSession.id,
+        'agent-workgroup-tools',
+        'workgroup_create',
+        { name: 'wdc26-mcp-wg', goal: 'ro', worktree_mode: 'GROUP_SHARED' },
+      );
+      expect(wgCreate.isError).toBe(true);
+      expect(wgCreate.data.message).toBe('global workspace is read-only');
+      expect(wgCreate.data.code).toBe('FORBIDDEN');
+      const roleCreate = await callPlatformTool(
+        fake,
+        group.orchestratorToken,
+        group.orchestratorSessionId,
+        'agent-workgroup-orchestrator-tools',
+        'role_create',
+        {
+          slug: 'ro-role',
+          subject: '只读角色',
+          initial_prompt: '执行',
+          worktree_mode: 'ISOLATED',
+        },
+      );
+      expect(roleCreate.isError).toBe(true);
+      expect(roleCreate.data.message).toBe('global workspace is read-only');
+      expect(roleCreate.data.code).toBe('FORBIDDEN');
+
+      // 零副作用：集合计数与既有数据快照均不变、控制器命令为 0
+      expect(await snapshotCollections()).toEqual(baseline);
+      expect(
+        await countDocs('sessions', { tenantId: teamObjectId }),
+      ).toBe(baselineCounts.sessions);
+      expect(
+        await countDocs('workflowinstances', { tenantId: teamObjectId }),
+      ).toBe(baselineCounts.workflowinstances);
+      expect(
+        await countDocs('workgroups', { tenantId: teamObjectId }),
+      ).toBe(baselineCounts.workgroups);
+      expect(
+        await countDocs('workingdirectories', { tenantId: teamObjectId }),
+      ).toBe(baselineCounts.workingdirectories);
+      expect(fake.starts.length).toBe(baselineCounts.starts);
+      expect(fake.gitInits.length).toBe(baselineCounts.gitInits);
+      expect(fake.fsMkdirs.length).toBe(baselineCounts.fsMkdirs);
+      expect(fake.worktreeRemoves.length).toBe(baselineCounts.removes);
+      expect(fake.worktreeAdds.length).toBe(baselineCounts.worktreeAdds);
+      expect(fake.coauthors.length).toBe(baselineCounts.coauthors);
+      const groupFetched = await queryWorkgroup(developer.token, group.view.id, devHeaders);
+      expect(groupFetched.id).toBe(group.view.id);
+    },
+    180_000,
+  );
 
   it('API-WDC27 未登录/缺少 Token 拒绝', async () => {
     const queries: Array<[string, Record<string, unknown> | undefined]> = [
@@ -2557,6 +2759,36 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
       expect(badToken.status).toBe(401);
       expect(JSON.stringify(unauth.body)).not.toMatch(/云电脑|云主机/);
       expect(JSON.stringify(badToken.body)).not.toMatch(/云电脑|云主机/);
+
+      // admin-api GraphQL schema 描述只读查询：展示 云容器 / 容器运行时实例 术语且无旧称
+      const schemaRes = await fetch(ADMIN_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: `query {
+            __schema {
+              types {
+                name
+                description
+                fields { name description args { name description } }
+              }
+            }
+          }`,
+        }),
+      });
+      expect(schemaRes.status).toBe(200);
+      const schemaBody = (await schemaRes.json()) as {
+        errors?: unknown[];
+        data?: { __schema: { types: Array<{ name: string; description: string | null }> } };
+      };
+      expect(schemaBody.errors, JSON.stringify(schemaBody.errors)).toBeUndefined();
+      const workloadKindType = schemaBody.data?.__schema.types.find(
+        (type) => type.name === 'CloudWorkloadKind',
+      );
+      expect(workloadKindType).toBeTruthy();
+      expect(workloadKindType?.description ?? '').toContain('云容器');
+      expect(workloadKindType?.description ?? '').toContain('容器运行时实例');
+      expectNoForbiddenTerms(JSON.stringify(schemaBody.data), 'admin GraphQL schema');
       expect(ADMIN_API_URL).toContain('/graphql');
     },
   );

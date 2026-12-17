@@ -82,6 +82,7 @@ export interface WdcFakeController extends FakeController {
   fsMkdirs: Array<Record<string, any>>;
   gitInits: Array<Record<string, any>>;
   workflowScans: Array<Record<string, any>>;
+  coauthors: Array<Record<string, any>>;
 }
 
 export interface WdcFakeOptions extends FakeControllerOptions {
@@ -120,6 +121,7 @@ export async function registerFakeController(
   fake.fsMkdirs = [];
   fake.gitInits = [];
   fake.workflowScans = [];
+  fake.coauthors = [];
   if (opts.worktrees) fake.worktrees.push(...opts.worktrees);
   const client = fake.client;
   const sessionFixture = opts.listSessions ?? [
@@ -143,6 +145,10 @@ export async function registerFakeController(
   client.on('git:init', (data: Record<string, any>) => {
     fake.gitInits.push(data);
     client.emit('git:init:result', { requestId: data.requestId, success: true });
+  });
+  client.on('git:worktree:coauthor', (data: Record<string, any>) => {
+    fake.coauthors.push(data);
+    client.emit('git:worktree:coauthor:result', { requestId: data.requestId, success: true });
   });
   client.on('fs:mkdir', (data: Record<string, any>) => {
     fake.fsMkdirs.push(data);

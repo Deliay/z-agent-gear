@@ -4,11 +4,15 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   deleteWorkingDirectoryRows,
   legacyFindWorkingDirectories,
+  legacyWorkingDirectoryFieldFilter,
   mirrorLegacyWorkingDirectoryToCanonical,
   normalizeObjectIdQuery,
   pickWorkingDirectoryId,
+  workingDirectoryBothMissingFilter,
   workingDirectoryFieldFilter,
+  workingDirectoryFieldMissingFilter,
   workingDirectoryFieldWriteSet,
+  workingDirectoryPresentFilter,
 } from './working-directory-compat.js';
 
 let server: MongoMemoryServer;
@@ -43,6 +47,72 @@ describe('working-directory-compat', () => {
         },
       ],
     });
+    expect(workingDirectoryFieldMissingFilter()).toEqual({
+      $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }],
+    });
+    expect(workingDirectoryFieldMissingFilter('controllerWorkspaceId')).toEqual({
+      $or: [{ controllerWorkspaceId: { $exists: false } }, { controllerWorkspaceId: null }],
+    });
+    expect(legacyWorkingDirectoryFieldFilter('w1', 'controllerWorkspaceId')).toEqual({
+      $and: [
+        { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+        { controllerWorkspaceId: 'w1' },
+      ],
+    });
+    expect(workingDirectoryBothMissingFilter('workspaceId')).toEqual({
+      $and: [
+        { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+        { $or: [{ workspaceId: { $exists: false } }, { workspaceId: null }] },
+      ],
+    });
+    expect(workingDirectoryPresentFilter('workspaceId')).toEqual({
+      $or: [
+        { workingDirectoryId: { $ne: null } },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { workspaceId: { $ne: null } },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('filter helpers match legacy-only and dual-written rows against real Mongo', async () => {
+    const db = mongoose.connection.db!;
+    const legacyOnlyId = new mongoose.Types.ObjectId();
+    const dualId = new mongoose.Types.ObjectId();
+    const bothNullId = new mongoose.Types.ObjectId();
+    await db.collection('compat_samples').insertMany([
+      { _id: legacyOnlyId, workspaceId: 'w1' },
+      { _id: dualId, workingDirectoryId: 'w1', workspaceId: 'w1' },
+      { _id: bothNullId, workingDirectoryId: null, workspaceId: null },
+    ]);
+    const matched = await db
+      .collection('compat_samples')
+      .find(workingDirectoryFieldFilter('w1', 'workspaceId'))
+      .toArray();
+    expect(matched.map((row) => String(row._id)).sort()).toEqual(
+      [String(legacyOnlyId), String(dualId)].sort(),
+    );
+    const legacyOnly = await db
+      .collection('compat_samples')
+      .find(legacyWorkingDirectoryFieldFilter('w1', 'workspaceId'))
+      .toArray();
+    expect(legacyOnly.map((row) => String(row._id))).toEqual([String(legacyOnlyId)]);
+    const present = await db
+      .collection('compat_samples')
+      .find(workingDirectoryPresentFilter('workspaceId'))
+      .toArray();
+    expect(present.map((row) => String(row._id)).sort()).toEqual(
+      [String(legacyOnlyId), String(dualId)].sort(),
+    );
+    const bothMissing = await db
+      .collection('compat_samples')
+      .find({ _id: bothNullId, ...workingDirectoryBothMissingFilter('workspaceId') })
+      .toArray();
+    expect(bothMissing).toHaveLength(1);
+    await db.collection('compat_samples').deleteMany({});
   });
 
   it('normalizeObjectIdQuery converts id strings but preserves ObjectId and operator values', () => {

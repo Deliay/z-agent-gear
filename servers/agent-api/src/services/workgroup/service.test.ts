@@ -224,6 +224,40 @@ describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
     );
   });
 
+  it('T-WG8b: MCP create/role_create 全局只读在工作目录/provisionWorktree 前拒绝且零副作用', async () => {
+    const readOnlyContext = {
+      id: '507f1f77bcf86cd7994390aa',
+      tenantId: '507f1f77bcf86cd7994390bb',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: '507f1f77bcf86cd7994390aa',
+    };
+    const callerSessionId = await seedCallerSession();
+    await runWithWorkspace(readOnlyContext, async () => {
+      await expect(
+        workgroupService.create(USER_ID, callerSessionId, {
+          name: 'readonly-group',
+          goal: 'x',
+          worktreeMode: 'GROUP_SHARED',
+        }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'global workspace is read-only' });
+      // role_create（createMember）同样拒绝
+      await expect(
+        workgroupService.createMember(USER_ID, new mongoose.Types.ObjectId().toString(), {
+          slug: 'dev',
+          subject: '开发',
+          initialPrompt: '执行',
+          worktreeMode: 'ISOLATED',
+        }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'global workspace is read-only' });
+    });
+    expect(provisionState.commands).toHaveLength(0);
+    expect(sessionService.create).not.toHaveBeenCalled();
+    expect(await Workgroup.countDocuments({})).toBe(0);
+    expect(await WorkgroupMember.countDocuments({})).toBe(0);
+  });
+
   it('T-WG1/T-WGFB4: 编排者会话拉起失败不残留工作组（补偿清理）', async () => {
     vi.mocked(sessionService.create).mockRejectedValueOnce(new Error('boom'));
     await expect(createGroup()).rejects.toThrow(/编排者会话拉起失败/);

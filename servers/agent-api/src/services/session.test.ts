@@ -5230,3 +5230,65 @@ describe('SessionService.cancelGeneration 评审联动（T-RLH29）', () => {
     expect(mockRedis.publish).not.toHaveBeenCalled();
   });
 });
+
+describe('SessionService 全局只读工作区入口保护（#482）', () => {
+  const readOnlyContext = {
+    id: 'ws-global',
+    tenantId: 'tenant-1',
+    type: 'global' as const,
+    role: 'developer' as const,
+    readOnly: true,
+    globalWorkspaceId: 'ws-global',
+  };
+
+  it('create 在任何控制器/工作目录查询与 Worktree 命令前拒绝', async () => {
+    vi.clearAllMocks();
+    const inputs = [
+      {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workingDirectoryId: 'ws-1',
+        enableWorktree: true,
+        worktreeBranchSuffix: 'branch-x',
+      },
+      {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workingDirectoryId: 'ws-1',
+        existingWorktreePath: '/home/fake/wt/a',
+      },
+    ];
+    for (const input of inputs) {
+      await expect(
+        runWithWorkspace(readOnlyContext, () => sessionService.create('user-1', input)),
+      ).rejects.toThrow('global workspace is read-only');
+    }
+    expect(Controller.findOne).not.toHaveBeenCalled();
+    expect(WorkingDirectory.findOne).not.toHaveBeenCalled();
+    expect(Session.create).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+  });
+
+  it('fork / createHandoff 复用入口同样拒绝且零副作用', async () => {
+    vi.clearAllMocks();
+    await expect(
+      runWithWorkspace(readOnlyContext, () => sessionService.fork('sess-1', 'user-1')),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        sessionService.createHandoff('user-1', {
+          controllerId: 'ctrl-1',
+          acpServerType: 'opencode',
+          workspaceId: 'ws-1',
+          title: 'handoff',
+          handedOffFromSessionId: 'sess-src',
+          acpStartRequestId: 'req-1',
+          handoffPack: 'pack',
+        }),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Session.findOne).not.toHaveBeenCalled();
+    expect(Session.create).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+  });
+});

@@ -48,6 +48,52 @@ export function workingDirectoryFieldFilter(
   };
 }
 
+
+/** 单字段“缺失或为空”过滤（兼容旧数据 fallback）。 */
+export function workingDirectoryFieldMissingFilter(
+  field = 'workingDirectoryId',
+): Record<string, unknown> {
+  return { $or: [{ [field]: { $exists: false } }, { [field]: null }] };
+}
+
+/** 仅旧字段匹配：canonical 缺失/为空且 legacy 字段匹配。 */
+export function legacyWorkingDirectoryFieldFilter(
+  value: unknown,
+  legacyField: string,
+): Record<string, unknown> {
+  return {
+    $and: [workingDirectoryFieldMissingFilter(), { [legacyField]: value }],
+  };
+}
+
+/** canonical 与旧字段均缺失/为空（CAS 仅空时回填、按 cwd 回退匹配等场景）。 */
+export function workingDirectoryBothMissingFilter(
+  legacyField: string,
+): Record<string, unknown> {
+  return {
+    $and: [
+      workingDirectoryFieldMissingFilter('workingDirectoryId'),
+      workingDirectoryFieldMissingFilter(legacyField),
+    ],
+  };
+}
+
+/** 至少存在一方工作目录引用：canonical 非空，或 canonical 缺失/为空且旧字段非空。 */
+export function workingDirectoryPresentFilter(
+  legacyField = 'workspaceId',
+): Record<string, unknown> {
+  return {
+    $or: [
+      { workingDirectoryId: { $ne: null } },
+      {
+        $and: [
+          workingDirectoryFieldMissingFilter('workingDirectoryId'),
+          { [legacyField]: { $ne: null } },
+        ],
+      },
+    ],
+  };
+}
 /** 旧集合按任意查询取单行（兼容历史数据读取回退）。 */
 export async function legacyFindOneWorkingDirectory(
   query: Record<string, unknown>,

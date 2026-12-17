@@ -13,7 +13,7 @@ import { CloudHost } from '../models/cloud-host.js';
 import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { WorkingDirectory } from '../models/working-directory.js';
-import { legacyFindOneWorkingDirectory, pickWorkingDirectoryId, workingDirectoryFieldFilter, workingDirectoryFieldWriteSet } from './working-directory-compat.js';
+import { legacyFindOneWorkingDirectory, pickWorkingDirectoryId, workingDirectoryBothMissingFilter, workingDirectoryFieldFilter, workingDirectoryFieldWriteSet } from './working-directory-compat.js';
 import { Workgroup } from '../models/workgroup.js';
 import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -43,7 +43,7 @@ import {
   type MessageAttachmentInput,
   type PromptPartInput,
 } from './prompt-content.js';
-import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
 import {
@@ -678,6 +678,7 @@ export class SessionService {
       cwd?: string;
     };
   }): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     // 放宽后的 acpServerType 必须前置格式校验，禁止任意字符串落库/透传。
     assertHarnessKey(input.acpServerType);
@@ -1127,6 +1128,7 @@ export class SessionService {
    * 经 `session:command acp:fork` 由 controller-api 编排；失败由 controller-api 删档（无残留）。
    */
   async fork(sourceSessionId: string, userId: string): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const source = (await Session.findOne({
       _id: sourceSessionId,
       ...actorFilter(userId),
@@ -1928,10 +1930,7 @@ export class SessionService {
     const legacy: Record<string, unknown>[] = wsPath
       ? await Session.find({
           ...baseFilter,
-          $and: [
-            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
-            { $or: [{ controllerWorkspaceId: { $exists: false } }, { controllerWorkspaceId: null }] },
-          ],
+          ...workingDirectoryBothMissingFilter('controllerWorkspaceId'),
         }).lean()
       : [];
     if (legacy.length === 0) return exact;

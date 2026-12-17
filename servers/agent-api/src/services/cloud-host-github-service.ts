@@ -21,6 +21,7 @@ import {
 } from './cloud-host-workload-service.js';
 import { cloudWorkloadCatalog } from './cloud-workload-catalog.js';
 import { workingDirectoryService } from './working-directory.js';
+import { workingDirectoryBothMissingFilter } from './working-directory-compat.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import { sessionService } from './session.js';
 import { normalizeWorkspacePrefix, resolveClonePath } from './workspace-path.js';
@@ -409,13 +410,7 @@ export class CloudHostGithubService {
     );
     if (op.hostId) {
       await CloudHost.updateOne(
-        {
-          _id: op.hostId,
-          $and: [
-            { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
-            { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
-          ],
-        },
+        { _id: op.hostId, ...workingDirectoryBothMissingFilter('workspaceId') },
         { $set: { workingDirectoryId: workspace.id, workspaceId: workspace.id } },
       ).catch((err) => {
         rootLogger.warn(

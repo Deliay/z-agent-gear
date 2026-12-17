@@ -169,8 +169,8 @@ describe('CloudHostGithubService', () => {
       {
         _id: HOST_ID,
         $and: [
-          { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
-          { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+          { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+          { $or: [{ workspaceId: { $exists: false } }, { workspaceId: null }] },
         ],
       },
       { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
@@ -193,8 +193,8 @@ describe('CloudHostGithubService', () => {
       {
         _id: HOST_ID,
         $and: [
-          { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
-          { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+          { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+          { $or: [{ workspaceId: { $exists: false } }, { workspaceId: null }] },
         ],
       },
       { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
@@ -290,8 +290,8 @@ describe('CloudHostGithubService', () => {
       {
         _id: HOST_ID,
         $and: [
-          { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
-          { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+          { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+          { $or: [{ workspaceId: { $exists: false } }, { workspaceId: null }] },
         ],
       },
       { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },

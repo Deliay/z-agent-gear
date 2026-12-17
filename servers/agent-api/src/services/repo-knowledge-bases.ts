@@ -2,7 +2,7 @@ import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
 import { WorkingDirectory } from '../models/working-directory.js';
 import { workingDirectoryService } from './working-directory.js';
-import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
+import { legacyFindOneWorkingDirectory, workingDirectoryFieldFilter, workingDirectoryPresentFilter } from './working-directory-compat.js';
 import { actorFilter } from './workspace-context.js';
 import { publish } from '../middleware/publish.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -480,10 +480,7 @@ class RepoKnowledgeBaseService {
     const hosts = (await CloudHost.find({
       ...actorFilter(userId),
       status: 'RUNNING',
-      $or: [
-        { workingDirectoryId: { $ne: null } },
-        { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { workspaceId: { $ne: null } }] },
-      ],
+      ...workingDirectoryPresentFilter('workspaceId'),
       deletedAt: null,
     }).lean()) as unknown as Array<{
       _id: unknown;
@@ -637,15 +634,7 @@ class RepoKnowledgeBaseService {
     const directoryName = typeof workspace.name === 'string' ? workspace.name : '';
 
     const host = (await CloudHost.findOne({
-      $or: [
-        { workingDirectoryId: directoryId },
-        {
-          $and: [
-            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
-            { workspaceId: directoryId },
-          ],
-        },
-      ],
+      ...workingDirectoryFieldFilter(directoryId, 'workspaceId'),
       status: 'RUNNING',
       deletedAt: null,
       ...actorFilter(userId),

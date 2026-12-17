@@ -3,7 +3,7 @@ import { GraphQLError } from 'graphql';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { WorkingDirectory } from '../../models/working-directory.js';
-import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
+import { legacyFindOneWorkingDirectory, workingDirectoryFieldFilter } from '../working-directory-compat.js';
 import { Session } from '../../models/session.js';
 import { sessionService } from '../session.js';
 import { workflowEngine } from './engine.js';
@@ -161,15 +161,7 @@ class WorkflowInstanceService {
     };
     const directoryId = options.workingDirectoryId ?? options.workspaceId;
     if (directoryId) {
-      filter.$or = [
-        { workingDirectoryId: directoryId },
-        {
-          $and: [
-            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
-            { workspaceId: directoryId },
-          ],
-        },
-      ];
+      Object.assign(filter, workingDirectoryFieldFilter(directoryId, 'workspaceId'));
     }
     if (options.controllerId) filter.controllerId = options.controllerId;
     return WorkflowInstance.find(filter)
