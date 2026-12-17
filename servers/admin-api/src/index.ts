@@ -161,11 +161,11 @@ async function start() {
   // 003-docker-apt-source——把未定制过的「Docker」脚本刷新为 v3 并补齐 docker_apt_url 参数（本期）
   // 004-aspire-cli-source——把未定制过的「Aspire」脚本刷新为 v2 并补齐 aspire_cli_url 参数（本期）
   // 005-model-name-unique-global——整理 global 存量重名模型并建立 name 部分唯一索引（本期）
-  // 006-preset-harness-opencode——写入云电脑 harness 运行环境预置项「OpenCode（Harness）」（云电脑）
+  // 006-preset-harness-opencode——写入云容器 harness 运行环境预置项「OpenCode（Harness）」（云容器）
   // 007-preset-github——写入 Github 工作负载预置项（安装 gh CLI，Github 工作负载）
-  // 009-preset-harness-kimi-code——写入云电脑 harness 运行环境预置项「Kimi Code（Harness）」（Kimi Code 云电脑）
-  // 010-preset-harness-deepseek——写入云电脑 harness 运行环境预置项「DeepSeek Harness（Harness）」（DeepSeek 云电脑）
-  // 010-clear-cloud-host-key-expiry——清空云电脑运行专用 Key 的固定有效期（改为随容器回收）
+  // 009-preset-harness-kimi-code——写入云容器 harness 运行环境预置项「Kimi Code（Harness）」（Kimi Code 云容器）
+  // 010-preset-harness-deepseek——写入云容器 harness 运行环境预置项「DeepSeek Harness（Harness）」（DeepSeek 云容器）
+  // 010-clear-cloud-host-key-expiry——清空云容器运行专用 Key 的固定有效期（改为随容器回收）
   // 011-refresh-harness-prepare-scope——把未定制过的 OpenCode/DeepSeek harness 预置脚本中裸
   //   `agent-gear harness prepare` 刷新为按类型限定（多 harness 主机顺序安装 CLI 时裸调用会误失败）
   // 013-preset-harness-deepseek-header-masq——把未定制过的 DeepSeek harness 预置脚本刷新为 V4

@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { Session } from '../../models/session.js';
 import { Controller } from '../../models/controller.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
 import { Workgroup, type WorkgroupStatus } from '../../models/workgroup.js';
 import {
   WorkgroupMember,
@@ -18,7 +18,8 @@ import {
   WORKSPACE_READ_ONLY_MESSAGE,
 } from '../workspace-context.js';
 import { sessionService } from '../session.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
+import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { ensureMemberToolsServer, ensureOrchestratorToolsServer } from './platform-servers.js';
 import {
@@ -68,6 +69,7 @@ import {
   mirrorInitNewWorktree,
   resolveGroupWorktreeMode,
   resolveMemberWorktreeMode,
+  toStoredMemberWorktreeMode,
   resolveMemberWorktreeScope,
   type WorkgroupMemberWorktreeMode,
   type WorkgroupWorktreeScope,
@@ -112,7 +114,9 @@ export interface WorkgroupView {
   goal: string;
   /** 组默认 Agent 配置（只读投影；历史缺失/空对象归一 null） */
   agentConfig: WorkgroupAgentConfigView | null;
-  /** 项目工作区摘要（按请求字段惰性装配；关联行缺失为 null） */
+  /** 工作目录摘要（按请求字段惰性装配；关联行缺失为 null） */
+  workingDirectory: WorkgroupProjectWorkspaceView | null;
+  /** @deprecated 兼容别名：与 workingDirectory 同值 */
   projectWorkspace: WorkgroupProjectWorkspaceView | null;
   /** 组级 Worktree 三态策略（权威事实源；存量按派生） */
   worktreeMode: WorktreeMode;
@@ -198,7 +202,7 @@ export interface WorkgroupAgentConfigView {
   modelId: string;
 }
 
-/** 项目工作区摘要只读投影（非持久化，读时 join） */
+/** 工作目录摘要只读投影（非持久化，读时 join） */
 export interface WorkgroupProjectWorkspaceView {
   id: string;
   name: string;
@@ -237,9 +241,10 @@ export interface SwitchMemberModelResult {
   modeId: string | null;
 }
 
-/** 成员会话快照（从调用会话推导 controller / 项目工作区 / agentConfig） */
+/** 成员会话快照（从调用会话推导 controller / 工作目录 / agentConfig） */
 interface CallerSessionSnapshot {
   controllerId: string;
+  workingDirectoryId: string;
   controllerWorkspaceId: string;
   workspaceId: string;
   acpServerType: string;
@@ -443,7 +448,7 @@ function mapMessageForMcp(
 }
 
 export class WorkgroupService {
-  /** 调用会话快照：`workgroup_create` 的 controller/项目工作区/agentConfig 唯一事实源（D7） */
+  /** 调用会话快照：`workgroup_create` 的 controller/工作目录/agentConfig 唯一事实源（D7） */
   private async loadCallerSession(userId: string, sessionId: string): Promise<CallerSessionSnapshot> {
     if (!sessionId) {
       throw new WorkgroupError('INVALID_PARAMS', '缺少调用会话 sessionId，无法创建工作组');
@@ -452,15 +457,17 @@ export class WorkgroupService {
     if (!session) {
       throw new WorkgroupError('NOT_FOUND', '调用会话不存在或无权限');
     }
-    if (!session.controllerWorkspaceId) {
-      throw new WorkgroupError('INVALID_STATE', '调用会话缺少项目工作区，无法拉起工作组成员会话');
+    const workingDirectoryId = (session as { workingDirectoryId?: unknown }).workingDirectoryId ?? session.controllerWorkspaceId;
+    if (!workingDirectoryId) {
+      throw new WorkgroupError('INVALID_STATE', '调用会话缺少工作目录，无法拉起工作组成员会话');
     }
     if (!session.workspaceId) {
       throw new WorkgroupError('INVALID_STATE', '调用会话缺少租户工作区，无法创建工作组');
     }
     return {
       controllerId: String(session.controllerId),
-      controllerWorkspaceId: String(session.controllerWorkspaceId),
+      workingDirectoryId: String(workingDirectoryId),
+      controllerWorkspaceId: String(workingDirectoryId),
       workspaceId: String(session.workspaceId),
       acpServerType: String(session.acpServerType),
       modeId: session.currentModeId ? String(session.currentModeId) : undefined,
@@ -493,7 +500,8 @@ export class WorkgroupService {
       name: string;
       workspaceId: unknown;
       controllerId: unknown;
-      controllerWorkspaceId: unknown;
+      workingDirectoryId?: unknown;
+      controllerWorkspaceId?: unknown;
       resourceScopeId?: unknown;
       worktreeMode?: unknown;
       worktreePath?: string | null;
@@ -545,7 +553,7 @@ export class WorkgroupService {
       const session = await sessionService.create(userId, {
         controllerId: String(group.controllerId),
         acpServerType: effective.acpServerType,
-        workspaceId: String(group.controllerWorkspaceId),
+        workingDirectoryId: String(group.workingDirectoryId ?? group.controllerWorkspaceId),
         ...(existingWorktreePath ? { existingWorktreePath } : {}),
         ...(enableWorktree
           ? { enableWorktree: true, worktreeBranchSuffix }
@@ -654,7 +662,9 @@ export class WorkgroupService {
       name: string;
       goal: string;
       workspaceId: string;
-      controllerWorkspaceId: string;
+      workingDirectoryId?: string;
+      /** @deprecated 兼容别名 */
+      controllerWorkspaceId?: string;
       controllerId: string;
       worktreeMode: WorktreeMode;
       agentConfig: {
@@ -668,6 +678,10 @@ export class WorkgroupService {
     },
   ): Promise<{ workgroupId: string; name: string }> {
     const { name, goal, worktreeMode } = params;
+    const workingDirectoryId = params.workingDirectoryId ?? params.controllerWorkspaceId;
+    if (!workingDirectoryId) {
+      throw new WorkgroupError('WORKGROUP_CREATE_FAILED', '缺少工作目录');
+    }
 
     let provisioned: { worktreePath: string; worktreeBranch: string } | null = null;
     let provisionController: { worktreeDir?: string | null; homeDir?: string | null } | null = null;
@@ -677,16 +691,15 @@ export class WorkgroupService {
         _id: params.controllerId,
         ...actorFilter(userId),
       }).lean();
+      const wdQuery = { _id: workingDirectoryId, controllerId: params.controllerId };
       const controllerWorkspace = controller
-        ? await ControllerWorkspace.findOne({
-            _id: params.controllerWorkspaceId,
-            controllerId: params.controllerId,
-          }).lean()
+        ? (((await WorkingDirectory.findOne(wdQuery).lean()) ??
+            (await legacyFindOneWorkingDirectory(wdQuery as Record<string, unknown>))) as Record<string, unknown> | null)
         : null;
       if (!controller || !controllerWorkspace) {
         throw new WorkgroupError(
           'WORKGROUP_CREATE_FAILED',
-          '工作组控制器或项目工作区不可用，无法创建组共享 Worktree',
+          '工作组控制器或工作目录不可用，无法创建组共享 Worktree',
         );
       }
       provisionController = controller as { worktreeDir?: string | null; homeDir?: string | null };
@@ -757,7 +770,8 @@ export class WorkgroupService {
         _id: rootId,
         userId,
         workspaceId: params.workspaceId,
-        controllerWorkspaceId: params.controllerWorkspaceId,
+        workingDirectoryId,
+        controllerWorkspaceId: workingDirectoryId,
         name,
         goal,
         controllerId: params.controllerId,
@@ -913,6 +927,7 @@ export class WorkgroupService {
     group: {
       _id: mongoose.Types.ObjectId;
       controllerId: mongoose.Types.ObjectId;
+      workingDirectoryId?: mongoose.Types.ObjectId;
       controllerWorkspaceId: mongoose.Types.ObjectId;
     };
     orchestratorMemberId: string | null;
@@ -996,12 +1011,12 @@ export class WorkgroupService {
       let repoPath: string | null = input.provisionRepoPath;
       if (!repoPath) {
         try {
-          const workspace = await ControllerWorkspace.findOne({
-            _id: input.group.controllerWorkspaceId,
+          const rollbackQuery = {
+            _id: input.group.workingDirectoryId ?? input.group.controllerWorkspaceId,
             controllerId: input.group.controllerId,
-          })
-            .select('path')
-            .lean();
+          };
+          const workspace = (((await WorkingDirectory.findOne(rollbackQuery).select('path').lean()) ??
+            (await legacyFindOneWorkingDirectory(rollbackQuery as Record<string, unknown>))) as { path?: string } | null);
           repoPath = workspace?.path ? String(workspace.path) : null;
         } catch (err) {
           logger.warn(
@@ -1059,6 +1074,7 @@ export class WorkgroupService {
       name,
       goal,
       workspaceId: snapshot.workspaceId,
+      workingDirectoryId: snapshot.workingDirectoryId,
       controllerWorkspaceId: snapshot.controllerWorkspaceId,
       controllerId: snapshot.controllerId,
       worktreeMode,
@@ -1081,7 +1097,9 @@ export class WorkgroupService {
       goal: unknown;
       controllerId: unknown;
       acpServerType: unknown;
-      controllerWorkspaceId: unknown;
+      workingDirectoryId?: unknown;
+      /** @deprecated 兼容别名 */
+      controllerWorkspaceId?: unknown;
       modeId?: unknown;
       modelId?: unknown;
       /** 组级 Worktree 三态策略（优先；与 initNewWorktree 二选一） */
@@ -1102,9 +1120,9 @@ export class WorkgroupService {
       initNewWorktree: input.initNewWorktree,
     });
     const controllerId = requireText(input.controllerId, 'controllerId', 64);
-    const controllerWorkspaceId = requireText(
-      input.controllerWorkspaceId,
-      'controllerWorkspaceId',
+    const workingDirectoryId = requireText(
+      input.workingDirectoryId ?? input.controllerWorkspaceId,
+      'workingDirectoryId',
       64,
     );
     const workspaceId = getWorkspaceContext()?.id;
@@ -1116,18 +1134,19 @@ export class WorkgroupService {
       ? await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean()
       : null;
     if (!controller) {
-      throw new WorkgroupError('NOT_FOUND', 'Workspace not found');
+      throw new WorkgroupError('NOT_FOUND', 'Working directory not found');
     }
-    const workspace = await controllerWorkspaceService.findById(controllerWorkspaceId, userId);
+    const workspace = await workingDirectoryService.findById(workingDirectoryId, userId);
     if (!workspace || String(workspace.controllerId) !== String(controller._id)) {
-      throw new WorkgroupError('NOT_FOUND', 'Workspace not found');
+      throw new WorkgroupError('NOT_FOUND', 'Working directory not found');
     }
 
     const group = await this.createGroupCore(userId, {
       name,
       goal,
       workspaceId,
-      controllerWorkspaceId,
+      workingDirectoryId,
+      controllerWorkspaceId: workingDirectoryId,
       controllerId,
       worktreeMode,
       agentConfig: {
@@ -1326,7 +1345,7 @@ export class WorkgroupService {
           subject,
           initialPrompt,
           state: 'CREATING',
-          worktreeMode: requestedMode,
+          worktreeMode: toStoredMemberWorktreeMode(requestedMode),
           ...(agentConfig ? { agentConfig } : {}),
         });
         memberId = String(member._id);
@@ -1368,7 +1387,7 @@ export class WorkgroupService {
               failReason: null,
               destroyedAt: null,
               sessionId: null,
-              worktreeMode: requestedMode,
+              worktreeMode: toStoredMemberWorktreeMode(requestedMode),
               ...(agentConfig ? { agentConfig } : {}),
             },
             ...(agentConfig ? {} : { $unset: { agentConfig: '' } }),
@@ -2899,7 +2918,7 @@ export class WorkgroupService {
       const workspaceIds = Array.from(
         new Set(
           groups
-            .map((group) => group.controllerWorkspaceId)
+            .map((group) => group.workingDirectoryId ?? group.controllerWorkspaceId)
             .filter((value) => Boolean(value) && mongoose.isValidObjectId(value)),
         ),
       );
@@ -2910,14 +2929,21 @@ export class WorkgroupService {
             .filter((value) => Boolean(value) && mongoose.isValidObjectId(value)),
         ),
       );
-      const [workspaceRows, controllerRows] = await Promise.all([
+      const [canonicalWorkspaceRows, controllerRows] = await Promise.all([
         workspaceIds.length === 0
           ? []
-          : ControllerWorkspace.find({ _id: { $in: workspaceIds } }).lean(),
+          : WorkingDirectory.find({ _id: { $in: workspaceIds } }).lean(),
         controllerIds.length === 0
           ? []
           : Controller.find({ _id: { $in: controllerIds } }).lean(),
       ]);
+      const workspaceRows: Array<Record<string, unknown>> = canonicalWorkspaceRows as unknown as Array<Record<string, unknown>>;
+      const foundIds = new Set(workspaceRows.map((row) => String(row._id)));
+      for (const id of workspaceIds) {
+        if (foundIds.has(String(id))) continue;
+        const legacy = await legacyFindOneWorkingDirectory({ _id: id });
+        if (legacy) workspaceRows.push(legacy);
+      }
       for (const row of workspaceRows) {
         workspacesById.set(String(row._id), row as Record<string, unknown>);
       }
@@ -2972,9 +2998,9 @@ export class WorkgroupService {
         worktreeMode?: unknown;
         agentConfig?: { initNewWorktree?: boolean | null } | null;
       });
-      const workspace = workspacesById.get(String(group.controllerWorkspaceId));
+      const workspace = workspacesById.get(String(group.workingDirectoryId ?? group.controllerWorkspaceId));
       const controller = controllersById.get(String(group.controllerId));
-      const projectWorkspace =
+      const workingDirectory =
         workspace && String(workspace.controllerId) === String(group.controllerId)
           ? {
               id: String(workspace._id),
@@ -3004,7 +3030,8 @@ export class WorkgroupService {
             : null,
         goal: typeof group.goal === 'string' ? group.goal : '',
         agentConfig: normalizeGroupAgentConfig(group.agentConfig),
-        projectWorkspace,
+        workingDirectory,
+        projectWorkspace: workingDirectory,
         worktreeMode,
         initNewWorktree: mirrorInitNewWorktree(worktreeMode),
         worktreePath: group.worktreePath ? String(group.worktreePath) : null,

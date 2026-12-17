@@ -61,7 +61,7 @@ export interface SpecTickOptions {
 }
 
 /**
- * 云电脑规格小时桶结算 tick：
+ * 云容器规格小时桶结算 tick：
  * - 桶锚点 = `billingStartedAt`；第 n 桶 `[start + n·1h, start + (n+1)·1h)`；
  * - 活跃容器只结算**已完整结束**的桶（`due = floor((now-start)/1h)`，单次最多 24 桶）；
  * - 逐桶按**桶末时刻**取价目（调价只影响生效后的桶），幂等键

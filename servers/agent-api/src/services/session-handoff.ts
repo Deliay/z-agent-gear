@@ -17,7 +17,8 @@ import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -71,6 +72,7 @@ interface SourceSessionDoc {
   _id: mongoose.Types.ObjectId;
   controllerId: mongoose.Types.ObjectId;
   controllerName?: string;
+  workingDirectoryId?: mongoose.Types.ObjectId | null;
   controllerWorkspaceId?: mongoose.Types.ObjectId | null;
   workspaceId?: mongoose.Types.ObjectId | null;
   tenantId?: mongoose.Types.ObjectId;
@@ -510,8 +512,10 @@ export class SessionHandoffService {
 
   /** 工作区归属：优先源 `controllerWorkspaceId`，旧数据按 cwd 前缀回退匹配。 */
   private async resolveWorkspaceId(source: SourceSessionDoc, userId: string): Promise<string> {
-    if (source.controllerWorkspaceId) return String(source.controllerWorkspaceId);
-    const workspaces = (await ControllerWorkspace.find({
+    if (source.workingDirectoryId ?? source.controllerWorkspaceId) {
+      return String(source.workingDirectoryId ?? source.controllerWorkspaceId);
+    }
+    const workspaces = (await WorkingDirectory.find({
       controllerId: source.controllerId,
       ...actorFilter(userId),
     })

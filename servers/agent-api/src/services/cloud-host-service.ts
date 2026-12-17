@@ -8,7 +8,8 @@ import { HARNESS_TYPES, HARNESS_ACP_TYPES, HARNESS_TYPE_FOR_ACP_SERVER, isBuilti
 import { CloudContainer } from '../models/cloud-container.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { GitHubAccount } from '../models/github-account.js';
 import { Session } from '../models/session.js';
 import { billingClient, BillingServiceUnavailableError, InsufficientBalanceError } from './billing-client.js';
@@ -220,14 +221,14 @@ function parseWorkloadIds(raw: unknown): string[] {
 }
 
 /**
- * 读取云电脑 canonical Harness key 集合（统一 helper；优先 harnessKeys，回退历史 harnessTypes）。
+ * 读取云容器 canonical Harness key 集合（统一 helper；优先 harnessKeys，回退历史 harnessTypes）。
  */
 function resolveHostHarnessKeys(host: Doc): string[] {
   return resolveHarnessKeysFromHost(host);
 }
 
 /**
- * 前台云电脑领域服务：创建编排（扣费/退款）/ 数量无限制 / 停止即销毁 / 软删除 /
+ * 前台云容器领域服务：创建编排（扣费/退款）/ 数量无限制 / 停止即销毁 / 软删除 /
  * ready+terminal 回调 / 默认会话 / 会话只读判定入口。
  */
 export interface CloudHostHarnessOption {
@@ -467,7 +468,7 @@ export class CloudHostService {
           idempotentKey: chargeKey,
           refType: 'cloud_host',
           refId: cloudHostId,
-          description: `创建云电脑 ${name}`,
+          description: `创建云容器 ${name}`,
         });
       } catch (err) {
         if (attachment) {
@@ -513,6 +514,7 @@ export class CloudHostService {
           status: 'STARTING',
           controllerId,
           keyId,
+          workingDirectoryId: workspaceId,
           workspaceId,
           resourceWorkspaceId: ownerWorkspaceId,
           createDefaultSession,
@@ -557,7 +559,7 @@ export class CloudHostService {
               ? { storage: this.buildStoragePayload(attachment.storage, attachment.fromStatus) }
               : {}),
             secrets: {
-              // 云主机内访问控制器走 INTERNAL 地址（未配置回退 PUBLIC）
+              // 云容器内访问控制器走 INTERNAL 地址（未配置回退 PUBLIC）
               hostEndpoint: config.controllerApiInternalEndpoint,
               hostKey: createdKey.rawKey,
               modelApiKey: modelKey.secret,
@@ -690,7 +692,7 @@ export class CloudHostService {
       }),
     ];
     if (input.workspaceId) {
-      tasks.push(ControllerWorkspace.deleteOne({ _id: input.workspaceId }));
+      tasks.push(WorkingDirectory.deleteOne({ _id: input.workspaceId }));
     }
     tasks.push(Controller.deleteOne({ _id: input.controllerId }));
     if (input.keyId) {
@@ -898,11 +900,11 @@ export class CloudHostService {
       await ControllerKey.deleteOne({ _id: keyId });
       await controllerService.markCloudHostOffline(String(host.controllerId), userId);
       await CloudHost.updateOne({ _id: id }, { $set: { deletedAt: new Date() } });
-      // Issues 联动配置随云电脑销毁失效（标签是否清理由前端销毁确认流程调用 cleanup）
+      // Issues 联动配置随云容器销毁失效（标签是否清理由前端销毁确认流程调用 cleanup）
       await cloudHostIssuesLinkageService.deleteByController(String(host.controllerId)).catch((err) => {
         logger.warn({ event: 'cascade-delete-linkages-failed', err }, 'cascade delete issues linkages failed');
       });
-      // 项目来源（REPO）已配置工作流随云电脑销毁失效（best-effort；PLATFORM 来源零影响）
+      // 项目来源（REPO）已配置工作流随云容器销毁失效（best-effort；PLATFORM 来源零影响）
       await configuredWorkflowService.deleteRepoScopedByController(String(host.controllerId)).catch((err) => {
         logger.warn({ event: 'cascade-delete-repo-workflows-failed', err }, 'cascade delete repo workflows failed');
       });
@@ -933,20 +935,21 @@ export class CloudHostService {
       const wantsDefaultSession = host.createDefaultSession !== false;
       let defaultSessionId: string | null = null;
       // 自动建会话需同时满足：单 Harness + 允许默认会话 + 已有工作区（会话必须绑定工作区）
-      if (harnessKeys.length === 1 && wantsDefaultSession && host.workspaceId) {
+      const hostWorkingDirectoryId = host.workingDirectoryId ?? host.workspaceId;
+      if (harnessKeys.length === 1 && wantsDefaultSession && hostWorkingDirectoryId) {
         try {
           const session = await sessionService.create(String(host.userId), {
             controllerId: String(host.controllerId),
-            workspaceId: String(host.workspaceId),
-            resourceWorkspaceId: host.resourceWorkspaceId
-              ? String(host.resourceWorkspaceId)
-              : undefined,
+            workingDirectoryId: String(hostWorkingDirectoryId),
+            ...(host.resourceWorkspaceId
+              ? { resourceWorkspaceId: String(host.resourceWorkspaceId) }
+              : {}),
             acpServerType: harnessKeys[0] ?? 'opencode',
             allowStartingCloudHost: true,
           });
           defaultSessionId = session.id as string;
         } catch (err) {
-          // 默认会话失败不影响云电脑可用；前端提示可手动创建
+          // 默认会话失败不影响云容器可用；前端提示可手动创建
           logger.warn(
             { event: 'create-default-session-failed', cloudHostId: id, err },
             'create default session failed',
@@ -986,16 +989,16 @@ export class CloudHostService {
     if (
       harnessKeys.length === 1 &&
       current.createDefaultSession !== false &&
-      current.workspaceId &&
+      (current.workingDirectoryId ?? current.workspaceId) &&
       !current.defaultSessionId
     ) {
       try {
         const session = await sessionService.create(String(current.userId), {
           controllerId: String(current.controllerId),
-          workspaceId: String(current.workspaceId),
-          resourceWorkspaceId: current.resourceWorkspaceId
-            ? String(current.resourceWorkspaceId)
-            : undefined,
+          workingDirectoryId: String(current.workingDirectoryId ?? current.workspaceId),
+          ...(current.resourceWorkspaceId
+            ? { resourceWorkspaceId: String(current.resourceWorkspaceId) }
+            : {}),
           acpServerType: harnessKeys[0] ?? 'opencode',
         });
         await CloudHost.updateOne(
@@ -1154,13 +1157,13 @@ export class CloudHostService {
     }
   }
 
-  /** 内部路由用于区分「不存在」「非云电脑」。 */
+  /** 内部路由用于区分「不存在」「非云容器」。 */
   async findRawHost(id: string): Promise<Doc | null> {
     if (!mongoose.isValidObjectId(id)) return null;
     return (await CloudHost.findOne({ _id: id, deletedAt: null }).lean()) as Doc | null;
   }
 
-  /** 按 controllerId 查找云主机（凭据接口 / MCP 会话解析）。 */
+  /** 按 controllerId 查找云容器（凭据接口 / MCP 会话解析）。 */
   async findRawHostByController(controllerId: string): Promise<Doc | null> {
     if (!mongoose.isValidObjectId(controllerId)) return null;
     return (await CloudHost.findOne({
@@ -1169,7 +1172,7 @@ export class CloudHostService {
     }).lean()) as Doc | null;
   }
 
-  /** 用户拥有的云主机（按 controllerId），不存在/非本人返回 null。 */
+  /** 用户拥有的云容器（按 controllerId），不存在/非本人返回 null。 */
   async findOwnedRawHostByController(
     controllerId: string,
     userId: string,
@@ -1182,15 +1185,22 @@ export class CloudHostService {
     }).lean()) as Doc | null;
   }
 
-  /** 默认工作区路径（workspaceId → ControllerWorkspace.path；缺失回退配置默认值）。 */
-  async defaultWorkspace(host: Doc): Promise<string> {
-    const workspaceId = host.workspaceId ? String(host.workspaceId) : '';
-    if (!workspaceId) return config.cloudHostDefaultWorkspace;
+  /** 默认工作目录路径（workingDirectoryId → WorkingDirectory.path；缺失回退配置默认值）。 */
+  async defaultWorkingDirectory(host: Doc): Promise<string> {
+    const workingDirectoryId = host.workingDirectoryId ?? host.workspaceId;
+    const directoryId = workingDirectoryId ? String(workingDirectoryId) : '';
+    if (!directoryId) return config.cloudHostDefaultWorkspace;
     const filter = getWorkspaceContext()
-      ? { _id: workspaceId, controllerId: host.controllerId }
-      : { _id: workspaceId, userId: host.userId };
-    const workspace = await ControllerWorkspace.findOne(filter as any).lean();
+      ? { _id: directoryId, controllerId: host.controllerId }
+      : { _id: directoryId, userId: host.userId };
+    const workspace = (((await WorkingDirectory.findOne(filter as never).lean()) ??
+      (await legacyFindOneWorkingDirectory(filter as Record<string, unknown>))) as { path?: string } | null);
     return workspace?.path ? String(workspace.path) : config.cloudHostDefaultWorkspace;
+  }
+
+  /** @deprecated 兼容别名：请使用 defaultWorkingDirectory */
+  async defaultWorkspace(host: Doc): Promise<string> {
+    return this.defaultWorkingDirectory(host);
   }
 
   private async findOwnedHost(id: string, userId: string): Promise<Doc> {
@@ -1248,8 +1258,8 @@ export class CloudHostService {
   }
 
   /**
-   * 立即升级云电脑工作组件（契约 `upgradeCloudHostAgentGear` / A.2.14）：
-   * 归属 → 云电脑存在且未软删 → RUNNING → containerId → cloud-controller 升级端点；
+   * 立即升级云容器工作组件（契约 `upgradeCloudHostAgentGear` / A.2.14）：
+   * 归属 → 云容器存在且未软删 → RUNNING → containerId → cloud-controller 升级端点；
    * 错误码按白名单映射为可读文案（未命中由 resolver 收敛 `internal error`）。
    */
   async upgradeCloudHostAgentGear(
@@ -1300,12 +1310,16 @@ export class CloudHostService {
       failureReason: host.failureReason ?? null,
       deletedAt: iso(host.deletedAt),
       githubAccountId: host.githubAccountId ? String(host.githubAccountId) : null,
-      // 契约 CloudHost.workspaceId = 租户工作区（模型字段 resourceWorkspaceId，计划期裁决对齐 F1）
+      // 契约 CloudHost.workspaceId = 租户工作区（模型字段 resourceWorkspaceId）
       workspaceId: host.resourceWorkspaceId ? String(host.resourceWorkspaceId) : null,
-      hasDefaultWorkspace: Boolean(host.workspaceId),
+      workingDirectoryId: (host.workingDirectoryId ?? host.workspaceId)
+        ? String(host.workingDirectoryId ?? host.workspaceId)
+        : null,
+      hasDefaultWorkingDirectory: Boolean(host.workingDirectoryId ?? host.workspaceId),
+      hasDefaultWorkspace: Boolean(host.workingDirectoryId ?? host.workspaceId),
       // CloudHost.storage / storageRestoring 的字段级 resolver 数据源
       storageId: host.storageId ? String(host.storageId) : null,
-      // CloudHost.spec 字段级 resolver 数据源（创建时快照；旧版云电脑全 null）
+      // CloudHost.spec 字段级 resolver 数据源（创建时快照；旧版云容器全 null）
       specId: host.specId ? String(host.specId) : null,
       specName: host.specName ?? null,
       specCpu: host.specCpu ?? null,
@@ -1354,7 +1368,7 @@ export function mapAgentGearUpgradeError(err: unknown): string {
   'stop the cloud host before deleting',
   'stopping this cloud host will permanently lose all active sessions',
   'session is ended',
-  // 云存储（创建云电脑挂载）
+  // 云存储（创建云容器挂载）
   'storage feature is disabled',
   'storage not found',
   'storage is not attachable',
@@ -1365,13 +1379,14 @@ export function mapAgentGearUpgradeError(err: unknown): string {
   'cloud host not found',
   'controller not supported: only cloud host or local controller',
   'workspace not found',
+  'Working directory not found',
   'local linkage requires exactly 1 repo',
   'workflow must contain a human node',
   'invalid label name',
   'at least one repo is required',
   'too many repos',
   'linkage not found',
-  // 工作组件立即升级（契约六条白名单的云电脑侧三条）
+  // 工作组件立即升级（契约六条白名单的云容器侧三条）
   'container is not online',
   'agent-gear upgrade is not supported by the current version',
   'agent-gear upgrade already in progress',
@@ -1403,6 +1418,12 @@ export function toCloudHostGraphQLError(err: unknown): never {
     CLOUD_HOST_PUBLIC_ERRORS.has(message) ||
     CLOUD_HOST_PUBLIC_ERROR_PREFIXES.some((prefix) => message.startsWith(prefix))
   ) {
+    if (message === 'Working directory not found') {
+      throw new GraphQLError(message, { extensions: { code: 'WORKING_DIRECTORY_NOT_FOUND' } });
+    }
+    if (message === 'Working directory already exists') {
+      throw new GraphQLError(message, { extensions: { code: 'WORKING_DIRECTORY_ALREADY_EXISTS' } });
+    }
     throw new GraphQLError(message);
   }
   throw new GraphQLError('internal error');

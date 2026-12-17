@@ -153,7 +153,7 @@ controller-api 复用本默认命名空间向 agent-gear 定向下发交互式 P
 |------|------|------|------|
 | `reason` | `string` | 是 | `key_revoked` |
 
-**客户端行为：** 清除本地配置中的 Key，按 `reason` 分类**以退出码 `42`（服务端终止）或 `1`（失败类）退出进程**；详见 §3.7。云电脑双连接模式下不直接退出，由 supervisor 统一关闭两端后按同一分类退出。
+**客户端行为：** 清除本地配置中的 Key，按 `reason` 分类**以退出码 `42`（服务端终止）或 `1`（失败类）退出进程**；详见 §3.7。云容器双连接模式下不直接退出，由 supervisor 统一关闭两端后按同一分类退出。
 
 ---
 
@@ -237,7 +237,7 @@ Controller 重连注册成功后，Server 立即下发此事件。
 
 ### 3.7 进程退出码约定
 
-客户端进程退出码与容器入口的保活策略绑定（云电脑 / worker 容器）：
+客户端进程退出码与容器入口的保活策略绑定（云容器 / worker 容器）：
 
 | 退出码 | 语义 | 容器入口行为 |
 |--------|------|--------------|
@@ -272,9 +272,9 @@ Controller 重连注册成功后，Server 立即下发此事件。
 - `register`/`heartbeat`/`unregister`/`shutdown` 事件面与上文字段完全一致，无需为 cloud-controller 场景新增事件。
 - 断线自动重连使用同一 endpoint（含同一 token）；token 在容器存活期内可重复握手，容器进入终态即作废。
 
-### 4.3 云电脑注册约定（controller-api 标准连接）
+### 4.3 云容器注册约定（controller-api 标准连接）
 
-云电脑容器同时建立两条连接：
+云容器容器同时建立两条连接：
 
 | 连接 | endpoint env | 凭据 env | 用途 |
 |------|--------------|----------|------|
@@ -284,5 +284,5 @@ Controller 重连注册成功后，Server 立即下发此事件。
 - 标准连接必须使用 `ZAG_HOST_KEY`，**不得**把 `ZAG_CONTROLLER_KEY` 当作控制器 Key，也**不得**把 `ZAG_HOST_KEY` 放入 URL/query（仅经握手 `auth.token`）。
 - `register.version` 上报 `package.json` 版本（本期 `2.10.0`，单一事实源）；`register.hostname` 使用 `ZAG_HOST_NAME`（用户命名）。agent-api 已预创建同 `controllerId` 的 Controller 行（`status=registering`），controller-api 的 register upsert 不得覆盖用户命名。
 - **不发送 `unregister`**：容器销毁由 agent-api 编排（`stopCloudHost` / TTL / 失败回调），worker 退出仅断开 socket。
-- Controller 状态口径：register 成功 → `online`；心跳超时/断线 → `offline`；`CloudHost.status` 才是云电脑生命周期的唯一事实源。
+- Controller 状态口径：register 成功 → `online`；心跳超时/断线 → `offline`；`CloudHost.status` 才是云容器生命周期的唯一事实源。
 

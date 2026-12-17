@@ -6,7 +6,7 @@ import { BillingPayment } from '../../models/billing-payment.js';
 import { oneTimeChargeService, InsufficientBalanceError, AccountFrozenError } from './one-time-charge.js';
 import { connectTestDb, clearTestDb, disconnectTestDb } from './testing/mongo.js';
 
-describe('OneTimeChargeService（云电脑创建一次性扣费/退款）', () => {
+describe('OneTimeChargeService（云容器创建一次性扣费/退款）', () => {
   beforeAll(async () => {
     await connectTestDb();
   }, 60000);
@@ -34,7 +34,7 @@ describe('OneTimeChargeService（云电脑创建一次性扣费/退款）', () =
     idempotentKey: 'cloud_host.create:h1',
     refType: 'cloud_host',
     refId: 'h1',
-    description: '创建云电脑 test',
+    description: '创建云容器 test',
   });
 
   it('T-OTC1/T-OTC2: 扣费成功且同幂等键重复请求返回首单', async () => {
@@ -84,6 +84,9 @@ describe('OneTimeChargeService（云电脑创建一次性扣费/退款）', () =
     });
     expect((refunded.invoice as { type: string; amount: number }).type).toBe('adjust');
     expect((refunded.invoice as { amount: number }).amount).toBe(500);
+    expect((refunded.invoice as { description: string }).description).toBe(
+      '创建云容器费用退回（h1）：start failed',
+    );
     expect((await BillingAccount.findById(accountId))?.cashBalance).toBe(1000);
 
     const again = await oneTimeChargeService.refundCharge({

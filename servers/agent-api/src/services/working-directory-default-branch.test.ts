@@ -8,8 +8,8 @@ const h = vi.hoisted(() => ({
   detectGitRepo: vi.fn(),
 }));
 
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: {
     findOne: h.workspaceFindOne,
     findByIdAndUpdate: h.workspaceFindByIdAndUpdate,
   },
@@ -20,14 +20,14 @@ vi.mock('../models/cloud-host-github-binding.js', () => ({
 vi.mock('./github.js', () => ({
   githubService: { getRepoDefaultBranch: h.getRepoDefaultBranch },
 }));
-vi.mock('./controller-workspace.js', () => ({
-  controllerWorkspaceService: { detectGitRepo: h.detectGitRepo },
+vi.mock('./working-directory.js', () => ({
+  workingDirectoryService: { detectGitRepo: h.detectGitRepo },
 }));
 
 import {
   DEFAULT_BRANCH_CANDIDATES,
-  resolveWorkspaceDefaultBranch,
-} from './workspace-default-branch.js';
+  resolveWorkingDirectoryDefaultBranch,
+} from './working-directory-default-branch.js';
 
 const lean = (value: unknown) => ({ lean: vi.fn().mockResolvedValue(value) });
 const USER_ID = 'user-1';
@@ -48,7 +48,7 @@ function workspaceDoc(overrides: Record<string, unknown> = {}) {
 }
 
 function resolveInput(overrides: Record<string, unknown> = {}) {
-  return { userId: USER_ID, controllerId: CONTROLLER_ID, workspaceId: WORKSPACE_ID, ...overrides };
+  return { userId: USER_ID, controllerId: CONTROLLER_ID, workingDirectoryId: WORKSPACE_ID, ...overrides };
 }
 
 beforeEach(() => {
@@ -60,11 +60,11 @@ beforeEach(() => {
   h.detectGitRepo.mockResolvedValue({ isGitRepo: true, branches: [] });
 });
 
-describe('resolveWorkspaceDefaultBranch', () => {
+describe('resolveWorkingDirectoryDefaultBranch', () => {
   it('WDB1: 已存 defaultBranch 直接返回，不探测不回填', async () => {
     h.workspaceFindOne.mockReturnValue(lean(workspaceDoc({ defaultBranch: 'trunk' })));
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('trunk');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('trunk');
 
     expect(h.getRepoDefaultBranch).not.toHaveBeenCalled();
     expect(h.detectGitRepo).not.toHaveBeenCalled();
@@ -75,7 +75,7 @@ describe('resolveWorkspaceDefaultBranch', () => {
     h.getRepoDefaultBranch.mockResolvedValue('trunk');
 
     await expect(
-      resolveWorkspaceDefaultBranch(resolveInput({ repoFullName: 'owner/repo' })),
+      resolveWorkingDirectoryDefaultBranch(resolveInput({ repoFullName: 'owner/repo' })),
     ).resolves.toBe('trunk');
 
     expect(h.getRepoDefaultBranch).toHaveBeenCalledWith(USER_ID, 'owner/repo');
@@ -88,7 +88,7 @@ describe('resolveWorkspaceDefaultBranch', () => {
   it('WDB3: 无 repoFullName 时探测 branches，main 不存在取 master', async () => {
     h.detectGitRepo.mockResolvedValue({ isGitRepo: true, branches: ['develop', 'master'] });
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('master');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('master');
 
     expect(h.getRepoDefaultBranch).not.toHaveBeenCalled();
     expect(h.workspaceFindByIdAndUpdate).toHaveBeenCalledWith(WORKSPACE_ID, {
@@ -98,25 +98,25 @@ describe('resolveWorkspaceDefaultBranch', () => {
 
   it('WDB4: release 候选命中；候选全无 → null 且不回填', async () => {
     h.detectGitRepo.mockResolvedValue({ isGitRepo: true, branches: ['release'] });
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('release');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('release');
 
     vi.clearAllMocks();
     h.workspaceFindOne.mockReturnValue(lean(workspaceDoc()));
     h.bindingFind.mockReturnValue(lean([]));
     h.detectGitRepo.mockResolvedValue({ isGitRepo: true, branches: ['develop'] });
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBeNull();
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBeNull();
     expect(h.workspaceFindByIdAndUpdate).not.toHaveBeenCalled();
   });
 
   it('WDB5: 探测回填后再次调用直接复用（不重复探测）', async () => {
     h.detectGitRepo.mockResolvedValue({ isGitRepo: true, branches: ['main'] });
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('main');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('main');
     expect(h.workspaceFindByIdAndUpdate).toHaveBeenCalledTimes(1);
 
     h.workspaceFindOne.mockReturnValue(lean(workspaceDoc({ defaultBranch: 'main' })));
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('main');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('main');
     expect(h.detectGitRepo).toHaveBeenCalledTimes(1);
     expect(h.workspaceFindByIdAndUpdate).toHaveBeenCalledTimes(1);
   });
@@ -127,7 +127,7 @@ describe('resolveWorkspaceDefaultBranch', () => {
     );
     h.getRepoDefaultBranch.mockResolvedValue('trunk');
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('trunk');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('trunk');
 
     expect(h.bindingFind).toHaveBeenCalledWith({ controllerId: CONTROLLER_ID });
     expect(h.getRepoDefaultBranch).toHaveBeenCalledWith(USER_ID, 'owner/repo');
@@ -140,7 +140,7 @@ describe('resolveWorkspaceDefaultBranch', () => {
     );
     h.detectGitRepo.mockRejectedValue(new Error('Controller is offline'));
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBeNull();
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBeNull();
 
     expect(h.getRepoDefaultBranch).not.toHaveBeenCalled();
     expect(h.workspaceFindByIdAndUpdate).not.toHaveBeenCalled();
@@ -155,7 +155,7 @@ describe('resolveWorkspaceDefaultBranch', () => {
     );
     h.getRepoDefaultBranch.mockResolvedValue('trunk');
 
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('trunk');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('trunk');
     expect(h.getRepoDefaultBranch).toHaveBeenCalledWith(USER_ID, 'owner/repo');
 
     // 单条绑定的存量场景行为不变
@@ -165,7 +165,7 @@ describe('resolveWorkspaceDefaultBranch', () => {
       lean([{ repoFullName: 'owner/repo', targetPath: '/home/worker/workspace' }]),
     );
     h.getRepoDefaultBranch.mockResolvedValue('main');
-    await expect(resolveWorkspaceDefaultBranch(resolveInput())).resolves.toBe('main');
+    await expect(resolveWorkingDirectoryDefaultBranch(resolveInput())).resolves.toBe('main');
   });
 
   it('候选清单顺序为 main → master → release', () => {

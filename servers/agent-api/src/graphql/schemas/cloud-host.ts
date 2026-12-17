@@ -18,7 +18,7 @@ export const cloudHostTypeDefs = `#graphql
     available: Boolean!
   }
 
-  # 工作负载分类：standard = 运行环境/工具，harness = 云电脑 harness
+  # 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness
   enum CloudWorkloadKind {
     STANDARD
     HARNESS
@@ -32,7 +32,7 @@ export const cloudHostTypeDefs = `#graphql
     FAILED
   }
 
-  # 云电脑工作组件（agent-gear）版本信息
+  # 云容器工作组件（agent-gear）版本信息
   type CloudHostAgentGearVersion {
     # 当前运行版本（worker register 上报并落库；未上报/离线前未上报过为 null）
     currentVersion: String
@@ -44,13 +44,13 @@ export const cloudHostTypeDefs = `#graphql
     autoUpdateIntervalMinutes: Int!
   }
 
-  # 云电脑工作组件立即升级结果
+  # 云容器工作组件立即升级结果
   type CloudHostAgentGearUpgradeResult {
-    # 升级指令已被云电脑接受（随后自动重启生效）；false 不会出现在成功响应（失败走错误）
+    # 升级指令已被云容器接受（随后自动重启生效）；false 不会出现在成功响应（失败走错误）
     accepted: Boolean!
   }
 
-  # 云电脑规格（前台可见性过滤后的只读视图）
+  # 云容器规格（前台可见性过滤后的只读视图）
   type CloudHostSpec {
     id: ID!
     name: String!
@@ -92,14 +92,19 @@ export const cloudHostTypeDefs = `#graphql
     stoppedAt: String
     failureReason: String
     deletedAt: String
-    # 云电脑默认工作区路径（workspaceId → ControllerWorkspace.path；缺失回退 /home/worker/workspace）
-    defaultWorkspace: String!
-    # 是否已创建默认工作区（workspaceId != null）；创建期恒为 false，Git 项目设置 clone 成功后即创建默认工作区并回写 workspaceId（与 createSession 开关及会话创建成败无关）并翻转为 true。
-    # 用于区分「未创建工作区」与「默认会话创建失败」。
-    hasDefaultWorkspace: Boolean!
+    # 工作目录 id（原 DB workspaceId → WorkingDirectory；旧行仅含 workspaceId 时服务端 fallback 读取）
+    workingDirectoryId: ID
+    # 默认工作目录路径（workingDirectoryId → WorkingDirectory.path；缺失回退 /home/worker/workspace）
+    defaultWorkingDirectory: String!
+    # 是否已创建工作目录（workingDirectoryId != null）
+    hasDefaultWorkingDirectory: Boolean!
+    # @deprecated 兼容别名：与 defaultWorkingDirectory 同值
+    defaultWorkspace: String! @deprecated(reason: "use defaultWorkingDirectory")
+    # @deprecated 兼容别名：与 hasDefaultWorkingDirectory 同值
+    hasDefaultWorkspace: Boolean! @deprecated(reason: "use hasDefaultWorkingDirectory")
     # 当前正在 runtime 安装的工作负载名；null 表示空闲
     workloadInstalling: String
-    # 云电脑锁定的 Github 帐号；null = 未选定（可在首次 Git 项目设置时选定一次），一经绑定不可修改
+    # 云容器锁定的 Github 帐号；null = 未选定（可在首次 Git 项目设置时选定一次），一经绑定不可修改
     githubAccountId: ID
     # 所属租户工作区 id（多租户二期；服务端取当前上下文，不入参）
     workspaceId: ID!
@@ -109,11 +114,11 @@ export const cloudHostTypeDefs = `#graphql
     storageRestoring: Boolean!
     # 工作组件版本信息（字段级组装；单字段失败降级为 null，不拖垮查询）
     agentGearVersion: CloudHostAgentGearVersion!
-    # 创建时规格快照（不回查规格表：规格删除后仍可展示）；旧版云电脑为 null
+    # 创建时规格快照（不回查规格表：规格删除后仍可展示）；旧版云容器为 null
     spec: CloudHostSpec
   }
 
-  # 云电脑创建/运行报价（金额单位 credits，来自 admin-api 价目档）
+  # 云容器创建/运行报价（金额单位 credits，来自 admin-api 价目档）
   type CloudHostBillingQuote {
     createCredits: Float!
     perMinuteCredits: Float!
@@ -194,7 +199,8 @@ export const cloudHostTypeDefs = `#graphql
   type CloudHostIssuesLinkage {
     id: ID!
     controllerId: ID!
-    controllerWorkspaceId: ID
+    workingDirectoryId: ID
+    controllerWorkspaceId: ID @deprecated(reason: "use workingDirectoryId")
     configuredWorkflowId: ID!
     configuredWorkflowName: String!
     labelName: String!
@@ -205,7 +211,8 @@ export const cloudHostTypeDefs = `#graphql
 
   input CloudHostIssuesLinkageInput {
     controllerId: ID!
-    controllerWorkspaceId: ID
+    workingDirectoryId: ID
+    controllerWorkspaceId: ID @deprecated(reason: "use workingDirectoryId")
     configuredWorkflowId: ID!
     labelName: String!
     repoFullNames: [String!]!
@@ -240,7 +247,7 @@ export const cloudHostTypeDefs = `#graphql
 
   input SetupCloudHostGithubProjectInput {
     controllerId: ID!
-    # 云电脑已锁定帐号时必须等于锁定帐号（否则 github account is locked）；未锁定时本次设置将其锁定
+    # 云容器已锁定帐号时必须等于锁定帐号（否则 github account is locked）；未锁定时本次设置将其锁定
     accountId: ID!
     repoFullName: String!
     # 语义：clone 前缀地址（工作根目录），不是最终目录。
@@ -255,16 +262,16 @@ export const cloudHostTypeDefs = `#graphql
   extend type Query {
     cloudHostCapabilities: CloudHostCapabilities!
     myCloudHosts: [CloudHost!]!
-    # 进度对话框轮询云电脑启动状态（1.5s 级）；仅返回当前用户的云电脑（软删除仍返回）
+    # 进度对话框轮询云容器启动状态（1.5s 级）；仅返回当前用户的云容器（软删除仍返回）
     cloudHost(id: ID!): CloudHost
     cloudHostStopImpact(id: ID!): CloudHostStopImpact!
     cloudHostWorkloads(controllerId: ID!): [CloudHostWorkloadItem!]!
-    # 无主机上下文的 standard 负载目录（创建云电脑时勾选；installed 固定 false）
+    # 无主机上下文的 standard 负载目录（创建云容器时勾选；installed 固定 false）
     cloudHostWorkloadCatalog: [CloudHostWorkloadItem!]!
     cloudHostSetupOperation(id: ID!): CloudHostSetupOperation
-    # 云电脑 GitHub Issues 联动配置列表（仅本人云电脑；无配置返回 []）
+    # 云容器 GitHub Issues 联动配置列表（仅本人云容器；无配置返回 []）
     cloudHostIssuesLinkages(controllerId: ID!): [CloudHostIssuesLinkage!]!
-    # 云电脑创建/运行报价（计费不可用时 availableBalance=null、价格回退默认值）
+    # 云容器创建/运行报价（计费不可用时 availableBalance=null、价格回退默认值）
     cloudHostBillingQuote: CloudHostBillingQuote!
     # 当前租户可见的规格列表（白名单过滤）
     cloudHostSpecs: [CloudHostSpec!]!
@@ -287,8 +294,8 @@ export const cloudHostTypeDefs = `#graphql
     updateCloudHostIssuesLinkage(id: ID!, input: CloudHostIssuesLinkageInput!): CloudHostIssuesLinkage!
     deleteCloudHostIssuesLinkage(id: ID!): Boolean!
     cleanupCloudHostIssuesLabels(controllerId: ID!): CloudHostIssuesLabelCleanupResult!
-    # 立即升级云电脑工作组件：版本不一致且 RUNNING 时可用；
-    # 触发后云电脑短暂断连并以新版本恢复在线
+    # 立即升级云容器工作组件：版本不一致且 RUNNING 时可用；
+    # 触发后云容器短暂断连并以新版本恢复在线
     # 错误白名单（逐字透传，未命中收敛 internal error）：
     #   Not authenticated
     #   Cloud host not found

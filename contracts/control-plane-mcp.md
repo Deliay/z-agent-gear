@@ -36,24 +36,25 @@
 ## 3. 工具清单（第一版 10 个）
 
 > `workspaceId` 一律指**租户工作区（Workspace）**，即 PAT `workspaceIds` allowlist 裁决对象与请求作用域上下文（镜像 GraphQL `x-workspace-id`）。
-> `projectWorkspaceId` 指**项目工作区（ControllerWorkspace）**，映射 `CreateSessionInput.workspaceId`，随 `controllerId` 定位、由服务层校验归属，**不参与 PAT allowlist 裁决**。
+> `workingDirectoryId` 指**工作目录（WorkingDirectory）**，映射 `CreateSessionInput.workingDirectoryId` / 会话 `workingDirectoryId`，随 `controllerId` 定位、由服务层校验归属，**不参与 PAT allowlist 裁决**。
+> 兼容窗口：输入/输出保留旧别名 `projectWorkspaceId` 与 canonical 同值；输入同时暴露可选 `workingDirectoryId` / `projectWorkspaceId`（Zod raw shape 双可选字段 + 描述说明 anyOf 二选一，handler 入口按 Required 组归一：仅新 / 仅旧 / 同值幂等放行，冲突或都缺失 `VALIDATION_ERROR`）；输出窗口内同时包含 canonical `workingDirectoryId` 与 deprecated `projectWorkspaceId`（同值）。
 
 | 工具 | 所需 scope | 输入（要点） | 输出（要点） |
 |---|---|---|---|
 | `list_workspaces` | 无（任意有效 PAT） | — | `id, name, type, myRole, readOnly`；范围 = allowlist ∩ 用户可见集 |
 | `list_controllers` | `SESSIONS_READ` | `workspaceId?` | `id, name, type, status, online, workspaceId, lastHeartbeatAt` |
-| `list_sessions` | `SESSIONS_READ` | `workspaceId?`, `status?`, `limit?`(默认 20/上限 100), `cursor?` | `id, title, status, controllerId, acpServerType, workspaceId, projectWorkspaceId, createdAt, updatedAt, endedAt` |
+| `list_sessions` | `SESSIONS_READ` | `workspaceId?`, `status?`, `limit?`(默认 20/上限 100), `cursor?` | `id, title, status, controllerId, acpServerType, workspaceId, workingDirectoryId, projectWorkspaceId (deprecated alias), createdAt, updatedAt, endedAt` |
 | `get_session_summary` | `SESSIONS_READ` | `sessionId` | 元数据 + 最近 10 条消息摘录（每条 text ≤500，不含附件/base64） |
 | `list_workflows` | `WORKFLOWS_READ` | `workspaceId?`, `limit?`(默认 20/上限 100), `cursor?` | `id, name, controllerId, workspaceId, sourceKind, createdAt` |
 | `get_workflow_run` | `WORKFLOWS_READ` | `workflowInstanceId` | 实例元数据 + 节点 `id,nodeKey,type,name,status,stage,dependsOn,sessionId,startedAt,reworkedAt,reworkCount,rejectInfo,failInfo`（节点字段即事件面） |
-| `create_session` | `SESSIONS_WRITE` | `workspaceId`（必填，租户）, `controllerId`（必填）, `projectWorkspaceId`（必填）, `acpServerType?`（缺省 `opencode`）, `enableWorktree?`, `worktreeBranchSuffix?`, `existingWorktreePath?`, `modeId?`, `modelId?`, `systemPrompt?`, `additionalDirectories?`, `mcpServerIds?`, `customMcpServerIds?`, `initialPrompt?` | `sessionId, status, queuedPromptId, initialPromptAccepted` |
+| `create_session` | `SESSIONS_WRITE` | `workspaceId`（必填，租户）, `controllerId`（必填）, `workingDirectoryId` / 旧 `projectWorkspaceId`（Required 组二选一）, `acpServerType?`（缺省 `opencode`）, `enableWorktree?`, `worktreeBranchSuffix?`, `existingWorktreePath?`, `modeId?`, `modelId?`, `systemPrompt?`, `additionalDirectories?`, `mcpServerIds?`, `customMcpServerIds?`, `initialPrompt?` | `sessionId, status, queuedPromptId, initialPromptAccepted` |
 | `send_session_message` | `SESSIONS_WRITE` | `sessionId`, `text` | `messageId, sessionId, createdAt` |
-| `trigger_workflow` | `WORKFLOWS_TRIGGER` | `workspaceId`（必填，租户）, `configuredWorkflowId`, `controllerId`, `projectWorkspaceId`, `name?`, `createWorkflowWorktree?` | `instanceId, name, firstNodeStatus` |
+| `trigger_workflow` | `WORKFLOWS_TRIGGER` | `workspaceId`（必填，租户）, `configuredWorkflowId`, `controllerId`, `workingDirectoryId` / 旧 `projectWorkspaceId`（Required 组二选一）, `name?`, `createWorkflowWorktree?` | `instanceId, name, firstNodeStatus` |
 | `dispatch_workgroup_task` | `WORKGROUPS_DISPATCH` | `workgroupId`, `task` | `messageId, slug, subject, sender` |
 
 ### 3.1 `create_session` 语义
 
-- 忠实投影 `CreateSessionInput`：`projectWorkspaceId` 落 `controllerWorkspaceId`；租户 `workspaceId` 落会话 `workspaceId`。
+- 忠实投影 `CreateSessionInput`：`workingDirectoryId`（旧 `projectWorkspaceId`）落会话 `workingDirectoryId`（双写旧字段）；租户 `workspaceId` 落会话 `workspaceId`。
 - `initialPrompt` **不直接 addMessage**：会话创建成功后经 `SessionQueuedPrompt` 入队（`mode='QUEUE'`, `status='PENDING'`），就绪后按既有派发链执行。
 - 返回 `queuedPromptId` 与 `initialPromptAccepted`：提供 prompt 成功 `true` / 失败 `false`（会话不回滚，附错误码）/ 未提供 `null`。
 - `acpServerType` 缺省 `opencode`。
@@ -75,7 +76,8 @@
 | code | 触发场景 | message（逐字） |
 |---|---|---|
 | `SCOPE_DENIED` | 工具所需 scope 未授予 | `scope not granted` |
-| `WORKSPACE_NOT_FOUND` | workspace 越界/不可见/不存在 | `workspace not found` |
+| `WORKSPACE_NOT_FOUND` | 租户 workspace 越界/不可见/不存在（含 PAT allowlist 越界） | `workspace not found` |
+| `WORKING_DIRECTORY_NOT_FOUND` | 工作目录不存在/不可见/归属失败（`Working directory not found`） | `working directory not found` |
 | `VALIDATION_ERROR` | 参数缺失/类型错误/越界（如 limit 超限、id 非法格式、`initialPrompt` 非字符串） | `invalid parameters` |
 | `SESSION_NOT_FOUND` | 会话越界/不可见/不存在/只读/回滚在途 | `session not found` |
 | `RESOURCE_NOT_FOUND` | 工作流实例/工作组/未知工具等资源越界或不存在 | `resource not found` |
@@ -96,5 +98,5 @@
 1. 任何响应 / DB / 日志字段不含 `zag_pat_1_` 原文；DB 仅 `tokenHash`（SHA-256）与 `tokenPrefix`。
 2. allowlist 之外的工作区 / 资源永不出现。
 3. 缺 scope 的工具必拒；撤销后下一次请求必 401。
-4. 项目工作区（`projectWorkspaceId`）不参与 PAT allowlist 裁决。
+4. 工作目录（`workingDirectoryId`）不参与 PAT allowlist 裁决；`workingDirectoryId` 与租户 `workspaceId` 不可互换传参。
 5. 全局工作区只读策略对外部接入同样生效。

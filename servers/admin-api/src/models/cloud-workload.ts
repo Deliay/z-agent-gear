@@ -45,7 +45,7 @@ const cloudWorkloadSchema = new mongoose.Schema(
     presetKey: { type: String, default: null },
     // 展示用：是否为预制工作负载
     isPreset: { type: Boolean, default: false },
-    // 工作负载类别：standard（通用初始化）/ harness（云电脑 harness 运行环境）
+    // 工作负载类别：standard（通用初始化）/ harness（云容器 harness 运行环境）
     workloadKind: {
       type: String,
       enum: ['standard', 'harness'],

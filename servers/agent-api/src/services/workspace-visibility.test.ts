@@ -11,7 +11,7 @@ import { controllerService } from './controller.js';
 import { cloudHostService } from './cloud-host-service.js';
 import { workflowTemplateService } from './workflow/template.js';
 import { configuredWorkflowService } from './workflow/configured.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { workingDirectoryService } from './working-directory.js';
 import { workflowInstanceService } from './workflow/instance.js';
 import { runWithWorkspace, type WorkspaceContext } from './workspace-context.js';
 
@@ -103,7 +103,7 @@ describe('工作区资源共享（T-WS 跨成员可见性，真库）', () => {
     });
   });
 
-  it('项目工作区（ControllerWorkspace）跟随控制器共享：同工作区成员可见他人创建目录', async () => {
+  it('项目工作区（WorkingDirectory）跟随控制器共享：同工作区成员可见他人创建目录', async () => {
     const controllerId = new mongoose.Types.ObjectId();
     await mongoose.connection.collection('controllers').insertOne({
       _id: controllerId,
@@ -131,10 +131,10 @@ describe('工作区资源共享（T-WS 跨成员可见性，真库）', () => {
     });
 
     await runWithWorkspace(context('developer'), async () => {
-      const all = await controllerWorkspaceService.findAllByUser(String(USER_B));
+      const all = await workingDirectoryService.findAllByUser(String(USER_B));
       expect(all.map((row) => row.name)).toContain('A 的项目目录');
 
-      const byController = await controllerWorkspaceService.findAllByController(
+      const byController = await workingDirectoryService.findAllByController(
         String(controllerId),
         String(USER_B),
       );

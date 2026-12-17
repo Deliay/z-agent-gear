@@ -157,7 +157,7 @@ describe('CloudHostGithubService', () => {
     );
     expect(createSession).toHaveBeenCalledWith(USER_ID, {
       controllerId: CONTROLLER_ID,
-      workspaceId: 'ws-1',
+      workingDirectoryId: 'ws-1',
       acpServerType: 'opencode',
     });
     expect(CloudHostSetupOperation.updateOne).toHaveBeenLastCalledWith(
@@ -166,8 +166,8 @@ describe('CloudHostGithubService', () => {
     );
     // R-7：Git 项目设置创建默认工作区后回写 workspaceId（仅空时），hasDefaultWorkspace 随之翻转
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
-      { _id: HOST_ID, workspaceId: null },
-      { $set: { workspaceId: 'ws-1' } },
+      { _id: HOST_ID, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+      { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
     );
     // D2：项目会话成功后 CAS 回填 defaultSessionId（仅空时）
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
@@ -184,8 +184,8 @@ describe('CloudHostGithubService', () => {
     await (service as any).run('op1');
 
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
-      { _id: HOST_ID, workspaceId: null },
-      { $set: { workspaceId: 'ws-1' } },
+      { _id: HOST_ID, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+      { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
     );
     // 会话未成功，不得回填 defaultSessionId
     expect(CloudHost.updateOne).not.toHaveBeenCalledWith(
@@ -275,8 +275,8 @@ describe('CloudHostGithubService', () => {
       '/home/worker/workspace/repo',
     );
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
-      { _id: HOST_ID, workspaceId: null },
-      { $set: { workspaceId: 'ws-1' } },
+      { _id: HOST_ID, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+      { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
     );
     expect(workloadService.updateStep).toHaveBeenCalledWith('op1', 'gitSetup', {
       status: 'SUCCEEDED',
@@ -352,7 +352,7 @@ describe('CloudHostGithubService', () => {
     const workspaceCasCalls = vi
       .mocked(CloudHost.updateOne)
       .mock.calls.filter(
-        ([filter]) => (filter as unknown as Record<string, unknown>).workspaceId === null,
+        ([filter]) => Boolean((filter as unknown as Record<string, unknown>).$or),
       );
     expect(workspaceCasCalls).toHaveLength(2);
     expect(createSession).toHaveBeenCalledTimes(1);

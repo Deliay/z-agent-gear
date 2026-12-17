@@ -303,7 +303,7 @@ describe.skipIf(!HAS_MONGO)('本地控制器 Issues 联动 API（API-LIL1/2）',
       },
       user.token,
     );
-    expect((await noWorkspace.json()).errors[0].message).toBe('workspace not found');
+    expect((await noWorkspace.json()).errors[0].message).toBe('Working directory not found');
 
     const wrongWorkspace = await gqlRequest(
       CREATE_LINKAGE,
@@ -318,7 +318,7 @@ describe.skipIf(!HAS_MONGO)('本地控制器 Issues 联动 API（API-LIL1/2）',
       },
       user.token,
     );
-    expect((await wrongWorkspace.json()).errors[0].message).toBe('workspace not found');
+    expect((await wrongWorkspace.json()).errors[0].message).toBe('Working directory not found');
 
     const tooManyRepos = await gqlRequest(
       CREATE_LINKAGE,

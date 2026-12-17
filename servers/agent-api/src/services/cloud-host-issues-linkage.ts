@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { Controller } from '../models/controller.js';
 import { actorFilter } from './workspace-context.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { workingDirectoryService } from './working-directory.js';
 import {
   CloudHostIssuesLinkage,
   dedupeRepoNames,
@@ -16,7 +16,9 @@ type Doc = Record<string, unknown>;
 export interface CloudHostIssuesLinkageInput {
   /** create 时必传；update 时忽略（以 id 定位） */
   controllerId: string;
-  /** 本地控制器必填（属于该控制器）；云电脑忽略并归一为 null */
+  /** 本地控制器必填（属于该控制器）；云容器忽略并归一为 null */
+  workingDirectoryId?: string | null;
+  /** @deprecated 兼容别名：请使用 workingDirectoryId */
   controllerWorkspaceId?: string | null;
   configuredWorkflowId: string;
   labelName: string;
@@ -32,7 +34,7 @@ const REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** 支持 Issues 联动的控制器类型（`type=github` 等其它类型拒绝）。 */
 const SUPPORTED_CONTROLLER_TYPES = new Set(['cloud', 'local']);
 const UNSUPPORTED_CONTROLLER = 'controller not supported: only cloud host or local controller';
-const WORKSPACE_NOT_FOUND = 'workspace not found';
+const WORKING_DIRECTORY_NOT_FOUND = 'Working directory not found';
 const LOCAL_REPO_COUNT_INVALID = 'local linkage requires exactly 1 repo';
 
 function iso(value: unknown): string {
@@ -51,7 +53,7 @@ function sameRepoSet(left: string[], right: string[]): boolean {
  * 业务规则集中在此（resolver 只做参数透传与错误映射）：
  * - 控制器须为当前用户的 `type=cloud` 或 `type=local`；
  * - 本地：`controllerWorkspaceId` 必填且属于该控制器，`repoFullNames` 恰好 1 个；
- * - 云电脑：`controllerWorkspaceId` 恒 null（继续从 `CloudHost.workspaceId` 推导），仓库 1~50 多选零变化；
+ * - 云容器：`controllerWorkspaceId` 恒 null（继续从 `CloudHost.workspaceId` 推导），仓库 1~50 多选零变化；
  * - 标签唯一性按 `(controllerId, controllerWorkspaceId, labelNameLower)` 划分；
  * - create/update 落库后逐仓库同步标签，失败汇总 `label sync failed: a,b`（配置已保存）。
  */
@@ -69,12 +71,15 @@ class CloudHostIssuesLinkageService {
     const controller = await this.requireSupportedController(userId, controllerId);
     const isLocal = controller.type === 'local';
     const validated = await this.validate(userId, controllerId, isLocal, input);
-    const workspaceId = validated.controllerWorkspaceId;
+    const workingDirectoryId = validated.workingDirectoryId;
 
     // 幂等重试：同标签同工作区同仓库 = 上次同步失败后的重发，直接重同步
     const existing = await CloudHostIssuesLinkage.findOne({
       controllerId,
-      controllerWorkspaceId: workspaceId ?? null,
+      $or: [
+        { workingDirectoryId: workingDirectoryId ?? null },
+        { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { controllerWorkspaceId: workingDirectoryId ?? null }] },
+      ],
       labelNameLower: validated.labelName.toLowerCase(),
     }).lean();
     if (existing) {
@@ -95,7 +100,8 @@ class CloudHostIssuesLinkageService {
       created = (await CloudHostIssuesLinkage.create({
         userId,
         controllerId,
-        controllerWorkspaceId: workspaceId ?? null,
+        workingDirectoryId: workingDirectoryId ?? null,
+        controllerWorkspaceId: workingDirectoryId ?? null,
         configuredWorkflowId: validated.workflowId,
         configuredWorkflowName: validated.workflowName,
         labelName: validated.labelName,
@@ -117,13 +123,14 @@ class CloudHostIssuesLinkageService {
     const controller = await this.requireSupportedController(userId, controllerId);
     const isLocal = controller.type === 'local';
     const validated = await this.validate(userId, controllerId, isLocal, input, id);
-    const workspaceId = validated.controllerWorkspaceId;
+    const workingDirectoryId = validated.workingDirectoryId;
 
     await CloudHostIssuesLinkage.updateOne(
       { _id: id, userId },
       {
         $set: {
-          controllerWorkspaceId: workspaceId ?? null,
+          workingDirectoryId: workingDirectoryId ?? null,
+          controllerWorkspaceId: workingDirectoryId ?? null,
           configuredWorkflowId: validated.workflowId,
           configuredWorkflowName: validated.workflowName,
           labelName: validated.labelName,
@@ -147,7 +154,7 @@ class CloudHostIssuesLinkageService {
     const row = await CloudHostIssuesLinkage.findOne({ _id: id, userId }).lean();
     if (!row) return false;
 
-    // 本地控制器：删除单条配置时同步清理该配置（标签 × 仓库）的仓库标签；云电脑保持「仅解除触发关系、标签保留」零变化
+    // 本地控制器：删除单条配置时同步清理该配置（标签 × 仓库）的仓库标签；云容器保持「仅解除触发关系、标签保留」零变化
     const controller = (await Controller.findOne({
       _id: row.controllerId,
       ...actorFilter(userId),
@@ -169,7 +176,7 @@ class CloudHostIssuesLinkageService {
 
   /**
    * 解绑/销毁前清理标签：逐（配置标签 × 配置仓库）删除，404 视为成功；完成后删除配置行。
-   * 云电脑与本地控制器同口径（本地按配置的标签 × 仓库删除，不同工作区复用同标签名互不干扰）。
+   * 云容器与本地控制器同口径（本地按配置的标签 × 仓库删除，不同工作区复用同标签名互不干扰）。
    */
   async cleanup(userId: string, controllerId: string): Promise<CloudHostIssuesLabelCleanupResult> {
     await this.requireSupportedController(userId, controllerId);
@@ -234,7 +241,7 @@ class CloudHostIssuesLinkageService {
     workflowName: string;
     labelName: string;
     repoFullNames: string[];
-    controllerWorkspaceId: string | null;
+    workingDirectoryId: string | null;
   }> {
     const labelName = typeof input.labelName === 'string' ? input.labelName.trim() : '';
     if (!labelName || labelName.length > LABEL_NAME_MAX_LENGTH || labelName.includes(',')) {
@@ -251,16 +258,18 @@ class CloudHostIssuesLinkageService {
       }
     }
 
-    let controllerWorkspaceId: string | null = null;
+    let workingDirectoryId: string | null = null;
     if (isLocal) {
-      const rawWorkspaceId =
-        typeof input.controllerWorkspaceId === 'string' ? input.controllerWorkspaceId : '';
-      if (!mongoose.isValidObjectId(rawWorkspaceId)) throw new Error(WORKSPACE_NOT_FOUND);
-      const workspace = await controllerWorkspaceService.findById(rawWorkspaceId, userId);
+      const rawWorkingDirectoryId =
+        typeof (input.workingDirectoryId ?? input.controllerWorkspaceId) === 'string'
+          ? String(input.workingDirectoryId ?? input.controllerWorkspaceId)
+          : '';
+      if (!mongoose.isValidObjectId(rawWorkingDirectoryId)) throw new Error(WORKING_DIRECTORY_NOT_FOUND);
+      const workspace = await workingDirectoryService.findById(rawWorkingDirectoryId, userId);
       if (!workspace || String(workspace.controllerId) !== controllerId) {
-        throw new Error(WORKSPACE_NOT_FOUND);
+        throw new Error(WORKING_DIRECTORY_NOT_FOUND);
       }
-      controllerWorkspaceId = String(workspace.id ?? rawWorkspaceId);
+      workingDirectoryId = String(workspace.id ?? rawWorkingDirectoryId);
     }
 
     const workflowId = String(input.configuredWorkflowId ?? '');
@@ -275,7 +284,10 @@ class CloudHostIssuesLinkageService {
     // 重复标签前置校验（唯一索引 11000 兜底走同一文案）：按工作区维度划分
     const duplicate = await CloudHostIssuesLinkage.findOne({
       controllerId,
-      controllerWorkspaceId: controllerWorkspaceId ?? null,
+      $or: [
+        { workingDirectoryId: workingDirectoryId ?? null },
+        { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { controllerWorkspaceId: workingDirectoryId ?? null }] },
+      ],
       labelNameLower: labelName.toLowerCase(),
       ...(excludeId && mongoose.isValidObjectId(excludeId) ? { _id: { $ne: excludeId } } : {}),
     }).lean();
@@ -287,7 +299,7 @@ class CloudHostIssuesLinkageService {
       workflowName: String(workflow.name ?? ''),
       labelName,
       repoFullNames,
-      controllerWorkspaceId,
+      workingDirectoryId,
     };
   }
 
@@ -321,7 +333,12 @@ class CloudHostIssuesLinkageService {
     return {
       id: String(row._id ?? row.id),
       controllerId: String(row.controllerId),
-      controllerWorkspaceId: row.controllerWorkspaceId ? String(row.controllerWorkspaceId) : null,
+      workingDirectoryId: (row.workingDirectoryId ?? row.controllerWorkspaceId)
+        ? String(row.workingDirectoryId ?? row.controllerWorkspaceId)
+        : null,
+      controllerWorkspaceId: (row.workingDirectoryId ?? row.controllerWorkspaceId)
+        ? String(row.workingDirectoryId ?? row.controllerWorkspaceId)
+        : null,
       configuredWorkflowId: String(row.configuredWorkflowId),
       configuredWorkflowName: String(row.configuredWorkflowName ?? ''),
       labelName: String(row.labelName ?? ''),

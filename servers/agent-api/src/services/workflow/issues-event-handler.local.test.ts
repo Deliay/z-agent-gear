@@ -27,8 +27,8 @@ vi.mock('../../models/issue-workflow-trigger.js', () => ({
 vi.mock('../../models/controller.js', () => ({
   Controller: { findById: h.controllerFindById, findOne: vi.fn() },
 }));
-vi.mock('../../models/controller-workspace.js', () => ({
-  ControllerWorkspace: { findOne: h.workspaceFindOne },
+vi.mock('../../models/working-directory.js', () => ({
+  WorkingDirectory: { findOne: h.workspaceFindOne },
 }));
 vi.mock('../../models/cloud-host-issues-linkage.js', () => ({
   CloudHostIssuesLinkage: { findById: h.linkageFindById, find: h.linkageFind },
@@ -42,6 +42,7 @@ vi.mock('../workspace-service.js', () => ({
 vi.mock('../cloud-host-service.js', () => ({
   cloudHostService: {
     findOwnedRawHostByController: h.findOwnedRawHostByController,
+    defaultWorkingDirectory: h.defaultWorkspace,
     defaultWorkspace: h.defaultWorkspace,
   },
 }));
@@ -106,7 +107,7 @@ describe('IssuesTriggerRunner 本地控制器工作区准备（T-LIEH*）', () =
 
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: triggerId, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId, status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: workspaceId, workspaceId, status: 'PENDING_INSTANTIATE' } },
     );
     expect(h.findOwnedRawHostByController).not.toHaveBeenCalled();
     expect(h.defaultWorkspace).not.toHaveBeenCalled();
@@ -150,7 +151,7 @@ describe('IssuesTriggerRunner 本地控制器工作区准备（T-LIEH*）', () =
     expect(h.findOwnedRawHostByController).toHaveBeenCalledWith(controllerId, 'user-1');
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: triggerId, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId, status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: workspaceId, workspaceId, status: 'PENDING_INSTANTIATE' } },
     );
   });
 });

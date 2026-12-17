@@ -2,7 +2,7 @@
 #
 # `homeOverview` 将首页与侧边栏的全部信息流整合为一次 GraphQL 请求：
 # 各字段组合既有查询能力（薄 resolver），不引入新的业务实体。
-# `Controller.gateways` 与 `ControllerWorkspace.worktrees` 为嵌套惰性字段：
+# `Controller.gateways` 与 `WorkingDirectory.worktrees`（旧别名 `ControllerWorkspace.worktrees`）为嵌套惰性字段：
 # 仅当查询语句选择时才展开。`Controller.gateways` 为纯 DB 查询（`gatewayService.findAllByController`），
 # 不依赖控制器在线状态、离线不降级（离线控制器仍返回其网关配置行）；仅
 # `ControllerWorkspace.worktrees` 经 Redis relay 调用在线控制器扇出，离线或扇出失败/超时降级为空列表；
@@ -17,8 +17,10 @@ type HomeOverview {
   sessionTotalCount: Int!
   # 归档清单不再随首页返回：改为展开时按需拉取 sessions(archived:true) /
   # workflowInstances(archived:true)，且不提供数量。
-  # 工作区（侧边栏工作区分组；不返回已删除或非 online 控制器下的项目工作区）
-  workspaces: [ControllerWorkspace!]!
+  # 工作目录（侧边栏工作目录分组；不返回已删除或非 online 控制器下的工作目录）
+  workingDirectories: [WorkingDirectory!]!
+  # @deprecated 兼容别名：与 workingDirectories 同源同值
+  workspaces: [ControllerWorkspace!]! @deprecated(reason: "use workingDirectories")
   # 全部活跃工作流实例（跨工作区）
   workflowInstances: [WorkflowInstance!]!
   # 待办列表
@@ -46,8 +48,13 @@ extend type Controller {
   gateways: GatewayList!
 }
 
+extend type WorkingDirectory {
+  # 嵌套惰性解析：仅查询语句选择时按工作目录扇出 Worktree；离线或失败返回空列表
+  worktrees: [WorkingDirectoryWorktree!]!
+}
+
 extend type ControllerWorkspace {
-  # 嵌套惰性解析：仅查询语句选择时按工作区扇出 Worktree；离线或失败返回空列表
+  # @deprecated 兼容别名：与 WorkingDirectory.worktrees 同源同值
   worktrees: [WorkspaceWorktree!]!
 }
 

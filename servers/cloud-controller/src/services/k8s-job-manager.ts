@@ -116,7 +116,7 @@ export interface JobSpecResources {
   ephemeralStorageGi: number;
 }
 
-/** 云电脑主目录固定挂载点（整块存储即 worker 主目录；提案实现点 3）。 */
+/** 云容器主目录固定挂载点（整块存储即 worker 主目录；提案实现点 3）。 */
 export const STORAGE_HOME_MOUNT_PATH = '/home/worker';
 
 /** 恢复 initContainer 脚本：解压归档到目标卷（`tar -xjf` = bzip2）。

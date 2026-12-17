@@ -105,7 +105,7 @@ export interface CloudContainerJson {
   }>;
   billingAccountId: string | null;
   billingStartedAt: string | null;
-  // ---- 云电脑规格快照（契约 A.3；历史行 null 容忍） ----
+  // ---- 云容器规格快照（契约 A.3；历史行 null 容忍） ----
   specId: string | null;
   specName: string | null;
   specCpu: number | null;
@@ -170,7 +170,7 @@ export function toCloudContainerJson(entity: CloudContainerEntity): CloudContain
     specCpu: entity.specCpu ?? null,
     specMemoryGi: entity.specMemoryGi ?? null,
     specEphemeralStorageGi: entity.specEphemeralStorageGi ?? null,
-    // 云电脑字段（secrets 永不返回）
+    // 云容器字段（secrets 永不返回）
     hostId: entity.hostId ?? null,
     hostName: entity.hostName ?? null,
     harnessTypes: entity.harnessTypes ?? [],
@@ -583,7 +583,7 @@ export async function parseHarnessRequest(
   }
 
   const harnessTypes = body.harnessTypes;
-  // harness 为可选工作负载：允许空数组（0-harness 云电脑）；非空时每一项须为合法 harnessKey。
+  // harness 为可选工作负载：允许空数组（0-harness 云容器）；非空时每一项须为合法 harnessKey。
   if (
     !Array.isArray(harnessTypes) ||
     harnessTypes.some(
@@ -877,7 +877,7 @@ export function createInternalRouter(
     if (isHarness && !harness) {
       res.status(400).json({
         error: 'INVALID_HARNESS',
-        message: '云电脑参数非法（缺少必填字段、harness key 非法或 secrets 不完整）',
+        message: '云容器参数非法（缺少必填字段、harness key 非法或 secrets 不完整）',
       });
       return;
     }
@@ -1312,7 +1312,7 @@ export function createInternalRouter(
     },
   );
 
-  // 立即升级云电脑工作组件（契约 A.2.14）：online/版本/在飞门禁 → gateway emit + 回执等待。
+  // 立即升级云容器工作组件（契约 A.2.14）：online/版本/在飞门禁 → gateway emit + 回执等待。
   router.post('/containers/:id/upgrade-agent-gear', async (req: Request, res: Response) => {
     const containerId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     try {
@@ -1353,7 +1353,7 @@ export function createInternalRouter(
         return;
       }
       if (result.code === 'NOT_ACCEPTED') {
-        res.status(409).json({ error: 'UPGRADE_NOT_ACCEPTED', message: '云电脑未接受升级指令' });
+        res.status(409).json({ error: 'UPGRADE_NOT_ACCEPTED', message: '云容器未接受升级指令' });
         return;
       }
       res.status(200).json({

@@ -82,7 +82,7 @@ export function allocateSpecItemCents(
   return result;
 }
 
-/** 云电脑规格出账：七档明细 → 账单（category=container、refType=cloud_host）→ 扣费 → 计量记录。 */
+/** 云容器规格出账：七档明细 → 账单（category=container、refType=cloud_host）→ 扣费 → 计量记录。 */
 export class SpecChargeService {
   constructor(
     private readonly payments: PaymentService = paymentService,
@@ -127,7 +127,7 @@ export class SpecChargeService {
     const name = input.hostName?.trim() || input.hostId;
     const specName = input.specName?.trim() || `${input.spec.cpu}C ${input.spec.memoryGi}G ${input.spec.ephemeralStorageGi}G`;
     const tail = input.minutes < SPEC_BILLING_PERIOD_MINUTES ? '（尾段折算）' : '';
-    return `云电脑 ${name}（规格 ${specName}）${periodStart.toISOString()}-${periodEnd.toISOString()}${tail}`;
+    return `云容器 ${name}（规格 ${specName}）${periodStart.toISOString()}-${periodEnd.toISOString()}${tail}`;
   }
 
   private async performCharge(

@@ -24,7 +24,7 @@ interface PushTargetHost {
 
 /**
  * 候选主机查询。**必须在无 ALS 工作区上下文的调用点执行**（显式清空）：
- * `applyWorkspaceScope` 在请求上下文内会把云电脑收敛到当前工作区，与「按租户 / 全量扇出」冲突（D2）。
+ * `applyWorkspaceScope` 在请求上下文内会把云容器收敛到当前工作区，与「按租户 / 全量扇出」冲突（D2）。
  */
 async function listRunningHosts(extraFilter: Record<string, unknown>): Promise<PushTargetHost[]> {
   const filter: Record<string, unknown> = {
@@ -115,7 +115,7 @@ async function pushToHost(host: PushTargetHost): Promise<void> {
       );
     }
   } catch (err) {
-    // 单台失败只告警：不影响保存与其他云电脑（D11）
+    // 单台失败只告警：不影响保存与其他云容器（D11）
     logger.warn({ cloudHostId, containerId, err }, 'push model provision failed');
   }
 }
@@ -138,14 +138,14 @@ async function runWithLimit<T>(
   await Promise.all(runners);
 }
 
-/** 用户侧模型/供应商变更：按租户扇出全部 RUNNING 云电脑（D2）。 */
+/** 用户侧模型/供应商变更：按租户扇出全部 RUNNING 云容器（D2）。 */
 export async function pushModelProvisionForTenant(tenantId: string): Promise<void> {
   if (!tenantId) return;
   const hosts = await listRunningHosts({ tenantId });
   await runWithLimit(hosts, MODEL_PUSH_CONCURRENCY, pushToHost);
 }
 
-/** 全局（后台）模型变更：全量扇出全部 RUNNING 云电脑。 */
+/** 全局（后台）模型变更：全量扇出全部 RUNNING 云容器。 */
 export async function pushModelProvisionForAllRunning(): Promise<void> {
   const hosts = await listRunningHosts({});
   await runWithLimit(hosts, MODEL_PUSH_CONCURRENCY, pushToHost);

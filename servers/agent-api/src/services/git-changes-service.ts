@@ -5,7 +5,7 @@ import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { sessionService } from './session.js';
 import { commitSettingsService, type ResolvedWorktreeCommitter } from './commit-settings-service.js';
 import { githubService, type SessionPullRequestFact } from './github.js';
-import { resolveWorkspaceDefaultBranch } from './workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from './working-directory-default-branch.js';
 import { modelSummaryClient, ModelSummaryError } from './model-summary-client.js';
 import { config } from '../config/index.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -907,10 +907,10 @@ export class GitChangesService {
     if (!session.workspaceId) return null;
     try {
       const resolved = await Promise.race([
-        resolveWorkspaceDefaultBranch({
+        resolveWorkingDirectoryDefaultBranch({
           userId: userId || String((session as { userId?: unknown }).userId ?? ''),
           controllerId: String(session.controllerId),
-          workspaceId: String(session.workspaceId),
+          workingDirectoryId: String((session as { workingDirectoryId?: unknown }).workingDirectoryId ?? session.workspaceId),
         }),
         new Promise<null>((resolve) => {
           const timer = setTimeout(() => resolve(null), 2_000);

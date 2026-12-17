@@ -101,13 +101,13 @@ const cloudContainerSchema = new mongoose.Schema(
     // 写入口径与 tenantId 并列（仅 harness 写入）：请求显式下发优先，缺失时按 tenantId 解析
     // 同库 workspaces{type:'global'} 回退，解析不到置 null（迁移 002 回填存量行）。
     workspaceId: { type: String, default: null, index: true },
-    // 云电脑（purpose=harness）关联字段；历史记录缺失时读取层容忍为 null/[]
+    // 云容器（purpose=harness）关联字段；历史记录缺失时读取层容忍为 null/[]
     hostId: { type: String, default: null, index: true },
     hostName: { type: String, default: null },
     harnessTypes: { type: [String], default: [] },
     controllerKeyId: { type: String, default: null },
     containerApiKeyId: { type: String, default: null },
-    /** 云电脑最低 agent-gear 版本（max(服务端常量, 请求值)）；普通容器为 null。 */
+    /** 云容器最低 agent-gear 版本（max(服务端常量, 请求值)）；普通容器为 null。 */
     agentGearMinVersion: { type: String, default: null },
     /**
      * worker `register` 上报的 agent-gear 版本（每次成功注册在门禁通过后刷新；未注册过为 null）。
@@ -134,7 +134,7 @@ const cloudContainerSchema = new mongoose.Schema(
     currentWorkloadName: { type: String, default: null },
     // 容器内已安装工作负载（runtime 安装/起始 init 成功回填）；历史容器为空
     installedWorkloads: { type: [installedWorkloadSchema], default: [] },
-    // 云电脑规格快照（零迁移、可缺省）：仅在 harness 请求携带 spec 时写入；
+    // 云容器规格快照（零迁移、可缺省）：仅在 harness 请求携带 spec 时写入；
     // 历史容器/旧链路全 null = 现状资源口径。
     specId: { type: String, default: null },
     specName: { type: String, default: null },
@@ -145,7 +145,7 @@ const cloudContainerSchema = new mongoose.Schema(
     initTrigger: { type: String, enum: ['start', 'runtime', null], default: null },
     // 起始初始化已收口（首次 online）时间：非空后断线重连不得再次执行 init 批次（工作流只初始化一次）
     initCompletedAt: { type: Date, default: null },
-    // ---- 云存储（云电脑挂载；历史行 null 容忍，契约 A.3 / 提案 §4.2） ----
+    // ---- 云存储（云容器挂载；历史行 null 容忍，契约 A.3 / 提案 §4.2） ----
     /** 挂载的云存储 ID。 */
     storageId: { type: String, default: null, index: true },
     /** 源 PVC 名称（`zag-storage-<storageId>`）。 */

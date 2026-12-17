@@ -221,7 +221,8 @@ class WorkflowOrchestrator {
     const session = await sessionService.create(instance.userId.toString(), {
       controllerId: instance.controllerId.toString(),
       acpServerType: agentConfig.acpServerType,
-      workspaceId: instance.workspaceId.toString(),
+      workingDirectoryId: ((instance as unknown as { workingDirectoryId?: unknown }).workingDirectoryId ?? instance.workspaceId).toString(),
+      workspaceId: ((instance as unknown as { workingDirectoryId?: unknown }).workingDirectoryId ?? instance.workspaceId).toString(),
       enableWorktree,
       worktreeBranchSuffix: enableWorktree ? worktreeBranchSuffix : undefined,
       existingWorktreePath,

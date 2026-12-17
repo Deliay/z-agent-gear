@@ -397,7 +397,7 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
       },
       user.token,
     );
-    expect(foreign.errors?.[0]?.message).toBe('Workspace not found');
+    expect(foreign.errors?.[0]?.message).toBe('Working directory not found');
   });
 
   it('API-WGO2: sendWorkgroupMessage 仅正文即可发送并默认发 @orchestrator', async () => {

@@ -3,7 +3,8 @@ import path from 'path';
 import { sessionService } from '../../services/session.js';
 import { sessionHandoffService } from '../../services/session-handoff.js';
 import { sessionImportService } from '../../services/session-import.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { workingDirectoryService } from '../../services/working-directory.js';
+import { resolveRequiredGraphQL } from '../../services/working-directory-alias.js';
 import { modelService } from '../../services/model.js';
 import { featuresFromSnapshot } from '../../services/agent-capabilities.js';
 import { inferModelSource } from '../../services/model-source.js';
@@ -37,6 +38,17 @@ import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
 
 type Doc = Record<string, unknown>;
+
+function mapWorkingDirectoryError(err: unknown): GraphQLError {
+  if (err instanceof GraphQLError) return err;
+  const message = err instanceof Error ? err.message : String(err);
+  if (message === 'Working directory not found' || message === 'Workspace not found') {
+    return new GraphQLError('Working directory not found', {
+      extensions: { code: 'WORKING_DIRECTORY_NOT_FOUND' },
+    });
+  }
+  return new GraphQLError(message);
+}
 
 const logger = rootLogger.child({ component: 'session-resolver' });
 
@@ -203,6 +215,10 @@ async function loadSessionPlans(
 
 export const sessionResolvers = {
   Session: {
+    workingDirectoryId: (parent: Doc) =>
+      (parent.workingDirectoryId ?? parent.controllerWorkspaceId) != null
+        ? String(parent.workingDirectoryId ?? parent.controllerWorkspaceId)
+        : null,
     /** D-1：只读判定不依赖 controllers 列表命中（软删除后列表会过滤该 Controller）。 */
     controllerType: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
@@ -241,7 +257,7 @@ export const sessionResolvers = {
     },
     /**
      * 统一只读原因（D5：与写路径同一判定函数的只读版，实时计算不落库）。
-     * 三场景：控制器缺失 / 项目工作区缺失 / 云电脑终态；null=可写。
+     * 三场景：控制器缺失 / 工作目录缺失 / 云容器终态；null=可写。
      * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记，backend-rules 陷阱）。
      */
     readOnlyReason: async (
@@ -542,22 +558,31 @@ export const sessionResolvers = {
     },
     listHistorySessions: async (
       _parent: unknown,
-      args: { controllerId: string; workspaceId: string; acpServerType?: string; cursor?: string | null },
+      args: { controllerId: string; workingDirectoryId?: string | null; workspaceId?: string | null; acpServerType?: string; cursor?: string | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
+      const workingDirectoryId = resolveRequiredGraphQL(
+        { workingDirectoryId: args.workingDirectoryId, legacyId: args.workspaceId },
+        'workspaceId',
+      );
       try {
         return await sessionImportService.listHistorySessions(
           context.currentUser.id,
           args.controllerId,
-          args.workspaceId,
+          workingDirectoryId,
           args.acpServerType ?? 'opencode',
           args.cursor ?? undefined,
         );
       } catch (err) {
-        throw new GraphQLError((err as Error).message);
+        const mapped = mapWorkingDirectoryError(err);
+        const legacyOnly = Boolean(args.workspaceId && !args.workingDirectoryId);
+        if (legacyOnly && mapped.message === 'Working directory not found') {
+          throw new GraphQLError('Workspace not found', { extensions: mapped.extensions });
+        }
+        throw mapped;
       }
     },
     sessionReview: async (_parent: unknown, args: { id: string }, context: AuthContext) => {
@@ -611,12 +636,16 @@ export const sessionResolvers = {
   Mutation: {
     createSession: async (
       _parent: unknown,
-      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; additionalDirectories?: string[] | null; modeId?: string | null; modelId?: string | null; systemPrompt?: string | null } },
+      args: { input: { controllerId: string; acpServerType: string; workingDirectoryId?: string | null; workspaceId?: string | null; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; additionalDirectories?: string[] | null; modeId?: string | null; modelId?: string | null; systemPrompt?: string | null } },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
+      const workingDirectoryId = resolveRequiredGraphQL(
+        { workingDirectoryId: args.input.workingDirectoryId, legacyId: args.input.workspaceId },
+        'workspaceId',
+      );
       try {
         // D7：显式传 mcpServerIds（含 []）由调用方决定；未传/传 null 时按控制器 defaultMcp 解析。
         const explicitMcpServerIds =
@@ -628,7 +657,7 @@ export const sessionResolvers = {
         const session = await sessionService.create(context.currentUser.id, {
           controllerId: args.input.controllerId,
           acpServerType: args.input.acpServerType,
-          workspaceId: args.input.workspaceId,
+          workingDirectoryId,
           enableWorktree: args.input.enableWorktree,
           worktreeBranchSuffix: args.input.worktreeBranchSuffix ?? undefined,
           existingWorktreePath: args.input.existingWorktreePath ?? undefined,
@@ -648,8 +677,11 @@ export const sessionResolvers = {
         if ((err as Error).message === 'Controller not found') {
           throw new GraphQLError('Controller not found');
         }
-        if ((err as Error).message === 'Workspace not found') {
-          throw new GraphQLError('Workspace not found');
+        if ((err as Error).message === 'Workspace not found' || (err as Error).message === 'Working directory not found') {
+          const legacyOnly = Boolean(args.input.workspaceId && !args.input.workingDirectoryId);
+          throw new GraphQLError(legacyOnly ? 'Workspace not found' : 'Working directory not found', {
+            extensions: { code: 'WORKING_DIRECTORY_NOT_FOUND' },
+          });
         }
         throw new GraphQLError((err as Error).message);
       }
@@ -850,31 +882,6 @@ export const sessionResolvers = {
         if (err instanceof GraphQLError) throw err;
         throw new GraphQLError((err as Error).message);
       }
-    },
-    // 删除工作区影响预查询：连带归档的普通会话数（与实际连带归档共用同一匹配函数）
-    workspaceArchiveImpact: async (
-      _parent: unknown,
-      args: { id: string },
-      context: AuthContext,
-    ) => {
-      if (!context.currentUser) {
-        throw new GraphQLError('Not authenticated');
-      }
-      const userId = context.currentUser.id;
-      const workspace = await controllerWorkspaceService.findById(args.id, userId);
-      if (!workspace) {
-        throw new GraphQLError('Workspace not found');
-      }
-      const matched = await sessionService.matchWorkspaceSessions(
-        {
-          _id: workspace.id,
-          controllerId: workspace.controllerId,
-          path: workspace.path,
-          name: workspace.name,
-        },
-        userId,
-      );
-      return { sessionCount: matched.filter((doc) => !doc.archivedAt).length };
     },
     sendSessionMessage: async (
       _parent: unknown,
@@ -1176,12 +1183,16 @@ export const sessionResolvers = {
     },
     importHistorySessions: async (
       _parent: unknown,
-      args: { controllerId: string; workspaceId: string; acpServerType?: string; sessionIds: string[] },
+      args: { controllerId: string; workingDirectoryId?: string | null; workspaceId?: string | null; acpServerType?: string; sessionIds: string[] },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
+      const workingDirectoryId = resolveRequiredGraphQL(
+        { workingDirectoryId: args.workingDirectoryId, legacyId: args.workspaceId },
+        'workspaceId',
+      );
       try {
         const controller = await Controller.findOne({ _id: args.controllerId, ...actorFilter(context.currentUser.id) }).lean();
         const controllerName = controller?.name || 'Unknown';
@@ -1190,12 +1201,16 @@ export const sessionResolvers = {
           context.currentUser.id,
           args.controllerId,
           controllerName,
-          args.workspaceId,
+          workingDirectoryId,
           args.sessionIds,
           args.acpServerType ?? 'opencode',
         );
       } catch (err) {
-        throw new GraphQLError((err as Error).message);
+        const mapped = mapWorkingDirectoryError(err);
+        if (args.workspaceId && !args.workingDirectoryId && mapped.message === 'Working directory not found') {
+          throw new GraphQLError('Workspace not found', { extensions: mapped.extensions });
+        }
+        throw mapped;
       }
     },
     refreshAcpCapabilities: async (

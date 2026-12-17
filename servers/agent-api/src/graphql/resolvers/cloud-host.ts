@@ -29,6 +29,25 @@ import { actorFilter } from '../../services/workspace-context.js';
 
 type Doc = Record<string, unknown>;
 
+/** CloudHostIssuesLinkageInput 归一（Optional 组：仅新/仅旧/同值归一；冲突双传 BAD_USER_INPUT）。 */
+function normalizeIssuesLinkageInput<T extends { workingDirectoryId?: string | null; controllerWorkspaceId?: string | null }>(
+  input: T,
+): T {
+  const canonical = typeof input.workingDirectoryId === 'string' && input.workingDirectoryId.trim() !== ''
+    ? input.workingDirectoryId
+    : null;
+  const legacy = typeof input.controllerWorkspaceId === 'string' && input.controllerWorkspaceId.trim() !== ''
+    ? input.controllerWorkspaceId
+    : null;
+  if (canonical && legacy && canonical !== legacy) {
+    throw new GraphQLError('Provide either workingDirectoryId or controllerWorkspaceId, not both with different values', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  const resolved = canonical ?? legacy ?? null;
+  return { ...input, workingDirectoryId: resolved, controllerWorkspaceId: resolved };
+}
+
 /** 同一 GraphQL 请求内 CloudHost.storage / storageRestoring 共享一次查询。 */
 const hostStorageCache = new WeakMap<object, Promise<Doc | null>>();
 
@@ -346,8 +365,9 @@ export const cloudHostResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
+      const input = normalizeIssuesLinkageInput(args.input);
       try {
-        return await cloudHostIssuesLinkageService.create(userId, args.input);
+        return await cloudHostIssuesLinkageService.create(userId, input);
       } catch (err) {
         toCloudHostGraphQLError(err);
       }
@@ -358,8 +378,9 @@ export const cloudHostResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
+      const input = normalizeIssuesLinkageInput(args.input);
       try {
-        return await cloudHostIssuesLinkageService.update(userId, args.id, args.input);
+        return await cloudHostIssuesLinkageService.update(userId, args.id, input);
       } catch (err) {
         toCloudHostGraphQLError(err);
       }
@@ -402,7 +423,10 @@ export const cloudHostResolvers = {
     },
   },
   CloudHost: {
-    defaultWorkspace: async (parent: Doc) => cloudHostService.defaultWorkspace(parent),
+    defaultWorkingDirectory: async (parent: Doc) => cloudHostService.defaultWorkingDirectory(parent),
+    defaultWorkspace: async (parent: Doc) => cloudHostService.defaultWorkingDirectory(parent),
+    hasDefaultWorkingDirectory: (parent: Doc) => Boolean(parent.workingDirectoryId),
+    hasDefaultWorkspace: (parent: Doc) => Boolean(parent.workingDirectoryId),
     // 工作组件版本信息（字段级）：service 内部已对单字段失败降级；此处再兜底，
     // 保证 agentGearVersion 字段永不拖垮 CloudHost/controllers 查询。
     agentGearVersion: async (parent: Doc) => {
@@ -459,7 +483,7 @@ export const cloudHostResolvers = {
     cloudHost: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
       if (!userId || parent.type !== 'cloud') return null;
-      // 工作区上下文内按工作区可见集查询（团队成员可查看他人创建的云电脑）；
+      // 工作区上下文内按工作区可见集查询（团队成员可查看他人创建的云容器）；
       // 无上下文（引擎/内部/迁移）仍回退 userId 归属校验。
       const host = await CloudHost.findOne({
         controllerId: String(parent.id),

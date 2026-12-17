@@ -77,7 +77,7 @@ const { sessionQueueDispatcher } = await import('../session-queue-dispatcher.js'
 const { Session } = await import('../../models/session.js');
 const { AcpMessage } = await import('../../models/acp-message.js');
 const { Controller } = await import('../../models/controller.js');
-const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
+const { WorkingDirectory } = await import('../../models/working-directory.js');
 const { Workspace } = await import('../../models/workspace.js');
 const { TenantMember } = await import('../../models/tenant-member.js');
 const { runWithWorkspace } = await import('../workspace-context.js');
@@ -149,7 +149,7 @@ beforeEach(async () => {
     Session.deleteMany({}),
     SessionQueuedPrompt.deleteMany({}),
     Controller.deleteMany({}),
-    ControllerWorkspace.deleteMany({}),
+    WorkingDirectory.deleteMany({}),
   ]);
   // F44：sessionService.create 默认 mock 返回固定会话 id，需同步 seed 存活 Session，
   // 否则「激活前存活校验」会把所有建员用例判为终态（T-WGSTB9）。
@@ -205,7 +205,7 @@ describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
       USER_ID,
       expect.objectContaining({
         controllerId: CONTROLLER_ID,
-        workspaceId: CONTROLLER_WORKSPACE_ID,
+        workingDirectoryId: CONTROLLER_WORKSPACE_ID,
         enableWorktree: true,
         worktreeBranchSuffix: 'Alpha/orchestrator',
         resourceWorkspaceId: WORKSPACE_ID,
@@ -871,7 +871,7 @@ describe('Workgroup 优化（T-WGO*）', () => {
       keyId: new mongoose.Types.ObjectId(),
       version: '1.0.0',
     });
-    await ControllerWorkspace.create({
+    await WorkingDirectory.create({
       _id: workspaceId,
       userId: USER_ID,
       tenantId: USER_ID,
@@ -973,7 +973,7 @@ describe('Workgroup 优化（T-WGO*）', () => {
           controllerWorkspaceId: otherWorkspace,
         }),
       ),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Workspace not found' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Working directory not found' });
 
     await expect(
       runWithWorkspace(workspaceContext, () =>
@@ -1245,7 +1245,7 @@ describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR
       keyId: new mongoose.Types.ObjectId(),
       version: '1.0.0',
     });
-    await ControllerWorkspace.create({
+    await WorkingDirectory.create({
       _id: CONTROLLER_WORKSPACE_ID,
       userId: USER_ID,
       tenantId: USER_ID,
@@ -1585,7 +1585,7 @@ describe('Workgroup Worktree 三态与成员覆盖（T-WGWTM7~12）', () => {
       worktreeDir: '~/.zag/worktrees',
       homeDir: '/home/fake',
     });
-    await ControllerWorkspace.create({
+    await WorkingDirectory.create({
       _id: CONTROLLER_WORKSPACE_ID,
       userId: USER_ID,
       tenantId: USER_ID,
@@ -2274,7 +2274,7 @@ describe('Workgroup 前端交互与兜底（T-WGFB1~7）', () => {
       worktreeDir: '~/.zag/worktrees',
       homeDir: '/home/fake',
     });
-    await ControllerWorkspace.create({
+    await WorkingDirectory.create({
       _id: CONTROLLER_WORKSPACE_ID,
       userId: USER_ID,
       tenantId: USER_ID,
@@ -2395,7 +2395,7 @@ describe('Workgroup 前端交互与兜底（T-WGFB1~7）', () => {
   it('T-WGFB3: 项目工作区摘要按 withEnvironment 惰性 join 且缺失降级 null', async () => {
     const view = await createUserGroup({ worktreeMode: 'NONE' });
 
-    const workspaceFind = vi.spyOn(ControllerWorkspace, 'find');
+    const workspaceFind = vi.spyOn(WorkingDirectory, 'find');
     const controllerFind = vi.spyOn(Controller, 'find');
     try {
       const plain = await workgroupService.get(USER_ID, view.id);
@@ -2416,14 +2416,14 @@ describe('Workgroup 前端交互与兜底（T-WGFB1~7）', () => {
       expect(controllerFind).toHaveBeenCalledTimes(1);
 
       // 工作区行缺失 → null（控制器行仍在）
-      await ControllerWorkspace.deleteOne({ _id: CONTROLLER_WORKSPACE_ID });
+      await WorkingDirectory.deleteOne({ _id: CONTROLLER_WORKSPACE_ID });
       const withoutWorkspace = await workgroupService.get(USER_ID, view.id, {
         withEnvironment: true,
       });
       expect(withoutWorkspace?.projectWorkspace).toBeNull();
 
       // 恢复工作区行、仅控制器缺失 → 返回摘要但 controllerName=null
-      await ControllerWorkspace.create({
+      await WorkingDirectory.create({
         _id: CONTROLLER_WORKSPACE_ID,
         userId: USER_ID,
         tenantId: USER_ID,

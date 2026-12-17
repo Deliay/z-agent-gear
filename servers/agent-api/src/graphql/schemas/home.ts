@@ -9,8 +9,10 @@ export const homeTypeDefs = `#graphql
     sessionTotalCount: Int!
     # 归档清单不再随首页返回：改为展开时按需拉取 sessions(archived:true) /
     # workflowInstances(archived:true)，且不提供数量。
-    # 工作区（侧边栏工作区分组；不返回已删除或非 online 控制器下的项目工作区）
-    workspaces: [ControllerWorkspace!]!
+    # 工作目录（侧边栏工作目录分组；不返回已删除或非 online 控制器下的工作目录）
+    workingDirectories: [WorkingDirectory!]!
+    # @deprecated 兼容别名：与 workingDirectories 同源同值
+    workspaces: [ControllerWorkspace!]! @deprecated(reason: "use workingDirectories")
     # 全部活跃工作流实例（跨工作区）
     workflowInstances: [WorkflowInstance!]!
     # 待办列表
@@ -38,8 +40,13 @@ export const homeTypeDefs = `#graphql
     gateways: GatewayList!
   }
 
+  extend type WorkingDirectory {
+    # 嵌套惰性解析：仅查询语句选择时按工作目录扇出 Worktree；离线或失败返回空列表
+    worktrees: [WorkingDirectoryWorktree!]!
+  }
+
   extend type ControllerWorkspace {
-    # 嵌套惰性解析：仅查询语句选择时按工作区扇出 Worktree；离线或失败返回空列表
+    # @deprecated 兼容别名：与 WorkingDirectory.worktrees 同源同值
     worktrees: [WorkspaceWorktree!]!
   }
 

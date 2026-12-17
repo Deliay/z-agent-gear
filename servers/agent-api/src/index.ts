@@ -25,7 +25,7 @@ import { internalHarnessRegistryRouter } from './routes/internal-harness-registr
 import { eventCallbackRouter } from './routes/event-callback.js';
 import { githubWebhookRouter } from './routes/github-webhook.js';
 import { authOauthRouter } from './routes/auth-oauth.js';
-import { runMigrations } from './migrations/runner.js';
+import { runMigrations, type Migration } from './migrations/runner.js';
 import * as migration001 from './migrations/001-unify-content-format.js';
 import * as migration002 from './migrations/002-rename-portforward-to-gateway.js';
 import * as migration003 from './migrations/003-mcp-server-registry-fields.js';
@@ -75,6 +75,9 @@ import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-clou
 import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
 import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044-session-review-status-created-at-index.js';
 import * as migration045ResourceScopeIndexes from './migrations/045-resource-scope-indexes.js';
+import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
+import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
+import { selectStartupMigrations } from './migrations/startup-migrations.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -245,7 +248,7 @@ async function start() {
   }
 
   try {
-    await runMigrations([
+    await runMigrations(selectStartupMigrations<Migration>([
       migration001,
       migration002,
       migration003,
@@ -295,7 +298,7 @@ async function start() {
       migration043WorkgroupWorktreeModes,
       migration044SessionReviewStatusCreatedAtIndex,
       migration045ResourceScopeIndexes,
-    ]);
+    ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
   }

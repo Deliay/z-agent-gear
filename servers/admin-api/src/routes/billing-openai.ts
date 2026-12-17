@@ -326,7 +326,7 @@ function toApiError(
   openAiError(res, status, { type, code, message });
 }
 
-/** 平台自有模型（global）与 account Key 列表的 `owned_by` 显示名（与云电脑内 `Agent Gear` 分组同口径）。 */
+/** 平台自有模型（global）与 account Key 列表的 `owned_by` 显示名（与云容器内 `Agent Gear` 分组同口径）。 */
 const GLOBAL_OWNED_BY = 'Agent Gear';
 
 function toModelEntry(

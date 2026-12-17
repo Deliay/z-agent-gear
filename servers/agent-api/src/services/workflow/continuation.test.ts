@@ -8,8 +8,8 @@ vi.mock('../../models/workflow-instance.js', () => ({
   },
 }));
 
-vi.mock('../../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../../models/working-directory.js', () => ({
+  WorkingDirectory: {
     findOne: vi.fn(),
   },
 }));
@@ -30,8 +30,8 @@ vi.mock('./capability.js', () => ({
   getAvailableServerTypes: vi.fn(),
 }));
 
-vi.mock('../workspace-default-branch.js', () => ({
-  resolveWorkspaceDefaultBranch: vi.fn(),
+vi.mock('../working-directory-default-branch.js', () => ({
+  resolveWorkingDirectoryDefaultBranch: vi.fn(),
 }));
 
 vi.mock('./workflow-worktree.js', () => ({
@@ -51,11 +51,11 @@ vi.mock('./engine.js', () => ({
 }));
 
 import { WorkflowInstance } from '../../models/workflow-instance.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { Controller } from '../../models/controller.js';
 import { getAvailableServerTypes } from './capability.js';
-import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-worktree.js';
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine } from './engine.js';
@@ -184,12 +184,12 @@ describe('continueWorkflowInstance', () => {
     vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({ modifiedCount: 1 } as never);
     vi.mocked(WorkflowInstance.findById).mockReturnValue({ lean: () => Promise.resolve(updated) } as never);
     mockControllerStatus('offline');
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: () => Promise.resolve(workspace) } as never);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: () => Promise.resolve(workspace) } as never);
     vi.mocked(getAvailableServerTypes).mockResolvedValue(['opencode', 'kimi_code']);
     vi.mocked(ConfiguredWorkflow.findById).mockReturnValue({ lean: () => Promise.resolve(null) } as never);
     vi.mocked(createWorkflowWorktree).mockResolvedValue({ path: '/wt/new', branch: 'workflow/new-1' });
     vi.mocked(removeWorkflowWorktree).mockResolvedValue(undefined);
-    vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue('main');
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
     vi.mocked(invalidateWorkflowInstanceCache).mockResolvedValue(undefined);
     vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
   });
@@ -261,16 +261,16 @@ describe('continueWorkflowInstance', () => {
   });
 
   it('T-CONT2 勾选 Worktree：使用目标工作区路径创建并落库路径/分支；默认分支缺失先回填', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({
       lean: () => Promise.resolve({ ...workspace, defaultBranch: undefined }),
     } as never);
 
     await continueWorkflowInstance('user-1', 'inst-1', mappingOf());
 
-    expect(resolveWorkspaceDefaultBranch).toHaveBeenCalledWith({
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalledWith({
       userId: 'user-1',
       controllerId: 'new-ctrl',
-      workspaceId: 'new-ws',
+      workingDirectoryId: 'new-ws',
     });
     expect(createWorkflowWorktree).toHaveBeenCalledWith(
       'new-ctrl',
@@ -281,10 +281,10 @@ describe('continueWorkflowInstance', () => {
   });
 
   it('T-CONT2b 默认分支回填失败 → 拒绝且不创建 Worktree', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({
       lean: () => Promise.resolve({ ...workspace, defaultBranch: undefined }),
     } as never);
-    vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue(null);
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue(null);
 
     await expect(continueWorkflowInstance('user-1', 'inst-1', mappingOf())).rejects.toThrow(
       CONTINUATION_MESSAGES.notGitRepo,
@@ -397,7 +397,7 @@ describe('continueWorkflowInstance', () => {
   });
 
   it('T-CONT7 目标工作区不属于目标控制器 → 拒绝', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: () => Promise.resolve(null) } as never);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: () => Promise.resolve(null) } as never);
     await expect(continueWorkflowInstance('user-1', 'inst-1', mappingOf())).rejects.toThrow(
       CONTINUATION_MESSAGES.workspaceInvalid,
     );

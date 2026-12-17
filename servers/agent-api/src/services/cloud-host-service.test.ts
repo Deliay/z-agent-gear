@@ -44,8 +44,8 @@ vi.mock('../models/controller-key.js', () => ({
   ControllerKey: { deleteOne: vi.fn() },
 }));
 
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: { deleteOne: vi.fn() },
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: { deleteOne: vi.fn() },
 }));
 
 vi.mock('../models/github-account.js', () => ({
@@ -128,8 +128,8 @@ vi.mock('./controller.js', () => ({
   },
 }));
 
-vi.mock('./controller-workspace.js', () => ({
-  controllerWorkspaceService: { ensureCloudHostWorkspace: vi.fn() },
+vi.mock('./working-directory.js', () => ({
+  workingDirectoryService: { ensureCloudHostWorkingDirectory: vi.fn() },
 }));
 
 const catalogMock = vi.hoisted(() => ({
@@ -192,7 +192,7 @@ import { runWithWorkspace } from './workspace-context.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { Session } from '../models/session.js';
 import { billingClient, BillingServiceUnavailableError, InsufficientBalanceError } from './billing-client.js';
 import { cloudControllerClient } from './cloud-controller-client.js';
@@ -203,7 +203,7 @@ import { providerService } from './provider.js';
 import { sessionService } from './session.js';
 import { controllerKeyService } from './controller-key.js';
 import { controllerService } from './controller.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { workingDirectoryService } from './working-directory.js';
 import { GitHubAccount } from '../models/github-account.js';
 import { cloudHostIssuesLinkageService } from './cloud-host-issues-linkage.js';
 import { configuredWorkflowService } from './workflow/configured.js';
@@ -257,7 +257,7 @@ function setupCreateSuccess() {
     rawKey: 'zag_k_1_raw',
   } as never);
   vi.mocked(controllerService.createCloudHostController).mockResolvedValue({} as never);
-  vi.mocked(controllerWorkspaceService.ensureCloudHostWorkspace).mockResolvedValue({
+  vi.mocked(workingDirectoryService.ensureCloudHostWorkingDirectory).mockResolvedValue({
     id: WORKSPACE_ID,
   } as never);
   vi.mocked(CloudHost.create).mockResolvedValue({} as never);
@@ -329,7 +329,7 @@ beforeEach(() => {
     receipt: null,
   } as never);
   vi.mocked(evictKeyById).mockResolvedValue(undefined as never);
-  vi.mocked(ControllerWorkspace.deleteOne).mockResolvedValue(undefined as never);
+  vi.mocked(WorkingDirectory.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(Controller.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(ControllerKey.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(CloudHost.deleteOne).mockResolvedValue(undefined as never);
@@ -554,7 +554,7 @@ describe('CloudHostService', () => {
         'my-cloud',
         'key-1',
       );
-      expect(controllerWorkspaceService.ensureCloudHostWorkspace).not.toHaveBeenCalled();
+      expect(workingDirectoryService.ensureCloudHostWorkingDirectory).not.toHaveBeenCalled();
       expect(CloudHost.create).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'STARTING', harnessTypes: ['OPENCODE'], workspaceId: null }),
       );
@@ -669,7 +669,7 @@ describe('CloudHostService', () => {
         productId: 'cloud_host.create',
         quantity: 1,
         refType: 'cloud_host',
-        description: '创建云电脑 my-cloud',
+        description: '创建云容器 my-cloud',
       });
       expect(charge.idempotentKey).toMatch(/^cloud_host\.create:[0-9a-f]{24}$/);
       expect(charge.refId).toBe(charge.idempotentKey.split(':')[1]);
@@ -746,7 +746,7 @@ describe('CloudHostService', () => {
       await service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] });
 
       // 默认工作区只在「Git 项目设置」初始化 Github 项目时按 targetPath 创建
-      expect(controllerWorkspaceService.ensureCloudHostWorkspace).not.toHaveBeenCalled();
+      expect(workingDirectoryService.ensureCloudHostWorkingDirectory).not.toHaveBeenCalled();
       expect(CloudHost.create).toHaveBeenCalledWith(
         expect.objectContaining({ workspaceId: null }),
       );
@@ -797,8 +797,8 @@ describe('CloudHostService', () => {
       ).rejects.toThrow('control plane unavailable');
 
       expect(billingClient.revokeApiKeysByHost).toHaveBeenCalled();
-      expect(controllerWorkspaceService.ensureCloudHostWorkspace).not.toHaveBeenCalled();
-      expect(ControllerWorkspace.deleteOne).not.toHaveBeenCalled();
+      expect(workingDirectoryService.ensureCloudHostWorkingDirectory).not.toHaveBeenCalled();
+      expect(WorkingDirectory.deleteOne).not.toHaveBeenCalled();
       expect(Controller.deleteOne).toHaveBeenCalled();
       expect(evictKeyById).toHaveBeenCalledWith('key-1');
       expect(ControllerKey.deleteOne).toHaveBeenCalled();
@@ -1324,7 +1324,7 @@ describe('CloudHostService', () => {
 
       expect(sessionService.create).toHaveBeenCalledWith('user-1', {
         controllerId: CONTROLLER_ID,
-        workspaceId: WORKSPACE_ID,
+        workingDirectoryId: WORKSPACE_ID,
         acpServerType: 'opencode',
         allowStartingCloudHost: true,
       });

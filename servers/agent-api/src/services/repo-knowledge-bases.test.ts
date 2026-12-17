@@ -14,14 +14,14 @@ vi.mock('../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: {
     find: vi.fn(),
   },
 }));
 
-vi.mock('./controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('./working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));
@@ -49,8 +49,8 @@ import {
 } from './repo-knowledge-bases.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { workingDirectoryService } from './working-directory.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 
@@ -301,7 +301,7 @@ describe('repoKnowledgeBaseService', () => {
       del: vi.fn().mockResolvedValue(1),
     };
     vi.mocked(getRedisClient).mockReturnValue(redis as never);
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue(WORKSPACE as never);
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue(WORKSPACE as never);
     vi.mocked(CloudHost.findOne).mockReturnValue(lean(HOST));
     vi.mocked(CloudHost.find).mockReturnValue(lean([HOST]));
     vi.mocked(Controller.findOne).mockReturnValue(
@@ -310,7 +310,7 @@ describe('repoKnowledgeBaseService', () => {
     vi.mocked(Controller.find).mockReturnValue(
       lean([{ _id: 'ctrl-1', status: 'online', version: '2.19.0' }]),
     );
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(lean([]));
+    vi.mocked(WorkingDirectory.find).mockReturnValue(lean([]));
   });
 
   afterEach(() => {
@@ -342,7 +342,9 @@ describe('repoKnowledgeBaseService', () => {
         controllerType: 'cloud',
         cloudHostId: 'h1',
         cloudHostName: 'A 主机',
+        workingDirectoryId: 'ws-1',
         workspaceId: 'ws-1',
+        workingDirectoryName: '',
         workspaceName: '',
         scanSupported: true,
       },
@@ -352,14 +354,16 @@ describe('repoKnowledgeBaseService', () => {
         controllerType: 'cloud',
         cloudHostId: 'h2',
         cloudHostName: 'B 主机',
+        workingDirectoryId: 'ws-2',
         workspaceId: 'ws-2',
+        workingDirectoryName: '',
         workspaceName: '',
         scanSupported: false,
       },
     ]);
     expect(publish).not.toHaveBeenCalled();
     expect(CloudHost.find).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'RUNNING', workspaceId: { $ne: null }, deletedAt: null }),
+      expect.objectContaining({ status: 'RUNNING', deletedAt: null, $or: expect.any(Array) }),
     );
   });
 
@@ -375,7 +379,7 @@ describe('repoKnowledgeBaseService', () => {
           { _id: 'ctrl-l1', name: '本地甲', status: 'online', version: '2.19.0' },
         ]),
       );
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(
+    vi.mocked(WorkingDirectory.find).mockReturnValue(
       lean([
         { _id: 'ws-l1', name: '项目甲', path: '/w/a', controllerId: 'ctrl-l1', isEnabled: true },
         { _id: 'ws-l2', name: '项目乙', path: '/w/b', controllerId: 'ctrl-l1', isEnabled: true },
@@ -394,7 +398,9 @@ describe('repoKnowledgeBaseService', () => {
         controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
+        workingDirectoryId: 'ws-l1',
         workspaceId: 'ws-l1',
+        workingDirectoryName: '项目甲',
         workspaceName: '项目甲',
         scanSupported: true,
       },
@@ -404,7 +410,9 @@ describe('repoKnowledgeBaseService', () => {
         controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
+        workingDirectoryId: 'ws-l2',
         workspaceId: 'ws-l2',
+        workingDirectoryName: '项目乙',
         workspaceName: '项目乙',
         scanSupported: true,
       },
@@ -414,7 +422,9 @@ describe('repoKnowledgeBaseService', () => {
         controllerType: 'local',
         cloudHostId: 'ctrl-l2',
         cloudHostName: '本地乙',
+        workingDirectoryId: 'ws-l3',
         workspaceId: 'ws-l3',
+        workingDirectoryName: '项目丙',
         workspaceName: '项目丙',
         scanSupported: false,
       },
@@ -454,13 +464,13 @@ describe('repoKnowledgeBaseService', () => {
     );
     await expect(
       repoKnowledgeBaseService.resolveHostForWorkspace('u', 'ws-1'),
-    ).rejects.toThrow('Workspace not found');
+    ).rejects.toThrow('Working directory not found');
 
     // 工作区不可见
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValueOnce(null);
+    vi.mocked(workingDirectoryService.findById).mockResolvedValueOnce(null);
     await expect(
       repoKnowledgeBaseService.resolveHostForWorkspace('u', 'ws-x'),
-    ).rejects.toThrow('Workspace not found');
+    ).rejects.toThrow('Working directory not found');
   });
 
   it('T-LKB4 本地扫描成功：新旧字段并存且本地旧字段填控制器 id/name（D1）', async () => {
@@ -511,14 +521,14 @@ describe('repoKnowledgeBaseService', () => {
   });
 
   it('T-RKB-SVC8 归属链：工作区不可见 / 非 RUNNING 云电脑默认工作区 → Workspace not found', async () => {
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValueOnce(null);
+    vi.mocked(workingDirectoryService.findById).mockResolvedValueOnce(null);
     await expect(repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-x')).rejects.toThrow(
-      'Workspace not found',
+      'Working directory not found',
     );
 
     vi.mocked(CloudHost.findOne).mockReturnValueOnce(lean(null));
     await expect(repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1')).rejects.toThrow(
-      'Workspace not found',
+      'Working directory not found',
     );
   });
 
@@ -555,7 +565,7 @@ describe('repoKnowledgeBaseService', () => {
       }),
     );
     expect(redis.set).toHaveBeenCalledWith(
-      'repo-knowledge-bases:ws:ws-1',
+      'repo-knowledge-bases:wd:ws-1',
       expect.any(String),
       'EX',
       REPO_KB_CACHE_TTL_SECONDS,
@@ -587,7 +597,7 @@ describe('repoKnowledgeBaseService', () => {
       key.startsWith('knowledge-bases:scan:') ? JSON.stringify(SCAN_RESULT) : cachedPayload,
     );
     await repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1', true);
-    expect(redis.del).toHaveBeenCalledWith('repo-knowledge-bases:ws:ws-1');
+    expect(redis.del).toHaveBeenCalledWith('repo-knowledge-bases:wd:ws-1', 'repo-knowledge-bases:ws:ws-1');
     expect(publish).toHaveBeenCalledTimes(2);
   });
 

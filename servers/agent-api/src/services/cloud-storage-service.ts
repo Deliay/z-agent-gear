@@ -152,7 +152,7 @@ export function isRestoreTerminal(status: unknown): boolean {
 
 /**
  * 工作区级云存储领域服务：状态机（全部 CAS）、创建/销毁/重试归档/用量刷新、
- * 云电脑挂载占用与回滚、归档/用量回调。
+ * 云容器挂载占用与回滚、归档/用量回调。
  *
  * 写方单一：本服务是 `cloudstorages` 的唯一写方；cloud-controller 只读
  * `cloudcontainers`，agent-api 只读该镜像。
@@ -192,7 +192,7 @@ export class CloudStorageService {
       const account = await this.billing.getAccount('tenant', tenantId);
       return { id: account.id, availableBalance: account.availableBalance };
     } catch (err) {
-      // 提案 §1.3 / 实现点 12：计费服务不可用时降级放行（与云电脑创建报价同口径），
+      // 提案 §1.3 / 实现点 12：计费服务不可用时降级放行（与云容器创建报价同口径），
       // 不阻断存储创建/挂载；billingAccountId 置空，出账由 admin-api 侧后续补记。
       logger.warn(
         { event: 'storage_billing_unavailable', tenantId, err },
@@ -202,7 +202,7 @@ export class CloudStorageService {
     }
   }
 
-  /** 首小时余额校验（计费服务不可用时降级放行，与云电脑报价同口径）。 */
+  /** 首小时余额校验（计费服务不可用时降级放行，与云容器报价同口径）。 */
   private async assertCanAfford(
     account: { id: string | null; availableBalance: number | null },
     sizeGi: number,
@@ -346,7 +346,7 @@ export class CloudStorageService {
     return doc ? this.present(doc) : null;
   }
 
-  /** 云电脑 `CloudHost.storage` 摘要（按当前工作区可见集查询，缺失返回 null）。 */
+  /** 云容器 `CloudHost.storage` 摘要（按当前工作区可见集查询，缺失返回 null）。 */
   async getSummary(storageId: string): Promise<Doc | null> {
     if (!mongoose.isValidObjectId(storageId)) return null;
     const doc = (await CloudStorage.findOne({ _id: storageId })
@@ -681,7 +681,7 @@ export class CloudStorageService {
   }
 
   /**
-   * 停止云电脑且显式不归档（terminal `storage.archiveSkipped=true`）：
+   * 停止云容器且显式不归档（terminal `storage.archiveSkipped=true`）：
    * `ATTACHED → IDLE`（CAS），保持 FULL 计费、清空 attached*，保留 lastContainerId/usageBytes。
    *
    * 与 `releaseStorage` 的区别：后者回滚到 `attachFromStatus`（启动失败语义），

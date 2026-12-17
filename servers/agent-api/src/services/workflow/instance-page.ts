@@ -17,7 +17,9 @@ export interface InstanceCursor {
 }
 
 export interface WorkflowInstancePageOptions {
-  workspaceId?: string | null;
+  workingDirectoryId?: string | null;
+    /** @deprecated 兼容别名 */
+    workspaceId?: string | null;
   controllerId?: string | null;
   archived?: boolean;
   first?: number | null;
@@ -109,15 +111,32 @@ export async function listWorkflowInstancePage(
     // 归档 true 使用 $type:'date' 命中归档 partial 索引；等价于 archivedAt != null
     archivedAt: options.archived ? { $type: 'date' } : null,
   };
-  if (options.workspaceId) filter.workspaceId = options.workspaceId;
+  const directoryId = options.workingDirectoryId ?? options.workspaceId;
+  if (directoryId) {
+    filter.$or = [
+      { workingDirectoryId: directoryId },
+      {
+        $and: [
+          { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+          { workspaceId: directoryId },
+        ],
+      },
+    ];
+  }
   if (options.controllerId) filter.controllerId = options.controllerId;
 
   if (cursor) {
-    // 稳定游标：createdAt 严格更早，或 createdAt 相同且 _id 更小
-    filter.$or = [
+    const cursorOr = [
       { createdAt: { $lt: cursor.createdAt } },
       { createdAt: cursor.createdAt, _id: { $lt: new mongoose.Types.ObjectId(cursor.id) } },
     ];
+    const existingOr = filter.$or;
+    if (existingOr) {
+      delete filter.$or;
+      filter.$and = [{ $or: existingOr }, { $or: cursorOr }];
+    } else {
+      filter.$or = cursorOr;
+    }
   }
 
   const rows = (await WorkflowInstance.find(filter, projection)

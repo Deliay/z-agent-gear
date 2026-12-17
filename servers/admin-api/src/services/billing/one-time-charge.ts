@@ -86,7 +86,7 @@ export interface PriceQuoteItem {
   currency: 'credits';
 }
 
-/** 一次性扣费/退款（云电脑创建）；所有写入带幂等键，重放返回首个结果。 */
+/** 一次性扣费/退款（云容器创建）；所有写入带幂等键，重放返回首个结果。 */
 export class OneTimeChargeService {
   constructor(
     private readonly payments: PaymentService = paymentService,
@@ -355,7 +355,7 @@ export class OneTimeChargeService {
       balanceAfter: wallet.cashBalance,
       refType: 'cloud_host',
       refId,
-      description: `创建云电脑费用退回（${refId}）：${input.reason}`,
+      description: `创建云容器费用退回（${refId}）：${input.reason}`,
       items: [
         {
           productId: CLOUD_HOST_CREATE_PRODUCT_ID,

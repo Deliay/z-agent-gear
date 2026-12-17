@@ -81,7 +81,7 @@ export const cloudStorageTypeDefs = `#graphql
     destroyedAt: String
   }
 
-  # 云电脑挂载的云存储摘要（见 contracts/cloud-host.graphql）
+  # 云容器挂载的云存储摘要（见 contracts/cloud-host.graphql）
   type CloudStorageSummary {
     id: ID!
     name: String!

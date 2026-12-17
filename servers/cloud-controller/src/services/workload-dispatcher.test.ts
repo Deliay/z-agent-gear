@@ -1643,7 +1643,7 @@ describe('WorkloadDispatcher - harness env', () => {
           ],
           source: 'user',
         }),
-      ).rejects.toThrow('云电脑运行环境缺失');
+      ).rejects.toThrow('云容器运行环境缺失');
 
       expect(runs('init')).toHaveLength(0);
       expect(await workloadLogRepository.findByContainer(container.id)).toEqual([]);

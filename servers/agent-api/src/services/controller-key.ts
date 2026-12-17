@@ -68,9 +68,9 @@ export class ControllerKeyService {
   }
 
   /**
-   * 为云电脑创建标准连接 Key（`type=cloud`，直接绑定预生成的 controllerId）。
+   * 为云容器创建标准连接 Key（`type=cloud`，直接绑定预生成的 controllerId）。
    *
-   * **不复用 `create`**：`create` 会删除用户现有的未绑定 Key，而云电脑创建不得影响
+   * **不复用 `create`**：`create` 会删除用户现有的未绑定 Key，而云容器创建不得影响
    * 设置页的本地 Key；该 Key 已绑定控制器，不会出现在「未绑定 Key」列表。
    */
   async createForCloudHost(
@@ -126,7 +126,7 @@ export class ControllerKeyService {
     // Find the controller and verify ownership
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) });
     if (!controller) return null;
-    // 云电脑连接凭据在创建期经 env 固化，无法获取新 key：拒绝且先于任何写操作（零副作用）。
+    // 云容器连接凭据在创建期经 env 固化，无法获取新 key：拒绝且先于任何写操作（零副作用）。
     if (controller.type === 'cloud') {
       throw new Error(CLOUD_CONTROLLER_KEY_REGENERATE_REJECTED);
     }

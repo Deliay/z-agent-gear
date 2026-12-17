@@ -1,6 +1,6 @@
 # Workgroup（工作组）契约
 # 本期（#765）增量（工作组前端交互与兜底管理优化）：
-# - Workgroup 追加只读投影 goal / 组默认 agentConfig / 项目工作区摘要 projectWorkspace
+# - Workgroup 追加只读投影 goal / 组默认 agentConfig / 工作目录摘要 workingDirectory（旧别名 projectWorkspace）
 #   （agentConfig 可空，缺失或空对象归一 null；goal 缺失归一空串，保持非空契约）；
 # - 追加用户侧兜底写入口 destroyWorkgroupMember / retryWorkgroupMember 与查看语义的
 #   markWorkgroupMessagesRead（均为增量，无 Breaking Change）；
@@ -50,7 +50,7 @@
 #   CreateWorkgroupInput.worktreeMode；initNewWorktree 降级为兼容镜像（= PER_MEMBER），
 #   输入侧移除 GraphQL 默认值（缺省由服务层解析；同时给出且语义冲突 → INVALID_PARAMS）；
 # - Workgroup 组级共享副本字段与四态清理字段；
-# - WorkgroupMember 覆盖请求 worktreeMode（INHERIT / ISOLATED / WORKSPACE）与生效范围 worktreeScope；
+# - WorkgroupMember 覆盖请求 worktreeMode（INHERIT / ISOLATED / WORKING_DIRECTORY；旧值 WORKSPACE 仅窗口期兼容）与生效范围 worktreeScope；
 # - WorkgroupWorktree.activeSessionCount、WorkgroupSharedWorktree 读模型与
 #   workgroupSharedWorktree 查询、destroyWorkgroupSharedWorktree 变更；
 # - WorkgroupWorktreeDestroyResult.shared（可空；null = 本次未涉及共享行）。
@@ -90,7 +90,7 @@
 #   destroyWorkgroupWorktree(s) 变更 + archiveWorkgroup/deleteWorkgroup 可选 destroyWorktrees。
 #
 # 错误口径：resolver wrap() 逐字透传 WorkgroupError 文案、`global workspace is read-only`
-# 与 `worktree path is not managed by this workspace`；未命中一律收敛 `internal error`。
+# 与 `worktree path is not managed by this working directory`（旧别名路径兼容旧文案）；未命中一律收敛 `internal error`。
 
 enum WorkgroupStatus {
   ACTIVE
@@ -109,7 +109,10 @@ enum WorktreeMode {
 enum WorkgroupMemberWorktreeMode {
   INHERIT
   ISOLATED
-  WORKSPACE
+  # 直接使用工作目录（不建独立 Worktree）
+  WORKING_DIRECTORY
+  # @deprecated 兼容旧枚举值：服务端接受并归一为 WORKING_DIRECTORY，对外只输出新值
+  WORKSPACE @deprecated(reason: "use WORKING_DIRECTORY")
 }
 
 # 成员 Worktree 生效范围（物化口径，决定清理归属；null = 不持有副本）
@@ -150,8 +153,10 @@ type Workgroup {
   goal: String!
   # 组默认 Agent 配置快照（只读）；历史行缺失或缺 acpServerType 时归一为 null
   agentConfig: WorkgroupAgentConfig
-  # 项目工作区摘要（按请求字段惰性装配；关联行缺失/控制器不匹配为 null，不泄露存在性）
-  projectWorkspace: WorkgroupProjectWorkspace
+  # 工作目录摘要（按请求字段惰性装配；关联行缺失/控制器不匹配为 null，不泄露存在性）
+  workingDirectory: WorkgroupWorkingDirectory
+  # @deprecated 兼容别名：与 workingDirectory 同一投影
+  projectWorkspace: WorkgroupProjectWorkspace @deprecated(reason: "use workingDirectory")
   # 组级 Worktree 三态策略（创建时冻结；权威事实源）
   worktreeMode: WorktreeMode!
   # 兼容字段：恒等于 worktreeMode === PER_MEMBER；保留供旧客户端读取
@@ -217,7 +222,7 @@ type WorkgroupMember {
   availableModes: [WorkgroupMemberModeOption!]
   # 成员级 Worktree 覆盖请求（缺省 INHERIT）
   worktreeMode: WorkgroupMemberWorktreeMode!
-  # 生效范围；null = 不持有 Worktree（直接使用项目工作区目录）
+  # 生效范围；null = 不持有 Worktree（直接使用工作目录）
   worktreeScope: WorkgroupWorktreeScope
   # 实际工作目录快照（GROUP_SHARED 时等于组级路径；不持副本时 null）
   worktreePath: String
@@ -250,7 +255,16 @@ type WorkgroupAgentConfig {
   modelId: String
 }
 
-# 项目工作区摘要（非持久化读投影；controllerWorkspaceId 关联行缺失或控制器不匹配时为 null）
+# 工作目录摘要（非持久化读投影；workingDirectoryId 关联行缺失或控制器不匹配时为 null）
+type WorkgroupWorkingDirectory {
+  id: ID!
+  name: String!
+  path: String!
+  # 控制器展示名；控制器行缺失/不可见时为 null
+  controllerName: String
+}
+
+# @deprecated 兼容别名：请使用 WorkgroupWorkingDirectory
 type WorkgroupProjectWorkspace {
   id: ID!
   name: String!
@@ -436,8 +450,11 @@ input CreateWorkgroupInput {
   controllerId: ID!
   # Harness / ACP 类型
   acpServerType: String!
-  # 所选控制器下的项目工作区
-  controllerWorkspaceId: ID!
+  # 所选控制器下的工作目录（Required 组：workingDirectoryId / controllerWorkspaceId 恰好提供其一；
+  # 同值幂等；冲突或缺失 BAD_USER_INPUT）
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：请使用 workingDirectoryId
+  controllerWorkspaceId: ID @deprecated(reason: "use workingDirectoryId")
   modeId: String
   modelId: String
   # 组级 Worktree 三态策略（缺省 PER_MEMBER，与现状一致）。仅创建时生效，创建后不可改。

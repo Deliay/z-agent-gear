@@ -331,7 +331,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         );
         expect(result.isError).toBe(true);
         expect(result.data.code).toBe('INVALID_PARAMS');
-        expect(String(result.data.message)).toContain('INHERIT / ISOLATED / WORKSPACE');
+        expect(String(result.data.message)).toContain('INHERIT / ISOLATED / WORKING_DIRECTORY');
         const view = await queryWorkgroup(userA.token, wg.id);
         expect(view.members.find((member: any) => member.slug === 'bad')).toBeUndefined();
       }, 90_000);

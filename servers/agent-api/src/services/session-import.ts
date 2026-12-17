@@ -6,7 +6,8 @@ import { SessionInteraction } from '../models/session-interaction.js';
 import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { sessionService } from './session.js';
@@ -52,7 +53,7 @@ export class SessionImportService {
   async listHistorySessions(
     userId: string,
     controllerId: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     acpServerType: string = 'opencode',
     cursor?: string,
   ): Promise<HistorySessionPage> {
@@ -61,16 +62,16 @@ export class SessionImportService {
       throw new Error('Controller not found');
     }
 
-    const workspace = await ControllerWorkspace.findOne(
-      getWorkspaceContext()
-        ? { _id: workspaceId, controllerId }
-        : { _id: workspaceId, userId, controllerId },
-    ).lean();
+    const query = getWorkspaceContext()
+      ? { _id: workingDirectoryId, controllerId }
+      : { _id: workingDirectoryId, userId, controllerId };
+    const workspace = ((await WorkingDirectory.findOne(query).lean()) ??
+      (await legacyFindOneWorkingDirectory(query as Record<string, unknown>))) as Record<string, unknown> | null;
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
-    const cwd = workspace.path;
+    const cwd = String(workspace.path);
 
     // Publish list-sessions command via Redis Pub/Sub
     const requestId = `list_${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -176,7 +177,7 @@ export class SessionImportService {
     userId: string,
     controllerId: string,
     controllerName: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     acpSessionIds: string[],
     acpServerType: string = 'opencode',
   ): Promise<ImportSessionResult[]> {
@@ -185,13 +186,13 @@ export class SessionImportService {
       throw new Error('Controller not found');
     }
 
-    const workspace = await ControllerWorkspace.findOne(
-      getWorkspaceContext()
-        ? { _id: workspaceId, controllerId }
-        : { _id: workspaceId, userId, controllerId },
-    ).lean();
+    const query = getWorkspaceContext()
+      ? { _id: workingDirectoryId, controllerId }
+      : { _id: workingDirectoryId, userId, controllerId };
+    const workspace = ((await WorkingDirectory.findOne(query).lean()) ??
+      (await legacyFindOneWorkingDirectory(query as Record<string, unknown>))) as Record<string, unknown> | null;
     if (!workspace) {
-      throw new Error('Workspace not found');
+      throw new Error('Working directory not found');
     }
 
     // 租户工作区归属与 create 同口径：上下文优先，后台/内部链路从控制器继承。
@@ -203,7 +204,7 @@ export class SessionImportService {
       workspaceContext?.id ??
       (controller.workspaceId ? String(controller.workspaceId) : undefined);
 
-    const cwd = workspace.path;
+    const cwd = String(workspace.path);
     const results: ImportSessionResult[] = [];
 
     for (const acpSessionId of acpSessionIds) {
@@ -223,8 +224,9 @@ export class SessionImportService {
           title,
           externalSessionId: acpSessionId,
           cwd,
-          // 项目工作区归属（D3：导入落库点之一，与 create 同口径）
-          controllerWorkspaceId: workspaceId,
+          // 工作目录归属（D3：导入落库点之一，与 create 同口径）
+          workingDirectoryId,
+          controllerWorkspaceId: workingDirectoryId,
           ...(targetTenantId ? { tenantId: targetTenantId } : {}),
           ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
           endedAt: new Date(),

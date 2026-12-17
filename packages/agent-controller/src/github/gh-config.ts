@@ -70,7 +70,7 @@ function runGh(spawnFn: GhSpawn, args: string[], stdin?: string, env?: NodeJS.Pr
 export const GH_WRAPPER_SKIP_ENV = 'ZAG_GH_WRAPPER_SKIP_TOKEN';
 
 /**
- * 将 Github token 写入容器内 `gh` 配置（云主机唯一凭据写入口）。
+ * 将 Github token 写入容器内 `gh` 配置（云容器唯一凭据写入口）。
  *
  * 1. `gh auth login --with-token`：token 经 stdin 传入；
  * 2. `gh auth setup-git`：配置 git credential helper。

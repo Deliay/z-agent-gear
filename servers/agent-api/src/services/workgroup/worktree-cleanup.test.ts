@@ -89,7 +89,7 @@ const { WorkgroupMessage } = await import('../../models/workgroup-message.js');
 const { WorkgroupMessageRead } = await import('../../models/workgroup-message-read.js');
 const { Session } = await import('../../models/session.js');
 const { Controller } = await import('../../models/controller.js');
-const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
+const { WorkingDirectory } = await import('../../models/working-directory.js');
 const { runWithWorkspace } = await import('../workspace-context.js');
 
 let server: MongoMemoryServer;
@@ -128,9 +128,9 @@ async function seedGroup(
       worktreeDir: overrides.worktreeDir ?? '~/.zag/worktrees',
     });
   }
-  const workspaceExists = await ControllerWorkspace.findById(CONTROLLER_WORKSPACE_ID).lean();
+  const workspaceExists = await WorkingDirectory.findById(CONTROLLER_WORKSPACE_ID).lean();
   if (!workspaceExists) {
-    await ControllerWorkspace.create({
+    await WorkingDirectory.create({
       _id: CONTROLLER_WORKSPACE_ID,
       userId: USER_ID,
       tenantId: TENANT_ID,
@@ -244,7 +244,7 @@ beforeEach(async () => {
     WorkgroupMessageRead.deleteMany({}),
     Session.deleteMany({}),
     Controller.deleteMany({}),
-    ControllerWorkspace.deleteMany({}),
+    WorkingDirectory.deleteMany({}),
   ]);
 });
 

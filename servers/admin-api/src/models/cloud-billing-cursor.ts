@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 /**
- * 云电脑规格计费游标（`cloudbillingcursors`）：admin-api 独占写。
+ * 云容器规格计费游标（`cloudbillingcursors`）：admin-api 独占写。
  *
  * 一个容器一条（`resourceId` = 容器 id，与 `billingreservations.resourceId` 同口径）；
  * 承载已结算分钟数与尾段收口状态，不回写其他服务的集合。结构对齐 `storagebillingcursors`。

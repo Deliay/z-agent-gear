@@ -133,7 +133,7 @@ describe('WorkflowNode.tokenUsage 与 workflowInstances 连接双写守卫（T-W
       const field = query.get('workflowInstances');
       expect(field, 'workflowInstances 应存在').toBeDefined();
       const args = new Map(field!.arguments?.map((arg) => [arg.name.value, arg]));
-      expect([...args.keys()]).toEqual(['workspaceId', 'controllerId', 'archived', 'first', 'after']);
+      expect([...args.keys()]).toEqual(['workingDirectoryId', 'workspaceId', 'controllerId', 'archived', 'first', 'after']);
       const first = args.get('first')!;
       expect(first.type).toMatchObject({ kind: 'NamedType', name: { value: 'Int' } });
       expect(first.defaultValue).toMatchObject({ kind: 'IntValue', value: '20' });

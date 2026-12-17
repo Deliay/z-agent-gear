@@ -65,8 +65,8 @@ vi.mock('../../services/controller.js', () => ({
   },
 }));
 
-vi.mock('../../services/controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('../../services/working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
     findByIdsVisible: vi.fn(),
   },
@@ -460,7 +460,7 @@ describe('workflow resolvers', () => {
       ];
       vi.mocked(repoTemplateService.scan).mockResolvedValue(scanned as never);
 
-      const result = await workflowResolvers.Query.repoWorkflowTemplates({}, { workspaceId: 'ws-1' }, ctx);
+      const result = await workflowResolvers.Query.repoWorkflowTemplates({}, { workingDirectoryId: 'ws-1' }, ctx);
 
       expect(repoTemplateService.scan).toHaveBeenCalledWith('user-1', 'ws-1');
       expect(result).toBe(scanned);
@@ -468,7 +468,7 @@ describe('workflow resolvers', () => {
 
     it('repoWorkflowTemplates 未认证拒绝', async () => {
       await expect(
-        workflowResolvers.Query.repoWorkflowTemplates({}, { workspaceId: 'ws-1' }, emptyCtx),
+        workflowResolvers.Query.repoWorkflowTemplates({}, { workingDirectoryId: 'ws-1' }, emptyCtx),
       ).rejects.toThrow('Not authenticated');
     });
 
@@ -488,7 +488,7 @@ describe('workflow resolvers', () => {
 
       const result = await workflowResolvers.Query.workflowInstances(
         {},
-        { workspaceId: 'ws-1' },
+        { workingDirectoryId: 'ws-1' },
         ctx,
         infoFor('items { id name nodes { id status } } nextCursor hasNextPage'),
       );
@@ -496,6 +496,7 @@ describe('workflow resolvers', () => {
       expect(listWorkflowInstancePage).toHaveBeenCalledWith(
         'user-1',
         {
+          workingDirectoryId: 'ws-1',
           workspaceId: 'ws-1',
           controllerId: undefined,
           archived: false,
@@ -533,6 +534,7 @@ describe('workflow resolvers', () => {
       expect(listWorkflowInstancePage).toHaveBeenCalledWith(
         'user-1',
         {
+          workingDirectoryId: undefined,
           workspaceId: undefined,
           controllerId: undefined,
           archived: false,
@@ -551,6 +553,7 @@ describe('workflow resolvers', () => {
       expect(listWorkflowInstancePage).toHaveBeenLastCalledWith(
         'user-1',
         {
+          workingDirectoryId: undefined,
           workspaceId: undefined,
           controllerId: 'ctrl-1',
           archived: true,
@@ -570,7 +573,7 @@ describe('workflow resolvers', () => {
       });
 
       const workspace = await workflowResolvers.WorkflowInstance.workspace(
-        { workspaceId: 'ws-1' },
+        { workingDirectoryId: 'ws-1' },
         {},
         { currentUser: { id: 'user-1' }, loaders } as never,
       );
@@ -586,7 +589,7 @@ describe('workflow resolvers', () => {
 
       // 未认证 / 无归属 id → null，不查库
       await expect(
-        workflowResolvers.WorkflowInstance.workspace({ workspaceId: 'ws-1' }, {}, emptyCtx),
+        workflowResolvers.WorkflowInstance.workspace({ workingDirectoryId: 'ws-1' }, {}, emptyCtx),
       ).resolves.toBeNull();
       await expect(
         workflowResolvers.WorkflowInstance.controller({ controllerId: 'ctrl-1' }, {}, emptyCtx),
@@ -663,6 +666,7 @@ describe('workflow resolvers', () => {
         sourceWorkspaceId: oid('ws-1'),
       } as never);
       const repoInput = {
+        workingDirectoryId: 'ws-1',
         workspaceId: 'ws-1',
         fileName: 'dev.json',
         name: '开发流程',
@@ -675,12 +679,13 @@ describe('workflow resolvers', () => {
         ctx,
       );
 
-      expect(configuredWorkflowService.configureFromRepo).toHaveBeenCalledWith('user-1', repoInput);
+      expect(configuredWorkflowService.configureFromRepo).toHaveBeenCalledWith('user-1', expect.objectContaining({ ...repoInput, workingDirectoryId: 'ws-1', workspaceId: 'ws-1' }));
       expect(result).toMatchObject({
         id: 'cfg-1',
         sourceKind: 'REPO',
         sourceRepoPath: '.zag/workflow/templates/dev.json',
         sourceWorkspaceId: 'ws-1',
+        sourceWorkingDirectoryId: 'ws-1',
       });
     });
 
@@ -690,7 +695,7 @@ describe('workflow resolvers', () => {
       );
 
       await expect(
-        workflowResolvers.Mutation.configureRepoWorkflow({}, { input: {} as never }, ctx),
+        workflowResolvers.Mutation.configureRepoWorkflow({}, { input: { workingDirectoryId: 'ws-1' } as never }, ctx),
       ).rejects.toThrow('repo workflow only supports cloud host or local controller');
     });
 
@@ -699,13 +704,14 @@ describe('workflow resolvers', () => {
 
       const result = await workflowResolvers.Mutation.instantiateWorkflow(
         {},
-        { input: { source: 'CONFIGURED', configuredWorkflowId: 'cfg-1', workspaceId: 'ws-1', name: '需求A开发', controllerId: 'ctrl-1', nodes: [] } as never },
+        { input: { source: 'CONFIGURED', configuredWorkflowId: 'cfg-1', workingDirectoryId: 'ws-1', name: '需求A开发', controllerId: 'ctrl-1', nodes: [] } as never },
         ctx,
       );
 
       expect(workflowInstanceService.instantiate).toHaveBeenCalledWith('user-1', {
         source: 'CONFIGURED',
         configuredWorkflowId: 'cfg-1',
+        workingDirectoryId: 'ws-1',
         workspaceId: 'ws-1',
         name: '需求A开发',
         controllerId: 'ctrl-1',
@@ -1073,7 +1079,7 @@ describe('Mutation.continueWorkflowInstance（T-WFC-R2）', () => {
 
     vi.mocked(continueWorkflowInstance).mockRejectedValue(new Error('工作流实例当前可用，无需接续'));
     await expect(
-      workflowResolvers.Mutation.continueWorkflowInstance({}, { id: 'inst-1', input: {} as never }, ctx),
+      workflowResolvers.Mutation.continueWorkflowInstance({}, { id: 'inst-1', input: { workingDirectoryId: 'w' } as never }, ctx),
     ).rejects.toThrow('工作流实例当前可用，无需接续');
   });
 });

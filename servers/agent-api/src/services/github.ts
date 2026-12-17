@@ -11,7 +11,7 @@ import { TenantMember } from '../models/tenant-member.js';
 import { WorkspaceMember } from '../models/workspace-member.js';
 import { actorFilter, getWorkspaceContext, WORKSPACE_READ_ONLY_MESSAGE } from './workspace-context.js';
 import { getRedisClient } from '../middleware/redis.js';
-import { findBoundRepoFullName } from './workspace-default-branch.js';
+import { findBoundRepoFullName } from './working-directory-default-branch.js';
 
 /** PR 事实（双通道归一；GraphQL `SessionPullRequest`）。 */
 export interface SessionPullRequestFact {
@@ -55,7 +55,7 @@ const ENCRYPTION_ALGORITHM = 'aes-256-gcm';
 
 /** Issues 联动同步标签的固定颜色与描述（用于识别平台同步过的标签） */
 export const ISSUES_LINKAGE_LABEL_COLOR = '0e8a16';
-export const ISSUES_LINKAGE_LABEL_DESCRIPTION = '由 z-agent-gear 云电脑 Issues 联动同步';
+export const ISSUES_LINKAGE_LABEL_DESCRIPTION = '由 z-agent-gear 云容器 Issues 联动同步';
 
 const GITHUB_API = 'https://api.github.com';
 
@@ -985,7 +985,7 @@ export class GitHubService {
   }
 
   /**
-   * PR 三来源仓库解析：origin 归一（授权快照命中优先）→ 云电脑绑定仓库；均未命中返回 null（走 gh 回退）。
+   * PR 三来源仓库解析：origin 归一（授权快照命中优先）→ 云容器绑定仓库；均未命中返回 null（走 gh 回退）。
    */
   async resolveRepoFullNameForSession(
     userId: string,

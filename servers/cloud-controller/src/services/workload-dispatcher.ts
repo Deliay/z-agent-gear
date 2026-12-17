@@ -79,12 +79,12 @@ export class ContainerBusyError extends Error {
 }
 
 /**
- * runtime 批次：云电脑运行环境（harness env）无法构建（secret 缺失/模型配置不完整）。
+ * runtime 批次：云容器运行环境（harness env）无法构建（secret 缺失/模型配置不完整）。
  * 不向 worker 下发 `undefined` 或半套配置；错误文案不含任何 secret 明文（T-CC-R2）。
  */
 export class HarnessEnvironmentUnavailableError extends Error {
   constructor(
-    message = '云电脑运行环境缺失（secret 或模型配置不完整），无法安装 harness 工作负载',
+    message = '云容器运行环境缺失（secret 或模型配置不完整），无法安装 harness 工作负载',
   ) {
     super(message);
     this.name = 'HarnessEnvironmentUnavailableError';
@@ -148,7 +148,7 @@ export interface WorkloadDispatcherDeps {
   forceDestroy: (containerId: string, reason: string) => Promise<unknown>;
   /** 可注入的时钟（测试确定性用），默认 `Date.now`。 */
   now?: () => number;
-  /** 云电脑运行期 secret（仅 harness 使用；缺失时 init 失败，见 T-CC13）。 */
+  /** 云容器运行期 secret（仅 harness 使用；缺失时 init 失败，见 T-CC13）。 */
   secretStore?: HarnessSecretStore;
   /**
    * 运行期补装 Harness 成功后收敛运行规格（gateway 注入）：
@@ -174,8 +174,8 @@ const DESTROY_INTERRUPT_LOG = '容器销毁中断';
 const POST_BUDGET_EXCEEDED_LOG = '清理脚本超时';
 const INIT_TIMEOUT_LOG = '初始化超时';
 /** harness secret/模型配置缺失时的中断说明与失败原因（不含 secret 明文）。 */
-const HARNESS_ENV_MISSING_LOG = '云电脑运行环境缺失，未执行';
-const HARNESS_ENV_MISSING_REASON = '云电脑初始化环境缺失';
+const HARNESS_ENV_MISSING_LOG = '云容器运行环境缺失，未执行';
+const HARNESS_ENV_MISSING_REASON = '云容器初始化环境缺失';
 /** 必须项失败后，对剩余非终态 init 记录追加的中断说明（裁决 5）。 */
 const REQUIRED_FAILURE_INTERRUPT_LOG = '必须工作负载初始化失败，已中断';
 
@@ -225,7 +225,7 @@ export function resolveContainerPlan(
 }
 
 /**
- * 构建 harness 的 `workload:run.env`（契约 §2.9「云电脑初始化 env」）。
+ * 构建 harness 的 `workload:run.env`（契约 §2.9「云容器初始化 env」）。
  *
  * - `ZAG_HARNESS_TYPES`/`ZAG_CONTAINER_ID` 必有；
  * - 容器缺失的关联字段（hostId/hostName/userId）跳过对应变量（历史/降级兼容）；
@@ -429,7 +429,7 @@ export class WorkloadDispatcher {
       return noInit;
     }
 
-    // 云电脑：secret/模型配置缺失时不向 worker 下发半套环境，直接判失败（不 online，T-CC13）。
+    // 云容器：secret/模型配置缺失时不向 worker 下发半套环境，直接判失败（不 online，T-CC13）。
     const runEnv = this.resolveRunEnv(container);
     if (!runEnv.ok) {
       this.deps.logger.warn(

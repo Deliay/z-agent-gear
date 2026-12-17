@@ -25,8 +25,8 @@ vi.mock('./github.js', () => ({
   },
 }));
 
-vi.mock('./workspace-default-branch.js', () => ({
-  resolveWorkspaceDefaultBranch: vi.fn(),
+vi.mock('./working-directory-default-branch.js', () => ({
+  resolveWorkingDirectoryDefaultBranch: vi.fn(),
 }));
 
 vi.mock('./billing-client.js', () => ({
@@ -65,7 +65,7 @@ import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { sessionService } from './session.js';
 import { commitSettingsService } from './commit-settings-service.js';
 import { githubService } from './github.js';
-import { resolveWorkspaceDefaultBranch } from './workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from './working-directory-default-branch.js';
 import { billingClient } from './billing-client.js';
 import { llmApiService } from './llm-api.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -116,7 +116,7 @@ beforeEach(() => {
   vi.mocked(publish).mockResolvedValue(undefined as never);
   vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
   vi.mocked(isGitWriteTargetShared).mockResolvedValue(false);
-  vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue(null);
+  vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue(null);
   vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue(null);
   vi.mocked(billingClient.revokeApiKeyById).mockResolvedValue(undefined);
 });

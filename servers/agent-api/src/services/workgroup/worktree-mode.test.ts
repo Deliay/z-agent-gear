@@ -86,7 +86,7 @@ describe('resolveMemberWorktreeScope（T-WGWTM2 3×3 矩阵）', () => {
     expect(resolveMemberWorktreeMode(undefined)).toBe('INHERIT');
     expect(resolveMemberWorktreeMode(null)).toBe('INHERIT');
     for (const mode of WORKGROUP_MEMBER_WORKTREE_MODES) {
-      expect(resolveMemberWorktreeMode(mode)).toBe(mode);
+      expect(resolveMemberWorktreeMode(mode)).toBe(mode === 'WORKSPACE' ? 'WORKING_DIRECTORY' : mode);
     }
     try {
       resolveMemberWorktreeMode('SHARED');
@@ -94,8 +94,8 @@ describe('resolveMemberWorktreeScope（T-WGWTM2 3×3 矩阵）', () => {
     } catch (err) {
       const error = err as WorkgroupError;
       expect(error.code).toBe('INVALID_PARAMS');
-      expect(error.message).toContain('INHERIT / ISOLATED / WORKSPACE');
-      expect(error.details?.allowed).toEqual([...WORKGROUP_MEMBER_WORKTREE_MODES]);
+      expect(error.message).toContain('INHERIT / ISOLATED / WORKING_DIRECTORY');
+      expect(error.details?.allowed).toEqual(['INHERIT', 'ISOLATED', 'WORKING_DIRECTORY']);
     }
   });
 });

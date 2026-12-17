@@ -39,10 +39,10 @@ export const DEFAULT_HARNESS_INIT_WAIT_MS = 600_000;
 /** 未设置 `ZAG_DEFAULT_WORKSPACE` 时的默认工作区（容器以 worker 用户运行）。 */
 export const DEFAULT_WORKSPACE = '/home/worker/workspace';
 
-/** 云电脑模式必需的环境变量（三者同时非空才进入 supervisor）。 */
+/** 云容器模式必需的环境变量（三者同时非空才进入 supervisor）。 */
 export const CLOUD_HOST_MODE_KEYS = ['ZAG_HOST_ENDPOINT', 'ZAG_HOST_KEY', 'ZAG_CONTROLLER_KEY'] as const;
 
-/** 云电脑 supervisor 的运行参数（从容器 env 读取）。 */
+/** 云容器 supervisor 的运行参数（从容器 env 读取）。 */
 export interface CloudHostEnv {
   /** controller-api 标准连接地址（env `ZAG_HOST_ENDPOINT`）。 */
   hostEndpoint: string;
@@ -60,11 +60,11 @@ export interface CloudHostEnv {
   initWaitMs: number;
   /** agent-api 内部地址（env `ZAG_AGENT_API_ENDPOINT`；缺失时凭据管理器禁用）。 */
   agentApiEndpoint?: string;
-  /** 云主机 controllerId（env `ZAG_CONTROLLER_ID`；缺失时凭据管理器禁用）。 */
+  /** 云容器 controllerId（env `ZAG_CONTROLLER_ID`；缺失时凭据管理器禁用）。 */
   controllerId?: string;
 }
 
-/** 云电脑 env 校验失败（消息只含变量名，不含任何值）。 */
+/** 云容器 env 校验失败（消息只含变量名，不含任何值）。 */
 export class CloudHostEnvError extends Error {
   constructor(message: string) {
     super(message);
@@ -78,7 +78,7 @@ function nonEmpty(value: string | undefined): string {
 
 /**
  * 模式检测：同时设置 `ZAG_HOST_ENDPOINT` + `ZAG_HOST_KEY` + `ZAG_CONTROLLER_KEY` 且非空
- * → 云电脑模式；否则沿用本地控制器单连接旧路径。
+ * → 云容器模式；否则沿用本地控制器单连接旧路径。
  */
 export function isCloudHostMode(env: NodeJS.ProcessEnv = process.env): boolean {
   return CLOUD_HOST_MODE_KEYS.every((key) => nonEmpty(env[key]).length > 0);
@@ -91,7 +91,7 @@ export function parseInitWaitMs(value: string | undefined): number {
 }
 
 /**
- * 读取并校验云电脑模式 env。
+ * 读取并校验云容器模式 env。
  *
  * 缺失项一次性列出变量名（便于 init 日志定位），**绝不输出变量值**（含 secret）。
  */
@@ -178,7 +178,7 @@ function describeEndpoint(endpoint: string): string {
 }
 
 /**
- * 云电脑双连接 supervisor（契约 `agent-controller-websocket.md` §4.3）：
+ * 云容器双连接 supervisor（契约 `agent-controller-websocket.md` §4.3）：
  *
  * 1. `mkdir -p ZAG_DEFAULT_WORKSPACE`（幂等）；
  * 2. 先连 cloud-controller `/worker`（`ZAG_SERVER_ENDPOINT` + `ZAG_CONTROLLER_KEY`）；
@@ -197,7 +197,7 @@ export async function startCloudHostSupervisor(
   // 管理器等子组件从 base 派生自己的 component child（避免同键嵌套绑定产生重复键）
   const baseLog = deps.log ?? rootLogger;
   const log = baseLog.child({ component: 'cloud-host-supervisor' });
-  // 云电脑双连接：仅标准 controller-api 连接注入 ScopeManager，/worker 连接不处理 scope。
+  // 云容器双连接：仅标准 controller-api 连接注入 ScopeManager，/worker 连接不处理 scope。
   const scopeManager =
     deps.scopeManager ?? new ScopeManager({ logger: baseLog.child({ component: 'scope-manager' }) });
 
@@ -205,7 +205,7 @@ export async function startCloudHostSupervisor(
   await makeDir(env.workspace);
   log.info({ event: 'workspace_ready', workspace: env.workspace }, 'workspace ready');
 
-  // Github 凭据管理器：env 缺失时自身只 warn 并禁用，绝不阻塞云主机上线。
+  // Github 凭据管理器：env 缺失时自身只 warn 并禁用，绝不阻塞云容器上线。
   const credentialManager =
     deps.credentialManager ??
     new GithubCredentialManager({ env: deps.env ?? process.env, log: baseLog });
@@ -226,7 +226,7 @@ export async function startCloudHostSupervisor(
     if (result.error === 'no-binding') throw new Error('未设置 Github 项目');
     if (result.error === 'project-not-bound') throw new Error('该项目尚未在平台初始化');
     if (result.error === 'repo-not-authorized') throw new Error('当前账号无该项目权限');
-    if (result.error === 'disabled') throw new Error('云主机未配置 Github 凭据申请环境');
+    if (result.error === 'disabled') throw new Error('云容器未配置 Github 凭据申请环境');
     throw new Error(result.error || 'Github 凭据申请失败');
   };
 

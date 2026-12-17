@@ -6,8 +6,8 @@ vi.mock('../../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('../working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));
@@ -28,7 +28,7 @@ import {
   REPO_TEMPLATE_POLL_ATTEMPTS,
 } from './repo-templates.js';
 import { Controller } from '../../models/controller.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
 
@@ -282,7 +282,7 @@ describe('repoTemplateService.scan', () => {
     vi.clearAllMocks();
     vi.useFakeTimers();
     vi.mocked(getRedisClient).mockReturnValue(redis as never);
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue({
       id: 'ws-1',
       controllerId: 'ctrl-1',
       path: '/home/worker/workspace/project',
@@ -297,10 +297,10 @@ describe('repoTemplateService.scan', () => {
     vi.useRealTimers();
   });
 
-  it('T-SCAN1 工作区不可见 → 抛 Workspace not found', async () => {
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue(null);
+  it('T-SCAN1 工作区不可见 → 抛 Working directory not found', async () => {
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue(null);
 
-    await expect(repoTemplateService.scan('user-1', 'ws-x')).rejects.toThrow('Workspace not found');
+    await expect(repoTemplateService.scan('user-1', 'ws-x')).rejects.toThrow('Working directory not found');
     expect(publish).not.toHaveBeenCalled();
   });
 

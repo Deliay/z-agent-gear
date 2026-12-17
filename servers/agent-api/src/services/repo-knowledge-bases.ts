@@ -1,7 +1,8 @@
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { workingDirectoryService } from './working-directory.js';
+import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { actorFilter } from './workspace-context.js';
 import { publish } from '../middleware/publish.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -15,11 +16,12 @@ import { normalizeDocumentPath } from './knowledge-base-service.js';
  * - `packages/agent-controller/src/knowledge-bases.ts` 扫描三个来源（`.zag/knowledges/`、
  *   `docs/knowledges/`、`docs/` 一层文件夹；跨包同源常量见注释）；
  * - Redis `knowledge-bases:scan:{requestId}`（中继写，EX 60，读后即删）；
- * - 工作区级缓存 `repo-knowledge-bases:ws:{workspaceId}`（EX 300，解析后的知识库全集）；
+ * - 工作目录级缓存 `repo-knowledge-bases:wd:{workingDirectoryId}`（EX 300，解析后的知识库全集）；
+ *   兼容窗口旧键 `repo-knowledge-bases:ws:` 只读回退（命中回填新键），refresh 清理新旧键；
  * - 仓库为唯一事实源：不落 MongoDB、不进知识库 MCP 工具、无任何写入口。
  *
  * 错误口径（D4/D5）：
- * - `listKnowledgeBases` 归属校验失败 → `Workspace not found`；
+ * - `listKnowledgeBases` 归属校验失败 → `Working directory not found`；
  * - 扫描链路任何失败（离线/版本不足/超时/success:false/非法 JSON/中继异常）→
  *   `repo knowledge base scan failed`；
  * - `listChildren` / `getDocument` 对任何不可达统一 `[]` / `null`（不泄露存在性）。
@@ -33,22 +35,28 @@ export const REPO_KB_POLL_ATTEMPTS = 60;
 /** 工作区级解析结果缓存 TTL */
 export const REPO_KB_CACHE_TTL_SECONDS = 300;
 /** 工作区级缓存键前缀 */
-export const REPO_KB_CACHE_KEY_PREFIX = 'repo-knowledge-bases:ws:';
+export const REPO_KB_CACHE_KEY_PREFIX = 'repo-knowledge-bases:wd:';
+/** @deprecated 兼容窗口旧键前缀：只读回退 */
+export const REPO_KB_LEGACY_CACHE_KEY_PREFIX = 'repo-knowledge-bases:ws:';
 
 export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
 export type RepoKnowledgeBaseNodeKind = 'FOLDER' | 'DOCUMENT';
 
 export interface RepoKnowledgeBaseHost {
-  /** 通用归属字段：云电脑 = CloudHost id / name；本地 = Controller id / name */
+  /** 通用归属字段：云容器 = CloudHost id / name；本地 = Controller id / name */
   controllerId: string;
   controllerName: string;
-  /** 控制器类型：云电脑 / 本地控制器（前端提示文案依据） */
+  /** 控制器类型：云容器 / 本地控制器（前端提示文案依据） */
   controllerType: 'cloud' | 'local';
   /** 兼容旧前端（本地场景与 controllerId/controllerName 同值，D1） */
   cloudHostId: string;
   cloudHostName: string;
+  workingDirectoryId: string;
+  /** @deprecated 兼容别名：与 workingDirectoryId 同值 */
   workspaceId: string;
-  /** 项目工作区展示名：本地 = ControllerWorkspace.name；云电脑为空串 */
+  /** 工作目录展示名：本地 = WorkingDirectory.name；云容器为空串 */
+  workingDirectoryName: string;
+  /** @deprecated 兼容别名：与 workingDirectoryName 同值 */
   workspaceName: string;
   scanSupported: boolean;
 }
@@ -59,8 +67,12 @@ export interface RepoKnowledgeBaseView {
   description: string;
   source: RepoKnowledgeBaseSource;
   folder: string;
+  workingDirectoryId: string;
+  /** @deprecated 兼容别名：与 workingDirectoryId 同值 */
   workspaceId: string;
-  /** 通用归属字段：云电脑 = CloudHost id / name；本地 = Controller id / name */
+  workingDirectoryName?: string;
+  workspaceName?: string;
+  /** 通用归属字段：云容器 = CloudHost id / name；本地 = Controller id / name */
   controllerId: string;
   controllerName: string;
   /** 兼容旧前端（本地场景与 controllerId/controllerName 同值，D1） */
@@ -136,7 +148,11 @@ interface CachedRepoKnowledgeBase {
   description: string;
   source: RepoKnowledgeBaseSource;
   folder: string;
+  workingDirectoryId?: string;
+  /** @deprecated 兼容别名 */
   workspaceId: string;
+  workingDirectoryName?: string;
+  workspaceName?: string;
   /** 通用归属字段（旧缓存可能缺失，读取时回退 cloudHostId/cloudHostName） */
   controllerId?: string;
   controllerName?: string;
@@ -162,10 +178,14 @@ interface RepoKnowledgeBaseCache {
 /**
  * 工作区 host 解析结果（统一云 / 本地，D10）。
  *
- * 身份标识按控制器类型取：云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`。
+ * 身份标识按控制器类型取：云容器 = `CloudHost._id/name`；本地 = `Controller._id/name`。
  */
 interface ResolvedRepoHost {
+  workingDirectoryId: string;
+  /** @deprecated 兼容别名 */
   workspaceId: string;
+  workingDirectoryName?: string;
+  workspaceName?: string;
   /** 工作区绝对路径（扫描请求的 path） */
   path: string;
   controllerId: string;
@@ -222,7 +242,7 @@ const SCHEMA_INVALID_JSON = 'knowledge-base.json 不是合法的 JSON 文件';
 const SCHEMA_INVALID_NAME = '知识库名称不合法（name 必填，trim 后 1~64 字符）';
 const SCHEMA_INVALID_DESCRIPTION = '知识库描述不合法（description 可选，≤1024 字符）';
 const SCAN_FAILED = 'repo knowledge base scan failed';
-const WORKSPACE_NOT_FOUND = 'Workspace not found';
+const WORKING_DIRECTORY_NOT_FOUND = 'Working directory not found';
 
 /** 工作区扫描 single-flight（进程内；单实例部署前提与中继链路一致）。 */
 const scanInFlight = new Map<string, Promise<RepoKnowledgeBaseCache>>();
@@ -452,19 +472,23 @@ class RepoKnowledgeBaseService {
   /**
    * 候选主机骨架：纯 DB 读，不触发任何仓库扫描（D14）。
    *
-   * - 云电脑候选：现状口径零变化（RUNNING + 已建默认工作区 + 未软删），排序口径不变；
-   * - 本地候选：**追加在云候选之后**（D11）——在线 `type=local` 控制器 × 每个启用项目工作区一条，
+   * - 云容器候选：现状口径零变化（RUNNING + 已建默认工作区 + 未软删），排序口径不变；
+   * - 本地候选：**追加在云候选之后**（D11）——在线 `type=local` 控制器 × 每个启用工作目录一条，
    *   离线本地控制器不展示。
    */
   async listHosts(userId: string): Promise<RepoKnowledgeBaseHost[]> {
     const hosts = (await CloudHost.find({
       ...actorFilter(userId),
       status: 'RUNNING',
-      workspaceId: { $ne: null },
+      $or: [
+        { workingDirectoryId: { $ne: null } },
+        { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { workspaceId: { $ne: null } }] },
+      ],
       deletedAt: null,
     }).lean()) as unknown as Array<{
       _id: unknown;
       name?: unknown;
+      workingDirectoryId?: unknown;
       workspaceId?: unknown;
       controllerId?: unknown;
     }>;
@@ -487,20 +511,23 @@ class RepoKnowledgeBaseService {
         const controller = controllerById.get(String(host.controllerId));
         const hostId = String(host._id);
         const hostName = typeof host.name === 'string' ? host.name : hostId;
+        const directoryId = String(host.workingDirectoryId ?? host.workspaceId ?? '');
         return {
           controllerId: hostId,
           controllerName: hostName,
           controllerType: 'cloud' as const,
           cloudHostId: hostId,
           cloudHostName: hostName,
-          workspaceId: String(host.workspaceId ?? ''),
+          workingDirectoryId: directoryId,
+          workspaceId: directoryId,
+          workingDirectoryName: '',
           workspaceName: '',
           scanSupported:
             controller?.status === 'online' &&
             isRepoKnowledgeBaseScanSupported(controller.version),
         };
       })
-      .filter((host) => host.workspaceId !== '')
+      .filter((host) => host.workingDirectoryId !== '')
       .sort((a, b) => {
         const diff = a.cloudHostName.localeCompare(b.cloudHostName);
         return diff !== 0 ? diff : a.cloudHostId.localeCompare(b.cloudHostId);
@@ -510,7 +537,7 @@ class RepoKnowledgeBaseService {
     return [...cloudCandidates, ...localCandidates];
   }
 
-  /** 本地候选：在线本地控制器 × 启用项目工作区各一条（离线控制器不展示）。 */
+  /** 本地候选：在线本地控制器 × 启用工作目录各一条（离线控制器不展示）。 */
   private async listLocalHosts(userId: string): Promise<RepoKnowledgeBaseHost[]> {
     const localControllers = (await Controller.find({
       ...actorFilter(userId),
@@ -525,7 +552,7 @@ class RepoKnowledgeBaseService {
     if (localControllers.length === 0) return [];
 
     const controllerIds = localControllers.map((controller) => controller._id);
-    const workspaces = (await ControllerWorkspace.find({
+    const canonicalWorkspaces = (await WorkingDirectory.find({
       controllerId: { $in: controllerIds },
       isEnabled: true,
     } as never).lean()) as unknown as Array<{
@@ -535,6 +562,15 @@ class RepoKnowledgeBaseService {
       controllerId?: unknown;
       isEnabled?: unknown;
     }>;
+    const workspaces = [...canonicalWorkspaces];
+    const knownIds = new Set(workspaces.map((workspace) => String(workspace._id)));
+    const { legacyFindWorkingDirectories } = await import('./working-directory-compat.js');
+    for (const legacy of await legacyFindWorkingDirectories({
+      controllerId: { $in: controllerIds },
+      isEnabled: { $ne: false },
+    })) {
+      if (!knownIds.has(String(legacy._id))) workspaces.push(legacy as never);
+    }
 
     const controllerById = new Map(
       localControllers.map((controller) => [String(controller._id), controller]),
@@ -555,7 +591,14 @@ class RepoKnowledgeBaseService {
           controllerType: 'local' as const,
           cloudHostId: controllerId,
           cloudHostName: controllerName,
+          workingDirectoryId: String(workspace._id),
           workspaceId: String(workspace._id),
+          workingDirectoryName:
+            typeof workspace.name === 'string' && workspace.name.trim() !== ''
+              ? workspace.name
+              : typeof workspace.path === 'string' && workspace.path.trim() !== ''
+                ? workspace.path
+                : String(workspace._id),
           workspaceName:
             typeof workspace.name === 'string' && workspace.name.trim() !== ''
               ? workspace.name
@@ -571,28 +614,38 @@ class RepoKnowledgeBaseService {
       .sort((a, b) => {
         // 本地段稳定排序：控制器 id → 工作区 id（云段排序口径不变，D11）
         const diff = a.controllerId.localeCompare(b.controllerId);
-        return diff !== 0 ? diff : a.workspaceId.localeCompare(b.workspaceId);
+        return diff !== 0 ? diff : a.workingDirectoryId.localeCompare(b.workingDirectoryId);
       });
   }
 
   /**
    * 统一工作区 → host 解析（D10）：云 / 本地两分支共用 `Workspace not found` 错误口径。
    *
-   * - 云电脑：workspaceId 为某 RUNNING 且未删除云电脑的默认工作区（现状不变）；
+   * - 云容器：workspaceId 为某 RUNNING 且未删除云容器的默认工作区（现状不变）；
    * - 本地：`ControllerWorkspace` 可见 → 控制器 `type=local`（离线/版本不足在扫描期收敛为
    *   `repo knowledge base scan failed`）。
    */
-  async resolveHostForWorkspace(
+  async resolveHostForWorkingDirectory(
     userId: string,
-    workspaceId: string,
+    workingDirectoryId: string,
   ): Promise<ResolvedRepoHost> {
-    const workspace = await controllerWorkspaceService.findById(workspaceId, userId);
-    if (!workspace) throw new Error(WORKSPACE_NOT_FOUND);
+    const workspace = await workingDirectoryService.findById(workingDirectoryId, userId);
+    if (!workspace) throw new Error(WORKING_DIRECTORY_NOT_FOUND);
     const controllerDocId = String(workspace.controllerId ?? '');
     const workspacePath = typeof workspace.path === 'string' ? workspace.path : '';
+    const directoryId = String(workingDirectoryId);
+    const directoryName = typeof workspace.name === 'string' ? workspace.name : '';
 
     const host = (await CloudHost.findOne({
-      workspaceId,
+      $or: [
+        { workingDirectoryId: directoryId },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { workspaceId: directoryId },
+          ],
+        },
+      ],
       status: 'RUNNING',
       deletedAt: null,
       ...actorFilter(userId),
@@ -601,7 +654,10 @@ class RepoKnowledgeBaseService {
       const hostId = String(host._id);
       const hostName = typeof host.name === 'string' ? host.name : hostId;
       return {
-        workspaceId,
+        workingDirectoryId: directoryId,
+        workspaceId: directoryId,
+        workingDirectoryName: directoryName,
+        workspaceName: directoryName,
         path: workspacePath,
         controllerId: hostId,
         controllerName: hostName,
@@ -614,7 +670,7 @@ class RepoKnowledgeBaseService {
       ...actorFilter(userId),
     }).lean()) as unknown as { _id: unknown; name?: unknown; type?: unknown } | null;
     if (!controller || controller.type !== 'local') {
-      throw new Error(WORKSPACE_NOT_FOUND);
+      throw new Error(WORKING_DIRECTORY_NOT_FOUND);
     }
     const controllerId = String(controller._id);
     const controllerName =
@@ -622,12 +678,20 @@ class RepoKnowledgeBaseService {
         ? controller.name
         : controllerId;
     return {
-      workspaceId,
+      workingDirectoryId: directoryId,
+      workspaceId: directoryId,
+      workingDirectoryName: directoryName,
+      workspaceName: directoryName,
       path: workspacePath,
       controllerId,
       controllerName,
       controllerDocId,
     };
+  }
+
+  /** @deprecated 兼容别名：请使用 resolveHostForWorkingDirectory */
+  async resolveHostForWorkspace(userId: string, workspaceId: string): Promise<ResolvedRepoHost> {
+    return this.resolveHostForWorkingDirectory(userId, workspaceId);
   }
 
   /** 单工作区的知识库列表；缓存优先，miss/refresh 触发扫描。 */
@@ -636,14 +700,22 @@ class RepoKnowledgeBaseService {
     workspaceId: string,
     refresh?: boolean,
   ): Promise<RepoKnowledgeBaseView[]> {
-    const host = await this.resolveHostForWorkspace(userId, workspaceId);
+    const host = await this.resolveHostForWorkingDirectory(userId, workspaceId);
 
     const cacheKey = `${REPO_KB_CACHE_KEY_PREFIX}${workspaceId}`;
+    const legacyCacheKey = `${REPO_KB_LEGACY_CACHE_KEY_PREFIX}${workspaceId}`;
     const redis = getRedisClient();
     if (refresh) {
-      await redis.del(cacheKey).catch(() => undefined);
+      await redis.del(cacheKey, legacyCacheKey).catch(() => undefined);
     } else {
-      const cached = await redis.get(cacheKey).catch(() => null);
+      let cached = await redis.get(cacheKey).catch(() => null);
+      if (!cached) {
+        const legacyCached = await redis.get(legacyCacheKey).catch(() => null);
+        if (legacyCached) {
+          cached = legacyCached;
+          await redis.set(cacheKey, legacyCached, 'EX', REPO_KB_CACHE_TTL_SECONDS).catch(() => undefined);
+        }
+      }
       if (cached) {
         try {
           const parsedCache = JSON.parse(cached) as RepoKnowledgeBaseCache;
@@ -714,14 +786,17 @@ class RepoKnowledgeBaseService {
   ): Promise<CachedRepoKnowledgeBase | null> {
     let host: ResolvedRepoHost;
     try {
-      host = await this.resolveHostForWorkspace(userId, decoded.workspaceId);
+      host = await this.resolveHostForWorkingDirectory(userId, decoded.workspaceId);
     } catch {
       return null;
     }
 
     const cacheKey = `${REPO_KB_CACHE_KEY_PREFIX}${decoded.workspaceId}`;
+    const legacyCacheKey = `${REPO_KB_LEGACY_CACHE_KEY_PREFIX}${decoded.workspaceId}`;
     const redis = getRedisClient();
-    const cached = await redis.get(cacheKey).catch(() => null);
+    const cached =
+      (await redis.get(cacheKey).catch(() => null)) ??
+      (await redis.get(legacyCacheKey).catch(() => null));
     let cache: RepoKnowledgeBaseCache | null = null;
     if (cached) {
       try {
@@ -835,7 +910,7 @@ class RepoKnowledgeBaseService {
     }
 
     return {
-      workspaceId: host.workspaceId,
+      workspaceId: host.workingDirectoryId ?? host.workspaceId,
       controllerId: host.controllerId,
       controllerName: host.controllerName,
       cloudHostId: host.controllerId,
@@ -851,12 +926,12 @@ class RepoKnowledgeBaseService {
   ): CachedRepoKnowledgeBase {
     const folder = String(raw.folder);
     const base: CachedRepoKnowledgeBase = {
-      id: encodeRepoKnowledgeBaseId(host.workspaceId, source, folder),
+      id: encodeRepoKnowledgeBaseId(host.workingDirectoryId ?? host.workspaceId, source, folder),
       name: '',
       description: '',
       source,
       folder,
-      workspaceId: host.workspaceId,
+      workspaceId: host.workingDirectoryId ?? host.workspaceId,
       controllerId: host.controllerId,
       controllerName: host.controllerName,
       cloudHostId: host.controllerId,
@@ -946,13 +1021,19 @@ class RepoKnowledgeBaseService {
         const controllerId = item.controllerId ?? item.cloudHostId ?? host?.controllerId ?? '';
         const controllerName =
           item.controllerName ?? item.cloudHostName ?? host?.controllerName ?? '';
+        const directoryId = item.workspaceId ?? host?.workingDirectoryId ?? '';
+        const directoryName =
+          host?.workingDirectoryName ?? host?.workspaceName ?? '';
         result.push({
           id: item.id,
           name: item.name,
           description: item.description,
           source: item.source,
           folder: item.folder,
-          workspaceId: item.workspaceId,
+          workingDirectoryId: directoryId,
+          workspaceId: directoryId,
+          workingDirectoryName: directoryName,
+          workspaceName: directoryName,
           controllerId,
           controllerName,
           cloudHostId: item.cloudHostId ?? controllerId,

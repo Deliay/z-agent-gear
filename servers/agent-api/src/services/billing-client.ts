@@ -149,7 +149,7 @@ export class BillingServiceUnavailableError extends Error {
   }
 }
 
-/** 创建云电脑扣费被拒（admin-api 409）；`available` 为 credits。 */
+/** 创建云容器扣费被拒（admin-api 409）；`available` 为 credits。 */
 export class InsufficientBalanceError extends Error {
   readonly code = 'INSUFFICIENT_BALANCE';
 
@@ -380,7 +380,7 @@ export class BillingClient {
     );
   }
 
-  /** 云电脑运行专用 Key：`scope=cloud_host`，绑定 hostId；无固定有效期，随容器回收。 */
+  /** 云容器运行专用 Key：`scope=cloud_host`，绑定 hostId；无固定有效期，随容器回收。 */
   async createCloudHostApiKey(input: {
     accountId: string;
     ownerType: BillingOwnerType;
@@ -445,7 +445,7 @@ export class BillingClient {
     );
   }
 
-  /** 按云电脑撤销全部 active 运行 Key（幂等）。 */
+  /** 按云容器撤销全部 active 运行 Key（幂等）。 */
   async revokeApiKeysByHost(cloudHostId: string): Promise<void> {
     await this.request<{ success: boolean }>('/internal/billing/api-keys/revoke-by-host', {
       method: 'POST',
@@ -453,7 +453,7 @@ export class BillingClient {
     });
   }
 
-  /** 一次性扣费（云电脑创建）；409 抛 InsufficientBalanceError。 */
+  /** 一次性扣费（云容器创建）；409 抛 InsufficientBalanceError。 */
   async createCharge(input: {
     accountId: string;
     productId: string;
@@ -493,7 +493,7 @@ export class BillingClient {
 
   /**
    * 云存储容量阶梯报价（全价 + 归档半价，单位 credits）。
-   * 不计入云电脑创建报价；计费不可用时由调用方降级到本地默认阶梯。
+   * 不计入云容器创建报价；计费不可用时由调用方降级到本地默认阶梯。
    */
   async getStorageQuote(sizeGi: number): Promise<StorageQuoteWire> {
     const params = new URLSearchParams({ sizeGi: String(sizeGi) });
@@ -503,7 +503,7 @@ export class BillingClient {
   }
 
   /**
-   * 云电脑规格分段报价（每小时费用 + 分档明细）。
+   * 云容器规格分段报价（每小时费用 + 分档明细）。
    * 支持 specId 或资源三元组；实时报价不缓存。
    */
   async getSpecQuote(

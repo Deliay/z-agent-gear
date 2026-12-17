@@ -172,15 +172,21 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
       const createInput = definitionPrint(source, 'CreateWorkgroupInput');
       const agentConfig = definitionPrint(source, 'WorkgroupAgentConfig');
       const projectWorkspace = definitionPrint(source, 'WorkgroupProjectWorkspace');
+      const workingDirectory = definitionPrint(source, 'WorkgroupWorkingDirectory');
       const readResult = definitionPrint(source, 'WorkgroupMessagesReadResult');
 
       // 只读投影：goal 非空，组默认配置与项目工作区摘要可空
       expect(workgroup).toContain('goal: String!');
       expect(workgroup).toContain('agentConfig: WorkgroupAgentConfig\n');
-      expect(workgroup).toContain('projectWorkspace: WorkgroupProjectWorkspace\n');
+      expect(workgroup).toContain('workingDirectory: WorkgroupWorkingDirectory');
+      expect(workgroup).toContain('projectWorkspace: WorkgroupProjectWorkspace');
       expect(agentConfig).toContain('acpServerType: String!');
       expect(agentConfig).toContain('modeId: String');
       expect(agentConfig).toContain('modelId: String');
+      expect(workingDirectory).toContain('id: ID!');
+      expect(workingDirectory).toContain('name: String!');
+      expect(workingDirectory).toContain('path: String!');
+      expect(workingDirectory).toContain('controllerName: String');
       expect(projectWorkspace).toContain('id: ID!');
       expect(projectWorkspace).toContain('name: String!');
       expect(projectWorkspace).toContain('path: String!');

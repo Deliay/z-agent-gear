@@ -13,8 +13,8 @@ vi.mock('../../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('../working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));
@@ -26,7 +26,7 @@ vi.mock('../../middleware/redis.js', () => ({
 import { configuredWorkflowService } from './configured.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { Controller } from '../../models/controller.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { runWithWorkspace } from '../workspace-context.js';
 
@@ -63,7 +63,7 @@ function makeNodes(overrides: Record<string, unknown> = {}) {
 
 function makeInput(overrides: Record<string, unknown> = {}) {
   return {
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     fileName: 'dev-flow.json',
     name: '仓库开发流程',
     nodes: makeNodes(),
@@ -86,7 +86,7 @@ function mockCapabilities(types: string[]) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
-  vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({
+  vi.mocked(workingDirectoryService.findById).mockResolvedValue({
     id: 'ws-1',
     controllerId: 'ctrl-1',
     path: '/home/worker/workspace/project',
@@ -117,6 +117,7 @@ describe('ConfiguredWorkflowService.configureFromRepo', () => {
         name: '仓库开发流程',
         sourceKind: 'REPO',
         sourceRepoPath: '.zag/workflow/templates/dev-flow.json',
+        sourceWorkingDirectoryId: 'ws-1',
         sourceWorkspaceId: 'ws-1',
         resourceWorkspaceId: 'ws-team',
         tenantId: 'tenant-team',
@@ -199,12 +200,12 @@ describe('ConfiguredWorkflowService.configureFromRepo', () => {
     ).rejects.toThrow('不在该控制器可用列表内');
   });
 
-  it('T-CFR4 工作区不可见 → Workspace not found', async () => {
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue(null);
+  it('T-CFR4 工作区不可见 → Working directory not found', async () => {
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue(null);
 
     await expect(
       configuredWorkflowService.configureFromRepo('user-1', makeInput() as never),
-    ).rejects.toThrow('Workspace not found');
+    ).rejects.toThrow('Working directory not found');
   });
 });
 

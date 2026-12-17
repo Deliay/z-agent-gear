@@ -1,8 +1,10 @@
 # 租户内工作区与租户成员管理（多租户二期）
 #
-# 概念澄清：本契约的 Workspace（集合 `workspaces`）是**租户级资源分组**；既有的
-# ControllerWorkspace（集合 `controllerworkspaces`，控制器/云电脑上的 Git 项目目录）
-# 是**项目工作区**，两者不同、本期不改名。
+# 概念澄清：本契约的 Workspace（集合 `workspaces`）是**租户级资源分组**；工作目录
+# WorkingDirectory（原 ControllerWorkspace，集合 `workingdirectories`，控制器/云容器上的
+# 项目目录）是不同概念，见 contracts/controller-workspace.graphql。
+# `createTenantWorkspace` / `renameTenantWorkspace` / `deleteTenantWorkspace` 等租户工作区
+# mutation 保持不变。
 #
 # 角色：租户成员分 admin / developer（tenantmembers.role）。
 #   admin     —— 管理租户下所有资源；所有工作区对其可见（绕过成员列表）；
@@ -73,7 +75,7 @@ extend type Query {
 
 extend type Mutation {
   # 仅 team 租户 admin；创建者不占用成员行（admin 天然可管）
-  # 注意：createWorkspace 已被项目工作区（ControllerWorkspace）占用，租户工作区 mutation 统一加 Tenant 前缀（计划期裁决 F12）
+  # 注意：createWorkspace 已被工作目录（ControllerWorkspace）占用，租户工作区 mutation 统一加 Tenant 前缀（计划期裁决 F12）
   createTenantWorkspace(name: String!): Workspace!
   renameTenantWorkspace(id: ID!, name: String!): Workspace!
   # 删除保护：工作区内仍持有资源时拒绝

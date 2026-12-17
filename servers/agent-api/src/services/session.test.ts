@@ -96,8 +96,8 @@ vi.mock('../models/cloud-container.js', () => ({
   },
 }));
 
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: {
     findOne: vi.fn(),
     find: vi.fn(),
     exists: vi.fn(),
@@ -220,7 +220,7 @@ import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { Workgroup } from '../models/workgroup.js';
 import { WorkgroupMember } from '../models/workgroup-member.js';
 import { McpServer } from '../models/mcp-server.js';
@@ -378,7 +378,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({ controllerName: 'my-server' }) as never);
@@ -390,7 +390,7 @@ describe('SessionService', () => {
       });
 
       expect(Controller.findOne).toHaveBeenCalledWith({ _id: 'ctrl-1', userId: 'user-1' });
-      expect(ControllerWorkspace.findOne).toHaveBeenCalledWith({ _id: 'ws-1', userId: 'user-1', controllerId: 'ctrl-1' });
+      expect(WorkingDirectory.findOne).toHaveBeenCalledWith({ _id: 'ws-1', userId: 'user-1', controllerId: 'ctrl-1' });
       expect(Session.create).toHaveBeenCalledWith(expect.objectContaining({
         userId: 'user-1',
         controllerId: 'ctrl-1',
@@ -411,7 +411,7 @@ describe('SessionService', () => {
           type: 'local',
         }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -446,7 +446,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(null),
       } as never);
 
@@ -454,14 +454,14 @@ describe('SessionService', () => {
         controllerId: 'ctrl-1',
         acpServerType: 'opencode',
         workspaceId: 'ws-1',
-      })).rejects.toThrow('Workspace not found');
+      })).rejects.toThrow('Working directory not found');
     });
 
     it('should create session with worktree when enableWorktree is true', async () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server', worktreeDir: '/worktrees' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
       } as never);
 
@@ -510,7 +510,7 @@ describe('SessionService', () => {
         vi.mocked(Controller.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ name: 'my-server', worktreeDir: '/worktrees' }),
         } as never);
-        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        vi.mocked(WorkingDirectory.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
         } as never);
         mockRedis.publish.mockResolvedValue(1);
@@ -608,7 +608,7 @@ describe('SessionService', () => {
         vi.mocked(Controller.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
         } as never);
-        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        vi.mocked(WorkingDirectory.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
         } as never);
         vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -630,7 +630,7 @@ describe('SessionService', () => {
             .fn()
             .mockResolvedValue({ name: 'my-server', type: 'local', worktreeDir: '/worktrees' }),
         } as never);
-        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        vi.mocked(WorkingDirectory.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
         } as never);
         mockRedis.publish.mockResolvedValue(1);
@@ -664,7 +664,7 @@ describe('SessionService', () => {
         vi.mocked(Controller.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ name: 'my-server', worktreeDir: '/worktrees' }),
         } as never);
-        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        vi.mocked(WorkingDirectory.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
         } as never);
         vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue({
@@ -704,7 +704,7 @@ describe('SessionService', () => {
         vi.mocked(Controller.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ name: 'my-server', worktreeDir: '/worktrees' }),
         } as never);
-        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        vi.mocked(WorkingDirectory.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
         } as never);
         vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue({
@@ -735,7 +735,7 @@ describe('SessionService', () => {
     it('should throw on worktree add failure (non-retryable error)', async () => {      vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
       } as never);
 
@@ -759,7 +759,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
       } as never);
 
@@ -786,7 +786,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -808,7 +808,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -828,7 +828,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -851,7 +851,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -871,7 +871,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -911,7 +911,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -945,7 +945,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -970,7 +970,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       // Only 1 of the 2 requested servers is selectable
@@ -1001,7 +1001,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -1128,7 +1128,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'proj' }),
       } as never);
 
@@ -1150,7 +1150,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', worktreeDir: '/worktrees' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
       } as never);
 
@@ -1170,7 +1170,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', worktreeDir: '/worktrees' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
       } as never);
 
@@ -1190,7 +1190,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', worktreeDir: '/worktrees' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({
@@ -1223,7 +1223,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', homeDir: '/home/user', platform: 'linux' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({
@@ -1246,7 +1246,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', worktreeDir: '/data/wt', homeDir: '/home/user', platform: 'linux' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({
@@ -1268,7 +1268,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', worktreeDir: '~/wt', homeDir: '/home/user', platform: 'linux' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({
@@ -1290,7 +1290,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', homeDir: '/home/user', platform: 'linux' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
 
@@ -1310,7 +1310,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', homeDir: '/home/user', platform: 'linux' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
 
@@ -1329,7 +1329,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
 
@@ -1350,7 +1350,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', homeDir: 'C:\\Users\\dev', platform: 'win32' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: 'C:\\repo\\my-project', name: 'my-project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({
@@ -1372,7 +1372,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', name: 'dev', worktreeDir: '/data/wt' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/repo/my-project', name: 'my-project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({
@@ -1615,7 +1615,7 @@ describe('SessionService', () => {
     it('should wait for the ACP stop ack before cleaning a worktree', async () => {
       const sessionDoc = mockSessionDoc({ status: 'running', worktreePath: '/worktrees/project/branch', worktreeBranch: 'project/branch' });
       vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc) } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }) } as never);
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }) } as never);
       vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
       vi.mocked(AcpMessage.deleteMany).mockResolvedValue(undefined as never);
       // ack: first call returns null (no ack yet), second call returns ack (simulating delay)
@@ -1666,7 +1666,7 @@ describe('SessionService', () => {
       vi.mocked(Session.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(sessionDoc),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
@@ -1696,7 +1696,7 @@ describe('SessionService', () => {
       vi.mocked(Session.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(sessionDoc),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
@@ -1722,7 +1722,7 @@ describe('SessionService', () => {
       vi.mocked(Session.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(sessionDoc),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
 
@@ -1739,7 +1739,7 @@ describe('SessionService', () => {
       vi.mocked(Session.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(sessionDoc),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
@@ -2287,7 +2287,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', type: 'local' }),
       } as never);
-      vi.mocked(ControllerWorkspace.find).mockReturnValue({
+      vi.mocked(WorkingDirectory.find).mockReturnValue({
         lean: vi.fn().mockResolvedValue([{ path: '/home/user/project' }]),
       } as never);
     });
@@ -2637,7 +2637,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(
@@ -2663,7 +2663,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -2685,7 +2685,7 @@ describe('SessionService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
@@ -2794,7 +2794,7 @@ describe('SessionService', () => {
     // 会话管理优化：本地会话写路径新增「项目工作区缺失」判定（旧数据 cwd 回退匹配），
     // 运行环境完好的用例需存在匹配工作区才放行。
     beforeEach(() => {
-      vi.mocked(ControllerWorkspace.find).mockReturnValue({
+      vi.mocked(WorkingDirectory.find).mockReturnValue({
         lean: vi.fn().mockResolvedValue([{ path: '/home/user/project' }]),
       } as never);
       // A-11 门按「创建期快照 ∪ 容器读模型」判定；缺省无容器记录时退化为创建期快照。
@@ -2882,7 +2882,7 @@ describe('SessionService', () => {
       vi.mocked(CloudHost.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ status: 'RUNNING', harnessTypes: ['DEEPSEEK_HARNESS'] }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(McpServer.countDocuments).mockResolvedValue(1 as never);
@@ -2925,7 +2925,7 @@ describe('SessionService', () => {
           }),
         }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(McpServer.countDocuments).mockResolvedValue(1 as never);
@@ -3159,7 +3159,7 @@ describe('SessionService.create default MCP injection', () => {
 
   function setupCreateMocks() {
     vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(controller) } as never);
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({
       lean: vi.fn().mockResolvedValue({ _id: oid('ws-1'), path: '/workspace' }),
     } as never);
     vi.mocked(Session.create).mockResolvedValue({ _id: oid('sess-1'), toObject: () => ({
@@ -3534,7 +3534,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     // 清理上一用例遗留的 resume 在途门槛（生产由 session:status 事件自动释放）
     void sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'connecting' });
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(mockSessionDoc({ status: 'ended' })));
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(leanQuery([]));
+    vi.mocked(WorkingDirectory.find).mockReturnValue(leanQuery([]));
   });
 
   it('T-RO1: 控制器缺失（unbind 删除）→ 写路径拒绝 session is ended', async () => {
@@ -3569,7 +3569,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
 
     vi.mocked(CloudHost.findOne).mockReturnValue(leanQuery({ status: 'RUNNING' }));
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
-    expect(ControllerWorkspace.find).not.toHaveBeenCalled();
+    expect(WorkingDirectory.find).not.toHaveBeenCalled();
   });
 
   it('T-RO3: 工作区缺失拒绝（controllerWorkspaceId 精确判定），存在则放行', async () => {
@@ -3579,18 +3579,18 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
       leanQuery(mockSessionDoc({ status: 'ended', controllerWorkspaceId: workspaceRef })),
     );
 
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue(null);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue(null);
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).rejects.toThrow(
       'session is ended',
     );
-    expect(ControllerWorkspace.exists).toHaveBeenCalledWith({
+    expect(WorkingDirectory.exists).toHaveBeenCalledWith({
       _id: workspaceRef,
       userId: 'user-1',
     });
     // 精确口径命中时不走 cwd 回退
-    expect(ControllerWorkspace.find).not.toHaveBeenCalled();
+    expect(WorkingDirectory.find).not.toHaveBeenCalled();
 
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
   });
 
@@ -3599,25 +3599,25 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(sessionDoc));
 
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(leanQuery([]));
+    vi.mocked(WorkingDirectory.find).mockReturnValue(leanQuery([]));
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).rejects.toThrow(
       'session is ended',
     );
-    expect(ControllerWorkspace.find).toHaveBeenCalledWith({
+    expect(WorkingDirectory.find).toHaveBeenCalledWith({
       controllerId: sessionDoc.controllerId,
       userId: 'user-1',
     });
 
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(
+    vi.mocked(WorkingDirectory.find).mockReturnValue(
       leanQuery([{ path: '/home/user/project' }]),
     );
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
 
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(leanQuery([{ path: '/home/user' }]));
+    vi.mocked(WorkingDirectory.find).mockReturnValue(leanQuery([{ path: '/home/user' }]));
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
 
     // 前缀必须带路径分隔符：/home/user/project2 不得误判为父目录
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(
+    vi.mocked(WorkingDirectory.find).mockReturnValue(
       leanQuery([{ path: '/home/user/project2' }]),
     );
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).rejects.toThrow(
@@ -3632,7 +3632,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     vi.mocked(Session.findOne).mockReturnValue(
       leanQuery(mockSessionDoc({ status: 'ended', cwd: '/home/user/project' })),
     );
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(
+    vi.mocked(WorkingDirectory.find).mockReturnValue(
       leanQuery([{ path: '/home/user/project' }]),
     );
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
@@ -3647,11 +3647,11 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
         }),
       ),
     );
-    vi.mocked(ControllerWorkspace.find).mockClear();
-    vi.mocked(ControllerWorkspace.exists).mockClear();
+    vi.mocked(WorkingDirectory.find).mockClear();
+    vi.mocked(WorkingDirectory.exists).mockClear();
     await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
-    expect(ControllerWorkspace.find).not.toHaveBeenCalled();
-    expect(ControllerWorkspace.exists).not.toHaveBeenCalled();
+    expect(WorkingDirectory.find).not.toHaveBeenCalled();
+    expect(WorkingDirectory.exists).not.toHaveBeenCalled();
   });
 
   it('T-RO6: resolveSessionReadOnlyReason 四态映射（null / 三枚举）', async () => {
@@ -3674,12 +3674,12 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     );
 
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'github' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue(null);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue(null);
     await expect(sessionService.resolveSessionReadOnlyReason(session, 'user-1')).resolves.toBe(
       'WORKSPACE_MISSING',
     );
 
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
     await expect(sessionService.resolveSessionReadOnlyReason(session, 'user-1')).resolves.toBeNull();
   });
 
@@ -3692,7 +3692,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     });
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(workgroupSession));
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
 
     const groupQuery = (doc: Record<string, unknown> | null) =>
       ({
@@ -3790,7 +3790,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
       groupQuery({ status: 'ACTIVE', deletedAt: null }),
     );
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
 
     const readOnly = () =>
       sessionService.resolveSessionReadOnlyReason(
@@ -3851,7 +3851,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
       groupQuery({ state: 'FAILED', sessionId: oid('sess-1') }),
     );
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
     vi.mocked(mcpEndpointService.reissueEndpoint).mockResolvedValue(undefined as never);
 
     // 失效期间：send/cancel 仍被只读权威拒绝
@@ -3891,7 +3891,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
       groupQuery({ state: 'FAILED', sessionId: oid('sess-1') }),
     );
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
     vi.mocked(mcpEndpointService.reissueEndpoint).mockResolvedValue(undefined as never);
     mockRedis.publish.mockClear();
 
@@ -3937,7 +3937,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     );
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(oldSession));
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
 
     await expect(
       sessionService.resolveSessionReadOnlyReason(
@@ -3984,7 +3984,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
 
     // 工作区缺失（旧数据回退无匹配）
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.find).mockReturnValue(leanQuery([]));
+    vi.mocked(WorkingDirectory.find).mockReturnValue(leanQuery([]));
     await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
       success: false,
       status: 'ended',
@@ -4049,14 +4049,25 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
       workflowInstanceId: null,
       workgroupInstanceId: null,
       userId: 'user-1',
-      controllerWorkspaceId: 'ws-1',
+      $or: [
+        { workingDirectoryId: 'ws-1' },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { controllerWorkspaceId: 'ws-1' },
+          ],
+        },
+      ],
     });
     expect(Session.find).toHaveBeenNthCalledWith(2, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
       workgroupInstanceId: null,
       userId: 'user-1',
-      controllerWorkspaceId: null,
+      $and: [
+        { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+        { $or: [{ controllerWorkspaceId: { $exists: false } }, { controllerWorkspaceId: null }] },
+      ],
     });
   });
 
@@ -4093,7 +4104,7 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
     );
     vi.mocked(Session.updateMany).mockResolvedValue({ modifiedCount: 2 } as never);
 
-    const count = await sessionService.archiveByWorkspace('user-1', workspaceTarget);
+    const count = await sessionService.archiveByWorkingDirectory('user-1', workspaceTarget);
 
     // 先结束：仅非 ended 会话 close
     expect(Session.findOneAndUpdate).toHaveBeenCalledTimes(1);
@@ -4136,10 +4147,10 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
       .mockResolvedValueOnce({ modifiedCount: 0 } as never);
 
     mockMatchResults([doc], []);
-    await expect(sessionService.archiveByWorkspace('user-1', workspaceTarget)).resolves.toBe(1);
+    await expect(sessionService.archiveByWorkingDirectory('user-1', workspaceTarget)).resolves.toBe(1);
 
     mockMatchResults([doc], []);
-    await expect(sessionService.archiveByWorkspace('user-1', workspaceTarget)).resolves.toBe(0);
+    await expect(sessionService.archiveByWorkingDirectory('user-1', workspaceTarget)).resolves.toBe(0);
 
     expect(Session.updateMany).toHaveBeenCalledTimes(2);
     expect(Session.updateMany).toHaveBeenNthCalledWith(
@@ -4170,7 +4181,7 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
     vi.mocked(Session.updateMany).mockResolvedValue({ modifiedCount: 1 } as never);
     testLog.reset();
 
-    await expect(sessionService.archiveByWorkspace('user-1', workspaceTarget)).resolves.toBe(1);
+    await expect(sessionService.archiveByWorkingDirectory('user-1', workspaceTarget)).resolves.toBe(1);
 
     expect(Session.updateMany).toHaveBeenCalled();
     const record = testLog.records.find(
@@ -4394,7 +4405,7 @@ describe('SessionService 只读终端流（T-TSG1~3）', () => {
       controllerWorkspaceId: oid('ws-1'),
     })));
     vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: 'ws-1' } as never);
     vi.mocked(SessionTerminal.find).mockReturnValue({
       sort: vi.fn(() => ({ lean: vi.fn(async () => [terminalDoc()]) })),
     } as never);
@@ -4502,7 +4513,7 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
     vi.mocked(Controller.findOne).mockReturnValue({
       lean: vi.fn().mockResolvedValue({ name: 'dev-machine', defaultMcp: null }),
     } as never);
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({
       lean: vi.fn().mockResolvedValue({ _id: 'ws-1', path: '/home/user/project' }),
     } as never);
   });
@@ -4936,7 +4947,7 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
     mockRedis.publish.mockResolvedValue(1);
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
     vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(controllerDoc) } as never);
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(workspaceDoc) } as never);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(workspaceDoc) } as never);
     vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({ token: 'tok-new', serverNames: ['mcp'] });
     vi.mocked(mcpEndpointService.revokeEndpoint).mockResolvedValue(undefined);
     // create 共用链路：用户 MCP 有效性校验 + 自定义 MCP 可见性
@@ -5167,7 +5178,7 @@ describe('SessionService.cancelGeneration 评审联动（T-RLH29）', () => {
     vi.mocked(Controller.findOne).mockReturnValue(
       leanQuery({ _id: oid('ctrl-1'), type: 'local', platform: null }),
     );
-    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: oid('ws-1') } as never);
+    vi.mocked(WorkingDirectory.exists).mockResolvedValue({ _id: oid('ws-1') } as never);
   });
 
   it('先下发 acp:cancel，再收敛本会话 generation_cancelled', async () => {

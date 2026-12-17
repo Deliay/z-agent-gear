@@ -40,10 +40,10 @@
 #   - **不进知识库 MCP 工具**：`agent-knowledge-base-tools` 的六个工具与结果均不包含仓库知识库
 #     （AI 可直接读会话工作目录中的仓库文件）；知识库 MCP 仅新增 prompts 能力提供编写指引；
 #   - 历史即 Git 历史，平台不提供仓库知识库的编辑/删除/历史版本/权限设置；
-#   - 懒加载四级只读查询：候选云电脑骨架（纯 DB 读，不触发扫描）→ 单云电脑知识库列表（首次展开触发扫描）
+#   - 懒加载四级只读查询：候选云容器骨架（纯 DB 读，不触发扫描）→ 单云容器知识库列表（首次展开触发扫描）
 #     → 逐级子条目（展开知识库/目录）→ 单文档内容（点击文档）；
-#   - 错误口径：除既有 `Not authenticated` 外，`workspaceId` 不可见/非云电脑默认工作区 →
-#     `Workspace not found`；单工作区扫描失败（离线/超时/版本不支持/中继异常）→
+#   - 错误口径：除既有 `Not authenticated` 外，`workingDirectoryId` 不可见/非云容器默认工作区 →
+#     `Working directory not found`；单工作目录扫描失败（离线/超时/版本不支持/中继异常）→
 #     `repo knowledge base scan failed`（前端节点级失败与重试）；children/document 对任何不可达统一
 #     返回 `[]` / `null`（不泄露存在性）。
 
@@ -140,36 +140,42 @@ enum RepoKnowledgeBaseSource {
 }
 
 # 候选主机骨架（纯 DB 读，不触发仓库扫描）。
-# 云电脑 = Controller(type=cloud) + CloudHost；本地控制器 = Controller(type=local) 的启用项目工作区。
+# 云容器 = Controller(type=cloud) + CloudHost；本地控制器 = Controller(type=local) 的启用工作目录。
 type RepoKnowledgeBaseHost {
-  # 通用归属字段：云电脑取 CloudHost id/name，本地取 Controller id/name
+  # 通用归属字段：云容器取 CloudHost id/name，本地取 Controller id/name
   controllerId: ID!
   controllerName: String!
-  # 控制器类型：cloud（云电脑）/ local（本地控制器）；前端据此选择提示文案（不依赖 workspaceName 是否为空）
+  # 控制器类型：cloud（云容器）/ local（本地控制器）；前端据此选择提示文案（不依赖 workingDirectoryName 是否为空）
   controllerType: ControllerType!
-  # 兼容旧前端：云电脑 = 云电脑 id/name；本地场景同值填控制器 id/name（D1）
+  # 兼容旧前端：云容器 = 云容器 id/name；本地场景同值填控制器 id/name（D1）
   cloudHostId: ID! @deprecated(reason: "use controllerId")
   cloudHostName: String! @deprecated(reason: "use controllerName")
-  workspaceId: ID!
-  # 项目工作区展示名：本地控制器取 ControllerWorkspace.name；云电脑为空串（无「控制器 × 工作区」多候选语义）
-  workspaceName: String!
+  workingDirectoryId: ID!
+  # @deprecated 兼容别名：与 workingDirectoryId 同值
+  workspaceId: ID! @deprecated(reason: "use workingDirectoryId")
+  # 工作目录展示名：本地控制器取 WorkingDirectory.name；云容器为空串（无「控制器 × 工作目录」多候选语义）
+  workingDirectoryName: String!
+  # @deprecated 兼容别名：与 workingDirectoryName 同值
+  workspaceName: String! @deprecated(reason: "use workingDirectoryName")
   # 工作组件版本是否支持扫描（false 时前端展示升级提示，不发起加载）
   scanSupported: Boolean!
 }
 
 type RepoKnowledgeBase {
-  # repo:<workspaceId>:<source>:<encodeURIComponent(folder)>
+  # repo:<workingDirectoryId>:<source>:<encodeURIComponent(folder)>
   id: ID!
   # schema.name（不合法时为空串，看 valid/errors）
   name: String!
   description: String!
   source: RepoKnowledgeBaseSource!
   folder: String!
-  workspaceId: ID!
-  # 通用归属字段：云电脑取 CloudHost id/name，本地取 Controller id/name
+  workingDirectoryId: ID!
+  # @deprecated 兼容别名：与 workingDirectoryId 同值
+  workspaceId: ID! @deprecated(reason: "use workingDirectoryId")
+  # 通用归属字段：云容器取 CloudHost id/name，本地取 Controller id/name
   controllerId: ID!
   controllerName: String!
-  # 兼容旧前端：云电脑 = 云电脑 id/name；本地场景同值填控制器 id/name（D1）
+  # 兼容旧前端：云容器 = 云容器 id/name；本地场景同值填控制器 id/name（D1）
   cloudHostId: ID! @deprecated(reason: "use controllerId")
   cloudHostName: String! @deprecated(reason: "use controllerName")
   valid: Boolean!
@@ -215,10 +221,12 @@ extend type Query {
   # 历史：path 缺省 = 全库历史；恒 createdAt 倒序；limit 缺省 50 上限 200；before 为 createdAt ISO 游标
   knowledgeBaseEvents(knowledgeBaseId: ID!, path: String, limit: Int, before: String): [KnowledgeBaseEvent!]!
 
-  # 候选云电脑骨架：当前用户可见、RUNNING 且已有默认工作区的云电脑（纯 DB 读，不触发扫描）
+  # 候选云容器骨架：当前用户可见、RUNNING 且已有默认工作区的云容器（纯 DB 读，不触发扫描）
   repoKnowledgeBaseHosts: [RepoKnowledgeBaseHost!]!
-  # 某云电脑默认工作区的仓库知识库列表；首次展开触发扫描；refresh=true 重新检测
-  repoKnowledgeBases(workspaceId: ID!, refresh: Boolean): [RepoKnowledgeBase!]!
+  # 某云容器默认工作目录的仓库知识库列表；首次展开触发扫描；refresh=true 重新检测
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  # 缓存键 canonical `repo-knowledge-bases:wd:{workingDirectoryId}`（旧 `ws:` 键只读回退，写新键）
+  repoKnowledgeBases(workingDirectoryId: ID, workspaceId: ID, refresh: Boolean): [RepoKnowledgeBase!]!
   # 某知识库内某目录的直接子条目（path 缺省 = 根层级）
   repoKnowledgeBaseDocumentChildren(id: ID!, path: String): [RepoKnowledgeBaseNode!]!
   # 单文档完整内容（含 front matter 原文）；不可达/不存在统一 null（不泄露存在性）

@@ -22,8 +22,8 @@ vi.mock('../models/cloud-host.js', () => ({
 vi.mock('../models/cloud-container.js', () => ({
   CloudContainer: { findOne: vi.fn() },
 }));
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: { find: vi.fn() },
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: { find: vi.fn() },
 }));
 vi.mock('../models/mcp-session-endpoint.js', () => ({
   McpSessionEndpoint: { findOne: vi.fn() },
@@ -66,7 +66,7 @@ import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -127,7 +127,7 @@ function baseInput(source: ReturnType<typeof sourceDoc>) {
 function setupHappyBase(source: ReturnType<typeof sourceDoc>) {
   vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);
   vi.mocked(Controller.findOne).mockReturnValue({ lean: async () => ({ type: 'local' }) } as never);
-  vi.mocked(ControllerWorkspace.find).mockReturnValue(chain([]) as never);
+  vi.mocked(WorkingDirectory.find).mockReturnValue(chain([]) as never);
   vi.mocked(SessionPlan.find).mockReturnValue(chain([]) as never);
   vi.mocked(AcpMessage.find).mockReturnValue(chain([]) as never);
   vi.mocked(AcpMessage.findOne).mockReturnValue(chain(null) as never);

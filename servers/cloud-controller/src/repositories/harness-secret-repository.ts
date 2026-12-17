@@ -1,14 +1,14 @@
 import { HarnessSecret } from '../models/harness-secret.js';
 import type { HarnessSecrets } from '../services/secret-store.js';
 
-/** 落库的云电脑运行期 secret（一条记录对应一个容器）。 */
+/** 落库的云容器运行期 secret（一条记录对应一个容器）。 */
 export interface PersistedHarnessSecret {
   containerId: string;
   secrets: HarnessSecrets;
 }
 
 /**
- * 云电脑运行期 secret 持久化仓储（集合 `cloudcontainersecrets`）。
+ * 云容器运行期 secret 持久化仓储（集合 `cloudcontainersecrets`）。
  *
  * 与内存 `SecretStore` 配合：写路径同时写内存与 Mongo，读路径仍走内存（性能/无 await），
  * cloud-controller 启动时把 Mongo 记录重新灌入内存。记录生命周期严格跟随容器：

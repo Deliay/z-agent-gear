@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
   findHost: vi.fn(),
   defaultWorkspace: vi.fn(),
   createOperation: vi.fn(),
-  ensureWorkspace: vi.fn(),
+  ensureWorkingDirectory: vi.fn(),
   comment: vi.fn(),
   resolveRepoAccount: vi.fn(),
   instantiate: vi.fn(),
@@ -44,8 +44,8 @@ vi.mock('../../models/cloud-host-setup-operation.js', () => ({
 vi.mock('../../models/configured-workflow.js', () => ({
   ConfiguredWorkflow: { findOne: h.workflowFindOne },
 }));
-vi.mock('../../models/controller-workspace.js', () => ({
-  ControllerWorkspace: { findOne: h.workspaceFindOne },
+vi.mock('../../models/working-directory.js', () => ({
+  WorkingDirectory: { findOne: h.workspaceFindOne },
 }));
 vi.mock('../../models/controller.js', () => ({
   Controller: { findById: h.controllerFindById },
@@ -59,6 +59,7 @@ vi.mock('../../models/workflow-instance.js', () => ({
 vi.mock('../cloud-host-service.js', () => ({
   cloudHostService: {
     findOwnedRawHostByController: h.findHost,
+    defaultWorkingDirectory: h.defaultWorkspace,
     defaultWorkspace: h.defaultWorkspace,
   },
 }));
@@ -69,8 +70,8 @@ vi.mock('../cloud-host-workload-service.js', () => ({
   sanitizeOperationError: (err: { message?: string } | string) =>
     typeof err === 'string' ? err : err.message ?? 'error',
 }));
-vi.mock('../controller-workspace.js', () => ({
-  controllerWorkspaceService: { ensureWorkspace: h.ensureWorkspace },
+vi.mock('../working-directory.js', () => ({
+  workingDirectoryService: { ensureWorkingDirectory: h.ensureWorkingDirectory },
 }));
 vi.mock('../github.js', () => ({
   githubService: { createIssueComment: h.comment, resolveRepoAccount: h.resolveRepoAccount },
@@ -85,8 +86,8 @@ vi.mock('../workspace-path.js', () => ({
   normalizeWorkspacePrefix: (value: string) => value,
   resolveClonePath: (prefix: string, repo: string) => `${prefix}/${repo}`,
 }));
-vi.mock('../workspace-default-branch.js', () => ({
-  resolveWorkspaceDefaultBranch: h.resolveDefaultBranch,
+vi.mock('../working-directory-default-branch.js', () => ({
+  resolveWorkingDirectoryDefaultBranch: h.resolveDefaultBranch,
 }));
 vi.mock('../commit-settings-service.js', () => ({
   commitSettingsService: { resolveWorktreeCommitter: h.resolveWorktreeCommitter },
@@ -178,7 +179,7 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
 
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: TRIGGER_ID, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId: WORKSPACE_ID, status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: WORKSPACE_ID, workspaceId: WORKSPACE_ID, status: 'PENDING_INSTANTIATE' } },
     );
     expect(h.createOperation).not.toHaveBeenCalled();
   });
@@ -196,10 +197,10 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
     );
     expect(h.defaultWorkspace).not.toHaveBeenCalled();
     expect(h.createOperation).not.toHaveBeenCalled();
-    expect(h.ensureWorkspace).not.toHaveBeenCalled();
+    expect(h.ensureWorkingDirectory).not.toHaveBeenCalled();
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: TRIGGER_ID, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId: WORKSPACE_ID, status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: WORKSPACE_ID, workspaceId: WORKSPACE_ID, status: 'PENDING_INSTANTIATE' } },
     );
   });
 
@@ -209,7 +210,7 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
     h.opFindOne.mockReturnValue(lean(null));
     h.createOperation.mockResolvedValue({ id: '507f1f77bcf86cd799439027' });
     h.opFindById.mockReturnValue(lean({ status: 'SUCCEEDED' }));
-    h.ensureWorkspace.mockResolvedValue({ id: '507f1f77bcf86cd799439028' });
+    h.ensureWorkingDirectory.mockResolvedValue({ id: '507f1f77bcf86cd799439028' });
 
     await runner.advance(TRIGGER_ID);
 
@@ -223,7 +224,7 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
     );
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: TRIGGER_ID, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId: '507f1f77bcf86cd799439028', status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: '507f1f77bcf86cd799439028', workspaceId: '507f1f77bcf86cd799439028', status: 'PENDING_INSTANTIATE' } },
     );
   });
 
@@ -231,7 +232,7 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
     h.opFindOne.mockReturnValue(lean(null));
     h.createOperation.mockResolvedValue({ id: '507f1f77bcf86cd799439027' });
     h.opFindById.mockReturnValue(lean({ status: 'SUCCEEDED' }));
-    h.ensureWorkspace.mockResolvedValue({ id: WORKSPACE_ID });
+    h.ensureWorkingDirectory.mockResolvedValue({ id: WORKSPACE_ID });
 
     await runner.advance(TRIGGER_ID);
 
@@ -243,14 +244,14 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
         createSession: false,
       }),
     );
-    expect(h.ensureWorkspace).toHaveBeenCalledWith(
+    expect(h.ensureWorkingDirectory).toHaveBeenCalledWith(
       CONTROLLER_ID,
       USER_ID,
       '/home/worker/workspace/Deliay/z-agent-gear',
     );
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: TRIGGER_ID, status: 'PENDING_WORKSPACE' },
-      { $set: { workspaceId: WORKSPACE_ID, status: 'PENDING_INSTANTIATE' } },
+      { $set: { workingDirectoryId: WORKSPACE_ID, workspaceId: WORKSPACE_ID, status: 'PENDING_INSTANTIATE' } },
     );
   });
 
@@ -261,7 +262,7 @@ describe('IssuesTriggerRunner PENDING_WORKSPACE', () => {
 
     await runner.advance(TRIGGER_ID);
 
-    expect(h.ensureWorkspace).not.toHaveBeenCalled();
+    expect(h.ensureWorkingDirectory).not.toHaveBeenCalled();
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       expect.objectContaining({ _id: TRIGGER_ID }),
       { $set: { status: 'FAILED', failureReason: 'clone failed' } },
@@ -528,7 +529,7 @@ describe('IssuesTriggerRunner 强制 Worktree 隔离', () => {
     expect(h.resolveDefaultBranch).toHaveBeenCalledWith({
       userId: USER_ID,
       controllerId: CONTROLLER_ID,
-      workspaceId: WORKSPACE_ID,
+      workingDirectoryId: WORKSPACE_ID,
       repoFullName: 'Deliay/z-agent-gear',
     });
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(

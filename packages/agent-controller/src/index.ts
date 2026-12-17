@@ -42,7 +42,7 @@ const { version: CLI_VERSION } = createRequire(import.meta.url)('../package.json
 };
 
 const log = rootLogger.child({ component: 'index' });
-// 进程级单例 ScopeManager（仅注入标准 controller-api 连接；云电脑 /worker 连接不启用）。
+// 进程级单例 ScopeManager（仅注入标准 controller-api 连接；云容器 /worker 连接不启用）。
 const scopeManager = new ScopeManager({ logger: rootLogger.child({ component: 'scope-manager' }) });
 
 const program = new Command();
@@ -62,7 +62,7 @@ program
   // 带标记才注入状态回调并做启动前日志轮转；默认前台/cloud-host 零副作用。
   .addOption(new Option('--service-managed').hideHelp())
   .action(async (options) => {
-    // 启动链路一个 startup span；ZAG_INIT_TRACEPARENT（云电脑 Job env）以 link 关联创建链路（T-OBS18）。
+    // 启动链路一个 startup span；ZAG_INIT_TRACEPARENT（云容器 Job env）以 link 关联创建链路（T-OBS18）。
     await withStartupSpan(
       { 'agent.mode': isCloudHostMode() ? 'cloud-host' : 'local', 'agent.version': CLI_VERSION },
       async () => {
@@ -71,7 +71,7 @@ program
           process.exit(1);
         }
 
-        // 云电脑模式（`ZAG_HOST_ENDPOINT` + `ZAG_HOST_KEY` + `ZAG_CONTROLLER_KEY` 同时存在）：
+        // 云容器模式（`ZAG_HOST_ENDPOINT` + `ZAG_HOST_KEY` + `ZAG_CONTROLLER_KEY` 同时存在）：
         // 双连接编排（/worker 初始化 → controller-api 标准连接），不读取/写入本地 key 配置。
         if (isCloudHostMode()) {
           writePid();
@@ -197,10 +197,10 @@ program
     });
   });
 
-// 云电脑 harness 初始化子命令：`agent-gear harness prepare`（init 脚本调用）。
+// 云容器 harness 初始化子命令：`agent-gear harness prepare`（init 脚本调用）。
 registerHarnessCommands(program);
 
-// 云电脑 Github 项目级凭据：`agent-gear github-token`（gh wrapper 调用）。
+// 云容器 Github 项目级凭据：`agent-gear github-token`（gh wrapper 调用）。
 registerGithubCommands(program);
 
 // 本机守护进程管理：`agent-gear service install|uninstall|status|logs`。

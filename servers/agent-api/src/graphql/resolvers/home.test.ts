@@ -4,8 +4,8 @@ vi.mock('../../services/controller.js', () => ({
   controllerService: { findAllByUser: vi.fn() },
 }));
 
-vi.mock('../../services/controller-workspace.js', () => ({
-  controllerWorkspaceService: { findAllByUser: vi.fn() },
+vi.mock('../../services/working-directory.js', () => ({
+  workingDirectoryService: { findAllByUser: vi.fn() },
 }));
 
 vi.mock('../../services/session.js', () => ({
@@ -42,7 +42,7 @@ vi.mock('../../services/worktree.js', () => ({
 
 import { homeResolvers } from './home.js';
 import { controllerService } from '../../services/controller.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { workingDirectoryService } from '../../services/working-directory.js';
 import { sessionService } from '../../services/session.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
 import { configuredWorkflowService } from '../../services/workflow/configured.js';
@@ -118,7 +118,7 @@ describe('home resolvers', () => {
             : [{ id: 's-1' }, { id: 's-2' }]) as never,
         ),
     );
-    vi.mocked(controllerWorkspaceService.findAllByUser).mockResolvedValue([
+    vi.mocked(workingDirectoryService.findAllByUser).mockResolvedValue([
       { id: 'ws-1', controllerId: 'ctrl-1', name: 'project' },
     ] as never);
     vi.mocked(workflowInstanceService.list).mockResolvedValue([instanceDoc] as never);
@@ -150,7 +150,7 @@ describe('home resolvers', () => {
       includeWorkflowSessions: false,
       archived: false,
     });
-    expect(controllerWorkspaceService.findAllByUser).toHaveBeenCalledWith('user-1');
+    expect(workingDirectoryService.findAllByUser).toHaveBeenCalledWith('user-1');
     expect(workflowInstanceService.list).toHaveBeenCalledWith('user-1', { archived: false });
     expect(configuredWorkflowService.listForUser).toHaveBeenCalledWith('user-1');
     expect(workflowTemplateService.listForUser).toHaveBeenCalledWith('user-1');
@@ -230,9 +230,9 @@ describe('home resolvers', () => {
     expect(degraded).toEqual({ gateways: [], total: 0, limit: 0 });
   });
 
-  it('ControllerWorkspace.worktrees 惰性解析，失败降级为空列表', async () => {
+  it('WorkingDirectory.worktrees 惰性解析，失败降级为空列表', async () => {
     vi.mocked(worktreeService.list).mockResolvedValue([{ path: '/wt/1' }] as never);
-    const ok = await homeResolvers.ControllerWorkspace.worktrees(
+    const ok = await homeResolvers.WorkingDirectory.worktrees(
       { id: 'ws-1', controllerId: 'ctrl-1' },
       {},
       ctx,
@@ -241,7 +241,7 @@ describe('home resolvers', () => {
     expect(worktreeService.list).toHaveBeenCalledWith('ctrl-1', 'ws-1', 'user-1');
 
     vi.mocked(worktreeService.list).mockRejectedValue(new Error('relay timeout'));
-    const degraded = await homeResolvers.ControllerWorkspace.worktrees(
+    const degraded = await homeResolvers.WorkingDirectory.worktrees(
       { id: 'ws-1', controllerId: 'ctrl-1' },
       {},
       ctx,

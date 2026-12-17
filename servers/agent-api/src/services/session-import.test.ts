@@ -40,8 +40,8 @@ vi.mock('../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: {
     findOne: vi.fn(),
   },
 }));
@@ -62,7 +62,7 @@ import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { getRedisClient } from '../middleware/redis.js';
 
 const mockRedis = {
@@ -119,7 +119,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -152,7 +152,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -197,13 +197,13 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(null),
       } as never);
 
       await expect(
         sessionImportService.listHistorySessions('user-1', 'ctrl-1', 'ws-1'),
-      ).rejects.toThrow('Workspace not found');
+      ).rejects.toThrow('Working directory not found');
     });
 
     it('should return empty array when no sessions', async () => {
@@ -211,7 +211,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -236,7 +236,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -267,7 +267,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -294,7 +294,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -462,7 +462,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -496,7 +496,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -519,7 +519,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -544,7 +544,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -568,7 +568,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -601,13 +601,13 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(null),
       } as never);
 
       await expect(
         sessionImportService.importSessions('user-1', 'ctrl-1', 'dev-machine', 'ws-1', ['hist-1']),
-      ).rejects.toThrow('Workspace not found');
+      ).rejects.toThrow('Working directory not found');
     });
 
     it('should generate default title when ACP returns none', async () => {
@@ -615,7 +615,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);
@@ -641,7 +641,7 @@ describe('SessionImportService', () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
       } as never);
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
       } as never);
       vi.mocked(mockRedis.publish).mockResolvedValue(1);

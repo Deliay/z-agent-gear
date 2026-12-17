@@ -17,6 +17,7 @@ import {
   type RepoKnowledgeBaseView,
 } from '../../services/repo-knowledge-bases.js';
 import type { AuthContext } from './auth.js';
+import { resolveRequiredWorkingDirectoryId } from '../../services/working-directory-alias.js';
 
 /**
  * 知识库 GraphQL resolvers（契约 `contracts/knowledge-base.graphql`）。
@@ -44,6 +45,7 @@ export const KNOWLEDGE_BASE_PUBLIC_ERRORS = new Set([
   'invalid document description',
   'invalid document content',
   'Workspace not found',
+  'Working directory not found',
   'repo knowledge base scan failed',
 ]);
 
@@ -132,12 +134,23 @@ export const knowledgeBaseResolvers = {
     },
     repoKnowledgeBases: async (
       _parent: unknown,
-      args: { workspaceId: string; refresh?: boolean | null },
+      args: { workingDirectoryId?: string | null; workspaceId?: string | null; refresh?: boolean | null },
       context: AuthContext,
     ): Promise<RepoKnowledgeBaseView[]> => {
       const userId = requireUser(context);
+      let workingDirectoryId: string;
+      try {
+        workingDirectoryId = resolveRequiredWorkingDirectoryId(
+          { workingDirectoryId: args.workingDirectoryId, legacyId: args.workspaceId },
+          'workspaceId',
+        );
+      } catch (err) {
+        throw new GraphQLError(err instanceof Error ? err.message : 'invalid parameters', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
       return wrap(() =>
-        repoKnowledgeBaseService.listKnowledgeBases(userId, args.workspaceId, args.refresh === true),
+        repoKnowledgeBaseService.listKnowledgeBases(userId, workingDirectoryId, args.refresh === true),
       );
     },
     repoKnowledgeBaseDocumentChildren: async (

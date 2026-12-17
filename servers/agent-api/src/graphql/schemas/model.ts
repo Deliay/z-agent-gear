@@ -65,7 +65,7 @@ export const modelTypeDefs = `#graphql
   }
 
   # 运行期下发注记：上述用户侧模型/供应商 mutation 成功后，服务端会以 best-effort
-  # fire-and-forget 方式把最新模型清单实时下发到该租户运行中的云电脑（失败只告警，
+  # fire-and-forget 方式把最新模型清单实时下发到该租户运行中的云容器（失败只告警，
   # 不影响 mutation 返回）；部分 Harness 运行时不会重载模型配置，前端需在保存成功时提醒用户。
   # 模型启停对 OpenAI 兼容网关逐请求生效：禁用后新请求立即返回模型不可用，进行中的请求不受影响。
 `;

@@ -4,7 +4,7 @@ import { parseTraceparent, withSpan } from './observability/trace.js';
 /**
  * `startup` span 与 `ZAG_INIT_TRACEPARENT` link（T-OBS18）。
  *
- * cloud-controller 创建云电脑 Job 时把 `container.start` span 的 traceparent 注入
+ * cloud-controller 创建云容器 Job 时把 `container.start` span 的 traceparent 注入
  * `ZAG_INIT_TRACEPARENT`；agent-gear 启动时以 **link**（不是 parent）关联创建链路。
  * 未注入 / 非法值 → 无 links（不注入无效上下文）。
  */

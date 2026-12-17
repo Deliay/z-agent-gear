@@ -12,8 +12,8 @@ vi.mock('../../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('../working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));

@@ -1,19 +1,22 @@
 import { CloudHostGithubBinding } from '../models/cloud-host-github-binding.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { githubService } from './github.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { workingDirectoryService } from './working-directory.js';
 import { normalizeWorkspacePrefix, resolveClonePath } from './workspace-path.js';
 import { getWorkspaceContext } from './workspace-context.js';
+import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 
 /** 候选默认分支（按优先级取第一个本地存在的）。 */
 export const DEFAULT_BRANCH_CANDIDATES = ['main', 'master', 'release'] as const;
 
-export interface ResolveWorkspaceDefaultBranchInput {
+export interface ResolveWorkingDirectoryDefaultBranchInput {
   userId: string;
   controllerId: string;
-  workspaceId: string;
+  workingDirectoryId: string;
   repoFullName?: string | null;
 }
+/** @deprecated 兼容别名类型 */
+export type ResolveWorkspaceDefaultBranchInput = ResolveWorkingDirectoryDefaultBranchInput;
 
 function normalizeRepoFullName(value: string | null | undefined): string | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -46,7 +49,7 @@ export async function findBoundRepoFullName(
 
 async function backfill(workspaceId: string, branch: string): Promise<void> {
   try {
-    await ControllerWorkspace.findByIdAndUpdate(workspaceId, { defaultBranch: branch });
+    await WorkingDirectory.findByIdAndUpdate(workspaceId, { defaultBranch: branch });
   } catch {
     // 回填失败不影响本次解析结果（下次解析会重新探测）
   }
@@ -57,18 +60,18 @@ async function backfill(workspaceId: string, branch: string): Promise<void> {
  * 已存即返 → GitHub API（显式 repoFullName 或 binding 反查）→ [main, master, release] 探测 → null。
  * 探测/GitHub 两步异常一律吞掉按未命中继续；工作区读取失败才抛出。
  */
-export async function resolveWorkspaceDefaultBranch(
-  input: ResolveWorkspaceDefaultBranchInput,
+export async function resolveWorkingDirectoryDefaultBranch(
+  input: ResolveWorkingDirectoryDefaultBranchInput,
 ): Promise<string | null> {
-  const workspace = await ControllerWorkspace.findOne(
-    getWorkspaceContext()
-      ? { _id: input.workspaceId, controllerId: input.controllerId }
-      : { _id: input.workspaceId, userId: input.userId, controllerId: input.controllerId },
-  ).lean();
+  const query = getWorkspaceContext()
+    ? { _id: input.workingDirectoryId, controllerId: input.controllerId }
+    : { _id: input.workingDirectoryId, userId: input.userId, controllerId: input.controllerId };
+  const workspace = (((await WorkingDirectory.findOne(query).lean()) ??
+    (await legacyFindOneWorkingDirectory(query as Record<string, unknown>)))) as Record<string, unknown> | null;
   if (!workspace) {
-    throw new Error('Workspace not found');
+    throw new Error('Working directory not found');
   }
-  if (workspace.defaultBranch) return workspace.defaultBranch;
+  if (workspace.defaultBranch) return String(workspace.defaultBranch);
 
   const repoFullName =
     normalizeRepoFullName(input.repoFullName) ??
@@ -78,7 +81,7 @@ export async function resolveWorkspaceDefaultBranch(
     try {
       const fromGitHub = await githubService.getRepoDefaultBranch(input.userId, repoFullName);
       if (fromGitHub) {
-        await backfill(input.workspaceId, fromGitHub);
+        await backfill(input.workingDirectoryId, fromGitHub);
         return fromGitHub;
       }
     } catch {
@@ -87,9 +90,9 @@ export async function resolveWorkspaceDefaultBranch(
   }
 
   try {
-    const detected = await controllerWorkspaceService.detectGitRepo(
+    const detected = await workingDirectoryService.detectGitRepo(
       input.controllerId,
-      input.workspaceId,
+      input.workingDirectoryId,
       input.userId,
     );
     const branches = Array.isArray(detected?.branches)
@@ -97,7 +100,7 @@ export async function resolveWorkspaceDefaultBranch(
       : [];
     const branch = DEFAULT_BRANCH_CANDIDATES.find((candidate) => branches.includes(candidate));
     if (branch) {
-      await backfill(input.workspaceId, branch);
+      await backfill(input.workingDirectoryId, branch);
       return branch;
     }
   } catch {
@@ -106,3 +109,6 @@ export async function resolveWorkspaceDefaultBranch(
 
   return null;
 }
+
+/** @deprecated 兼容别名：请使用 resolveWorkingDirectoryDefaultBranch */
+export const resolveWorkspaceDefaultBranch = resolveWorkingDirectoryDefaultBranch;

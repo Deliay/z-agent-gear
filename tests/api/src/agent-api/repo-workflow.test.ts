@@ -363,7 +363,7 @@ describe('工作流模板项目持久化 API', () => {
 
     const other = await createFrontUser();
     const res = await gqlRequest(REPO_WORKFLOW_TEMPLATES, { workspaceId }, other.token);
-    expect((await res.json()).errors[0].message).toBe('Workspace not found');
+    expect((await res.json()).errors[0].message).toBe('Working directory not found');
   });
 
   it('T-REPO-API8 扫描回读保留会话行为字段，缺省字段补齐默认值', async () => {

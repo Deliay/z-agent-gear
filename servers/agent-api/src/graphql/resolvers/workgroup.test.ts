@@ -107,7 +107,8 @@ describe('workgroup resolvers（Phase 3）', () => {
           goal: 'g',
           controllerId: 'c',
           acpServerType: 'opencode',
-          controllerWorkspaceId: 'w',
+          workingDirectoryId: 'w',
+        controllerWorkspaceId: 'w',
           modeId: null,
           modelId: 'm',
         },
@@ -122,6 +123,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         goal: 'g',
         controllerId: 'c',
         acpServerType: 'opencode',
+        workingDirectoryId: 'w',
         controllerWorkspaceId: 'w',
         modeId: undefined,
         modelId: 'm',
@@ -142,7 +144,8 @@ describe('workgroup resolvers（Phase 3）', () => {
           goal: 'g',
           controllerId: 'c',
           acpServerType: 'opencode',
-          controllerWorkspaceId: 'w',
+          workingDirectoryId: 'w',
+        controllerWorkspaceId: 'w',
           worktreeMode: 'GROUP_SHARED',
           initNewWorktree: null,
         },
@@ -157,6 +160,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         goal: 'g',
         controllerId: 'c',
         acpServerType: 'opencode',
+        workingDirectoryId: 'w',
         controllerWorkspaceId: 'w',
         worktreeMode: 'GROUP_SHARED',
         initNewWorktree: undefined,
@@ -217,7 +221,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     await expect(
       workgroupResolvers.Mutation.createWorkgroup(
         {},
-        { input: {} as never },
+        { input: { workingDirectoryId: 'w' } as never },
         context,
         EMPTY_INFO,
       ),
@@ -227,7 +231,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     await expect(
       workgroupResolvers.Mutation.createWorkgroup(
         {},
-        { input: {} as never },
+        { input: { workingDirectoryId: 'w' } as never },
         context,
         EMPTY_INFO,
       ),
@@ -239,7 +243,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     await expect(
       workgroupResolvers.Mutation.createWorkgroup(
         {},
-        { input: {} as never },
+        { input: { workingDirectoryId: 'w' } as never },
         context,
         EMPTY_INFO,
       ),
@@ -552,7 +556,8 @@ describe('workgroup resolvers（Phase 3）', () => {
           goal: 'g',
           controllerId: 'c',
           acpServerType: 'opencode',
-          controllerWorkspaceId: 'w',
+          workingDirectoryId: 'w',
+        controllerWorkspaceId: 'w',
         },
       },
       context,

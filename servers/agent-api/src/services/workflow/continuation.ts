@@ -1,10 +1,12 @@
 import { WorkflowInstance, type IWorkflowInstance } from '../../models/workflow-instance.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
+import { GraphQLError } from 'graphql';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { getAvailableServerTypes } from './capability.js';
 import { getWorkspaceContext, actorFilter } from '../workspace-context.js';
-import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-worktree.js';
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine, type LockedTransitionContext } from './engine.js';
@@ -37,7 +39,9 @@ interface AgentConfigSnapshot {
 
 export interface ContinueWorkflowInstanceInput {
   controllerId: string;
-  workspaceId: string;
+  workingDirectoryId?: string;
+  /** @deprecated 兼容别名：请使用 workingDirectoryId */
+  workspaceId?: string;
   /** 缺省 true */
   createWorkflowWorktree?: boolean | null;
   harnessMappings: NodeHarnessMapping[];
@@ -202,14 +206,25 @@ async function continueWorkflowInstanceLocked(
   // 3. 目标控制器：归属 + 在线 + 能力清单（一站式校验，离线/不归属文案原样冒泡）
   const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
 
-  // 4. 目标工作区：必须归属目标控制器（项目工作区跟随控制器可见性，团队成员可复用）
-  const workspace = await ControllerWorkspace.findOne(
-    getWorkspaceContext()
-      ? { _id: input.workspaceId, controllerId: input.controllerId }
-      : { _id: input.workspaceId, userId, controllerId: input.controllerId },
-  ).lean();
+  const workingDirectoryId = input.workingDirectoryId ?? input.workspaceId;
+  if (!workingDirectoryId) {
+    throw new GraphQLError('Provide workingDirectoryId or workspaceId', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  // 4. 目标工作目录：必须归属目标控制器（工作目录跟随控制器可见性，团队成员可复用）
+  const wdQuery = getWorkspaceContext()
+    ? { _id: workingDirectoryId, controllerId: input.controllerId }
+    : { _id: workingDirectoryId, userId, controllerId: input.controllerId };
+  const workspace = ((await WorkingDirectory.findOne(wdQuery).lean()) ??
+    (await legacyFindOneWorkingDirectory(wdQuery as Record<string, unknown>))) as Record<string, unknown> | null;
   if (!workspace) {
     throw new Error(CONTINUATION_MESSAGES.workspaceInvalid);
+  }
+  // 兼容窗口：旧实例/旧代码可能只更新旧集合的 defaultBranch
+  if (!workspace.defaultBranch) {
+    const legacy = await legacyFindOneWorkingDirectory({ _id: workingDirectoryId });
+    if (legacy?.defaultBranch) workspace.defaultBranch = legacy.defaultBranch;
   }
 
   // 5. Harness 映射校验：恰好覆盖全部未完成 AI 节点 + 逐一能力校验
@@ -254,10 +269,10 @@ async function continueWorkflowInstanceLocked(
   // 6. Worktree 决策：默认创建；非 Git 工作区（缺默认分支）先回填尝试，仍缺失则拒绝
   const createWorktree = input.createWorkflowWorktree ?? true;
   if (createWorktree && !workspace.defaultBranch) {
-    const resolved = await resolveWorkspaceDefaultBranch({
+    const resolved = await resolveWorkingDirectoryDefaultBranch({
       userId,
       controllerId: input.controllerId,
-      workspaceId: input.workspaceId,
+      workingDirectoryId,
     });
     if (!resolved) {
       throw new Error(CONTINUATION_MESSAGES.notGitRepo);
@@ -271,10 +286,10 @@ async function continueWorkflowInstanceLocked(
     created = await createWorkflowWorktree(
       input.controllerId,
       {
-        _id: workspace._id.toString(),
-        name: workspace.name,
-        path: workspace.path,
-        defaultBranch: workspace.defaultBranch,
+        _id: String(workspace._id),
+        name: String(workspace.name),
+        path: String(workspace.path),
+        defaultBranch: String(workspace.defaultBranch),
       },
       instance.name,
       resolveCommitterSnapshot(instance),
@@ -284,7 +299,8 @@ async function continueWorkflowInstanceLocked(
   // 8. 字段级 CAS 换绑（controllerId 旧值防并发重复接续）
   const set: Record<string, unknown> = {
     controllerId: input.controllerId,
-    workspaceId: input.workspaceId,
+    workingDirectoryId,
+    workspaceId: workingDirectoryId,
     workflowWorktreePath: created?.path ?? null,
     workflowWorktreeBranch: created?.branch ?? null,
     // 未完成节点会话随原控制器不可达：清空 sessionId（DONE 节点保留供只读回看）
@@ -314,9 +330,11 @@ async function continueWorkflowInstanceLocked(
       $push: {
         continuationHistory: {
           fromControllerId: instance.controllerId,
-          fromWorkspaceId: instance.workspaceId,
+          fromWorkingDirectoryId: instance.workingDirectoryId ?? instance.workspaceId,
+          fromWorkspaceId: instance.workingDirectoryId ?? instance.workspaceId,
           toControllerId: input.controllerId,
-          toWorkspaceId: input.workspaceId,
+          toWorkingDirectoryId: workingDirectoryId,
+          toWorkspaceId: workingDirectoryId,
           at: new Date(),
         },
       },
@@ -328,7 +346,7 @@ async function continueWorkflowInstanceLocked(
     // 回滚本次新建的 Worktree（失败仅告警，不改变拒绝结果）
     if (created) {
       try {
-        await removeWorkflowWorktree(input.controllerId, workspace.path, created.path, created.branch);
+        await removeWorkflowWorktree(input.controllerId, String(workspace.path), created.path, created.branch);
       } catch (err) {
         logger.warn(
           { event: 'continuation-rollback-worktree-failed', instanceId, err },
