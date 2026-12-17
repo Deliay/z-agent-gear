@@ -14,6 +14,7 @@ fail() { FAIL=$((FAIL + 1)); echo "FAIL - $*" >&2; }
 assert_eq() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (expected=$1 actual=$2)"; fi; }
 assert_contains() { if [ -f "$1" ] && grep -qF -- "$2" "$1"; then pass "$3"; else fail "$3 (missing '$2' in $1)"; fi; }
 assert_not_contains() { if [ -f "$1" ] && grep -qF -- "$2" "$1"; then fail "$3 (unexpected '$2' in $1)"; else pass "$3"; fi; }
+assert_arg() { if tr ' ' '\n' < "$1" 2>/dev/null | grep -qxF -- "$2"; then pass "$3"; else fail "$3 (missing arg '$2' in $1)"; fi; }
 count_lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 count_agent_gear_updates() {
   if [ -f "$STUB_DIR/pnpm_invocations" ]; then
@@ -35,6 +36,14 @@ write_stubs() {
   mkdir -p "$STUB_DIR"
   printf '#!/usr/bin/env bash\necho "docker $*" >> "$STUB_DIR/docker_invocations"\nexit 0\n' > "$STUB_DIR/docker"
   printf '#!/usr/bin/env bash\necho "dockerd $*" >> "$STUB_DIR/dockerd_invocations"\nexit 0\n' > "$STUB_DIR/dockerd"
+  cat > "$STUB_DIR/chown" <<'STUB'
+#!/usr/bin/env bash
+set -u
+echo "$*" >> "$STUB_DIR/chown_invocations"
+echo "chown" >> "$STUB_DIR/lifecycle"
+case "${STUB_CHOWN_MODE:-ok}" in fail) exit 1 ;; esac
+exit 0
+STUB
   cat > "$STUB_DIR/setpriv" <<'STUB'
 #!/usr/bin/env bash
 set -u
@@ -123,6 +132,7 @@ STUB
   cat > "$STUB_DIR/agent-gear" <<'STUB'
 #!/usr/bin/env bash
 set -u
+echo "agent" >> "$STUB_DIR/lifecycle"
 if [ "${1:-}" = "--version" ]; then cat "$STUB_DIR/version"; exit 0; fi
 echo "start $(date +%s%N)" >> "$STUB_DIR/agent_starts"
 n=$(wc -l < "$STUB_DIR/agent_starts" | tr -d ' ')
@@ -218,7 +228,14 @@ setup_env() {
   : > "$STUB_DIR/npm_config"
   : > "$STUB_DIR/curl_invocations"
   : > "$STUB_DIR/nvm_invocations"
+  : > "$STUB_DIR/chown_invocations"
+  : > "$STUB_DIR/lifecycle"
   echo "2.13.0" > "$STUB_DIR/version"
+  # cgroup v2 委托夹具：假挂载根与假 /proc/self/cgroup（当前位于 init.scope，同云工作容器）。
+  export ZAG_CGROUP_ROOT="$TEST_DIR/sys-cgroup"
+  export ZAG_CGROUP_PROC_FILE="$TEST_DIR/proc-self-cgroup"
+  mkdir -p "$ZAG_CGROUP_ROOT/init.scope"
+  printf '0::/init.scope\n' > "$ZAG_CGROUP_PROC_FILE"
   # profile.d 落到临时目录（测试非 root，不写 /etc）；默认假定 pnpm 已装（T-EP13 显式移除）
   mkdir -p "$TEST_DIR/etc/profile.d"
   export NVM_PROFILE_PATH="$TEST_DIR/etc/profile.d/nvm.sh"
@@ -249,7 +266,7 @@ setup_env() {
   export STUB_CURL_MODE=ok
   export STUB_AGENT_EXITS="42"
   unset ZAG_SKIP_AGENT_GEAR_UPDATE ZAG_KEEPALIVE_BACKOFF_MS STUB_PNPM_MODE ZAG_PNPM_CMD ZAG_STORAGE_HOME
-  unset ZAG_AGENT_GEAR_AUTO_UPDATE_INTERVAL_MS
+  unset ZAG_AGENT_GEAR_AUTO_UPDATE_INTERVAL_MS STUB_CHOWN_MODE
 }
 
 teardown_env() {
@@ -261,6 +278,7 @@ teardown_env() {
   unset NVM_INSTALL_URL NVM_SOURCE NVM_INSTALL_VERSION
   unset STUB_PNPM_MODE STUB_PNPM_LATEST_VERSION STUB_PNPM_VIEW_MODE STUB_PNPM_INFO_MODE STUB_PNPM_ADD_NOOP
   unset ZAG_AGENT_GEAR_AUTO_UPDATE_INTERVAL_MS
+  unset STUB_CHOWN_MODE ZAG_CGROUP_ROOT ZAG_CGROUP_PROC_FILE
   EP_PID=""
   export PATH="$ORIGINAL_PATH"
 }
@@ -1080,6 +1098,43 @@ else
 fi
 stop_entrypoint_bg
 assert_eq 0 "$BG_RC" "T-EP36 外部 TERM 后入口 0 退出"
+teardown_env
+
+echo "== T-EP37: 启动前将 cgroup v2 权限委托给 worker（根、当前子 cgroup 与其 cgroup.procs） =="
+setup_env
+export STUB_AGENT_EXITS="42"
+rc=$(run_entrypoint)
+assert_eq 0 "$rc" "T-EP37 入口正常退出"
+assert_contains "$STUB_DIR/chown_invocations" "1000:1000" "T-EP37 以 worker uid:gid 授权"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT" "T-EP37 授权 cgroup 根目录（可 mkdir 子树）"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT/cgroup.procs" "T-EP37 授权根 cgroup.procs（公共祖先迁移权限）"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT/init.scope" "T-EP37 授权当前 cgroup 目录"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT/init.scope/cgroup.procs" "T-EP37 授权当前 cgroup.procs（进程迁出来源）"
+if [ "$(head -n 1 "$STUB_DIR/lifecycle" 2>/dev/null)" = "chown" ] && grep -qxF "agent" "$STUB_DIR/lifecycle" 2>/dev/null; then
+  pass "T-EP37 cgroup 授权发生在 agent-gear 启动之前"
+else
+  fail "T-EP37 cgroup 授权顺序不符（lifecycle=$(tr '\n' ',' < "$STUB_DIR/lifecycle" 2>/dev/null)）"
+fi
+teardown_env
+
+echo "== T-EP38: 无 :: 路径时回退 cgroup 根，不拼接非法路径 =="
+setup_env
+: > "$ZAG_CGROUP_PROC_FILE"
+export STUB_AGENT_EXITS="42"
+rc=$(run_entrypoint)
+assert_eq 0 "$rc" "T-EP38 入口正常退出"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT" "T-EP38 回退授权 cgroup 根目录"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT/cgroup.procs" "T-EP38 回退授权根 cgroup.procs"
+teardown_env
+
+echo "== T-EP39: cgroup 授权失败仅忽略，不阻断保活 =="
+setup_env
+export STUB_CHOWN_MODE=fail
+export STUB_AGENT_EXITS="42"
+rc=$(run_entrypoint)
+assert_eq 0 "$rc" "T-EP39 授权失败入口仍正常退出"
+assert_arg "$STUB_DIR/chown_invocations" "$ZAG_CGROUP_ROOT/init.scope" "T-EP39 仍尝试授权当前 cgroup"
+assert_eq 1 "$(count_lines "$STUB_DIR/agent_starts")" "T-EP39 仍启动 agent-gear"
 teardown_env
 
 echo

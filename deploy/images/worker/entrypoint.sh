@@ -55,6 +55,9 @@ set -euo pipefail
 WORKER_UID=1000
 WORKER_GID=1000
 WORKER_HOME=/home/worker
+# cgroup v2 挂载根与进程 cgroup 查询文件；仅测试用环境变量覆盖（默认 /sys/fs/cgroup 与 /proc/self/cgroup）。
+CGROUP_ROOT="${ZAG_CGROUP_ROOT:-/sys/fs/cgroup}"
+CGROUP_PROC_FILE="${ZAG_CGROUP_PROC_FILE:-/proc/self/cgroup}"
 # nvm 落点；仅测试用 ZAG_WORKER_NVM_DIR 指向临时目录（避免触碰真实 /home/worker）。
 WORKER_NVM_DIR="${ZAG_WORKER_NVM_DIR:-$WORKER_HOME/.nvm}"
 # nvm / Node.js 安装来源：默认值全部收敛在入口（镜像不再固化相关 ARG/ENV）；
@@ -127,6 +130,26 @@ run_as_worker_exec() {
         NVM_DIR="$WORKER_NVM_DIR" NVM_SYMLINK_CURRENT=true \
         NVM_NODEJS_ORG_MIRROR="$NVM_NODEJS_ORG_MIRROR" \
         PNPM_HOME="$PNPM_HOME" PATH="$WORKER_PATH" "$@"
+}
+
+# 将 cgroup v2 权限委托给 worker（root 阶段执行，位于启动 agent-gear 之前）：
+# agent-gear 以 worker 身份运行，创建 `/sys/fs/cgroup/zag-scope-*` 子树并把子进程迁入时，
+# cgroup v2 要求同时具备根目录（公共祖先）与当前/目标 cgroup 的 cgroup.procs 写权限；
+# cgroupfs 权限不持久，每次容器启动都需重新委托。失败仅忽略，由 agent-gear 能力探测降级。
+prepare_resource_scope_cgroup() {
+  local cgroup_rel="" current=""
+  cgroup_rel="$(awk -F: '$2 == "" { print $3; exit }' "$CGROUP_PROC_FILE" 2>/dev/null || true)"
+  case "$cgroup_rel" in
+    /*) ;;
+    *) cgroup_rel="/" ;;
+  esac
+  current="${CGROUP_ROOT}${cgroup_rel%/}"
+  chown "$WORKER_UID:$WORKER_GID" \
+    "$CGROUP_ROOT" \
+    "$CGROUP_ROOT/cgroup.procs" \
+    "$current" \
+    "$current/cgroup.procs" \
+    2>/dev/null || true
 }
 
 # 重写 /etc/profile.d/nvm.sh 的幂等标记块（登录 shell 生效）：先清旧块再追加。
@@ -551,6 +574,9 @@ main() {
 
   trap 'shutdown SIGTERM' SIGTERM
   trap 'shutdown SIGINT' SIGINT
+
+  # root 阶段先把 cgroup v2 根/当前 cgroup 权限委托给 worker（每次启动执行；失败不阻断）。
+  prepare_resource_scope_cgroup
 
   # 先写登录 shell 接线，再重建被云存储卷遮蔽的主目录工具链（幂等），随后确保 pnpm 就绪
   # （任何工作负载脚本下发前），最后进入自更新/保活链路。
