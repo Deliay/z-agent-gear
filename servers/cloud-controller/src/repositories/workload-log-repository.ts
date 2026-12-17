@@ -23,6 +23,8 @@ export interface CloudWorkloadLogEntity {
   required: boolean;
   /** 触发来源：start / runtime；历史记录缺省 start。 */
   trigger: 'start' | 'runtime';
+  /** 批次标识：同一批 workload:run 创建的记录共享；历史记录缺省 null。 */
+  batchId: string | null;
   /** 调用来源：admin/user/mcp/system；历史记录缺省 admin。 */
   source: 'admin' | 'user' | 'mcp' | 'system';
   exitCode: number | null;
@@ -45,6 +47,8 @@ export interface CreateWorkloadLogInput {
   required?: boolean;
   /** 触发来源；缺省 start。 */
   trigger?: 'start' | 'runtime';
+  /** 批次标识；缺省 null。 */
+  batchId?: string | null;
   /** 调用来源；缺省 admin。 */
   source?: 'admin' | 'user' | 'mcp' | 'system';
   exitCode?: number | null;
@@ -68,6 +72,7 @@ interface RawDoc {
   params?: Record<string, unknown> | null;
   required?: boolean | null;
   trigger?: string | null;
+  batchId?: string | null;
   source?: string | null;
   exitCode?: number | null;
   log?: string | null;
@@ -97,6 +102,7 @@ function toEntity(doc: RawDoc): CloudWorkloadLogEntity {
     params: normalizeParams(doc.params),
     required: doc.required === true,
     trigger: doc.trigger === 'runtime' ? 'runtime' : 'start',
+    batchId: typeof doc.batchId === 'string' && doc.batchId ? doc.batchId : null,
     source:
       doc.source === 'user' || doc.source === 'mcp' || doc.source === 'system'
         ? doc.source
@@ -144,6 +150,7 @@ export class MongoWorkloadLogRepository implements WorkloadLogRepository {
         params: normalizeParams(input.params),
         required: input.required === true,
         trigger: input.trigger ?? 'start',
+        batchId: input.batchId ?? null,
         source: input.source ?? 'admin',
         exitCode: input.exitCode ?? null,
         log: input.log ?? '',
@@ -221,6 +228,7 @@ export class InMemoryWorkloadLogRepository implements WorkloadLogRepository {
         params: normalizeParams(input.params),
         required: input.required === true,
         trigger: input.trigger ?? 'start',
+        batchId: input.batchId ?? null,
         source: input.source ?? 'admin',
         exitCode: input.exitCode ?? null,
         log: input.log ?? '',
