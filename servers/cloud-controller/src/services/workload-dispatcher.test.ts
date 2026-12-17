@@ -1891,5 +1891,86 @@ describe('WorkloadDispatcher - harness env', () => {
         }),
       ).rejects.toThrow('container is not online');
     });
+
+    it('T-WD-R6: 起始初始化结束较久后安装新工作负载，看门狗不得按历史 init 日志误判超时', async () => {
+      const {
+        repo,
+        dispatcher,
+        workloadRepository,
+        workloadLogRepository,
+        createContainer,
+        advanceTime,
+      } = setup();
+      workloadRepository.add(mkWorkload('w-init-1', 'init-a', { initScript: 'echo a' }));
+      workloadRepository.add(mkWorkload('w-init-2', 'init-b', { initScript: 'echo b' }));
+      const container = await createContainer(['w-init-1', 'w-init-2']);
+      await dispatcher.startInit(container.id);
+      let logs = await workloadLogRepository.findByContainer(container.id);
+      await dispatcher.handleResult(container.id, { logId: logs[0]!.id, status: 'success' });
+      logs = await workloadLogRepository.findByContainer(container.id);
+      await dispatcher.handleResult(container.id, { logId: logs[1]!.id, status: 'success' });
+      expect((await repo.findById(container.id))?.status).toBe('online');
+
+      // 超过起始批次（2 条）的看门狗总预算后再运行期安装。
+      advanceTime(2 * INIT_TIMEOUT_MS + 120000 + 60000);
+      const result = await dispatcher.startRuntimeBatch(container.id, {
+        entries: [
+          { workloadId: 'w-new', workloadName: 'New', script: 'echo new', params: {} },
+        ],
+        source: 'user',
+      });
+
+      // 看门狗下一轮巡检（真实场景约 15s 内）不得把新批次判为超时。
+      await dispatcher.onWatchdog();
+      const runtimeLog = await workloadLogRepository.findById(result.items[0]!.logId);
+      expect(runtimeLog?.status).toBe('running');
+      expect(runtimeLog?.log).not.toContain('初始化超时');
+      expect((await repo.findById(container.id))?.status).toBe('initializing');
+
+      await dispatcher.handleResult(container.id, {
+        logId: result.items[0]!.logId,
+        status: 'success',
+      });
+      const updated = await repo.findById(container.id);
+      expect(updated?.status).toBe('online');
+      expect(updated?.installedWorkloads).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ workloadId: 'w-new', name: 'New', source: 'user' }),
+        ]),
+      );
+    });
+
+    it('T-WD-R7: 多次 runtime 安装之间的批次预算互不污染', async () => {
+      const { repo, dispatcher, workloadLogRepository, advanceTime } = setup();
+      const container = await repo.create({
+        name: 'zag-worker-runtime-repeat',
+        namespace: 'zag-workers',
+        purpose: 'idle',
+        image: 'zero-tools/zag-worker:latest',
+        status: 'online',
+      });
+
+      const first = await dispatcher.startRuntimeBatch(container.id, {
+        entries: [{ workloadId: 'w-1', workloadName: 'One', script: 'echo 1', params: {} }],
+        source: 'user',
+      });
+      await dispatcher.handleResult(container.id, {
+        logId: first.items[0]!.logId,
+        status: 'success',
+      });
+      expect((await repo.findById(container.id))?.status).toBe('online');
+
+      // 超过上一 runtime 批次的看门狗预算后再安装下一个工作负载。
+      advanceTime(INIT_TIMEOUT_MS + 120000 + 60000);
+      const second = await dispatcher.startRuntimeBatch(container.id, {
+        entries: [{ workloadId: 'w-2', workloadName: 'Two', script: 'echo 2', params: {} }],
+        source: 'user',
+      });
+
+      await dispatcher.onWatchdog();
+      const secondLog = await workloadLogRepository.findById(second.items[0]!.logId);
+      expect(secondLog?.status).toBe('running');
+      expect(secondLog?.log).not.toContain('初始化超时');
+    });
   });
 });

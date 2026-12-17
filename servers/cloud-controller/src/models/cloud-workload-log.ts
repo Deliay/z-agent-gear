@@ -46,6 +46,8 @@ const cloudWorkloadLogSchema = new mongoose.Schema(
     required: { type: Boolean, default: false },
     // 触发来源：start（容器启动初始化）/ runtime（在线安装或系统脚本）；历史记录缺省 start
     trigger: { type: String, enum: ['start', 'runtime'], default: 'start' },
+    // 批次标识：同一批 workload:run 创建的记录共享；历史记录缺省 null
+    batchId: { type: String, default: null },
     // 调用来源：admin/user/mcp/system；历史记录缺省 admin
     source: { type: String, enum: ['admin', 'user', 'mcp', 'system'], default: 'admin' },
     exitCode: { type: Number, default: null },
