@@ -5,7 +5,7 @@ import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
-import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { WorkingDirectory } from '../models/working-directory.js';
 import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -181,6 +181,7 @@ export class SessionImportService {
     acpSessionIds: string[],
     acpServerType: string = 'opencode',
   ): Promise<ImportSessionResult[]> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');

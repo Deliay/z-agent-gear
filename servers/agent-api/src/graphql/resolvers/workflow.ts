@@ -202,8 +202,8 @@ export function mapInstance(doc: Doc) {
     // 接续历史（时间升序；存量行缺字段归一为空数组）
     continuationHistory: ((doc.continuationHistory as Doc[]) ?? []).map((entry) => ({
       fromControllerId: toId(entry.fromControllerId),
-      fromWorkingDirectoryId: toId(pickWorkingDirectoryId(entry, 'fromWorkspaceId')),
-      fromWorkspaceId: toId(pickWorkingDirectoryId(entry, 'fromWorkspaceId')),
+      fromWorkingDirectoryId: toId(entry.fromWorkingDirectoryId ?? entry.fromWorkspaceId),
+      fromWorkspaceId: toId(entry.fromWorkingDirectoryId ?? entry.fromWorkspaceId),
       toControllerId: toId(entry.toControllerId),
       toWorkingDirectoryId: toId(entry.toWorkingDirectoryId ?? entry.toWorkspaceId),
       toWorkspaceId: toId(entry.toWorkingDirectoryId ?? entry.toWorkspaceId),

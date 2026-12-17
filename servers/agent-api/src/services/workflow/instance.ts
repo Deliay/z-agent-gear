@@ -262,7 +262,7 @@ class WorkflowInstanceService {
         workspace.defaultBranch = resolved;
       } else if (needsWorktree) {
         throw new Error(
-          '该工作流包含需要 Worktree 隔离的节点，但工作区不是 Git 仓库（未设置默认分支），无法实例化',
+          '该工作流包含需要 Worktree 隔离的节点，但工作目录不是 Git 仓库（未设置默认分支），无法实例化',
         );
       }
       // 仅 createWorkflowWorktree=true 但非 Git 工作区：忽略 Worktree（不阻断实例化，字段保持 null）。

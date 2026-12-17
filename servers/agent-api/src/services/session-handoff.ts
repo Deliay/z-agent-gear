@@ -24,7 +24,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { config } from '../config/index.js';
-import { actorFilter } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { assertHarnessKey } from './workload-visibility.js';
 import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { sessionService } from './session.js';
@@ -186,6 +186,11 @@ export class SessionHandoffService {
     input: HandoffSessionServiceInput,
     userId: string,
   ): Promise<{ session: Record<string, unknown> }> {
+    try {
+      assertWorkspaceWritable(getWorkspaceContext());
+    } catch (err) {
+      throw new GraphQLError(err instanceof Error ? err.message : String(err));
+    }
     const startedAt = Date.now();
     const source = (await Session.findOne({
       _id: input.sourceSessionId,

@@ -489,7 +489,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           success: false,
           skipped: false,
           rejected: true,
-          error: 'worktree path is not managed by this workspace',
+          error: 'worktree path is not managed by this working directory',
         });
         expect((await readGroup(wg.id))?.worktreeCleanupState).toBe('NONE');
         expect(fake.removedPaths).toHaveLength(0);

@@ -1370,6 +1370,7 @@ export function mapAgentGearUpgradeError(err: unknown): string {
   'stop the cloud host before deleting',
   'stopping this cloud host will permanently lose all active sessions',
   'session is ended',
+  'global workspace is read-only',
   // 云存储（创建云容器挂载）
   'storage feature is disabled',
   'storage not found',

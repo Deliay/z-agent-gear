@@ -1126,7 +1126,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         );
       fake.events.length = 0;
       const message = await gqlError(DESTROY_ONE, { id: wg.id, memberId: wg.dev.id }, user.token);
-      expect(message).toBe('worktree path is not managed by this workspace');
+      expect(message).toBe('worktree path is not managed by this working directory');
       const row = (await memberRows(wg.id)).find((entry) => entry.slug === 'dev');
       expect(row?.worktreeCleanupState ?? 'NONE').toBe('NONE');
       expect(fake.events).toHaveLength(0);
@@ -1159,7 +1159,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         rejected: true,
         success: false,
         skipped: false,
-        error: 'worktree path is not managed by this workspace',
+        error: 'worktree path is not managed by this working directory',
       });
       expect(fake.events).toHaveLength(0);
       const rowsAfter = await memberRows(wg.id);

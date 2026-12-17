@@ -222,3 +222,25 @@ describe('ConfiguredWorkflowService.deleteRepoScopedByController', () => {
     expect(count).toBe(3);
   });
 });
+
+describe('configureFromRepo 全局只读工作区入口保护（#482）', () => {
+  it('控制器/工作目录查询与能力探测前拒绝且不落库', async () => {
+    vi.clearAllMocks();
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        configuredWorkflowService.configureFromRepo('user-1', makeInput() as never),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(workingDirectoryService.findById).not.toHaveBeenCalled();
+    expect(Controller.findOne).not.toHaveBeenCalled();
+    expect(ConfiguredWorkflow.create).not.toHaveBeenCalled();
+  });
+});

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { Controller } from '../models/controller.js';
-import { actorFilter } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { workingDirectoryService } from './working-directory.js';
 import { workingDirectoryFieldFilter } from './working-directory-compat.js';
@@ -68,7 +68,8 @@ class CloudHostIssuesLinkageService {
   }
 
   async create(userId: string, input: CloudHostIssuesLinkageInput): Promise<Doc> {
-    const controllerId = input.controllerId;
+    assertWorkspaceWritable(getWorkspaceContext());
+        const controllerId = input.controllerId;
     const controller = await this.requireSupportedController(userId, controllerId);
     const isLocal = controller.type === 'local';
     const validated = await this.validate(userId, controllerId, isLocal, input);
@@ -116,7 +117,8 @@ class CloudHostIssuesLinkageService {
   }
 
   async update(userId: string, id: string, input: CloudHostIssuesLinkageInput): Promise<Doc> {
-    const existing = await this.findOwned(userId, id);
+    assertWorkspaceWritable(getWorkspaceContext());
+        const existing = await this.findOwned(userId, id);
     const controllerId = String(existing.controllerId);
     const controller = await this.requireSupportedController(userId, controllerId);
     const isLocal = controller.type === 'local';
@@ -148,7 +150,8 @@ class CloudHostIssuesLinkageService {
   }
 
   async remove(userId: string, id: string): Promise<boolean> {
-    if (!mongoose.isValidObjectId(id)) return false;
+    assertWorkspaceWritable(getWorkspaceContext());
+        if (!mongoose.isValidObjectId(id)) return false;
     const row = await CloudHostIssuesLinkage.findOne({ _id: id, userId }).lean();
     if (!row) return false;
 
@@ -177,7 +180,8 @@ class CloudHostIssuesLinkageService {
    * 云容器与本地控制器同口径（本地按配置的标签 × 仓库删除，不同工作区复用同标签名互不干扰）。
    */
   async cleanup(userId: string, controllerId: string): Promise<CloudHostIssuesLabelCleanupResult> {
-    await this.requireSupportedController(userId, controllerId);
+    assertWorkspaceWritable(getWorkspaceContext());
+        await this.requireSupportedController(userId, controllerId);
     const rows = await CloudHostIssuesLinkage.find({ userId, controllerId }).lean();
     const deleted: string[] = [];
     const failed: string[] = [];

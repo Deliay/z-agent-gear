@@ -79,6 +79,7 @@ import { sessionQueueService } from './session-queue.js';
 import { modelSummaryClient } from './model-summary-client.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { sessionHandoffService } from './session-handoff.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 const redisStore = new Map<string, string>();
 const mockRedis = {
@@ -573,5 +574,30 @@ describe('session-handoff legacy working directory cwd fallback', () => {
       'user-1',
       expect.objectContaining({ workspaceId: String(legacyId) }),
     );
+  });
+});
+
+describe('session-handoff 全局只读工作区入口保护（#482）', () => {
+  it('在 git status / 模型摘要 / createHandoff 前拒绝', async () => {
+    vi.clearAllMocks();
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    const source = sourceDoc();
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        sessionHandoffService.handoffSession(baseInput(source), 'user-1'),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Session.findOne).not.toHaveBeenCalled();
+    expect(gitChangesService.status).not.toHaveBeenCalled();
+    expect(modelSummaryClient.generateText).not.toHaveBeenCalled();
+    expect(sessionService.createHandoff).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 });

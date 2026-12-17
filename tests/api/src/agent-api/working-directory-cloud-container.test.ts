@@ -1206,6 +1206,33 @@ describe('API-WDC14~18 工作流 / 工作组 / 知识库', () => {
       expect(String(row?.workingDirectoryId)).toBe(w.id);
       expect(String(row?.workspaceId)).toBe(w.id);
       expect(String(row?.resourceWorkspaceId)).toBe(tenantWs);
+
+      // 仅含新字段 fromWorkingDirectoryId/toWorkingDirectoryId 的 continuationHistory 行：
+      // canonical 与旧别名输出必须同值（不得因 pick 固定读 workingDirectoryId 丢值）
+      await updateDbDoc(
+        'workflowinstances',
+        { _id: new mongoose.Types.ObjectId(i2.id) },
+        {
+          $set: {
+            continuationHistory: [
+              {
+                fromControllerId: new mongoose.Types.ObjectId(fake.controllerId),
+                fromWorkingDirectoryId: new mongoose.Types.ObjectId(w.id),
+                toControllerId: new mongoose.Types.ObjectId(fake.controllerId),
+                toWorkingDirectoryId: new mongoose.Types.ObjectId(w.id),
+                at: new Date(),
+              },
+            ],
+          },
+        },
+      );
+      const onlyNewHistory = await queryWorkflowInstance(user.token, i2.id);
+      expect(onlyNewHistory.continuationHistory[0]).toMatchObject({
+        fromWorkingDirectoryId: w.id,
+        fromWorkspaceId: w.id,
+        toWorkingDirectoryId: w.id,
+        toWorkspaceId: w.id,
+      });
     },
     60_000,
   );
@@ -2392,6 +2419,113 @@ describe('API-WDC24~31 权限、多租户、只读、未登录与旧数据 fallb
           'global workspace is read-only',
         );
       }
+      // 其余写服务入口：读锁前/控制器命令与模型调用前统一顶层拒绝（非 per-item 吞错）
+      const expectGqlReadOnly = async (
+        label: string,
+        query: string,
+        variables: Record<string, unknown>,
+      ) => {
+        const err = await gqlError(query, variables, developer.token, devHeaders);
+        expect(err.errors.length, `${label} 应返回 GraphQL errors`).toBeGreaterThan(0);
+        expect(err.message, label).toBe('global workspace is read-only');
+      };
+      const randomId = new mongoose.Types.ObjectId().toString();
+      await expectGqlReadOnly(
+        'continueWorkflowInstance',
+        `mutation($id: ID!, $input: ContinueWorkflowInstanceInput!) { continueWorkflowInstance(id: $id, input: $input) { id } }`,
+        {
+          id: randomId,
+          input: {
+            controllerId: fake.controllerId,
+            workingDirectoryId: w.id,
+            createWorkflowWorktree: true,
+            harnessMappings: [],
+          },
+        },
+      );
+      await expectGqlReadOnly(
+        'importHistorySessions',
+        `mutation($controllerId: ID!, $workingDirectoryId: ID, $sessionIds: [String!]!) { importHistorySessions(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, sessionIds: $sessionIds) { sessionId success error } }`,
+        {
+          controllerId: fake.controllerId,
+          workingDirectoryId: w.id,
+          sessionIds: ['hist-ro-1'],
+        },
+      );
+      await expectGqlReadOnly(
+        'handoffSession',
+        `mutation($input: HandoffSessionInput!) { handoffSession(input: $input) { session { id } } }`,
+        {
+          input: {
+            sourceSessionId: adminSession.id,
+            targetAcpServerType: 'opencode',
+          },
+        },
+      );
+      await expectGqlReadOnly(
+        'configureRepoWorkflow',
+        `mutation($input: ConfigureRepoWorkflowInput!) { configureRepoWorkflow(input: $input) { id } }`,
+        {
+          input: {
+            workingDirectoryId: w.id,
+            fileName: 'dev.json',
+            name: 'ro-repo-cfg',
+            nodes: defaultWorkflowNodes(),
+          },
+        },
+      );
+      for (const [label, query, variables] of [
+        [
+          'configureWorkflow',
+          `mutation($templateId: ID!, $input: ConfigureWorkflowInput!) { configureWorkflow(templateId: $templateId, input: $input) { id } }`,
+          {
+            templateId: randomId,
+            input: { controllerId: fake.controllerId, name: 'ro-cfg', nodes: defaultWorkflowNodes() },
+          },
+        ],
+        [
+          'updateConfiguredWorkflow',
+          `mutation($id: ID!, $input: ConfigureWorkflowInput!) { updateConfiguredWorkflow(id: $id, input: $input) { id } }`,
+          {
+            id: randomId,
+            input: { controllerId: fake.controllerId, name: 'ro-cfg', nodes: defaultWorkflowNodes() },
+          },
+        ],
+      ] as const) {
+        await expectGqlReadOnly(label, query, variables as unknown as Record<string, unknown>);
+      }
+      const linkageInput = {
+        controllerId: fake.controllerId,
+        workingDirectoryId: w.id,
+        configuredWorkflowId: randomId,
+        labelName: 'ro-linkage',
+        repoFullNames: ['a/b'],
+      };
+      for (const [label, query, variables] of [
+        [
+          'createCloudHostIssuesLinkage',
+          `mutation($input: CloudHostIssuesLinkageInput!) { createCloudHostIssuesLinkage(input: $input) { id } }`,
+          { input: linkageInput },
+        ],
+        [
+          'updateCloudHostIssuesLinkage',
+          `mutation($id: ID!, $input: CloudHostIssuesLinkageInput!) { updateCloudHostIssuesLinkage(id: $id, input: $input) { id } }`,
+          { id: randomId, input: linkageInput },
+        ],
+        [
+          'deleteCloudHostIssuesLinkage',
+          `mutation($id: ID!) { deleteCloudHostIssuesLinkage(id: $id) }`,
+          { id: randomId },
+        ],
+        [
+          'cleanupCloudHostIssuesLabels',
+          `mutation($controllerId: ID!) { cleanupCloudHostIssuesLabels(controllerId: $controllerId) { deleted failed } }`,
+          { controllerId: fake.controllerId },
+        ],
+      ] as const) {
+        await expectGqlReadOnly(label, query, variables as unknown as Record<string, unknown>);
+      }
+
       // 只读查询仍可用
       expect(
         (await queryWorkingDirectories(developer.token, fake.controllerId, devHeaders)).map(

@@ -1137,7 +1137,7 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
         expect(body.errors).toBeUndefined();
         const payload = body.data!.revertSessionToCheckpoint;
         expect(payload.success).toBe(false);
-        expect(String(payload.error)).toContain('代码回退失败，请手动检查工作区后再恢复会话');
+        expect(String(payload.error)).toContain('代码回退失败，请手动检查运行目录后再恢复会话');
         expect(String(payload.error)).not.toContain('已回退');
         expect(controller.resumePayloads.length).toBe(resumesBefore);
         const reverted = await mongoose.connection.collection('acpmessages').countDocuments({

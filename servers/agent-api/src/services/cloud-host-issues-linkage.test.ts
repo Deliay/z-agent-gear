@@ -37,6 +37,7 @@ import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { CloudHostIssuesLinkage } from '../models/cloud-host-issues-linkage.js';
 import { githubService } from './github.js';
 import { workingDirectoryService } from './working-directory.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 const userId = 'user-1';
 const controllerId = '507f1f77bcf86cd799439011';
@@ -415,5 +416,51 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
     vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(null) as never);
     await expect(cloudHostIssuesLinkageService.remove(userId, linkageId)).resolves.toBe(false);
     await expect(cloudHostIssuesLinkageService.remove(userId, 'bad-id')).resolves.toBe(false);
+  });
+});
+
+describe('CloudHostIssuesLinkage 全局只读工作区入口保护（#482）', () => {
+  const readOnlyContext = {
+    id: 'ws-global',
+    tenantId: 'tenant-1',
+    type: 'global' as const,
+    role: 'developer' as const,
+    readOnly: true,
+    globalWorkspaceId: 'ws-global',
+  };
+
+  it('create/update/remove/cleanup 在任何 DB / GitHub 副作用前拒绝；deleteByController 后台级联不受影响', async () => {
+    vi.clearAllMocks();
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        cloudHostIssuesLinkageService.create(userId, baseInput({ workingDirectoryId: 'ws-1' })),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        cloudHostIssuesLinkageService.update(userId, linkageId, baseInput({ workingDirectoryId: 'ws-1' })),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () => cloudHostIssuesLinkageService.remove(userId, linkageId)),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () => cloudHostIssuesLinkageService.cleanup(userId, controllerId)),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Controller.findOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.findOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.create).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.updateOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.deleteOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.deleteMany).not.toHaveBeenCalled();
+    expect(githubService.ensureIssueLabel).not.toHaveBeenCalled();
+    expect(githubService.deleteIssueLabel).not.toHaveBeenCalled();
+
+    vi.mocked(CloudHostIssuesLinkage.deleteMany).mockResolvedValue({ deletedCount: 2 } as never);
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        cloudHostIssuesLinkageService.deleteByController(controllerId),
+      ),
+    ).resolves.toBe(2);
   });
 });

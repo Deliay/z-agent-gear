@@ -470,7 +470,7 @@ describe('destroyMemberWorktree（API-WGWT2/4/5/6/7）', () => {
     });
     await expect(
       destroyMemberWorktree(String(USER_ID), groupId, String(member._id)),
-    ).rejects.toThrowError('worktree path is not managed by this workspace');
+    ).rejects.toThrowError('worktree path is not managed by this working directory');
     const row = await WorkgroupMember.findById(member._id).lean();
     expect(row!.worktreeCleanupState).toBe('NONE');
     expect(row!.worktreeCleanupAttemptedAt ?? null).toBeNull();
@@ -626,7 +626,7 @@ describe('destroyGroupWorktrees（API-WGWT3/5）', () => {
       success: false,
       skipped: false,
       rejected: true,
-      error: 'worktree path is not managed by this workspace',
+      error: 'worktree path is not managed by this working directory',
     });
     const evilRow = await WorkgroupMember.findById(evil._id).lean();
     expect(evilRow!.worktreeCleanupState).toBe('NONE');

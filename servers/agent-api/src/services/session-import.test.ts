@@ -64,6 +64,7 @@ import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
 import { WorkingDirectory } from '../models/working-directory.js';
 import { getRedisClient } from '../middleware/redis.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 const mockRedis = {
   set: vi.fn(),
@@ -668,5 +669,28 @@ describe('SessionImportService', () => {
       expect(result[1].acpSessionId).toBe('hist-2');
       vi.useRealTimers();
     });
+  });
+});
+
+describe('importSessions 全局只读工作区入口保护（#482）', () => {
+  it('顶层拒绝且不查询控制器 / 不发布 acp:load-session / 不落库', async () => {
+    vi.clearAllMocks();
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        sessionImportService.importSessions('user-1', 'ctrl-1', 'dev', 'ws-1', ['hist-1']),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Controller.findOne).not.toHaveBeenCalled();
+    expect(WorkingDirectory.findOne).not.toHaveBeenCalled();
+    expect(Session.create).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
   });
 });

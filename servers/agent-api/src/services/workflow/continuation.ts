@@ -5,7 +5,7 @@ import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
 import { GraphQLError } from 'graphql';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { getAvailableServerTypes } from './capability.js';
-import { getWorkspaceContext, actorFilter } from '../workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from '../workspace-context.js';
 import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-worktree.js';
 import { invalidateWorkflowInstanceCache } from './instance.js';
@@ -52,12 +52,12 @@ export const CONTINUATION_MESSAGES = {
   deleted: '工作流实例已删除',
   finished: '工作流实例已完成，无需接续',
   available: '工作流实例当前可用，无需接续',
-  workspaceInvalid: '工作区不存在、无权限或不属于该控制器',
+  workspaceInvalid: '工作目录不存在、无权限或不属于该控制器',
   mappingsNotExact: 'Harness 映射必须恰好覆盖全部未完成 AI 节点',
   mappingInvalidNode: (name: string) => `Harness 映射包含非 AI 或已完成节点：${name}`,
   harnessUnsupported: (type: string) => `控制器不支持该 Harness 类型: ${type}`,
   modeModelInvalid: 'Mode/Model 配置不合法（长度上限 128）',
-  notGitRepo: '该工作区不是 Git 仓库（未设置默认分支），无法创建 Worktree',
+  notGitRepo: '该工作目录不是 Git 仓库（未设置默认分支），无法创建 Worktree',
   concurrent: '实例已被并发接续或状态已变化，请刷新后重试',
   nodeFailedReason: '控制器不可用，工作流已接续到新环境，请重启节点继续执行',
 } as const;
@@ -173,6 +173,7 @@ export async function continueWorkflowInstance(
   instanceId: string,
   input: ContinueWorkflowInstanceInput,
 ): Promise<IWorkflowInstance> {
+  assertWorkspaceWritable(getWorkspaceContext());
   return workflowEngine.withInstanceLock(instanceId, (ctx) =>
     continueWorkflowInstanceLocked(userId, instanceId, input, ctx),
   );

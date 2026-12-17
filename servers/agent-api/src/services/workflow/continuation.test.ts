@@ -60,6 +60,7 @@ import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-workt
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine } from './engine.js';
 import { CONTINUATION_MESSAGES, continueWorkflowInstance } from './continuation.js';
+import { runWithWorkspace } from '../workspace-context.js';
 
 vi.mocked(workflowEngine.withInstanceLock).mockImplementation((async (
   id: string,
@@ -685,5 +686,34 @@ describe('continueWorkflowInstance', () => {
     expect((update as { $push: unknown }).$push).toBeDefined();
     const arrayFilters = (options as { arrayFilters: Record<string, unknown>[] }).arrayFilters;
     expect(arrayFilters).toContainEqual({ 'u.status': { $ne: 'DONE' } });
+  });
+});
+
+describe('continueWorkflowInstance 全局只读工作区入口保护（#482）', () => {
+  it('锁/能力探测/默认分支/Worktree 创建前拒绝且零副作用', async () => {
+    vi.clearAllMocks();
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        continueWorkflowInstance('user-1', 'inst-1', {
+          controllerId: 'ctrl-1',
+          workingDirectoryId: 'ws-1',
+          createWorkflowWorktree: true,
+          harnessMappings: [],
+        }),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(workflowEngine.withInstanceLock).not.toHaveBeenCalled();
+    expect(WorkflowInstance.findOne).not.toHaveBeenCalled();
+    expect(getAvailableServerTypes).not.toHaveBeenCalled();
+    expect(resolveWorkingDirectoryDefaultBranch).not.toHaveBeenCalled();
+    expect(createWorkflowWorktree).not.toHaveBeenCalled();
   });
 });

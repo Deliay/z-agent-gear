@@ -185,7 +185,7 @@ interface ControllerDiffResult {
 
 const ERROR_MESSAGES: Record<GitErrorCode, string> = {
   GIT_NOT_A_REPO: '当前会话不在 Git 仓库中',
-  PATH_OUT_OF_BOUNDS: '文件路径不在当前会话工作区内',
+  PATH_OUT_OF_BOUNDS: '文件路径不在当前会话运行目录内',
   CHECKPOINT_NOT_FOUND: '所选轮次快照不可用',
   BASE_REF_NOT_FOUND: '基准分支不存在，无法对比',
   DIFF_UNAVAILABLE: '差异获取失败，请稍后重试',
@@ -198,7 +198,7 @@ const ERROR_MESSAGES: Record<GitErrorCode, string> = {
   PR_HEAD_NOT_PUSHED: '当前分支尚未推送到远端，请先推送后再创建 PR',
   GITHUB_NOT_BOUND: '未绑定 GitHub，无法创建 PR',
   GH_UNAVAILABLE: '当前环境不支持创建/查看 PR',
-  WORKSPACE_SHARED: '当前工作区正被其他活跃会话共享，无法执行写操作',
+  WORKSPACE_SHARED: '当前工作目录正被其他活跃会话共享，无法执行写操作',
   MODEL_UNAVAILABLE: 'AI 生成失败，请手写提交说明',
   INSUFFICIENT_BALANCE: '模型余额不足，无法生成提交说明',
   CONTROLLER_UNAVAILABLE: '执行环境离线或超时，请稍后重试',

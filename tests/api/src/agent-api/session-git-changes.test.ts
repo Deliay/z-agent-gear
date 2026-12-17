@@ -701,7 +701,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(invalid.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'PATH_OUT_OF_BOUNDS',
-      error: '文件路径不在当前会话工作区内',
+      error: '文件路径不在当前会话运行目录内',
     });
     expect(controller.stagePayloads.length).toBe(before);
 
@@ -727,7 +727,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(ctrlRejected.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'PATH_OUT_OF_BOUNDS',
-      error: '文件路径不在当前会话工作区内',
+      error: '文件路径不在当前会话运行目录内',
     });
   });
 
@@ -1309,7 +1309,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(shared.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'WORKSPACE_SHARED',
-      error: '当前工作区正被其他活跃会话共享，无法执行写操作',
+      error: '当前工作目录正被其他活跃会话共享，无法执行写操作',
     });
     await mongoose.connection.collection('sessions').deleteOne({ _id: siblingId });
   }, 60_000);
@@ -1410,6 +1410,6 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       filePath: '../etc/passwd',
     });
     expect(invalidPath.errors?.[0]?.extensions?.code).toBe('PATH_OUT_OF_BOUNDS');
-    expect(invalidPath.errors?.[0]?.message).toBe('文件路径不在当前会话工作区内');
+    expect(invalidPath.errors?.[0]?.message).toBe('文件路径不在当前会话运行目录内');
   });
 });

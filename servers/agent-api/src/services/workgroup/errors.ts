@@ -17,4 +17,4 @@ export class WorkgroupError extends Error {
 }
 
 /** Worktree 路径越界/未登记的统一文案（GraphQL 与 MCP message 同文，D-C2 单一来源） */
-export const WORKTREE_PATH_INVALID_MESSAGE = 'worktree path is not managed by this workspace';
+export const WORKTREE_PATH_INVALID_MESSAGE = 'worktree path is not managed by this working directory';
