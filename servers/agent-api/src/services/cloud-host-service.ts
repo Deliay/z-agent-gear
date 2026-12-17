@@ -9,7 +9,7 @@ import { CloudContainer } from '../models/cloud-container.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { WorkingDirectory } from '../models/working-directory.js';
-import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
+import { deleteWorkingDirectoryRows, legacyFindOneWorkingDirectory, pickWorkingDirectoryId } from './working-directory-compat.js';
 import { GitHubAccount } from '../models/github-account.js';
 import { Session } from '../models/session.js';
 import { billingClient, BillingServiceUnavailableError, InsufficientBalanceError } from './billing-client.js';
@@ -693,6 +693,7 @@ export class CloudHostService {
     ];
     if (input.workspaceId) {
       tasks.push(WorkingDirectory.deleteOne({ _id: input.workspaceId }));
+      tasks.push(deleteWorkingDirectoryRows(input.workspaceId));
     }
     tasks.push(Controller.deleteOne({ _id: input.controllerId }));
     if (input.keyId) {
@@ -1312,11 +1313,12 @@ export class CloudHostService {
       githubAccountId: host.githubAccountId ? String(host.githubAccountId) : null,
       // 契约 CloudHost.workspaceId = 租户工作区（模型字段 resourceWorkspaceId）
       workspaceId: host.resourceWorkspaceId ? String(host.resourceWorkspaceId) : null,
-      workingDirectoryId: (host.workingDirectoryId ?? host.workspaceId)
-        ? String(host.workingDirectoryId ?? host.workspaceId)
-        : null,
-      hasDefaultWorkingDirectory: Boolean(host.workingDirectoryId ?? host.workspaceId),
-      hasDefaultWorkspace: Boolean(host.workingDirectoryId ?? host.workspaceId),
+      workingDirectoryId: (() => {
+        const value = pickWorkingDirectoryId(host, 'workspaceId');
+        return value ? String(value) : null;
+      })(),
+      hasDefaultWorkingDirectory: Boolean(pickWorkingDirectoryId(host, 'workspaceId')),
+      hasDefaultWorkspace: Boolean(pickWorkingDirectoryId(host, 'workspaceId')),
       // CloudHost.storage / storageRestoring 的字段级 resolver 数据源
       storageId: host.storageId ? String(host.storageId) : null,
       // CloudHost.spec 字段级 resolver 数据源（创建时快照；旧版云容器全 null）

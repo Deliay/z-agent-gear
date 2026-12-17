@@ -13,7 +13,7 @@ import { CloudHost } from '../models/cloud-host.js';
 import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { WorkingDirectory } from '../models/working-directory.js';
-import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
+import { legacyFindOneWorkingDirectory, pickWorkingDirectoryId, workingDirectoryFieldFilter, workingDirectoryFieldWriteSet } from './working-directory-compat.js';
 import { Workgroup } from '../models/workgroup.js';
 import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -982,8 +982,7 @@ export class SessionService {
           }
         : {}),
       // 工作目录归属（canonical + 旧字段双写）
-      workingDirectoryId,
-      controllerWorkspaceId: workingDirectoryId,
+      ...workingDirectoryFieldWriteSet(workingDirectoryId, 'controllerWorkspaceId'),
       // 租户工作区/租户归属显式落库（后台链路无 ALS 上下文时由控制器继承，见上）
       ...(targetTenantId ? { tenantId: targetTenantId } : {}),
       ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
@@ -1189,8 +1188,10 @@ export class SessionService {
       cwd: src.cwd,
       worktreePath: src.worktreePath,
       worktreeBranch: src.worktreeBranch,
-      workingDirectoryId: src.workingDirectoryId ?? src.controllerWorkspaceId ?? null,
-      controllerWorkspaceId: src.workingDirectoryId ?? src.controllerWorkspaceId ?? null,
+      ...workingDirectoryFieldWriteSet(
+        src.workingDirectoryId ?? src.controllerWorkspaceId ?? null,
+        'controllerWorkspaceId',
+      ),
       ...(src.workspaceId ? { workspaceId: src.workspaceId } : {}),
       tenantId: src.tenantId,
       ...(src.workflowInstanceId ? { workflowInstanceId: src.workflowInstanceId } : {}),
@@ -1920,10 +1921,7 @@ export class SessionService {
     const exact: Record<string, unknown>[] = workspaceId
       ? await Session.find({
           ...baseFilter,
-          $or: [
-            { workingDirectoryId: workspaceId },
-            { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { controllerWorkspaceId: workspaceId }] },
-          ],
+          ...workingDirectoryFieldFilter(workspaceId, 'controllerWorkspaceId'),
         }).lean()
       : [];
     const wsPath = workspace.path == null ? null : String(workspace.path);
@@ -2666,12 +2664,10 @@ export class SessionService {
         : null,
       systemPrompt: (session as { systemPrompt?: unknown }).systemPrompt ?? null,
       // 工作目录归属（canonical + 旧字段兼容）
-      workingDirectoryId:
-        (session as { workingDirectoryId?: unknown }).workingDirectoryId
-          ? String((session as { workingDirectoryId?: unknown }).workingDirectoryId)
-          : session.controllerWorkspaceId
-            ? String(session.controllerWorkspaceId)
-            : null,
+      workingDirectoryId: (() => {
+        const value = pickWorkingDirectoryId(session as Record<string, unknown>, 'controllerWorkspaceId');
+        return value ? String(value) : null;
+      })(),
       // 工作目录归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）
       controllerWorkspaceId: session.controllerWorkspaceId
         ? String(session.controllerWorkspaceId)

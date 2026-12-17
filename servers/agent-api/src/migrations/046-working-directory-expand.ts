@@ -5,6 +5,7 @@ import { ensureIndex } from './index-utils.js';
 const log = logger.child({ component: 'migration/046-working-directory-expand' });
 
 export const name = '046-working-directory-expand';
+export const BATCH_SIZE = 500;
 
 type Collection = ReturnType<typeof mongoose.connection.collection>;
 
@@ -55,6 +56,41 @@ function missing(field: string) {
   return { $or: [{ [field]: { $exists: false } }, { [field]: null }] };
 }
 
+function continuationEntryMissing(fromField: string, toField: string) {
+  return {
+    continuationHistory: {
+      $elemMatch: {
+        $or: [
+          { $and: [{ fromWorkspaceId: { $ne: null } }, missing(fromField)] },
+          { $and: [{ toWorkspaceId: { $ne: null } }, missing(toField)] },
+        ],
+      },
+    },
+  };
+}
+
+/** 按批读取 cursor，避免一次性 toArray 全量加载。 */
+async function forEachBatch<T>(
+  cursor: { hasNext(): Promise<boolean>; next(): Promise<T | null> },
+  size: number,
+  handler: (batch: T[]) => Promise<void>,
+): Promise<number> {
+  let total = 0;
+  let batch: T[] = [];
+  while (await cursor.hasNext()) {
+    const next = await cursor.next();
+    if (next === null) break;
+    total += 1;
+    batch.push(next);
+    if (batch.length >= size) {
+      await handler(batch);
+      batch = [];
+    }
+  }
+  if (batch.length > 0) await handler(batch);
+  return total;
+}
+
 export async function run(): Promise<void> {
   const db = mongoose.connection.db;
   if (!db) {
@@ -63,87 +99,99 @@ export async function run(): Promise<void> {
   }
   const stats: Record<string, Record<string, number>> = {};
 
-  // 1. 集合复制：workingdirectories ← controllerworkspaces（保留 _id）
+  // 1. 集合复制：workingdirectories ← controllerworkspaces（保留 _id；按批 upsert 幂等）
   const legacy = db.collection('controllerworkspaces');
   const target = db.collection('workingdirectories') as Collection;
-  const legacyDocs = await legacy.find({}).toArray();
   let copied = 0;
   let skipped = 0;
-  for (const doc of legacyDocs) {
-    const exists = await target.findOne({ _id: doc._id }, { projection: { _id: 1 } });
-    if (exists) {
-      skipped += 1;
-      continue;
-    }
-    const copy: Record<string, unknown> = { ...doc };
-    if (!copy.tenantId && copy.userId) copy.tenantId = copy.userId;
-    await target.insertOne(copy);
-    copied += 1;
-  }
-  stats.workingdirectories = { scanned: legacyDocs.length, copied, skipped };
+  const scannedLegacy = await forEachBatch(
+    legacy.find({}) as never,
+    BATCH_SIZE,
+    async (batch) => {
+      const operations = batch.map((rawDoc) => {
+        const doc = rawDoc as Record<string, unknown>;
+        const { _id, ...rest } = doc;
+        if (!rest.tenantId && rest.userId) rest.tenantId = rest.userId;
+        return {
+          updateOne: {
+            filter: { _id },
+            update: { $setOnInsert: rest },
+            upsert: true,
+          },
+        };
+      });
+      const result = await target.bulkWrite(operations as never, { ordered: false });
+      copied += result.upsertedCount ?? 0;
+      skipped += (result.matchedCount ?? 0) + (result.modifiedCount ?? 0);
+    },
+  );
+  stats.workingdirectories = { scanned: scannedLegacy, copied, skipped };
 
-  // 2. 字段回填（仅补缺失新字段，不覆盖已有新值）
+  // 2. 字段与 continuationHistory 回填（仅补缺失新字段，不覆盖已有新值；聚合管道保证类型与字段引用正确）
   for (const mapping of FIELD_MAPPINGS) {
     const collection = db.collection(mapping.collection) as Collection;
-    const filter: Record<string, unknown> = {
-      [mapping.oldField]: { $ne: null },
-      $and: [missing(mapping.newField)],
-    };
     const scanned = await collection.countDocuments({ [mapping.oldField]: { $ne: null } });
-    const pipeline = [
-      {
-        $set: {
-          [mapping.newField]: `$${mapping.oldField}`,
-          ...(mapping.continuation
-            ? {
-                continuationHistory: {
-                  $map: {
-                    input: { $ifNull: ['$continuationHistory', []] },
-                    as: 'entry',
-                    in: {
-                      $mergeObjects: [
-                        '$$entry',
-                        {
-                          fromWorkingDirectoryId: {
-                            $ifNull: ['$$entry.fromWorkingDirectoryId', '$$entry.fromWorkspaceId'],
-                          },
-                          toWorkingDirectoryId: {
-                            $ifNull: ['$$entry.toWorkingDirectoryId', '$$entry.toWorkspaceId'],
-                          },
-                        },
-                      ],
-                    },
-                  },
-                },
-              }
-            : {}),
-        },
+    const fromField = 'fromWorkingDirectoryId';
+    const toField = 'toWorkingDirectoryId';
+    const filter: Record<string, unknown> = mapping.continuation
+      ? {
+          $or: [
+            { $and: [{ [mapping.oldField]: { $ne: null } }, missing(mapping.newField)] },
+            continuationEntryMissing(fromField, toField),
+          ],
+        }
+      : { $and: [{ [mapping.oldField]: { $ne: null } }, missing(mapping.newField)] };
+
+    const setStage: Record<string, unknown> = {
+      [mapping.newField]: {
+        $ifNull: [`$${mapping.newField}`, `$${mapping.oldField}`],
       },
-    ];
-    const result = await collection.updateMany(filter, pipeline as never);
-    let continuationBackfilled = 0;
+    };
     if (mapping.continuation) {
-      const contResult = await collection.updateMany(
-        {
-          continuationHistory: {
-            $elemMatch: { fromWorkspaceId: { $ne: null }, fromWorkingDirectoryId: null },
+      setStage.continuationHistory = {
+        $map: {
+          input: { $ifNull: ['$continuationHistory', []] },
+          as: 'entry',
+          in: {
+            $mergeObjects: [
+              '$$entry',
+              {
+                [fromField]: {
+                  $ifNull: [`$$entry.${fromField}`, '$$entry.fromWorkspaceId'],
+                },
+                [toField]: {
+                  $ifNull: [`$$entry.${toField}`, '$$entry.toWorkspaceId'],
+                },
+              },
+            ],
           },
         },
-        {
-          $set: {
-            'continuationHistory.$[entry].fromWorkingDirectoryId': '$continuationHistory.$[entry].fromWorkspaceId',
-          },
-        } as never,
-        { arrayFilters: [{ 'entry.fromWorkspaceId': { $ne: null }, 'entry.fromWorkingDirectoryId': null }] },
-      );
-      continuationBackfilled = contResult.modifiedCount ?? 0;
+      };
     }
+    const result = await collection.updateMany(filter, [{ $set: setStage }] as never);
     stats[mapping.collection] = {
       scanned,
       backfilled: result.modifiedCount ?? 0,
       skipped: Math.max(0, scanned - (result.modifiedCount ?? 0)),
-      ...(mapping.continuation ? { continuationBackfilled } : {}),
     };
+  }
+
+  // 2.1 校验 workflowinstances / workgroups 新旧字段至少一方非空（不阻塞启动，仅告警）
+  const validation: Record<string, number> = {};
+  for (const check of [
+    { collection: 'workflowinstances', oldField: 'workspaceId', newField: 'workingDirectoryId' },
+    { collection: 'workgroups', oldField: 'controllerWorkspaceId', newField: 'workingDirectoryId' },
+  ]) {
+    const invalid = await db.collection(check.collection).countDocuments({
+      $and: [missing(check.oldField), missing(check.newField)],
+    });
+    validation[check.collection] = invalid;
+    if (invalid > 0) {
+      log.warn(
+        { collection: check.collection, invalidWithoutWorkingDirectory: invalid },
+        'working directory backfill validation found documents without either field',
+      );
+    }
   }
 
   // 3. 新索引
@@ -151,5 +199,5 @@ export async function run(): Promise<void> {
     await ensureIndex(db.collection(entry.collection) as Collection, entry.keys as never, entry.options as never);
   }
 
-  log.info({ stats }, 'working directory expand migration completed');
+  log.info({ stats, validation }, 'working directory expand migration completed');
 }

@@ -647,3 +647,144 @@ describe('WorkingDirectoryService', () => {
     });
   });
 });
+
+describe('WorkingDirectoryService 只读/双写/旧集合回退（#482）', () => {
+  const readOnlyContext = {
+    id: 'ws-global',
+    tenantId: 'tenant-1',
+    type: 'global' as const,
+    role: 'developer' as const,
+    readOnly: true,
+    globalWorkspaceId: 'ws-global',
+  };
+
+  let mockRedis: { publish: ReturnType<typeof vi.fn>; get: ReturnType<typeof vi.fn> };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRedis = { publish: vi.fn().mockResolvedValue(1), get: vi.fn().mockResolvedValue(null) };
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+  });
+
+  it('全局只读工作区拦截所有写服务且零 DB/控制器副作用', async () => {
+    const calls: Array<() => Promise<unknown>> = [
+      () => workingDirectoryService.create('507f1f77bcf86cd799439021', 'user-1', '/home/x'),
+      () => workingDirectoryService.toggle('507f1f77bcf86cd799439021', 'user-1'),
+      () => workingDirectoryService.delete('507f1f77bcf86cd799439021', 'user-1'),
+      () => workingDirectoryService.clear('507f1f77bcf86cd799439021', 'user-1'),
+      () => workingDirectoryService.setDefaultBranch('507f1f77bcf86cd799439021', 'user-1', 'main'),
+      () => workingDirectoryService.detectGitRepo('507f1f77bcf86cd799439021', '507f1f77bcf86cd799439022', 'user-1'),
+      () => workingDirectoryService.initGitRepo('507f1f77bcf86cd799439021', '507f1f77bcf86cd799439022', 'user-1'),
+      () => workingDirectoryService.createFolder('507f1f77bcf86cd799439021', 'user-1', '/home', 'x'),
+    ];
+    for (const call of calls) {
+      await expect(runWithWorkspace(readOnlyContext, call)).rejects.toThrow('global workspace is read-only');
+    }
+    expect(WorkingDirectory.create).not.toHaveBeenCalled();
+    expect(WorkingDirectory.findOneAndDelete).not.toHaveBeenCalled();
+    expect(WorkingDirectory.deleteMany).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+  });
+
+  function withRawCollections(legacy: Record<string, unknown>, canonical: Record<string, unknown>) {
+    const readyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    const collectionSpy = vi.spyOn(mongoose.connection, 'collection').mockImplementation(((name: string) =>
+      name === 'workingdirectories' ? canonical : legacy) as never);
+    Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, value: 1 });
+    return () => {
+      collectionSpy.mockRestore();
+      if (readyDesc) Object.defineProperty(mongoose.connection, 'readyState', readyDesc);
+      else delete (mongoose.connection as unknown as { readyState?: number }).readyState;
+    };
+  }
+
+  it('create 双写新集合与旧集合 controllerworkspaces（同 _id）', async () => {
+    vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue({ _id: 'c', status: 'online' }) } as never);
+    vi.mocked(WorkingDirectory.countDocuments).mockResolvedValue(0 as never);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+    const docId = new mongoose.Types.ObjectId();
+    vi.mocked(WorkingDirectory.create).mockResolvedValue({
+      toObject: () => ({
+        _id: docId,
+        userId: 'user-1',
+        controllerId: '507f1f77bcf86cd799439021',
+        name: 'x',
+        path: '/home/x',
+        isEnabled: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    } as never);
+    const legacy = {
+      find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) }),
+      findOne: vi.fn().mockResolvedValue(null),
+      updateOne: vi.fn().mockResolvedValue({ upsertedCount: 1 }),
+      deleteOne: vi.fn(),
+      deleteMany: vi.fn(),
+    };
+    const canonical = { find: vi.fn(), findOne: vi.fn().mockResolvedValue(null), updateOne: vi.fn(), deleteOne: vi.fn(), deleteMany: vi.fn() };
+    const restore = withRawCollections(legacy, canonical);
+    try {
+      const created = await workingDirectoryService.create('507f1f77bcf86cd799439021', 'user-1', '/home/x');
+      expect(created.path).toBe('/home/x');
+      expect(WorkingDirectory.create).toHaveBeenCalledWith(expect.objectContaining({ path: '/home/x' }));
+      expect(legacy.updateOne).toHaveBeenCalledWith(
+        { _id: docId },
+        { $setOnInsert: expect.objectContaining({ path: '/home/x' }) },
+        { upsert: true },
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('create 旧集合已有同 controller+path 时回退判重并报 Workspace already exists 兼容语义', async () => {
+    vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue({ _id: 'c', status: 'online' }) } as never);
+    vi.mocked(WorkingDirectory.countDocuments).mockResolvedValue(0 as never);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+    const legacy = {
+      find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) }),
+      findOne: vi.fn().mockResolvedValue({ _id: new mongoose.Types.ObjectId(), path: '/home/x' }),
+      updateOne: vi.fn(),
+      deleteOne: vi.fn(),
+      deleteMany: vi.fn(),
+    };
+    const canonical = { find: vi.fn(), findOne: vi.fn().mockResolvedValue(null), updateOne: vi.fn(), deleteOne: vi.fn(), deleteMany: vi.fn() };
+    const restore = withRawCollections(legacy, canonical);
+    try {
+      await expect(
+        workingDirectoryService.create('507f1f77bcf86cd799439021', 'user-1', '/home/x'),
+      ).rejects.toThrow('Working directory already exists');
+      expect(WorkingDirectory.create).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('clear 同时删除新旧集合且对双集合并集逐个归档', async () => {
+    const oid = new mongoose.Types.ObjectId();
+    const userId = '507f1f77bcf86cd799439031';
+    const controllerId = '507f1f77bcf86cd799439021';
+    vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue({ _id: controllerId, status: 'online' }) } as never);
+    vi.mocked(WorkingDirectory.find).mockReturnValue({
+      lean: vi.fn().mockResolvedValue([{ _id: oid, controllerId, userId, path: '/a' }]),
+    } as never);
+    vi.mocked(WorkingDirectory.deleteMany).mockResolvedValue({ deletedCount: 1 } as never);
+    const legacy = {
+      find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([{ _id: oid, path: '/a' }, { _id: new mongoose.Types.ObjectId(), path: '/b' }]) }),
+      findOne: vi.fn(),
+      updateOne: vi.fn(),
+      deleteOne: vi.fn(),
+      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 2 }),
+    };
+    const canonical = { find: vi.fn(), findOne: vi.fn(), updateOne: vi.fn(), deleteOne: vi.fn(), deleteMany: vi.fn() };
+    const restore = withRawCollections(legacy, canonical);
+    try {
+      await expect(workingDirectoryService.clear(controllerId, userId)).resolves.toBe(true);
+      expect(sessionService.archiveByWorkingDirectory).toHaveBeenCalledTimes(2);
+      expect(WorkingDirectory.deleteMany).toHaveBeenCalledWith({ controllerId, userId });
+      expect(legacy.deleteMany).toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+});

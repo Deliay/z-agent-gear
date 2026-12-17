@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { createHash } from 'crypto';
 import { WorkingDirectory } from '../models/working-directory.js';
 import { Controller } from '../models/controller.js';
-import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { controllerService } from './controller.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -11,6 +11,9 @@ import { sessionService } from './session.js';
 import {
   LEGACY_WORKING_DIRECTORY_COLLECTION,
   WORKING_DIRECTORY_COLLECTION,
+  deleteWorkingDirectoryRows,
+  mirrorLegacyWorkingDirectoryToCanonical,
+  mirrorWorkingDirectoryToLegacy,
   normalizeObjectIdQuery,
 } from './working-directory-compat.js';
 
@@ -31,13 +34,8 @@ function canonicalCol() {
 
 async function mirrorToLegacy(doc: Record<string, unknown>): Promise<void> {
   if (!legacyCollectionReady()) return;
-  const { _id, ...rest } = doc;
   try {
-    await legacyCol().updateOne(
-      { _id } as never,
-      { $setOnInsert: { ...rest, _legacyMirror: true } },
-      { upsert: true },
-    );
+    await mirrorWorkingDirectoryToLegacy(doc);
   } catch (err) {
     logger.warn({ err }, 'mirror working directory to legacy collection failed');
   }
@@ -45,9 +43,8 @@ async function mirrorToLegacy(doc: Record<string, unknown>): Promise<void> {
 
 async function mirrorToCanonical(doc: Record<string, unknown>): Promise<void> {
   if (!legacyCollectionReady()) return;
-  const { _id, ...rest } = doc;
   try {
-    await canonicalCol().updateOne({ _id } as never, { $setOnInsert: rest }, { upsert: true });
+    await mirrorLegacyWorkingDirectoryToCanonical(doc);
   } catch (err) {
     logger.warn({ err }, 'mirror working directory to canonical collection failed');
   }
@@ -180,6 +177,7 @@ export class WorkingDirectoryService {
   }
 
   async create(controllerId: string, userId: string, path: string): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -187,7 +185,19 @@ export class WorkingDirectoryService {
 
     const ownership = getWorkspaceContext() ? { controllerId } : { controllerId, userId };
     const count = await WorkingDirectory.countDocuments(ownership);
-    if (count >= MAX_WORKING_DIRECTORIES) {
+    let totalCount = count;
+    if (legacyCollectionReady()) {
+      const legacyRows = await legacyFind(ownership);
+      if (legacyRows.length > 0) {
+        const canonicalIds = new Set(
+          ((await WorkingDirectory.find(ownership).select('_id').lean()) as Array<{ _id: unknown }>).map((row) =>
+            String(row._id),
+          ),
+        );
+        totalCount += legacyRows.filter((row) => !canonicalIds.has(String(row._id))).length;
+      }
+    }
+    if (totalCount >= MAX_WORKING_DIRECTORIES) {
       throw new Error('Maximum working directories reached');
     }
 
@@ -229,6 +239,15 @@ export class WorkingDirectoryService {
   ): Promise<Record<string, unknown>> {
     const path = directoryPath.trim() || '/home/worker/workspace';
     const name = path.split('/').filter(Boolean).pop() || 'workspace';
+    const query = normalizeObjectIdQuery({ controllerId, path });
+    const existingCanonical = (await WorkingDirectory.findOne({ controllerId, path }).lean()) as Record<string, unknown> | null;
+    const existingLegacy = existingCanonical ? null : await legacyFindOne(query);
+    const existing = existingCanonical ?? existingLegacy;
+    if (existing) {
+      await mirrorToLegacy(existing);
+      await mirrorToCanonical(existing);
+      return this.mapWorkingDirectory(existing);
+    }
     const directory = await WorkingDirectory.findOneAndUpdate(
       { controllerId, path },
       {
@@ -244,18 +263,12 @@ export class WorkingDirectoryService {
     ).lean();
     const plain = directory as Record<string, unknown>;
     await mirrorToLegacy(plain);
-    if (legacyCollectionReady()) {
-      await legacyCol().updateOne(
-        { controllerId, path },
-        { $setOnInsert: { ...plain, _id: (plain._id as mongoose.Types.ObjectId) } },
-        { upsert: true },
-      );
-    }
     return this.mapWorkingDirectory(plain);
   }
 
   /** 删除工作目录：先连带归档其下普通会话；归档失败抛错中止删除。 */
   async delete(id: string, userId: string): Promise<boolean> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const directory = await this.findVisibleDirectory(id, userId);
     if (!directory) return false;
     await sessionService.archiveByWorkingDirectory(userId, directory as never);
@@ -273,6 +286,7 @@ export class WorkingDirectoryService {
 
   /** 清空控制器下全部工作目录：逐个连带归档，任一失败中止（不删除任何行）。 */
   async clear(controllerId: string, userId: string): Promise<boolean> {
+    assertWorkspaceWritable(getWorkspaceContext());
     if (getWorkspaceContext() && !(await this.isControllerVisible(controllerId, userId))) return false;
     const filter = getWorkspaceContext() ? { controllerId } : { controllerId, userId };
     const canonical = (await WorkingDirectory.find(filter).lean()) as unknown as Record<string, unknown>[];
@@ -292,6 +306,7 @@ export class WorkingDirectoryService {
   }
 
   async toggle(id: string, userId: string): Promise<Record<string, unknown> | null> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const directory = await this.findVisibleDirectoryDoc(id, userId);
     if (!directory) return null;
 
@@ -303,6 +318,7 @@ export class WorkingDirectoryService {
   }
 
   async setDefaultBranch(id: string, userId: string, defaultBranch: string): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const directory = await this.findVisibleDirectoryDoc(id, userId);
     if (!directory) {
       throw new Error('Working directory not found');
@@ -347,6 +363,7 @@ export class WorkingDirectoryService {
   }
 
   async detectGitRepo(controllerId: string, workingDirectoryId: string, userId: string): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -385,8 +402,12 @@ export class WorkingDirectoryService {
         await redis.del(`git:check:${requestId}`);
         const parsed = JSON.parse(result);
         if (parsed.isGitRepo !== undefined) {
-          await WorkingDirectory.findByIdAndUpdate(workingDirectoryId, { isGitRepo: parsed.isGitRepo });
-          await this.syncLegacyUpdate(workingDirectoryId, { isGitRepo: parsed.isGitRepo });
+          const patch: Record<string, unknown> = { isGitRepo: parsed.isGitRepo };
+          if (typeof parsed.defaultBranch === 'string' && parsed.defaultBranch) {
+            patch.defaultBranch = parsed.defaultBranch;
+          }
+          await WorkingDirectory.findByIdAndUpdate(workingDirectoryId, patch);
+          await this.syncLegacyUpdate(workingDirectoryId, patch);
         }
         return parsed;
       }
@@ -416,6 +437,7 @@ export class WorkingDirectoryService {
   }
 
   async createFolder(controllerId: string, userId: string, parentPath: string, folderName: string): Promise<Record<string, unknown>> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -453,6 +475,7 @@ export class WorkingDirectoryService {
   }
 
   async initGitRepo(controllerId: string, workingDirectoryId: string, userId: string): Promise<boolean> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');

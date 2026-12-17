@@ -6,8 +6,8 @@ export const workingDirectoryTypeDefs = `#graphql
     name: String!
     path: String!
     isEnabled: Boolean!
-    isGitRepo: Boolean
     defaultBranch: String
+    isGitRepo: Boolean
     createdAt: String!
     updatedAt: String!
   }
@@ -20,8 +20,8 @@ export const workingDirectoryTypeDefs = `#graphql
     name: String!
     path: String!
     isEnabled: Boolean!
-    isGitRepo: Boolean
     defaultBranch: String
+    isGitRepo: Boolean
     createdAt: String!
     updatedAt: String!
   }

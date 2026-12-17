@@ -373,3 +373,64 @@ describe('handleAdminPlatformMcpRequest', () => {
     ).resolves.toMatchObject({ error: { code: 'METHOD_NOT_FOUND' } });
   });
 });
+
+describe('admin-tools 工作目录 canonical/legacy 入参（#482）', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('三个 instantiateWorkflowFrom* inputSchema 声明双字段、required 不含 workspaceId 且带 anyOf', () => {
+    for (const toolName of [
+      'instantiateWorkflowFromTemplate',
+      'instantiateWorkflowFromConfigured',
+      'instantiateWorkflowFromContent',
+    ]) {
+      const def = getAdminToolDefinitions().find((d) => d.name === toolName)!;
+      const schema = def.inputSchema as {
+        properties: Record<string, unknown>;
+        required: string[];
+        anyOf: unknown[];
+      };
+      expect(schema.properties.workingDirectoryId).toBeTruthy();
+      expect(schema.properties.workspaceId).toBeTruthy();
+      expect(schema.required).not.toContain('workspaceId');
+      expect(schema.required).not.toContain('workingDirectoryId');
+      expect(schema.anyOf).toEqual([
+        { required: ['workingDirectoryId'] },
+        { required: ['workspaceId'] },
+      ]);
+    }
+  });
+
+  it('getWorkflowToolInputSchema 返回的新 schema 与 tools/list 同源', async () => {
+    const def = getAdminToolDefinitions().find((d) => d.name === 'instantiateWorkflowFromContent')!;
+    const out = await callAdminTool(caller, 'getWorkflowToolInputSchema', {
+      toolName: 'instantiateWorkflowFromContent',
+    });
+    expect(out).toMatchObject({ toolName: 'instantiateWorkflowFromContent', inputSchema: def.inputSchema });
+  });
+
+  it('仅新、仅旧、同值成功并写入 canonical + legacy；冲突/缺失 VALIDATION_ERROR 且零调用', async () => {
+    vi.mocked(workflowInstanceService.instantiate).mockResolvedValue({ _id: oid('inst-1'), name: 'n', nodes: [] } as never);
+    const base = { controllerId: 'c1', name: 'n', nodes: validNodes() };
+    for (const [input, expectedId] of [
+      [{ ...base, workingDirectoryId: 'w1' }, 'w1'],
+      [{ ...base, workspaceId: 'w2' }, 'w2'],
+      [{ ...base, workingDirectoryId: 'w3', workspaceId: 'w3' }, 'w3'],
+    ] as const) {
+      await callAdminTool(caller, 'instantiateWorkflowFromContent', input as never);
+      expect(workflowInstanceService.instantiate).toHaveBeenLastCalledWith(
+        'user-1',
+        expect.objectContaining({ workingDirectoryId: expectedId, workspaceId: expectedId }),
+      );
+    }
+    const before = vi.mocked(workflowInstanceService.instantiate).mock.calls.length;
+    for (const bad of [
+      { ...base },
+      { ...base, workingDirectoryId: 'w1', workspaceId: 'w2' },
+    ]) {
+      await expect(
+        callAdminTool(caller, 'instantiateWorkflowFromContent', bad as never),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    }
+    expect(workflowInstanceService.instantiate).toHaveBeenCalledTimes(before);
+  });
+});

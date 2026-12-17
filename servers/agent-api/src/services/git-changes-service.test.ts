@@ -759,3 +759,43 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
     expect(err.message).toBe('基准分支不存在，无法对比');
   });
 });
+
+describe('GitChangesService 旧字段工作目录 baseBranch 解析（#482）', () => {
+  it('status 的 baseBranch 解析使用 controllerWorkspaceId 而非租户 workspaceId', async () => {
+    useSession(
+      sessionDoc({
+        workspaceId: 'tenant-workspace-id',
+        workingDirectoryId: undefined,
+        controllerWorkspaceId: 'dir-legacy-id',
+      }),
+    );
+    queueResult({ isGitRepo: true, currentBranch: 'feat/x', staged: [], unstaged: [], untracked: [] });
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
+    await gitChangesService.status('sess-1', 'user-1');
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'dir-legacy-id',
+      }),
+    );
+    expect(resolveWorkingDirectoryDefaultBranch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ workingDirectoryId: 'tenant-workspace-id' }),
+    );
+  });
+
+  it('canonical workingDirectoryId 优先于 controllerWorkspaceId', async () => {
+    useSession(
+      sessionDoc({
+        workspaceId: 'tenant-workspace-id',
+        workingDirectoryId: 'dir-new-id',
+        controllerWorkspaceId: 'dir-old-id',
+      }),
+    );
+    queueResult({ isGitRepo: true, currentBranch: 'feat/x', staged: [], unstaged: [], untracked: [] });
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
+    await gitChangesService.status('sess-1', 'user-1');
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalledWith(
+      expect.objectContaining({ workingDirectoryId: 'dir-new-id' }),
+    );
+  });
+});

@@ -12,6 +12,7 @@ import { resolveInstanceUnavailableReason } from '../../services/workflow/unavai
 import { resourceScopeService } from '../../services/resource-scope/service.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
+import { pickWorkingDirectoryId } from '../../services/working-directory-compat.js';
 import {
   resolveOptionalWorkingDirectoryId,
   resolveRequiredWorkingDirectoryId,
@@ -181,8 +182,8 @@ export function mapInstance(doc: Doc) {
     id: toId(doc._id),
     configuredWorkflowId: toId(doc.configuredWorkflowId),
     controllerId: toId(doc.controllerId),
-    workingDirectoryId: toId(doc.workingDirectoryId ?? doc.workspaceId),
-    workspaceId: toId(doc.workingDirectoryId ?? doc.workspaceId),
+    workingDirectoryId: toId(pickWorkingDirectoryId(doc, 'workspaceId')),
+    workspaceId: toId(pickWorkingDirectoryId(doc, 'workspaceId')),
     resourceWorkspaceId: toId(doc.resourceWorkspaceId),
     resourceScopeId: toId(doc.resourceScopeId),
     resourceScopeRelation: doc.resourceScopeRelation ?? null,
@@ -201,8 +202,8 @@ export function mapInstance(doc: Doc) {
     // 接续历史（时间升序；存量行缺字段归一为空数组）
     continuationHistory: ((doc.continuationHistory as Doc[]) ?? []).map((entry) => ({
       fromControllerId: toId(entry.fromControllerId),
-      fromWorkingDirectoryId: toId(entry.fromWorkingDirectoryId ?? entry.fromWorkspaceId),
-      fromWorkspaceId: toId(entry.fromWorkingDirectoryId ?? entry.fromWorkspaceId),
+      fromWorkingDirectoryId: toId(pickWorkingDirectoryId(entry, 'fromWorkspaceId')),
+      fromWorkspaceId: toId(pickWorkingDirectoryId(entry, 'fromWorkspaceId')),
       toControllerId: toId(entry.toControllerId),
       toWorkingDirectoryId: toId(entry.toWorkingDirectoryId ?? entry.toWorkspaceId),
       toWorkspaceId: toId(entry.toWorkingDirectoryId ?? entry.toWorkspaceId),

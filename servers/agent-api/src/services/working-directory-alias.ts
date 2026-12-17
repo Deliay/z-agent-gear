@@ -18,6 +18,21 @@ export interface AliasInput {
   legacyId?: string | null;
 }
 
+export interface AliasLogOptions {
+  surface?: WorkingDirectoryAliasSurface;
+  legacyName?: string;
+  canonicalName?: string;
+}
+
+function logAliasIfUsed(legacy: string | undefined, legacyName: string, options?: AliasLogOptions): void {
+  if (!legacy) return;
+  logLegacyAliasUse(
+    options?.surface ?? 'graphql',
+    options?.legacyName ?? legacyName,
+    options?.canonicalName ?? 'workingDirectoryId',
+  );
+}
+
 function hasValue(v: string | null | undefined): v is string {
   return typeof v === 'string' ? v.trim().length > 0 : v !== null && v !== undefined;
 }
@@ -30,9 +45,11 @@ function normalized(v: string | null | undefined): string | undefined {
 export function resolveRequiredWorkingDirectoryId(
   input: AliasInput,
   legacyName = 'workspaceId',
+  options?: AliasLogOptions,
 ): string {
   const canonical = normalized(input.workingDirectoryId);
   const legacy = normalized(input.legacyId);
+  logAliasIfUsed(legacy, legacyName, options);
   if (canonical && legacy) {
     if (canonical === legacy) return canonical;
     throw new WorkingDirectoryAliasError(
@@ -48,9 +65,11 @@ export function resolveRequiredWorkingDirectoryId(
 export function resolveOptionalWorkingDirectoryId(
   input: AliasInput,
   legacyName = 'workspaceId',
+  options?: AliasLogOptions,
 ): string | null {
   const canonical = normalized(input.workingDirectoryId);
   const legacy = normalized(input.legacyId);
+  logAliasIfUsed(legacy, legacyName, options);
   if (canonical && legacy) {
     if (canonical === legacy) return canonical;
     throw new WorkingDirectoryAliasError(
@@ -71,9 +90,10 @@ export function toGraphQLAliasError(err: unknown): never {
 export function resolveRequiredGraphQL(
   input: AliasInput,
   legacyName = 'workspaceId',
+  options?: AliasLogOptions,
 ): string {
   try {
-    return resolveRequiredWorkingDirectoryId(input, legacyName);
+    return resolveRequiredWorkingDirectoryId(input, legacyName, options);
   } catch (err) {
     return toGraphQLAliasError(err);
   }
@@ -82,9 +102,10 @@ export function resolveRequiredGraphQL(
 export function resolveOptionalGraphQL(
   input: AliasInput,
   legacyName = 'workspaceId',
+  options?: AliasLogOptions,
 ): string | null {
   try {
-    return resolveOptionalWorkingDirectoryId(input, legacyName);
+    return resolveOptionalWorkingDirectoryId(input, legacyName, options);
   } catch (err) {
     return toGraphQLAliasError(err);
   }
@@ -100,38 +121,47 @@ export function normalizeMemberWorktreeMode(value: unknown): CanonicalMemberWork
   return null;
 }
 
-/** 旧 GraphQL 别名路径错误文案兼容翻译：保留旧文案与稳定 extensions.code。 */
-export function withLegacyErrorTranslation<T>(
-  fn: () => T | Promise<T>,
-  legacyMessages: Record<string, string> = {},
-): Promise<T> {
-  return Promise.resolve()
-    .then(fn)
-    .catch((err: unknown) => {
-      if (err instanceof GraphQLError) {
-        const msg = err.message;
-        const translated = legacyMessages[msg] ?? legacyMessageFor(msg);
-        if (translated && translated !== msg) {
-          throw new GraphQLError(translated, { extensions: err.extensions });
-        }
-      }
-      throw err;
-    });
-}
-
-function legacyMessageFor(message: string): string | undefined {
-  switch (message) {
-    case 'Working directory not found':
-      return 'Workspace not found';
-    case 'Working directory already exists':
-      return 'Workspace already exists';
-    case 'Maximum working directories reached':
-      return 'Maximum workspaces reached';
-    case 'worktree path is not managed by this working directory':
-      return 'worktree path is not managed by this workspace';
-    default:
-      return undefined;
+/** 统一工作目录错误映射：canonical/旧别名路径文案与稳定 extensions.code（含旧路径翻译）。 */
+export function mapWorkingDirectoryError(
+  err: unknown,
+  legacy: boolean,
+): GraphQLError {
+  if (err instanceof GraphQLError) {
+    const raw = err.message;
+    if (raw === 'Working directory not found' || raw === 'Workspace not found') {
+      return new GraphQLError(legacy ? 'Workspace not found' : 'Working directory not found', {
+        extensions: { ...err.extensions, code: 'WORKING_DIRECTORY_NOT_FOUND' },
+      });
+    }
+    if (raw === 'Working directory already exists' || raw === 'Workspace already exists') {
+      return new GraphQLError(legacy ? 'Workspace already exists' : 'Working directory already exists', {
+        extensions: { ...err.extensions, code: 'WORKING_DIRECTORY_ALREADY_EXISTS' },
+      });
+    }
+    if (raw === 'Maximum working directories reached' || raw === 'Maximum workspaces reached') {
+      return new GraphQLError(
+        legacy ? 'Maximum workspaces reached' : 'Maximum working directories reached',
+        { extensions: { ...err.extensions, code: 'WORKING_DIRECTORY_LIMIT_REACHED' } },
+      );
+    }
+    if (
+      raw === 'worktree path is not managed by this working directory' ||
+      raw === 'worktreePath is not managed by this workspace'
+    ) {
+      return new GraphQLError(
+        legacy
+          ? 'worktree path is not managed by this workspace'
+          : 'worktree path is not managed by this working directory',
+        { extensions: { ...err.extensions, code: 'BAD_USER_INPUT' } },
+      );
+    }
+    return err;
   }
+  const message = err instanceof Error ? err.message : String(err);
+  if (message === 'global workspace is read-only') {
+    return new GraphQLError(message);
+  }
+  return mapWorkingDirectoryError(new GraphQLError(message), legacy);
 }
 
 const compatLogger = logger.child({ component: 'compat-working-directory' });

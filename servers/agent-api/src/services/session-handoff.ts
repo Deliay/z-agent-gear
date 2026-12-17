@@ -18,7 +18,7 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { WorkingDirectory } from '../models/working-directory.js';
-import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
+import { legacyFindWorkingDirectories } from './working-directory-compat.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -515,14 +515,20 @@ export class SessionHandoffService {
     if (source.workingDirectoryId ?? source.controllerWorkspaceId) {
       return String(source.workingDirectoryId ?? source.controllerWorkspaceId);
     }
-    const workspaces = (await WorkingDirectory.find({
+    const canonical = (await WorkingDirectory.find({
       controllerId: source.controllerId,
       ...actorFilter(userId),
     })
       .select('_id path')
       .lean()) as unknown as Array<{ _id: unknown; path?: string }>;
+    const legacy = (await legacyFindWorkingDirectories({
+      controllerId: source.controllerId,
+      ...actorFilter(userId),
+    })) as unknown as Array<{ _id: unknown; path?: string }>;
+    const byId = new Map<string, { _id: unknown; path?: string }>();
+    for (const row of [...legacy, ...canonical]) byId.set(String(row._id), row);
     const dir = source.worktreePath ?? source.cwd ?? '';
-    const matched = workspaces
+    const matched = [...byId.values()]
       .filter((workspace) => typeof workspace.path === 'string')
       .sort((a, b) => String(b.path).length - String(a.path).length)
       .find((workspace) => dir === workspace.path || dir.startsWith(`${workspace.path}/`));

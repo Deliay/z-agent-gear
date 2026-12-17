@@ -1,3 +1,4 @@
+import { logLegacyAliasUse } from '../working-directory-alias.js';
 import {
   WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
   WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS,
@@ -40,6 +41,9 @@ export async function callWorkgroupOrchestratorTool(
 
   switch (name) {
     case 'role_create': {
+      if (args.worktree_mode === 'WORKSPACE') {
+        logLegacyAliasUse('mcp', 'WORKSPACE', 'WORKING_DIRECTORY');
+      }
       const slug = requireStringParam(args, 'slug', '角色 slug 在工作组内唯一。');
       const subject = requireStringParam(args, 'subject', '角色主题用于 Dashboard 展示。');
       if (typeof args.initial_prompt !== 'string') {

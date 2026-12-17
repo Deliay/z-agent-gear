@@ -166,7 +166,13 @@ describe('CloudHostGithubService', () => {
     );
     // R-7：Git 项目设置创建默认工作区后回写 workspaceId（仅空时），hasDefaultWorkspace 随之翻转
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
-      { _id: HOST_ID, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+      {
+        _id: HOST_ID,
+        $and: [
+          { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+          { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+        ],
+      },
       { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
     );
     // D2：项目会话成功后 CAS 回填 defaultSessionId（仅空时）
@@ -184,7 +190,13 @@ describe('CloudHostGithubService', () => {
     await (service as any).run('op1');
 
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
-      { _id: HOST_ID, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+      {
+        _id: HOST_ID,
+        $and: [
+          { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+          { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+        ],
+      },
       { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
     );
     // 会话未成功，不得回填 defaultSessionId
@@ -275,7 +287,13 @@ describe('CloudHostGithubService', () => {
       '/home/worker/workspace/repo',
     );
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
-      { _id: HOST_ID, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+      {
+        _id: HOST_ID,
+        $and: [
+          { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+          { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+        ],
+      },
       { $set: { workingDirectoryId: 'ws-1', workspaceId: 'ws-1' } },
     );
     expect(workloadService.updateStep).toHaveBeenCalledWith('op1', 'gitSetup', {
@@ -352,9 +370,15 @@ describe('CloudHostGithubService', () => {
     const workspaceCasCalls = vi
       .mocked(CloudHost.updateOne)
       .mock.calls.filter(
-        ([filter]) => Boolean((filter as unknown as Record<string, unknown>).$or),
+        ([filter]) => Boolean((filter as unknown as Record<string, unknown>).$and),
       );
     expect(workspaceCasCalls).toHaveLength(2);
+    for (const [filter] of workspaceCasCalls) {
+      const and = (filter as unknown as { $and: unknown[] }).$and;
+      expect(and).toHaveLength(2);
+      expect(JSON.stringify(and[0])).toContain('workingDirectoryId');
+      expect(JSON.stringify(and[1])).toContain('workspaceId');
+    }
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(CloudHost.updateOne).toHaveBeenCalledWith(
       { _id: HOST_ID, defaultSessionId: null },
@@ -736,5 +760,26 @@ describe('CloudHostGithubService', () => {
       expect(CloudHost.updateOne).not.toHaveBeenCalled();
       expect(CloudHostSetupOperation.create).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('CloudHostGithubService 旧字段兼容 CAS', () => {
+  it('initializeWorkspace 回填仅在 workingDirectoryId 与 workspaceId 均缺失时生效（旧行不覆盖）', async () => {
+    vi.clearAllMocks();
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue({ installedWorkloads: [] }) }),
+    } as never);
+    vi.mocked(CloudHostSetupOperation.updateOne).mockResolvedValue({} as never);
+    vi.mocked(CloudHost.updateOne).mockResolvedValue({} as never);
+    vi.mocked(CloudHostSetupOperation.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({
+      ...operation,
+      steps: operation.steps.map((step) => ({ ...step })),
+    }) } as never);
+    const { service } = makeService();
+    await (service as any).initializeWorkspace({ hostId: HOST_ID, controllerId: CONTROLLER_ID, userId: USER_ID }, '/home/worker/workspace/repo');
+    const call = vi.mocked(CloudHost.updateOne).mock.calls.find(([filter]) => Boolean((filter as any).$and));
+    expect(call).toBeTruthy();
+    expect((call![0] as any).$and).toHaveLength(2);
+    expect(JSON.stringify((call![0] as any).$and[1])).toContain('workspaceId');
   });
 });

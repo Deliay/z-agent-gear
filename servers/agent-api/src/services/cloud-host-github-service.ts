@@ -409,7 +409,13 @@ export class CloudHostGithubService {
     );
     if (op.hostId) {
       await CloudHost.updateOne(
-        { _id: op.hostId, $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+        {
+          _id: op.hostId,
+          $and: [
+            { $or: [{ workingDirectoryId: null }, { workingDirectoryId: { $exists: false } }] },
+            { $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }] },
+          ],
+        },
         { $set: { workingDirectoryId: workspace.id, workspaceId: workspace.id } },
       ).catch((err) => {
         rootLogger.warn(

@@ -4,7 +4,8 @@ import { githubService } from './github.js';
 import { workingDirectoryService } from './working-directory.js';
 import { normalizeWorkspacePrefix, resolveClonePath } from './workspace-path.js';
 import { getWorkspaceContext } from './workspace-context.js';
-import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
+import { legacyFindOneWorkingDirectory, mirrorLegacyWorkingDirectoryToCanonical } from './working-directory-compat.js';
+import mongoose from 'mongoose';
 
 /** 候选默认分支（按优先级取第一个本地存在的）。 */
 export const DEFAULT_BRANCH_CANDIDATES = ['main', 'master', 'release'] as const;
@@ -47,9 +48,30 @@ export async function findBoundRepoFullName(
   }
 }
 
-async function backfill(workspaceId: string, branch: string): Promise<void> {
+async function backfill(workingDirectoryId: string, branch: string): Promise<void> {
   try {
-    await WorkingDirectory.findByIdAndUpdate(workspaceId, { defaultBranch: branch });
+    const updated = await WorkingDirectory.findByIdAndUpdate(workingDirectoryId, {
+      defaultBranch: branch,
+    });
+    if (mongoose.connection.readyState === 1 && mongoose.isValidObjectId(workingDirectoryId)) {
+      const legacy = await mongoose.connection
+        .collection('controllerworkspaces')
+        .findOne({ _id: new mongoose.Types.ObjectId(workingDirectoryId) });
+      if (legacy) {
+        await mongoose.connection
+          .collection('controllerworkspaces')
+          .updateOne(
+            { _id: new mongoose.Types.ObjectId(workingDirectoryId) },
+            { $set: { defaultBranch: branch } },
+          );
+        if (!updated) {
+          await mirrorLegacyWorkingDirectoryToCanonical({
+            ...(legacy as Record<string, unknown>),
+            defaultBranch: branch,
+          });
+        }
+      }
+    }
   } catch {
     // 回填失败不影响本次解析结果（下次解析会重新探测）
   }

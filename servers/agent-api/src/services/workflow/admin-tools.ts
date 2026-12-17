@@ -470,10 +470,14 @@ async function instantiateFromSource(
 ) {
   let workingDirectoryId: string;
   try {
-    workingDirectoryId = resolveRequiredWorkingDirectoryId({
-      workingDirectoryId: typeof args.workingDirectoryId === 'string' ? args.workingDirectoryId : null,
-      legacyId: typeof args.workspaceId === 'string' ? args.workspaceId : null,
-    });
+    workingDirectoryId = resolveRequiredWorkingDirectoryId(
+      {
+        workingDirectoryId: typeof args.workingDirectoryId === 'string' ? args.workingDirectoryId : null,
+        legacyId: typeof args.workspaceId === 'string' ? args.workspaceId : null,
+      },
+      'workspaceId',
+      { surface: 'mcp', legacyName: 'workspaceId', canonicalName: 'workingDirectoryId' },
+    );
   } catch (err) {
     throw new AdminToolError('VALIDATION_ERROR', err instanceof Error ? err.message : 'invalid parameters');
   }

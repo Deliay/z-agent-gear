@@ -184,6 +184,17 @@ vi.mock('../models/cloud-container.js', () => ({
   CloudContainer: { findOne: vi.fn() },
 }));
 
+const wdCompatHoisted = vi.hoisted(() => ({
+  deleteWorkingDirectoryRows: vi.fn(),
+  legacyFindOneWorkingDirectory: vi.fn(),
+  pickWorkingDirectoryId: (doc: Record<string, unknown> | null | undefined, legacy: string) => {
+    if (!doc) return null;
+    const canonical = doc.workingDirectoryId;
+    return canonical !== undefined && canonical !== null ? canonical : (doc[legacy] ?? null);
+  },
+}));
+vi.mock('./working-directory-compat.js', () => wdCompatHoisted);
+
 import { CloudHostService, mapAgentGearUpgradeError, toCloudHostGraphQLError } from './cloud-host-service.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { getLatestAgentGearVersion } from './agent-gear-version.js';
@@ -330,6 +341,8 @@ beforeEach(() => {
   } as never);
   vi.mocked(evictKeyById).mockResolvedValue(undefined as never);
   vi.mocked(WorkingDirectory.deleteOne).mockResolvedValue(undefined as never);
+  wdCompatHoisted.deleteWorkingDirectoryRows.mockResolvedValue(undefined as never);
+  wdCompatHoisted.legacyFindOneWorkingDirectory.mockResolvedValue(null as never);
   vi.mocked(Controller.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(ControllerKey.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(CloudHost.deleteOne).mockResolvedValue(undefined as never);
@@ -2078,5 +2091,20 @@ describe('mapCloudHost 规格快照透传（P1-12）', () => {
     expect(mapped.specId).toBeNull();
     expect(mapped.specName).toBeNull();
     expect(mapped.specCpu).toBeNull();
+  });
+});
+
+describe('CloudHostService rollback 兼容旧集合镜像（#482）', () => {
+  it('rollback 删除 canonical 与 legacy 集合同 _id 行', async () => {
+    const service = new CloudHostService();
+    await (service as any).rollback({
+      userId: 'user-1',
+      cloudHostId: HOST_ID,
+      controllerId: 'ctrl-rollback',
+      keyId: 'key-rollback',
+      workspaceId: 'ws-rollback',
+    });
+    expect(WorkingDirectory.deleteOne).toHaveBeenCalledWith({ _id: 'ws-rollback' });
+    expect(wdCompatHoisted.deleteWorkingDirectoryRows).toHaveBeenCalledWith('ws-rollback');
   });
 });

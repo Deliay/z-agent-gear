@@ -26,6 +26,7 @@ import { cloudHostIssuesLinkageService, type CloudHostIssuesLinkageInput } from 
 import { cloudStorageService } from '../../services/cloud-storage-service.js';
 import type { AuthContext } from './auth.js';
 import { actorFilter } from '../../services/workspace-context.js';
+import { resolveOptionalWorkingDirectoryId } from '../../services/working-directory-alias.js';
 
 type Doc = Record<string, unknown>;
 
@@ -33,18 +34,18 @@ type Doc = Record<string, unknown>;
 function normalizeIssuesLinkageInput<T extends { workingDirectoryId?: string | null; controllerWorkspaceId?: string | null }>(
   input: T,
 ): T {
-  const canonical = typeof input.workingDirectoryId === 'string' && input.workingDirectoryId.trim() !== ''
-    ? input.workingDirectoryId
-    : null;
-  const legacy = typeof input.controllerWorkspaceId === 'string' && input.controllerWorkspaceId.trim() !== ''
-    ? input.controllerWorkspaceId
-    : null;
-  if (canonical && legacy && canonical !== legacy) {
-    throw new GraphQLError('Provide either workingDirectoryId or controllerWorkspaceId, not both with different values', {
+  let resolved: string | null;
+  try {
+    resolved = resolveOptionalWorkingDirectoryId(
+      { workingDirectoryId: input.workingDirectoryId, legacyId: input.controllerWorkspaceId },
+      'controllerWorkspaceId',
+      { surface: 'graphql', legacyName: 'controllerWorkspaceId', canonicalName: 'workingDirectoryId' },
+    );
+  } catch (err) {
+    throw new GraphQLError(err instanceof Error ? err.message : 'invalid parameters', {
       extensions: { code: 'BAD_USER_INPUT' },
     });
   }
-  const resolved = canonical ?? legacy ?? null;
   return { ...input, workingDirectoryId: resolved, controllerWorkspaceId: resolved };
 }
 

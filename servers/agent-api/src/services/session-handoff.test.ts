@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import mongoose from 'mongoose';
 
+const wdCompat = vi.hoisted(() => ({ legacyFindWorkingDirectories: vi.fn() }));
+vi.mock('./working-directory-compat.js', () => wdCompat);
+
 vi.mock('../models/session.js', () => ({
   Session: { findOne: vi.fn(), findById: vi.fn(), deleteOne: vi.fn() },
 }));
@@ -128,6 +131,7 @@ function setupHappyBase(source: ReturnType<typeof sourceDoc>) {
   vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);
   vi.mocked(Controller.findOne).mockReturnValue({ lean: async () => ({ type: 'local' }) } as never);
   vi.mocked(WorkingDirectory.find).mockReturnValue(chain([]) as never);
+  wdCompat.legacyFindWorkingDirectories.mockResolvedValue([]);
   vi.mocked(SessionPlan.find).mockReturnValue(chain([]) as never);
   vi.mocked(AcpMessage.find).mockReturnValue(chain([]) as never);
   vi.mocked(AcpMessage.findOne).mockReturnValue(chain(null) as never);
@@ -544,5 +548,30 @@ describe('session-handoff 原子性（Redis 异常 / 云目标可用性）', () 
     await expect(sessionHandoffService.handoffSession(baseInput(source), 'user-1')).rejects.toMatchObject({
       extensions: { code: 'HANDOFF_TARGET_UNAVAILABLE' },
     });
+  });
+});
+
+describe('session-handoff legacy working directory cwd fallback', () => {
+  it('matches legacy-only working directory by cwd prefix and uses its id', async () => {
+    const legacyId = new mongoose.Types.ObjectId();
+    const source = sourceDoc({
+      workingDirectoryId: undefined,
+      controllerWorkspaceId: undefined,
+      cwd: '/repo/worktrees/a',
+      worktreePath: undefined,
+    });
+    setupHappyBase(source);
+    vi.mocked(WorkingDirectory.find).mockReturnValue(chain([]) as never);
+    wdCompat.legacyFindWorkingDirectories.mockResolvedValue([
+      { _id: legacyId, path: '/repo' },
+    ] as never);
+    const promise = sessionHandoffService.handoffSession(baseInput(source), 'user-1');
+    await vi.waitFor(() => expect(sessionService.createHandoff).toHaveBeenCalled());
+    storeResult(true, 'system_prompt');
+    await promise;
+    expect(sessionService.createHandoff).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ workspaceId: String(legacyId) }),
+    );
   });
 });

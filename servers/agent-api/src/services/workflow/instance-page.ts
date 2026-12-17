@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { GraphQLError } from 'graphql';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { actorFilter } from '../workspace-context.js';
+import { workingDirectoryFieldFilter } from './../working-directory-compat.js';
 
 /** 实例列表默认页大小（契约 `first: Int = 20`） */
 export const DEFAULT_WORKFLOW_INSTANCE_PAGE_SIZE = 20;
@@ -113,15 +114,7 @@ export async function listWorkflowInstancePage(
   };
   const directoryId = options.workingDirectoryId ?? options.workspaceId;
   if (directoryId) {
-    filter.$or = [
-      { workingDirectoryId: directoryId },
-      {
-        $and: [
-          { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
-          { workspaceId: directoryId },
-        ],
-      },
-    ];
+    Object.assign(filter, workingDirectoryFieldFilter(directoryId, 'workspaceId'));
   }
   if (options.controllerId) filter.controllerId = options.controllerId;
 

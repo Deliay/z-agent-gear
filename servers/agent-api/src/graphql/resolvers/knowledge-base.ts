@@ -149,9 +149,22 @@ export const knowledgeBaseResolvers = {
           extensions: { code: 'BAD_USER_INPUT' },
         });
       }
-      return wrap(() =>
-        repoKnowledgeBaseService.listKnowledgeBases(userId, workingDirectoryId, args.refresh === true),
-      );
+      return wrap(async () => {
+        try {
+          return await repoKnowledgeBaseService.listKnowledgeBases(
+            userId,
+            workingDirectoryId,
+            args.refresh === true,
+          );
+        } catch (err) {
+          if (err instanceof Error && err.message === 'Working directory not found') {
+            throw new GraphQLError(err.message, {
+              extensions: { code: 'WORKING_DIRECTORY_NOT_FOUND' },
+            });
+          }
+          throw err;
+        }
+      });
     },
     repoKnowledgeBaseDocumentChildren: async (
       _parent: unknown,

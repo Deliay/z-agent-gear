@@ -146,6 +146,8 @@ interface SessionDoc {
   _id: mongoose.Types.ObjectId;
   controllerId: mongoose.Types.ObjectId | string;
   workspaceId?: mongoose.Types.ObjectId | string | null;
+  workingDirectoryId?: mongoose.Types.ObjectId | string | null;
+  controllerWorkspaceId?: mongoose.Types.ObjectId | string | null;
   tenantId?: mongoose.Types.ObjectId | string | null;
   cwd?: string;
   worktreePath?: string;
@@ -904,13 +906,14 @@ export class GitChangesService {
   }
 
   private async resolveBaseBranch(session: SessionDoc, userId: string): Promise<string | null> {
-    if (!session.workspaceId) return null;
+    const workingDirectoryId = session.workingDirectoryId ?? session.controllerWorkspaceId;
+    if (!workingDirectoryId) return null;
     try {
       const resolved = await Promise.race([
         resolveWorkingDirectoryDefaultBranch({
           userId: userId || String((session as { userId?: unknown }).userId ?? ''),
           controllerId: String(session.controllerId),
-          workingDirectoryId: String((session as { workingDirectoryId?: unknown }).workingDirectoryId ?? session.workspaceId),
+          workingDirectoryId: String(workingDirectoryId),
         }),
         new Promise<null>((resolve) => {
           const timer = setTimeout(() => resolve(null), 2_000);

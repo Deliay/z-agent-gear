@@ -12,6 +12,7 @@ import { Session as SessionModel } from '../../models/session.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Workgroup } from '../../models/workgroup.js';
 import { ControlPlaneError, toToolError } from './errors.js';
+import { resolveRequiredWorkingDirectoryId, WorkingDirectoryAliasError } from '../working-directory-alias.js';
 import { auditToolResult } from './audit.js';
 import {
   assertWorkspaceAllowed,
@@ -585,19 +586,21 @@ async function dispatchWorkgroupTask(
 
 /** 控制面 MCP 工作目录入参归一（Required 组）：支持 canonical 与旧 projectWorkspaceId。 */
 function resolveControlPlaneWorkingDirectoryId(args: Record<string, unknown>): string {
-  const canonical =
-    typeof args.workingDirectoryId === 'string' && args.workingDirectoryId.trim() !== ''
-      ? args.workingDirectoryId
-      : null;
-  const legacy =
-    typeof args.projectWorkspaceId === 'string' && args.projectWorkspaceId.trim() !== ''
-      ? args.projectWorkspaceId
-      : null;
-  if (!canonical && !legacy) throw new ValidationError();
-  if (canonical && legacy && canonical !== legacy) throw new ValidationError();
-  const id = canonical ?? legacy;
-  if (!id || !isValidObjectId(id)) throw new ValidationError();
-  return id;
+  try {
+    const id = resolveRequiredWorkingDirectoryId(
+      {
+        workingDirectoryId: typeof args.workingDirectoryId === 'string' ? args.workingDirectoryId : null,
+        legacyId: typeof args.projectWorkspaceId === 'string' ? args.projectWorkspaceId : null,
+      },
+      'projectWorkspaceId',
+      { surface: 'mcp', legacyName: 'projectWorkspaceId', canonicalName: 'workingDirectoryId' },
+    );
+    if (!isValidObjectId(id)) throw new ValidationError();
+    return id;
+  } catch (err) {
+    if (err instanceof WorkingDirectoryAliasError) throw new ValidationError();
+    throw err;
+  }
 }
 
 const inputSchemaBase = {

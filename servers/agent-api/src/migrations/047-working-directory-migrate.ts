@@ -34,21 +34,25 @@ export async function run(): Promise<void> {
   });
 
   const remaining: Record<string, number> = {};
+  let hasRemaining = remainingMode > 0;
   for (const check of REMAINING_CHECKS) {
     const count = await db.collection(check.collection).countDocuments({
       [check.oldField]: { $ne: null },
       $or: [{ [check.newField]: { $exists: false } }, { [check.newField]: null }],
     });
     remaining[check.collection] = count;
+    if (count > 0) hasRemaining = true;
   }
 
-  log.info(
-    {
-      workgroupMembersScanned: before,
-      worktreeModeBackfilled: result.modifiedCount ?? 0,
-      remainingWorktreeModes: remainingMode,
-      remaining,
-    },
-    'working directory migrate migration completed',
-  );
+  const payload = {
+    workgroupMembersScanned: before,
+    worktreeModeBackfilled: result.modifiedCount ?? 0,
+    remainingWorktreeModes: remainingMode,
+    remaining,
+  };
+  if (hasRemaining) {
+    log.warn(payload, 'working directory migrate migration completed with remaining items');
+  } else {
+    log.info(payload, 'working directory migrate migration completed');
+  }
 }

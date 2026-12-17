@@ -7,7 +7,7 @@ import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { sessionService } from './session.js';
-import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
 
 export interface WorkingDirectoryWorktree {
@@ -155,6 +155,7 @@ class WorktreeService {
     worktreePath: string,
     userId: string,
   ): Promise<DeleteWorktreeResult> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const context = getWorkspaceContext();
     const controller = context
       ? await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean()

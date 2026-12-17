@@ -4,7 +4,7 @@ import { sessionService } from '../../services/session.js';
 import { sessionHandoffService } from '../../services/session-handoff.js';
 import { sessionImportService } from '../../services/session-import.js';
 import { workingDirectoryService } from '../../services/working-directory.js';
-import { resolveRequiredGraphQL } from '../../services/working-directory-alias.js';
+import { mapWorkingDirectoryError, resolveRequiredGraphQL } from '../../services/working-directory-alias.js';
 import { modelService } from '../../services/model.js';
 import { featuresFromSnapshot } from '../../services/agent-capabilities.js';
 import { inferModelSource } from '../../services/model-source.js';
@@ -38,17 +38,6 @@ import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
 
 type Doc = Record<string, unknown>;
-
-function mapWorkingDirectoryError(err: unknown): GraphQLError {
-  if (err instanceof GraphQLError) return err;
-  const message = err instanceof Error ? err.message : String(err);
-  if (message === 'Working directory not found' || message === 'Workspace not found') {
-    return new GraphQLError('Working directory not found', {
-      extensions: { code: 'WORKING_DIRECTORY_NOT_FOUND' },
-    });
-  }
-  return new GraphQLError(message);
-}
 
 const logger = rootLogger.child({ component: 'session-resolver' });
 
@@ -577,7 +566,7 @@ export const sessionResolvers = {
           args.cursor ?? undefined,
         );
       } catch (err) {
-        const mapped = mapWorkingDirectoryError(err);
+        const mapped = mapWorkingDirectoryError(err, Boolean(args.workspaceId && !args.workingDirectoryId));
         const legacyOnly = Boolean(args.workspaceId && !args.workingDirectoryId);
         if (legacyOnly && mapped.message === 'Working directory not found') {
           throw new GraphQLError('Workspace not found', { extensions: mapped.extensions });
@@ -1206,7 +1195,7 @@ export const sessionResolvers = {
           args.acpServerType ?? 'opencode',
         );
       } catch (err) {
-        const mapped = mapWorkingDirectoryError(err);
+        const mapped = mapWorkingDirectoryError(err, Boolean(args.workspaceId && !args.workingDirectoryId));
         if (args.workspaceId && !args.workingDirectoryId && mapped.message === 'Working directory not found') {
           throw new GraphQLError('Workspace not found', { extensions: mapped.extensions });
         }

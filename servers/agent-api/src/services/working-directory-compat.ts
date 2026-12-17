@@ -48,20 +48,6 @@ export function workingDirectoryFieldFilter(
   };
 }
 
-/** 将 Mongo 文档转成可序列化 plain object（含 _id 字符串化不变）。 */
-export function toPlain<T = Record<string, unknown>>(doc: unknown): T {
-  if (!doc) return doc as T;
-  if (typeof (doc as { toObject?: () => unknown }).toObject === 'function') {
-    return (doc as { toObject: () => T }).toObject();
-  }
-  return doc as T;
-}
-
-export function oidString(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  return String(value);
-}
-
 /** 旧集合按任意查询取单行（兼容历史数据读取回退）。 */
 export async function legacyFindOneWorkingDirectory(
   query: Record<string, unknown>,
@@ -90,45 +76,55 @@ export async function legacyFindWorkingDirectories(
 ): Promise<Record<string, unknown>[]> {
   try {
     if (mongoose.connection.readyState !== 1) return [];
-    const normalized: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(filter)) {
-      if ((key === 'controllerId' || key === '_id') && isRecord(value)) {
-        normalized[key] = normalizeMongoFilter(value, key === 'controllerId');
-        continue;
-      }
-      normalized[key] = value;
-    }
-    return (await legacyCollection().find(normalized as never).toArray()) as unknown as Record<string, unknown>[];
+    return (await legacyCollection()
+      .find(normalizeObjectIdQuery(filter) as never)
+      .toArray()) as unknown as Record<string, unknown>[];
   } catch {
     return [];
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+/** 同时删除新旧集合同 _id 的工作目录行（供云容器创建回滚等场景使用）。 */
+export async function deleteWorkingDirectoryRows(id: unknown): Promise<void> {
+  if (mongoose.connection.readyState !== 1) return;
+  const filter = { _id: id } as never;
+  await Promise.allSettled([
+    workingDirectoryCollection().deleteOne(filter),
+    legacyCollection().deleteOne(filter),
+  ]);
 }
 
-function normalizeMongoFilter(value: Record<string, unknown>, objectIdField: boolean): Record<string, unknown> {
-  const next: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (k === '$in' && Array.isArray(v)) {
-      next[k] = v.map((item) =>
-        objectIdField && typeof item === 'string' && mongoose.isValidObjectId(item)
-          ? new mongoose.Types.ObjectId(item)
-          : item,
-      );
-    } else {
-      next[k] = v;
-    }
-  }
-  return next;
+/** 将旧集合文档镜像到新集合（保留 _id；已存在不覆盖）。 */
+export async function mirrorLegacyWorkingDirectoryToCanonical(
+  doc: Record<string, unknown>,
+): Promise<void> {
+  if (mongoose.connection.readyState !== 1) return;
+  const { _id, ...rest } = doc;
+  await workingDirectoryCollection().updateOne(
+    { _id } as never,
+    { $setOnInsert: rest },
+    { upsert: true },
+  );
 }
 
-/** 归一化查询中可转 ObjectId 的字符串字段（_id/controllerId/userId 等）。 */
+/** 将新集合/内存文档镜像到旧集合（保留 _id；已存在不覆盖）。 */
+export async function mirrorWorkingDirectoryToLegacy(
+  doc: Record<string, unknown>,
+): Promise<void> {
+  if (mongoose.connection.readyState !== 1) return;
+  const { _id, ...rest } = doc;
+  await legacyCollection().updateOne(
+    { _id } as never,
+    { $setOnInsert: { ...rest, _legacyMirror: true } },
+    { upsert: true },
+  );
+}
+
+/** 归一化查询中可转 ObjectId 的字符串字段（_id/controllerId/userId/tenantId 等）。 */
 export function normalizeObjectIdQuery(filter: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(filter)) {
-    if ((key === '_id' || key === 'controllerId' || key === 'userId' || key === 'tenantId')) {
+    if (key === '_id' || key === 'controllerId' || key === 'userId' || key === 'tenantId') {
       if (typeof value === 'string' && mongoose.isValidObjectId(value)) {
         out[key] = new mongoose.Types.ObjectId(value);
         continue;
@@ -142,10 +138,16 @@ export function normalizeObjectIdQuery(filter: Record<string, unknown>): Record<
         const rec = value as Record<string, unknown>;
         const next: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rec)) {
-          if (k === '$in' || k === '$nin') {
+          if (k === '$in' || k === '$nin' || k === '$eq') {
             next[k] = Array.isArray(v)
-              ? v.map((item) => typeof item === 'string' && mongoose.isValidObjectId(item) ? new mongoose.Types.ObjectId(item) : item)
-              : v;
+              ? v.map((item) =>
+                  typeof item === 'string' && mongoose.isValidObjectId(item)
+                    ? new mongoose.Types.ObjectId(item)
+                    : item,
+                )
+              : typeof v === 'string' && mongoose.isValidObjectId(v)
+                ? new mongoose.Types.ObjectId(v)
+                : v;
           } else if (typeof v === 'string' && mongoose.isValidObjectId(v)) {
             next[k] = new mongoose.Types.ObjectId(v);
           } else {

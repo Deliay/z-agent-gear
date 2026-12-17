@@ -219,7 +219,13 @@ class RepoTemplateService {
       _id: workspace.controllerId,
       ...actorFilter(userId),
     }).lean();
-    if (!controller || controller.status !== 'online' || !isRepoTemplateScanSupported(controller.version)) {
+    if (!controller) {
+      throw new Error('repo workflow only supports cloud host or local controller');
+    }
+    if (controller.type !== 'cloud' && controller.type !== 'local') {
+      throw new Error('repo workflow only supports cloud host or local controller');
+    }
+    if (controller.status !== 'online' || !isRepoTemplateScanSupported(controller.version)) {
       return [];
     }
 

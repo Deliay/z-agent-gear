@@ -9,7 +9,9 @@ import {
   resolveGroupWorktreeMode,
   resolveMemberWorktreeMode,
   resolveMemberWorktreeScope,
+  toStoredMemberWorktreeMode,
 } from './worktree-mode.js';
+import { config } from '../../config/index.js';
 
 /** T-WGWTM1~3：组级三态解析、成员生效矩阵与存量派生（纯函数） */
 describe('resolveGroupWorktreeMode（T-WGWTM1）', () => {
@@ -132,5 +134,21 @@ describe('存量派生（T-WGWTM3）', () => {
     expect(mirrorInitNewWorktree('PER_MEMBER')).toBe(true);
     expect(mirrorInitNewWorktree('GROUP_SHARED')).toBe(false);
     expect(mirrorInitNewWorktree('NONE')).toBe(false);
+  });
+});
+
+describe('toStoredMemberWorktreeMode 兼容写值开关', () => {
+  it('flag=false writes legacy WORKSPACE for canonical WORKING_DIRECTORY; flag=true writes canonical', () => {
+    const original = config.workgroupMemberWorktreeModeWriteCanonical;
+    try {
+      config.workgroupMemberWorktreeModeWriteCanonical = false;
+      expect(toStoredMemberWorktreeMode('WORKING_DIRECTORY')).toBe('WORKSPACE');
+      expect(toStoredMemberWorktreeMode('INHERIT')).toBe('INHERIT');
+      expect(toStoredMemberWorktreeMode('ISOLATED')).toBe('ISOLATED');
+      config.workgroupMemberWorktreeModeWriteCanonical = true;
+      expect(toStoredMemberWorktreeMode('WORKING_DIRECTORY')).toBe('WORKING_DIRECTORY');
+    } finally {
+      config.workgroupMemberWorktreeModeWriteCanonical = original;
+    }
   });
 });

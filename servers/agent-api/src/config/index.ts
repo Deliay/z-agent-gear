@@ -1,10 +1,24 @@
 import dotenv from 'dotenv';
+import { logger } from '../observability/logger.js';
 
 dotenv.config();
 
 function toBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value.trim() === '') return fallback;
-  return value.toLowerCase() === 'true' || value === '1';
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  return fallback;
+}
+
+/** 可选布尔兼容开关：非法值按安全缺省 false 并显式告警。 */
+function toOptionalBooleanWithWarn(name: string, value: string | undefined, fallback = false): boolean {
+  if (value === undefined || value.trim() === '') return fallback;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  logger.warn({ envVar: name, invalidValue: value }, 'invalid boolean env value, falling back to default');
+  return fallback;
 }
 
 function toPositiveInt(value: string | undefined, fallback: number): number {
@@ -64,7 +78,8 @@ export const config = {
   harnessEnabled: toBool(process.env.HARNESS_ENABLED, false),
   // 兼容窗口临时开关：true 时 workgroupmembers.worktreeMode 新写入 canonical WORKING_DIRECTORY，
   // false（默认）写旧值 WORKSPACE 以兼容滚动期旧实例；同时门控迁移 047。
-  workgroupMemberWorktreeModeWriteCanonical: toBool(
+  workgroupMemberWorktreeModeWriteCanonical: toOptionalBooleanWithWarn(
+    'WORKGROUP_MEMBER_WORKTREE_MODE_WRITE_CANONICAL',
     process.env.WORKGROUP_MEMBER_WORKTREE_MODE_WRITE_CANONICAL,
     false,
   ),

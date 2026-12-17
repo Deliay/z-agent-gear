@@ -105,3 +105,16 @@ describe('knowledge-base schema 契约对齐', () => {
     }
   });
 });
+
+describe('KnowledgeBase 工作目录命名契约双写守卫（#482）', () => {
+  it('canonical workingDirectoryId/workingDirectoryName 与 legacy workspaceId/workspaceName 双写', () => {
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    for (const text of [knowledgeBaseTypeDefs, contract]) {
+      expect(text).toContain('workingDirectoryId: ID!');
+      expect(text).toContain('workspaceId: ID! @deprecated');
+      expect(text).toContain('workingDirectoryName: String!');
+      expect(text).toContain('workspaceName: String! @deprecated');
+      expect(text).toMatch(/repoKnowledgeBases\(workingDirectoryId: ID, workspaceId: ID/);
+    }
+  });
+});

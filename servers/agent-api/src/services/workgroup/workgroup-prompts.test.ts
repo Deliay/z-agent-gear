@@ -59,7 +59,7 @@ describe('Workgroup 协作约定按生效范围条件化（T-WGWTM19）', () => 
     }
   });
 
-  it('缺省 scope 沿用项目工作区约定（安全缺省）', () => {
+  it('缺省 scope 沿用共享工作目录约定（安全缺省）', () => {
     expect(buildOrchestratorPrompt({ workgroupName: 'Alpha', goal: 'ship it' })).toContain(
       '共享工作目录',
     );
@@ -106,6 +106,8 @@ describe('Workgroup 汇报/处置纪律与三类注入文案（T-WGPR1~4）', ()
     expect(prompt).toContain('不得无脑重复催促');
     expect(prompt).toContain('已声明受阻的成员应协助');
     expect(prompt).toContain('`members_list`');
+    expect(prompt).toContain('WORKING_DIRECTORY 直接工作目录');
+    expect(prompt).not.toContain('项目工作区');
   });
 
   it('T-WGPR3: 第 1 层催促文案要求继续并汇报，受阻需再次声明', () => {

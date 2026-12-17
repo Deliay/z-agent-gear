@@ -3,6 +3,7 @@ import { Controller } from '../models/controller.js';
 import { actorFilter } from './workspace-context.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { workingDirectoryService } from './working-directory.js';
+import { workingDirectoryFieldFilter } from './working-directory-compat.js';
 import {
   CloudHostIssuesLinkage,
   dedupeRepoNames,
@@ -76,10 +77,7 @@ class CloudHostIssuesLinkageService {
     // 幂等重试：同标签同工作区同仓库 = 上次同步失败后的重发，直接重同步
     const existing = await CloudHostIssuesLinkage.findOne({
       controllerId,
-      $or: [
-        { workingDirectoryId: workingDirectoryId ?? null },
-        { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { controllerWorkspaceId: workingDirectoryId ?? null }] },
-      ],
+      ...workingDirectoryFieldFilter(workingDirectoryId ?? null, 'controllerWorkspaceId'),
       labelNameLower: validated.labelName.toLowerCase(),
     }).lean();
     if (existing) {
@@ -284,10 +282,7 @@ class CloudHostIssuesLinkageService {
     // 重复标签前置校验（唯一索引 11000 兜底走同一文案）：按工作区维度划分
     const duplicate = await CloudHostIssuesLinkage.findOne({
       controllerId,
-      $or: [
-        { workingDirectoryId: workingDirectoryId ?? null },
-        { $and: [{ $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] }, { controllerWorkspaceId: workingDirectoryId ?? null }] },
-      ],
+      ...workingDirectoryFieldFilter(workingDirectoryId ?? null, 'controllerWorkspaceId'),
       labelNameLower: labelName.toLowerCase(),
       ...(excludeId && mongoose.isValidObjectId(excludeId) ? { _id: { $ne: excludeId } } : {}),
     }).lean();

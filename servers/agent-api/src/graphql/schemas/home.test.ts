@@ -39,3 +39,19 @@ describe('home schema 契约双写守卫（T-SCHEMA3）', () => {
     expect(fieldsOf(homeTypeDefs, 'WorkspaceContext')).toEqual(contractFields);
   });
 });
+
+describe('HomeOverview 工作目录命名契约双写守卫（#482）', () => {
+  it('HomeOverview 同时输出 workingDirectories 与 deprecated workspaces', () => {
+    for (const text of [homeTypeDefs, CONTRACT]) {
+      expect(text).toContain('workingDirectories: [WorkingDirectory!]!');
+      expect(text).toMatch(/workspaces: \[ControllerWorkspace!\]! @deprecated/);
+    }
+  });
+
+  it('WorkingDirectory.worktrees 与 ControllerWorkspace.worktrees 旧别名均声明', () => {
+    for (const text of [homeTypeDefs, CONTRACT]) {
+      expect(text).toMatch(/extend type WorkingDirectory[\s\S]*worktrees: \[WorkingDirectoryWorktree!\]!/);
+      expect(text).toMatch(/extend type ControllerWorkspace[\s\S]*worktrees: \[WorkspaceWorktree!\]!/);
+    }
+  });
+});

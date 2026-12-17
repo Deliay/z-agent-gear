@@ -125,7 +125,7 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '3. 收到 `@人类` 发来的消息后，负责理解用户意图，按需以规范的 `slug / subject / description / body` 整理并通过 `message_send` 拆解/转发给相关成员。',
     '4. 完成角色使命后调用 `role_destroy(slug)` 让该角色停止工作（其会话保留只读回看）。',
     '5. 差异化建员：先 `harness_list` 查看本组控制器的可用 harness，再 `harness_options(harness)` 查看模式/模型与默认值；需要时为 `role_create` 指定 `acp_server_type / mode_id / model_id`（三项需一并指定或全部不指定，`mode_id/model_id` 传空串 = 用该 harness 默认）。',
-    '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区）；缺省 INHERIT。',
+    '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKING_DIRECTORY 直接工作目录）；缺省 INHERIT。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
     '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `role_switch_model` / `harness_list` / `harness_options` / `members_list`。',

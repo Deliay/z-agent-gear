@@ -1074,3 +1074,51 @@ describe('跨 Harness 会话接力契约双写守卫（T-HOFC1，Issue #726）',
     expect(print(fieldOf(sessionTypeDefs).type)).toBe('ID');
   });
 });
+
+describe('工作目录命名契约双写守卫（#482）', () => {
+  const contract = () =>
+    readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8');
+
+  function namesOf(source: string, typeName: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        (entry.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          entry.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION) &&
+        (entry as { name?: { value: string } }).name?.value === typeName,
+    );
+    expect(definition, `type ${typeName}`).toBeDefined();
+    return (
+      ((definition as { fields?: Array<{ name: { value: string } }> }).fields ?? []).map(
+        (field) => field.name.value,
+      )
+    );
+  }
+
+  it('Session.workingDirectoryId 在契约与 schema 双向同现，且 Session 不暴露旧别名', () => {
+    expect(namesOf(contract(), 'Session')).toContain('workingDirectoryId');
+    expect(namesOf(sessionTypeDefs, 'Session')).toContain('workingDirectoryId');
+    expect(namesOf(sessionTypeDefs, 'Session')).not.toContain('workspaceId');
+  });
+
+  it('CreateSessionInput 双字段均保留且 workspaceId 为 deprecated', () => {
+    expect(namesOf(contract(), 'CreateSessionInput')).toEqual(
+      expect.arrayContaining(['workingDirectoryId', 'workspaceId']),
+    );
+    expect(namesOf(sessionTypeDefs, 'CreateSessionInput')).toEqual(
+      expect.arrayContaining(['workingDirectoryId', 'workspaceId']),
+    );
+    expect(sessionTypeDefs).toMatch(/workspaceId: ID\s*@deprecated/);
+  });
+
+  it('WorkingDirectoryArchiveImpact / WorkspaceArchiveImpact 与 archive impact mutations 双向同现', () => {
+    for (const name of ['WorkingDirectoryArchiveImpact', 'WorkspaceArchiveImpact']) {
+      expect(namesOf(contract(), name)).toEqual(['sessionCount']);
+      expect(namesOf(sessionTypeDefs, name)).toEqual(['sessionCount']);
+    }
+    expect(contract()).toContain('workingDirectoryArchiveImpact(id: ID!): WorkingDirectoryArchiveImpact!');
+    expect(sessionTypeDefs).toContain('workingDirectoryArchiveImpact(id: ID!): WorkingDirectoryArchiveImpact!');
+    expect(contract()).toContain('workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!');
+    expect(sessionTypeDefs).toContain('workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!');
+  });
+});

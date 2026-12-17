@@ -631,7 +631,7 @@ export class GitHubService {
   async getRepoDefaultBranch(userId: string, repoFullName: string): Promise<string | null> {
     try {
       const token = await this.repoToken(userId, repoFullName);
-      const response = await fetch(`${GITHUB_API}/repos/${repoFullName}`, {
+      const response = await fetch(`${githubApiBase()}/repos/${repoFullName}`, {
         headers: this.githubHeaders(token),
       });
       if (!response.ok) return null;
@@ -647,7 +647,7 @@ export class GitHubService {
   /** 确保仓库存在同名标签（存在即返回；并发创建 422 视为幂等成功）。 */
   async ensureIssueLabel(userId: string, repoFullName: string, name: string): Promise<void> {
     const token = await this.repoToken(userId, repoFullName);
-    const base = `${GITHUB_API}/repos/${repoFullName}/labels`;
+    const base = `${githubApiBase()}/repos/${repoFullName}/labels`;
     const existing = await fetch(`${base}/${encodeURIComponent(name)}`, {
       headers: this.githubHeaders(token),
     });
@@ -671,7 +671,7 @@ export class GitHubService {
   async deleteIssueLabel(userId: string, repoFullName: string, name: string): Promise<void> {
     const token = await this.repoToken(userId, repoFullName);
     const response = await fetch(
-      `${GITHUB_API}/repos/${repoFullName}/labels/${encodeURIComponent(name)}`,
+      `${githubApiBase()}/repos/${repoFullName}/labels/${encodeURIComponent(name)}`,
       { method: 'DELETE', headers: this.githubHeaders(token) },
     );
     if (!response.ok && response.status !== 404) {
@@ -688,7 +688,7 @@ export class GitHubService {
   ): Promise<number> {
     const token = await this.repoToken(userId, repoFullName);
     const response = await fetch(
-      `${GITHUB_API}/repos/${repoFullName}/issues/${issueNumber}/comments`,
+      `${githubApiBase()}/repos/${repoFullName}/issues/${issueNumber}/comments`,
       {
         method: 'POST',
         headers: this.githubHeaders(token),
