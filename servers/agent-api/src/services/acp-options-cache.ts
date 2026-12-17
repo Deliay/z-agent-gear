@@ -41,7 +41,7 @@ async function deleteKeysByPattern(pattern: string): Promise<number> {
 }
 
 /**
- * 云电脑运行期新装 harness 成功后失效 ACP 探测缓存（实现计划裁决 16）：
+ * 云容器运行期新装 harness 成功后失效 ACP 探测缓存（实现计划裁决 16）：
  * - `acp:capability:<controllerId>`（工具可用性列表）—— 新工具需重新探测才能出现在列表；
  * - `acp:options:<controllerId>:<acpServerType>`（Mode/模型选项）—— 探测失败的空结果不应继续命中。
  * 失败只告警，不阻断安装主流程（TTL 兜底）。

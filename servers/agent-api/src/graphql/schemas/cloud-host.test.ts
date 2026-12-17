@@ -55,3 +55,24 @@ describe('cloud-host schema 契约对齐（T-UPG-SC1）', () => {
     expect(definitionPrint(cloudHostTypeDefs, name)).toBe(definitionPrint(contract, name));
   });
 });
+
+describe('CloudHost 工作目录命名契约双写守卫（#482）', () => {
+  it('CloudHost 暴露 canonical 与 legacy 默认目录字段，资源工作区字段保持租户语义', () => {
+    expect(cloudHostTypeDefs).toContain('workingDirectoryId: ID');
+    expect(cloudHostTypeDefs).toContain('defaultWorkingDirectory: String!');
+    expect(cloudHostTypeDefs).toContain('hasDefaultWorkingDirectory: Boolean!');
+    expect(cloudHostTypeDefs).toContain('defaultWorkspace: String! @deprecated');
+    expect(cloudHostTypeDefs).toContain('hasDefaultWorkspace: Boolean! @deprecated');
+    expect(cloudHostTypeDefs).toContain('workspaceId: ID!');
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    expect(contract).toContain('workspaceId: ID!');
+    expect(contract).toContain('workingDirectoryId: ID');
+    expect(contract).toContain('defaultWorkspace: String! @deprecated');
+  });
+
+  it('CloudHostIssuesLinkage 与输入类型保留 controllerWorkspaceId 旧别名 deprecated', () => {
+    expect(cloudHostTypeDefs).toMatch(/controllerWorkspaceId: ID[^\n]*@deprecated/);
+    expect(cloudHostTypeDefs).toMatch(/CloudHostIssuesLinkageInput[\s\S]*controllerWorkspaceId: ID[^\n]*@deprecated/);
+    expect(readFileSync(CONTRACT_PATH, 'utf-8')).toMatch(/controllerWorkspaceId: ID[^\n]*@deprecated/);
+  });
+});

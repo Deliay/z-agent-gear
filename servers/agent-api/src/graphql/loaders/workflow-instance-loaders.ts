@@ -1,6 +1,6 @@
 import DataLoader from 'dataloader';
 import { controllerService } from '../../services/controller.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { workingDirectoryService } from '../../services/working-directory.js';
 import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { tokenUsageService } from '../../services/workflow/token-usage.js';
@@ -16,7 +16,7 @@ type Doc = Record<string, unknown>;
 const log = rootLogger.child({ component: 'workflow-instance-loaders' });
 
 export interface WorkflowInstanceLoaders {
-  /** 项目工作区 id → 可见工作区视图（不可见/已删除为 null） */
+  /** 工作目录 id → 可见工作区视图（不可见/已删除为 null） */
   workspace: DataLoader<string, Doc | null>;
   /** 控制器 id → 可见控制器视图（不可见/已删除为 null）；同时供 unavailableReason 复用 */
   controller: DataLoader<string, Doc | null>;
@@ -55,7 +55,7 @@ export function createWorkflowInstanceLoaders(input: {
   const workspace = new DataLoader<string, Doc | null>(async (ids) => {
     const unique = [...new Set(ids)];
     try {
-      const map = await controllerWorkspaceService.findByIdsVisible(unique, userId);
+      const map = await workingDirectoryService.findByIdsVisible(unique, userId);
       return ids.map((id) => map.get(id) ?? null);
     } catch (err) {
       warnDegraded('workspace', unique.length, err);

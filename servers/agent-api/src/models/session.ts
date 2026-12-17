@@ -15,7 +15,7 @@ const configOptionSchema = new mongoose.Schema({
 const sessionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
-  // 多租户二期：租户工作区归属（创建时继承其控制器/云电脑；引擎建节点会话继承 instance）
+  // 多租户二期：租户工作区归属（创建时继承其控制器/云容器；引擎建节点会话继承 instance）
   workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: false, default: null, index: true },
   controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', required: true, index: true },
   controllerName: { type: String, required: true },
@@ -57,7 +57,9 @@ const sessionSchema = new mongoose.Schema({
   workgroupMemberId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkgroupMember' },
   // 归档时间（对齐 WorkflowInstance.archivedAt：null=未归档；仅分组展示差异，不影响进程与消息）
   archivedAt: { type: Date, default: null },
-  // 项目工作区归属（create/import 落库；旧数据为 null 走 cwd/worktree scope 回退匹配）
+  // 工作目录归属（create/import 落库；旧数据兼容读 controllerWorkspaceId 回退匹配）
+  workingDirectoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkingDirectory', default: null },
+  // @deprecated 兼容窗口旧字段：双写同值，清理阶段 048 移除
   controllerWorkspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace', default: null },
   // 分叉来源会话（分叉会话才有；部分索引仅覆盖非空值，避免显式 null 入索引）
   forkedFromSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', default: null },
@@ -82,7 +84,8 @@ sessionSchema.index(
 );
 // 会话归档列表（活跃/已归档双口径）
 sessionSchema.index({ userId: 1, archivedAt: 1, createdAt: -1 });
-// 删除工作区连带归档的精确匹配
+// 删除工作目录连带归档的精确匹配（新索引；旧索引保留至清理阶段 048）
+sessionSchema.index({ controllerId: 1, workingDirectoryId: 1 }, { name: 'session_controller_working_directory' });
 sessionSchema.index({ controllerId: 1, controllerWorkspaceId: 1 });
 // 分叉来源查询（仅索引非空 ObjectId；显式 null 不入索引，避免 sparse+unique 类陷阱）
 sessionSchema.index(

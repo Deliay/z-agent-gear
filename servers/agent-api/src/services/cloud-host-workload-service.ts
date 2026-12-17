@@ -94,7 +94,7 @@ function sleepDefault(ms: number): Promise<void> {
 }
 
 /**
- * 云主机工作负载列表/安装与 operation runner。
+ * 云容器工作负载列表/安装与 operation runner。
  *
  * 操作创建后立即返回，后台异步推进；同一 controllerId 同时只允许一个 RUNNING 的
  * `githubSetup`（github service 负责拒绝并发）。
@@ -118,7 +118,7 @@ export class CloudHostWorkloadService {
     this.logger = deps.logger ?? rootLogger.child({ component: 'cloud-host-workload' });
   }
 
-  /** 校验 Controller 归属/类型并返回云主机（不存在/非本人统一「Cloud host not found」）。 */
+  /** 校验 Controller 归属/类型并返回云容器（不存在/非本人统一「Cloud host not found」）。 */
   async requireCloudHost(userId: string, controllerId: string): Promise<Doc> {
     if (!mongoose.isValidObjectId(controllerId)) throw new Error('Cloud host not found');
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
@@ -184,7 +184,7 @@ export class CloudHostWorkloadService {
   }
 
   /**
-   * 无主机上下文的 standard 负载目录（创建云电脑时可勾选预装）。
+   * 无主机上下文的 standard 负载目录（创建云容器时可勾选预装）。
    * 无租户上下文返回空集合（不降级为全量）；无容器记录，`installed` 固定 false。
    */
   async listCatalog(tenantId?: string | null): Promise<CloudHostWorkloadItem[]> {
@@ -465,10 +465,10 @@ export class CloudHostWorkloadService {
   /** 将 controller 错误转成可读文案（供上层 operation error 使用）。 */
   describeControllerError(err: unknown): string {
     if (err instanceof CloudControllerRequestError) {
-      if (err.code === 'CONTAINER_NOT_ONLINE') return '云电脑不在线';
-      if (err.code === 'CONTAINER_BUSY') return '云电脑正在执行其他工作负载任务';
+      if (err.code === 'CONTAINER_NOT_ONLINE') return '云容器不在线';
+      if (err.code === 'CONTAINER_BUSY') return '云容器正在执行其他工作负载任务';
       if (err.code === 'INVALID_WORKLOAD') return err.message;
-      if (err.code === 'NOT_FOUND') return '云电脑不存在';
+      if (err.code === 'NOT_FOUND') return '云容器不存在';
     }
     if (err instanceof CloudControllerUnavailableError) return '控制面不可用';
     return sanitizeOperationError(err);

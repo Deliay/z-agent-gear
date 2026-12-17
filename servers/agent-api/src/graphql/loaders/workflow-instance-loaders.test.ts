@@ -4,8 +4,8 @@ vi.mock('../../services/controller.js', () => ({
   controllerService: { findByIds: vi.fn() },
 }));
 
-vi.mock('../../services/controller-workspace.js', () => ({
-  controllerWorkspaceService: { findByIdsVisible: vi.fn() },
+vi.mock('../../services/working-directory.js', () => ({
+  workingDirectoryService: { findByIdsVisible: vi.fn() },
 }));
 
 vi.mock('../../services/workflow/pr-handler-registry.js', () => ({
@@ -21,7 +21,7 @@ vi.mock('../../services/workflow/token-usage.js', () => ({
 }));
 
 import { controllerService } from '../../services/controller.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { workingDirectoryService } from '../../services/working-directory.js';
 import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { tokenUsageService } from '../../services/workflow/token-usage.js';
@@ -48,7 +48,7 @@ describe('createWorkflowInstanceLoaders 批量加载（T-WCLP-LOAD1~3、7）', (
   });
 
   it('重复 id 批内去重，返回逐 key 对齐', async () => {
-    vi.mocked(controllerWorkspaceService.findByIdsVisible).mockResolvedValue(
+    vi.mocked(workingDirectoryService.findByIdsVisible).mockResolvedValue(
       new Map([['ws-1', { id: 'ws-1', name: 'project' }]]) as never,
     );
     const loaders = createWorkflowInstanceLoaders({ userId: 'user-1' });
@@ -58,8 +58,8 @@ describe('createWorkflowInstanceLoaders 批量加载（T-WCLP-LOAD1~3、7）', (
       loaders.workspace.load('ws-1'),
     ]);
 
-    expect(controllerWorkspaceService.findByIdsVisible).toHaveBeenCalledTimes(1);
-    expect(controllerWorkspaceService.findByIdsVisible).toHaveBeenCalledWith(['ws-1'], 'user-1');
+    expect(workingDirectoryService.findByIdsVisible).toHaveBeenCalledTimes(1);
+    expect(workingDirectoryService.findByIdsVisible).toHaveBeenCalledWith(['ws-1'], 'user-1');
     expect(a).toEqual(b);
   });
 
@@ -79,7 +79,7 @@ describe('createWorkflowInstanceLoaders 批量加载（T-WCLP-LOAD1~3、7）', (
   });
 
   it('单类失败降级为 null，不拖垮其他 Loader', async () => {
-    vi.mocked(controllerWorkspaceService.findByIdsVisible).mockRejectedValue(new Error('db down'));
+    vi.mocked(workingDirectoryService.findByIdsVisible).mockRejectedValue(new Error('db down'));
     vi.mocked(controllerService.findByIds).mockResolvedValue(
       new Map([['ctrl-1', { id: 'ctrl-1', name: 'controller' }]]) as never,
     );

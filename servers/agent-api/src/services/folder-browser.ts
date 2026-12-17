@@ -1,10 +1,11 @@
 import { Controller } from '../models/controller.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
-import { actorFilter } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 
 export class FolderBrowserService {
   async browse(controllerId: string, userId: string, path?: string): Promise<Record<string, unknown>[]> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -37,6 +38,7 @@ export class FolderBrowserService {
   }
 
   async getHomeDirectory(controllerId: string, userId: string): Promise<string | null> {
+    assertWorkspaceWritable(getWorkspaceContext());
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');

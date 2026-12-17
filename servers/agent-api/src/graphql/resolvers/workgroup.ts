@@ -20,6 +20,7 @@ import {
   type WorkgroupWorktreeView,
 } from '../../services/workgroup/worktree-cleanup.js';
 import type { AuthContext } from './auth.js';
+import { resolveRequiredWorkingDirectoryId } from '../../services/working-directory-alias.js';
 import type { WorkgroupSummaryView } from '../../services/workgroup/summary.js';
 import { resourceScopeService } from '../../services/resource-scope/service.js';
 
@@ -147,8 +148,10 @@ function selectionHasField(
  * false → 服务端零额外查询；true → 固定 +2 次批量 join。
  */
 export function wantsWorkgroupEnvironment(info: GraphQLResolveInfo): boolean {
-  return info.fieldNodes.some((fieldNode) =>
-    selectionHasField(fieldNode.selectionSet, info.fragments, 'projectWorkspace'),
+  return info.fieldNodes.some(
+    (fieldNode) =>
+      selectionHasField(fieldNode.selectionSet, info.fragments, 'workingDirectory') ||
+      selectionHasField(fieldNode.selectionSet, info.fragments, 'projectWorkspace'),
   );
 }
 
@@ -256,7 +259,8 @@ export const workgroupResolvers = {
           goal: string;
           controllerId: string;
           acpServerType: string;
-          controllerWorkspaceId: string;
+          workingDirectoryId?: string | null;
+          controllerWorkspaceId?: string | null;
           modeId?: string | null;
           modelId?: string | null;
           worktreeMode?: string | null;
@@ -268,11 +272,27 @@ export const workgroupResolvers = {
       info: GraphQLResolveInfo,
     ): Promise<WorkgroupView> => {
       const userId = requireUser(context);
+      let workingDirectoryId: string;
+      try {
+        workingDirectoryId = resolveRequiredWorkingDirectoryId(
+          {
+            workingDirectoryId: args.input.workingDirectoryId,
+            legacyId: args.input.controllerWorkspaceId,
+          },
+          'controllerWorkspaceId',
+        );
+      } catch (err) {
+        throw new GraphQLError(err instanceof Error ? err.message : 'invalid parameters', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
       return wrap(() =>
         workgroupService.createByUser(
           userId,
           {
             ...args.input,
+            workingDirectoryId,
+            controllerWorkspaceId: workingDirectoryId,
             modeId: args.input.modeId ?? undefined,
             modelId: args.input.modelId ?? undefined,
             worktreeMode: args.input.worktreeMode ?? undefined,

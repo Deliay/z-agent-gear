@@ -2,7 +2,7 @@
  * 云存储编排（契约 A.2.7 ~ A.2.9 / 提案实现点 6~9）。
  *
  * - PVC 生命周期：创建（ensure 幂等）、查询、删除、恢复前清理残留；
- * - 归档：销毁云电脑后创建 archiver Job，写 `.tmp` → 删旧 → `mv` 原子替换，
+ * - 归档：销毁云容器后创建 archiver Job，写 `.tmp` → 删旧 → `mv` 原子替换，
  *   完成后解析 `ZAG_ARCHIVE_RESULT` 标记行 → **先删源 PVC** → 回调 agent-api（裁决 13/14）；
  * - 恢复：启动前删除同名残留 PVC 再按原容量/StorageClass 重建（裁决 13），Job 内 initContainer 解压；
  * - 用量：du Job 固定 `nodeName`（RWO 同节点，裁决 15），只读挂载；

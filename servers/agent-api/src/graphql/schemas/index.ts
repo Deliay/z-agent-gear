@@ -2,7 +2,7 @@ import { authTypeDefs } from './auth.js';
 import { providerTypeDefs } from './provider.js';
 import { modelTypeDefs } from './model.js';
 import { controllerTypeDefs } from './controller.js';
-import { controllerWorkspaceTypeDefs } from './controller-workspace.js';
+import { workingDirectoryTypeDefs } from './working-directory.js';
 import { sessionTypeDefs } from './session.js';
 import { gatewayTypeDefs } from './gateway.js';
 import { todoTypeDefs } from './todo.js';
@@ -30,4 +30,4 @@ const baseTypeDefs = `#graphql
   type Mutation
 `;
 
-export const typeDefs = [baseTypeDefs, authTypeDefs, providerTypeDefs, modelTypeDefs, controllerTypeDefs, controllerWorkspaceTypeDefs, sessionTypeDefs, gatewayTypeDefs, resourceScopeTypeDefs, todoTypeDefs, mcpServerTypeDefs, githubTypeDefs, workflowTypeDefs, homeTypeDefs, billingTypeDefs, cloudHostTypeDefs, cloudStorageTypeDefs, workspaceTypeDefs, valutTypeDefs, customMcpTypeDefs, customToolTypeDefs, knowledgeBaseTypeDefs, workgroupTypeDefs, patTypeDefs, notificationTypeDefs, settingsTypeDefs];
+export const typeDefs = [baseTypeDefs, authTypeDefs, providerTypeDefs, modelTypeDefs, controllerTypeDefs, workingDirectoryTypeDefs, sessionTypeDefs, gatewayTypeDefs, resourceScopeTypeDefs, todoTypeDefs, mcpServerTypeDefs, githubTypeDefs, workflowTypeDefs, homeTypeDefs, billingTypeDefs, cloudHostTypeDefs, cloudStorageTypeDefs, workspaceTypeDefs, valutTypeDefs, customMcpTypeDefs, customToolTypeDefs, knowledgeBaseTypeDefs, workgroupTypeDefs, patTypeDefs, notificationTypeDefs, settingsTypeDefs];

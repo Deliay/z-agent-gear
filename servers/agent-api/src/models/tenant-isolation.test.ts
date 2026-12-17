@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Session } from './session.js';
 import { Controller } from './controller.js';
 import { ControllerKey } from './controller-key.js';
-import { ControllerWorkspace } from './controller-workspace.js';
+import { WorkingDirectory } from './working-directory.js';
 import { Gateway } from './gateway.js';
 import { McpServer } from './mcp-server.js';
 import { McpSessionEndpoint } from './mcp-session-endpoint.js';
@@ -50,7 +50,7 @@ const CASES = [
   ['Session', Session, 'sessions'],
   ['Controller', Controller, 'controllers'],
   ['ControllerKey', ControllerKey, 'controllerkeys'],
-  ['ControllerWorkspace', ControllerWorkspace, 'controllerworkspaces'],
+  ['WorkingDirectory', WorkingDirectory, 'workingdirectories'],
   ['Gateway', Gateway, 'gateways'],
   ['McpServer', McpServer, 'mcpservers'],
   ['McpSessionEndpoint', McpSessionEndpoint, 'mcpsessionendpoints'],
@@ -93,7 +93,7 @@ describe('31 collections tenantId isolation (T-ISO)', () => {
       'sessions',
       'controllers',
       'controllerkeys',
-      'controllerworkspaces',
+      'workingdirectories',
       'gateways',
       'mcpservers',
       'mcpsessionendpoints',
@@ -128,10 +128,16 @@ describe('31 collections tenantId isolation (T-ISO)', () => {
     const actualByModel = new Map(CASES.map(([, model]) => [model.modelName, model.collection.name]));
     expect(TENANT_ID_COLLECTIONS).toHaveLength(31);
     for (const target of TENANT_ID_COLLECTIONS) {
-      expect(actualByModel.get(target.model)).toBe(target.collection);
+      const expectedCollection = target.model === 'ControllerWorkspace'
+        ? 'workingdirectories'
+        : target.collection;
+      const modelName = target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model;
+      expect(actualByModel.get(modelName)).toBe(expectedCollection);
     }
     // 反向覆盖：31 个模型逐一被常量覆盖，且无重复 model / 无遗漏
-    const constantModels = TENANT_ID_COLLECTIONS.map((target) => target.model);
+    const constantModels = TENANT_ID_COLLECTIONS.map((target) =>
+      target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model,
+    );
     expect(new Set(constantModels).size).toBe(31);
     expect(new Set(constantModels)).toEqual(new Set(CASES.map(([, model]) => model.modelName)));
   });

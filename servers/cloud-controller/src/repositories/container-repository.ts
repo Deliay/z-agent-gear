@@ -23,9 +23,9 @@ export interface CloudContainerEntity {
   tenantId: string | null;
   /** 租户工作区归属（多租户二期）：String 口径（= workspaces._id.toString()）；历史行/未携带时为 null。 */
   workspaceId: string | null;
-  /** 云电脑 ID（purpose=harness）；历史记录为 null。 */
+  /** 云容器 ID（purpose=harness）；历史记录为 null。 */
   hostId: string | null;
-  /** 云电脑用户命名（purpose=harness）。 */
+  /** 云容器用户命名（purpose=harness）。 */
   hostName: string | null;
   /** harness 类型（purpose=harness，缺省 []）。 */
   harnessTypes: string[];
@@ -33,7 +33,7 @@ export interface CloudContainerEntity {
   controllerKeyId: string | null;
   /** 运行专用模型 Key ID。 */
   containerApiKeyId: string | null;
-  /** 云电脑最低 agent-gear 版本（已按 max(常量, 请求值) 收敛）；普通容器为 null。 */
+  /** 云容器最低 agent-gear 版本（已按 max(常量, 请求值) 收敛）；普通容器为 null。 */
   agentGearMinVersion: string | null;
   /** worker `register` 上报的 agent-gear 版本（门禁通过后刷新）；未注册过为 null。 */
   agentGearVersion: string | null;
@@ -65,7 +65,7 @@ export interface CloudContainerEntity {
   billingAccountId: string | null;
   /** 就绪计费起点（首次进入 online）；null 表示未就绪/不计费。 */
   billingStartedAt: Date | null;
-  // ---- 云电脑规格快照（历史行 null 容忍） ----
+  // ---- 云容器规格快照（历史行 null 容忍） ----
   specId: string | null;
   specName: string | null;
   specCpu: number | null;

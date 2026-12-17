@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 /**
- * 云电脑运行期 secret 持久化（集合 `cloudcontainersecrets`）。
+ * 云容器运行期 secret 持久化（集合 `cloudcontainersecrets`）。
  *
  * 背景（Issue #446）：secret 原先仅存于 cloud-controller 进程内存，重启/滚动发布后
  * 在线容器仍在、但 secret 丢失，运行期安装 harness 工作负载必然失败。现改为：

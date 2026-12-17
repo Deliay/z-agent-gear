@@ -3,7 +3,7 @@ import { authResolvers } from './auth.js';
 import { providerResolvers } from './provider.js';
 import { modelResolvers } from './model.js';
 import { controllerResolvers } from './controller.js';
-import { controllerWorkspaceResolvers } from './controller-workspace.js';
+import { workingDirectoryResolvers } from './working-directory.js';
 import { sessionResolvers } from './session.js';
 import { gatewayResolvers } from './gateway.js';
 import { todoResolvers } from './todo.js';
@@ -32,7 +32,7 @@ export const resolvers = {
     ...providerResolvers.Query,
     ...modelResolvers.Query,
     ...controllerResolvers.Query,
-    ...controllerWorkspaceResolvers.Query,
+    ...workingDirectoryResolvers.Query,
     ...sessionResolvers.Query,
     ...gatewayResolvers.Query,
     ...todoResolvers.Query,
@@ -58,7 +58,7 @@ export const resolvers = {
     ...providerResolvers.Mutation,
     ...modelResolvers.Mutation,
     ...controllerResolvers.Mutation,
-    ...controllerWorkspaceResolvers.Mutation,
+    ...workingDirectoryResolvers.Mutation,
     ...sessionResolvers.Mutation,
     ...gatewayResolvers.Mutation,
     ...todoResolvers.Mutation,
@@ -122,8 +122,17 @@ export const resolvers = {
   CloudStorageSummary: {
     ...cloudStorageResolvers.CloudStorageSummary,
   },
+  WorkingDirectory: {
+    ...homeResolvers.WorkingDirectory,
+  },
   ControllerWorkspace: {
     ...homeResolvers.ControllerWorkspace,
+  },
+  WorkingDirectoryWorktree: {
+    ...homeResolvers.WorkingDirectoryWorktree,
+  },
+  WorkspaceWorktree: {
+    ...homeResolvers.WorkspaceWorktree,
   },
   Workspace: {
     ...workspaceResolvers.Workspace,

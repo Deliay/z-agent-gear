@@ -512,3 +512,58 @@ describe('copyFromTemplate linkUpstreamPullRequest', () => {
     expect(snapshot.nodes[1].linkUpstreamPullRequest).toBe(false);
   });
 });
+
+describe('ConfiguredWorkflowService 全局只读入口保护（#482）', () => {
+  const readOnlyContext = {
+    id: 'ws-global',
+    tenantId: 'tenant-1',
+    type: 'global' as const,
+    role: 'developer' as const,
+    readOnly: true,
+    globalWorkspaceId: 'ws-global',
+  };
+  const input = {
+    controllerId: 'ctrl-1',
+    name: 'ro-cfg',
+    nodes: [
+      { nodeKey: 'requirement', type: 'HUMAN', name: '需求', stage: '需求', dependsOn: [], requiresWorktree: false },
+      {
+        nodeKey: 'design',
+        type: 'AI',
+        name: '方案',
+        stage: '设计',
+        prompts: ['产出'],
+        dependsOn: ['requirement'],
+        requiresWorktree: false,
+        agentConfig: { acpServerType: 'opencode', initNewWorktree: false },
+      },
+    ],
+  };
+  it('configure / configureFromContent / update 在模板/能力探测/落库前拒绝', async () => {
+    vi.clearAllMocks();
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        configuredWorkflowService.configure('user-1', '507f1f77bcf86cd799439011', input as never),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        configuredWorkflowService.configureFromContent('user-1', {
+          ...input,
+          workingDirectoryId: 'ws-1',
+        } as never),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        configuredWorkflowService.update('user-1', '507f1f77bcf86cd799439013', {
+          ...input,
+          workingDirectoryId: 'ws-1',
+        } as never),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(WorkflowTemplate.findOne).not.toHaveBeenCalled();
+    expect(ConfiguredWorkflow.findOne).not.toHaveBeenCalled();
+    expect(ConfiguredWorkflow.create).not.toHaveBeenCalled();
+  });
+});

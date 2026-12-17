@@ -186,7 +186,7 @@ describe('PricingService（用量 × 价目 → 费用，单价快照）', () =>
     expect(single.items.map((item) => item.segment)).toEqual(['cached_input', 'output']);
   });
 
-  it('T-PRICE-C1: 初始化云电脑创建价目且不覆盖既有调价档', async () => {
+  it('T-PRICE-C1: 初始化云容器创建价目且不覆盖既有调价档', async () => {
     const updateOne = ProductPrice.updateOne as unknown as ReturnType<typeof vi.fn>;
     updateOne.mockResolvedValue({ acknowledged: true });
     await new PricingService().ensureDefaultPrices();
@@ -195,7 +195,20 @@ describe('PricingService（用量 × 价目 → 费用，单价快照）', () =>
     );
     expect(createCall).toBeDefined();
     expect(createCall![1]).toMatchObject({
-      $setOnInsert: { unitPrice: 500, isBillable: true, pricingModel: 'per_unit' },
+      $setOnInsert: {
+        productName: '云容器创建（一次性）',
+        unitPrice: 500,
+        isBillable: true,
+        pricingModel: 'per_unit',
+      },
+    });
+
+    const specCall = updateOne.mock.calls.find(
+      ([filter]) => (filter as { productId?: string }).productId === 'cloud_spec.cpu.tier1',
+    );
+    expect(specCall).toBeDefined();
+    expect(specCall![1]).toMatchObject({
+      $setOnInsert: { productName: '云容器规格 CPU（≤4 核部分/小时）' },
     });
   });
 });

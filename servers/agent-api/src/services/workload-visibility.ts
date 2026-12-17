@@ -5,7 +5,7 @@
  *   w.visibility !== 'hidden' || tenantId ∈ w.visibleTenantIds`
  * 存量缺省字段（无 visibility）视为 public。
  *
- * 所有入口（能力列表 / 创建云电脑 / 工作负载目录与安装 / MCP 工具）必须复用本模块，
+ * 所有入口（能力列表 / 创建云容器 / 工作负载目录与安装 / MCP 工具）必须复用本模块，
  * 禁止在 resolver/route 手写 `$or` 条件。
  */
 

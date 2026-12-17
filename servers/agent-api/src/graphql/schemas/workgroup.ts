@@ -15,7 +15,8 @@ export const workgroupTypeDefs = `#graphql
   enum WorkgroupMemberWorktreeMode {
     INHERIT
     ISOLATED
-    WORKSPACE
+    WORKING_DIRECTORY
+    WORKSPACE @deprecated(reason: "use WORKING_DIRECTORY")
   }
 
   enum WorkgroupWorktreeScope {
@@ -50,7 +51,8 @@ export const workgroupTypeDefs = `#graphql
     workspaceId: ID!
     goal: String!
     agentConfig: WorkgroupAgentConfig
-    projectWorkspace: WorkgroupProjectWorkspace
+    workingDirectory: WorkgroupWorkingDirectory
+    projectWorkspace: WorkgroupProjectWorkspace @deprecated(reason: "use workingDirectory")
     worktreeMode: WorktreeMode!
     initNewWorktree: Boolean!
     worktreePath: String
@@ -104,6 +106,13 @@ export const workgroupTypeDefs = `#graphql
     acpServerType: String!
     modeId: String
     modelId: String
+  }
+
+  type WorkgroupWorkingDirectory {
+    id: ID!
+    name: String!
+    path: String!
+    controllerName: String
   }
 
   type WorkgroupProjectWorkspace {
@@ -230,7 +239,8 @@ export const workgroupTypeDefs = `#graphql
     goal: String!
     controllerId: ID!
     acpServerType: String!
-    controllerWorkspaceId: ID!
+    workingDirectoryId: ID
+    controllerWorkspaceId: ID @deprecated(reason: "use workingDirectoryId")
     modeId: String
     modelId: String
     worktreeMode: WorktreeMode

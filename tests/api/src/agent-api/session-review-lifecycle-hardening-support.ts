@@ -422,11 +422,12 @@ export async function readSessionDoc(sessionId: string): Promise<Record<string, 
 /** 模拟工作区缺失：直接删除会话 `controllerWorkspaceId` 对应的 controllerworkspaces 文档。 */
 export async function deleteControllerWorkspaceDoc(sessionId: string): Promise<string> {
   const session = await readSessionDoc(sessionId);
-  const workspaceId = session?.controllerWorkspaceId;
-  if (!workspaceId) throw new Error(`session ${sessionId} has no controllerWorkspaceId`);
-  await withDb((db) =>
-    db.collection('controllerworkspaces').deleteOne({ _id: workspaceId }),
-  );
+  const workspaceId = session?.workingDirectoryId ?? session?.controllerWorkspaceId;
+  if (!workspaceId) throw new Error(`session ${sessionId} has no workingDirectoryId`);
+  await withDb(async (db) => {
+    await db.collection('workingdirectories').deleteOne({ _id: workspaceId });
+    await db.collection('controllerworkspaces').deleteOne({ _id: workspaceId });
+  });
   return String(workspaceId);
 }
 

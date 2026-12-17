@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import mongoose from 'mongoose';
 
+const wdCompat = vi.hoisted(() => ({ legacyFindWorkingDirectories: vi.fn() }));
+vi.mock('./working-directory-compat.js', () => wdCompat);
+
 vi.mock('../models/session.js', () => ({
   Session: { findOne: vi.fn(), findById: vi.fn(), deleteOne: vi.fn() },
 }));
@@ -22,8 +25,8 @@ vi.mock('../models/cloud-host.js', () => ({
 vi.mock('../models/cloud-container.js', () => ({
   CloudContainer: { findOne: vi.fn() },
 }));
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: { find: vi.fn() },
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: { find: vi.fn() },
 }));
 vi.mock('../models/mcp-session-endpoint.js', () => ({
   McpSessionEndpoint: { findOne: vi.fn() },
@@ -66,7 +69,7 @@ import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -76,6 +79,7 @@ import { sessionQueueService } from './session-queue.js';
 import { modelSummaryClient } from './model-summary-client.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { sessionHandoffService } from './session-handoff.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 const redisStore = new Map<string, string>();
 const mockRedis = {
@@ -127,7 +131,8 @@ function baseInput(source: ReturnType<typeof sourceDoc>) {
 function setupHappyBase(source: ReturnType<typeof sourceDoc>) {
   vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);
   vi.mocked(Controller.findOne).mockReturnValue({ lean: async () => ({ type: 'local' }) } as never);
-  vi.mocked(ControllerWorkspace.find).mockReturnValue(chain([]) as never);
+  vi.mocked(WorkingDirectory.find).mockReturnValue(chain([]) as never);
+  wdCompat.legacyFindWorkingDirectories.mockResolvedValue([]);
   vi.mocked(SessionPlan.find).mockReturnValue(chain([]) as never);
   vi.mocked(AcpMessage.find).mockReturnValue(chain([]) as never);
   vi.mocked(AcpMessage.findOne).mockReturnValue(chain(null) as never);
@@ -544,5 +549,55 @@ describe('session-handoff 原子性（Redis 异常 / 云目标可用性）', () 
     await expect(sessionHandoffService.handoffSession(baseInput(source), 'user-1')).rejects.toMatchObject({
       extensions: { code: 'HANDOFF_TARGET_UNAVAILABLE' },
     });
+  });
+});
+
+describe('session-handoff legacy working directory cwd fallback', () => {
+  it('matches legacy-only working directory by cwd prefix and uses its id', async () => {
+    const legacyId = new mongoose.Types.ObjectId();
+    const source = sourceDoc({
+      workingDirectoryId: undefined,
+      controllerWorkspaceId: undefined,
+      cwd: '/repo/worktrees/a',
+      worktreePath: undefined,
+    });
+    setupHappyBase(source);
+    vi.mocked(WorkingDirectory.find).mockReturnValue(chain([]) as never);
+    wdCompat.legacyFindWorkingDirectories.mockResolvedValue([
+      { _id: legacyId, path: '/repo' },
+    ] as never);
+    const promise = sessionHandoffService.handoffSession(baseInput(source), 'user-1');
+    await vi.waitFor(() => expect(sessionService.createHandoff).toHaveBeenCalled());
+    storeResult(true, 'system_prompt');
+    await promise;
+    expect(sessionService.createHandoff).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ workspaceId: String(legacyId) }),
+    );
+  });
+});
+
+describe('session-handoff 全局只读工作区入口保护（#482）', () => {
+  it('在 git status / 模型摘要 / createHandoff 前拒绝', async () => {
+    vi.clearAllMocks();
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    const source = sourceDoc();
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        sessionHandoffService.handoffSession(baseInput(source), 'user-1'),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Session.findOne).not.toHaveBeenCalled();
+    expect(gitChangesService.status).not.toHaveBeenCalled();
+    expect(modelSummaryClient.generateText).not.toHaveBeenCalled();
+    expect(sessionService.createHandoff).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 });

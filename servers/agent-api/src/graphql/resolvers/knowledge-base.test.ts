@@ -168,8 +168,8 @@ describe('Knowledge Base resolvers', () => {
   });
 
   describe('白名单透传（契约 16 条逐字）', () => {
-    it('白名单集合恒为 16 条', () => {
-      expect(KNOWLEDGE_BASE_PUBLIC_ERRORS.size).toBe(16);
+    it('白名单集合恒为 17 条', () => {
+      expect(KNOWLEDGE_BASE_PUBLIC_ERRORS.size).toBe(17);
     });
 
     it.each([...KNOWLEDGE_BASE_PUBLIC_ERRORS])(

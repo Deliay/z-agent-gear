@@ -52,7 +52,7 @@ vi.mock('../config/index.js', () => ({
   },
 }));
 
-vi.mock('./workspace-default-branch.js', () => ({
+vi.mock('./working-directory-default-branch.js', () => ({
   findBoundRepoFullName: vi.fn(),
 }));
 
@@ -1043,7 +1043,7 @@ describe('PR 三来源与 App REST（T-GDCS5）', () => {
   });
 
   it('resolveRepoFullNameForSession：origin 归一优先，未授权回退绑定仓库', async () => {
-    const { findBoundRepoFullName } = await import('./workspace-default-branch.js');
+    const { findBoundRepoFullName } = await import('./working-directory-default-branch.js');
     vi.spyOn(githubService, 'resolveRepoAccount').mockResolvedValueOnce('acc-1');
     await expect(
       githubService.resolveRepoFullNameForSession(

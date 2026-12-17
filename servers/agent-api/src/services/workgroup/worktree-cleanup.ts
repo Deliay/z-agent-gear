@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Controller } from '../../models/controller.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
+import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
 import { Session } from '../../models/session.js';
 import { Workgroup } from '../../models/workgroup.js';
 import {
@@ -162,15 +163,14 @@ async function loadContext(userId: string, workgroupId: string): Promise<Cleanup
   }
 
   const controllerId = group.controllerId as mongoose.Types.ObjectId;
-  const controllerWorkspaceId = group.controllerWorkspaceId as mongoose.Types.ObjectId;
+  const controllerWorkspaceId = (group.workingDirectoryId ?? group.controllerWorkspaceId) as mongoose.Types.ObjectId;
   const controller = (await Controller.findOne({
     _id: controllerId,
     ...actorFilter(userId),
   }).lean()) as LeanRecord | null;
-  const workspace = (await ControllerWorkspace.findOne({
-    _id: controllerWorkspaceId,
-    controllerId,
-  }).lean()) as LeanRecord | null;
+  const wdQuery = { _id: controllerWorkspaceId, controllerId };
+  const workspace = (((await WorkingDirectory.findOne(wdQuery).lean()) ??
+    (await legacyFindOneWorkingDirectory(wdQuery as Record<string, unknown>))) as LeanRecord | null);
 
   const platform = (controller?.platform as string | null | undefined) ?? null;
   const scopePrefix =

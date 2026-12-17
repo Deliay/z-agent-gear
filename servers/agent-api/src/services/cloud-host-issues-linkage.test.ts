@@ -11,8 +11,8 @@ vi.mock('./github.js', () => ({
     deleteIssueLabel: vi.fn(),
   },
 }));
-vi.mock('./controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('./working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));
@@ -36,7 +36,8 @@ import { Controller } from '../models/controller.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { CloudHostIssuesLinkage } from '../models/cloud-host-issues-linkage.js';
 import { githubService } from './github.js';
-import { controllerWorkspaceService } from './controller-workspace.js';
+import { workingDirectoryService } from './working-directory.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 const userId = 'user-1';
 const controllerId = '507f1f77bcf86cd799439011';
@@ -260,7 +261,7 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
   }
 
   function mockLocalWorkspace(overrides: Record<string, unknown> = {}) {
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue({
       id: workspaceId,
       controllerId,
       name: '项目甲',
@@ -278,7 +279,7 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
   it('T-LIL1 本地：工作区必填 / 仅 1 仓库 / 越权工作区', async () => {
     await expect(
       cloudHostIssuesLinkageService.create(userId, baseInput()),
-    ).rejects.toThrow('workspace not found');
+    ).rejects.toThrow('Working directory not found');
 
     await expect(
       cloudHostIssuesLinkageService.create(
@@ -293,7 +294,7 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
         userId,
         baseInput({ controllerWorkspaceId: workspaceId }),
       ),
-    ).rejects.toThrow('workspace not found');
+    ).rejects.toThrow('Working directory not found');
   });
 
   it('T-LIL1b 非 cloud/local 控制器拒绝', async () => {
@@ -325,12 +326,16 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
     );
 
     expect(CloudHostIssuesLinkage.create).toHaveBeenCalledWith(
-      expect.objectContaining({ controllerWorkspaceId: workspaceId }),
+      expect.objectContaining({ workingDirectoryId: workspaceId, controllerWorkspaceId: workspaceId }),
     );
     expect(CloudHostIssuesLinkage.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ controllerWorkspaceId: workspaceId }),
+      expect.objectContaining({
+        controllerId,
+        $or: expect.any(Array),
+        labelNameLower: expect.any(String),
+      }),
     );
-    expect(result).toMatchObject({ controllerWorkspaceId: workspaceId });
+    expect(result).toMatchObject({ workingDirectoryId: workspaceId, controllerWorkspaceId: workspaceId });
   });
 
   it('T-LIL3 云电脑：controllerWorkspaceId 归一为 null（多选仓库零回归）', async () => {
@@ -347,9 +352,9 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
     );
 
     expect(CloudHostIssuesLinkage.create).toHaveBeenCalledWith(
-      expect.objectContaining({ controllerWorkspaceId: null, repoFullNames: ['a/b', 'c/d'] }),
+      expect.objectContaining({ workingDirectoryId: null, controllerWorkspaceId: null, repoFullNames: ['a/b', 'c/d'] }),
     );
-    expect(controllerWorkspaceService.findById).not.toHaveBeenCalled();
+    expect(workingDirectoryService.findById).not.toHaveBeenCalled();
   });
 
   it('T-LIL4 本地 cleanup：按配置标签 × 仓库删标签后删配置行', async () => {
@@ -411,5 +416,51 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
     vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(null) as never);
     await expect(cloudHostIssuesLinkageService.remove(userId, linkageId)).resolves.toBe(false);
     await expect(cloudHostIssuesLinkageService.remove(userId, 'bad-id')).resolves.toBe(false);
+  });
+});
+
+describe('CloudHostIssuesLinkage 全局只读工作区入口保护（#482）', () => {
+  const readOnlyContext = {
+    id: 'ws-global',
+    tenantId: 'tenant-1',
+    type: 'global' as const,
+    role: 'developer' as const,
+    readOnly: true,
+    globalWorkspaceId: 'ws-global',
+  };
+
+  it('create/update/remove/cleanup 在任何 DB / GitHub 副作用前拒绝；deleteByController 后台级联不受影响', async () => {
+    vi.clearAllMocks();
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        cloudHostIssuesLinkageService.create(userId, baseInput({ workingDirectoryId: 'ws-1' })),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        cloudHostIssuesLinkageService.update(userId, linkageId, baseInput({ workingDirectoryId: 'ws-1' })),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () => cloudHostIssuesLinkageService.remove(userId, linkageId)),
+    ).rejects.toThrow('global workspace is read-only');
+    await expect(
+      runWithWorkspace(readOnlyContext, () => cloudHostIssuesLinkageService.cleanup(userId, controllerId)),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Controller.findOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.findOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.create).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.updateOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.deleteOne).not.toHaveBeenCalled();
+    expect(CloudHostIssuesLinkage.deleteMany).not.toHaveBeenCalled();
+    expect(githubService.ensureIssueLabel).not.toHaveBeenCalled();
+    expect(githubService.deleteIssueLabel).not.toHaveBeenCalled();
+
+    vi.mocked(CloudHostIssuesLinkage.deleteMany).mockResolvedValue({ deletedCount: 2 } as never);
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        cloudHostIssuesLinkageService.deleteByController(controllerId),
+      ),
+    ).resolves.toBe(2);
   });
 });

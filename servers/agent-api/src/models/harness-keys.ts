@@ -55,7 +55,7 @@ export function harnessKeysFromLegacyTypes(types: readonly unknown[]): string[] 
 }
 
 /**
- * 读取云电脑 canonical Harness key 集合（全链路唯一口径）：
+ * 读取云容器 canonical Harness key 集合（全链路唯一口径）：
  * `harnessKeys` 非空优先；缺失/空时回退 deprecated uppercase `harnessTypes`。
  */
 export function resolveHarnessKeysFromHost(host: {

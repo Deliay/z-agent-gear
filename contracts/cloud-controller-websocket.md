@@ -67,7 +67,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `hostname` | `string` | 是 | 容器主机名 |
-| `version` | `string` | 是 | `agent-gear` semver 版本号：普通容器须为三段数字且 `>=2.2.0`、major 为 `2`；`purpose=harness` 按逐容器 `agentGearMinVersion`（内置 Harness 下限 `>=2.17.1`；含自定义 Harness 的云电脑下限 `>=2.30.0`，见 §3.4） |
+| `version` | `string` | 是 | `agent-gear` semver 版本号：普通容器须为三段数字且 `>=2.2.0`、major 为 `2`；`purpose=harness` 按逐容器 `agentGearMinVersion`（内置 Harness 下限 `>=2.17.1`；含自定义 Harness 的云容器下限 `>=2.30.0`，见 §3.4） |
 | `platform` | `string` | 否 | 容器平台标识（`linux`） |
 | `key` | `string` | 否 | **兼容字段，服务端忽略**。容器鉴权由握手 token 完成（`agent-gear` 现有参数体系仍会发送该字段，不破坏既有握手） |
 | `homeDir` | `string` | 否 | 容器内 `os.homedir()`，服务端忽略 |
@@ -75,7 +75,7 @@
 **服务端行为：**
 
 1. 从握手阶段已鉴权的 socket 上取得 `containerId`（见 §3.1），不读取 `key`。
-2. 读取容器 `purpose`，校验 `version` 完整版本：普通容器 `>=2.2.0`；`purpose=harness` 按逐容器 `agentGearMinVersion`（内置 Harness 下限 `>=2.17.1`，含自定义 Harness 的云电脑下限 `>=2.30.0`）；major 均须为 `2`（见 §3.4）；缺失、非法、低于最低版本或 major 不符时返回 `error`（`VERSION_MISMATCH`，载荷含当前/最低版本元数据）并断开。
+2. 读取容器 `purpose`，校验 `version` 完整版本：普通容器 `>=2.2.0`；`purpose=harness` 按逐容器 `agentGearMinVersion`（内置 Harness 下限 `>=2.17.1`，含自定义 Harness 的云容器下限 `>=2.30.0`）；major 均须为 `2`（见 §3.4）；缺失、非法、低于最低版本或 major 不符时返回 `error`（`VERSION_MISMATCH`，载荷含当前/最低版本元数据）并断开。
 3. 查询是否存在待执行初始化脚本（`hasInitScripts`），据此计算 `initializing`。
 4. 将 socket 绑定到 `containerId`；无初始化脚本时容器状态置 `online` 并写入 `connectedAt`。
 5. 回复 `registered`（含可选 `initializing`）。
@@ -89,7 +89,7 @@
 | `controllerId` | `string` | 是 | cloud-controller 为本次连接返回的标识（取 `containerId`） |
 | `initializing` | `boolean` | 否 | 是否存在待执行的初始化脚本；`true` 时客户端等待首个 `workload:run` 批次完成后才建立标准连接。缺省/false 立即连接（向后兼容） |
 
-**客户端行为：** 收到后开始每 30s 发送 `heartbeat`；云电脑模式下按 `initializing` 决定是否等待初始化完成（见 `agent-controller-websocket.md` §4.3）。
+**客户端行为：** 收到后开始每 30s 发送 `heartbeat`；云容器模式下按 `initializing` 决定是否等待初始化完成（见 `agent-controller-websocket.md` §4.3）。
 
 ### 2.4 `error`（Server → Worker）
 
@@ -185,14 +185,14 @@ cloud-controller 下发一组工作负载脚本，由容器按 `items` 顺序依
 | `items[].required` | `boolean` | 否 | 该项是否为本次初始化的「必须」项；缺省 `false`（兼容旧服务端/旧服务端配置） |
 | `items[].timeoutMs` | `number` | 是 | 单条脚本超时（init 默认 `WORKLOAD_INIT_TIMEOUT_MS=300000`） |
 | `budgetMs` | `number` | 否 | `post` 批次共享总预算（默认 `WORKLOAD_POST_BUDGET_MS=90000`）；`init` 不携带 |
-| `env` | `object` | 否 | 容器级环境变量（仅 `purpose=harness` 下发）；见下方「云电脑初始化 env」 |
+| `env` | `object` | 否 | 容器级环境变量（仅 `purpose=harness` 下发）；见下方「云容器初始化 env」 |
 | `githubAuth` | `boolean` | 否 | `true` 时客户端必须在执行本批第一条脚本前完成 gh 凭据申请与写入；缺省/false 行为不变 |
 | `githubRepoFullName` | `string` | 否 | 本批针对的仓库 `owner/repo`；仅在 `githubAuth=true` 时有意义。提供时客户端按该项目预取凭据（项目级 token），缺省保持主项目语义 |
 
 > 示例（项目级凭据批次）：`{ "phase": "init", "githubAuth": true, "githubRepoFullName": "owner/repo", "items": [...] }`。
 > 旧服务端不下发 `githubRepoFullName` → 客户端走主项目语义（向后兼容）。
 
-**云电脑初始化 env（仅 `purpose=harness`）：**
+**云容器初始化 env（仅 `purpose=harness`）：**
 
 ```jsonc
 {
@@ -307,7 +307,7 @@ cloud-controller 要求 worker 立即升级 agent-gear。**worker 不执行安�
 
 ### 2.13 `harness:models`（Server → Worker）
 
-运行期把最新模型清单（`ModelProvision`）**全量替换**下发到运行中的云电脑，由 agent-gear 重写
+运行期把最新模型清单（`ModelProvision`）**全量替换**下发到运行中的云容器，由 agent-gear 重写
 opencode / dsh 的模型配置文件。仅对 `/worker` 连接（`purpose=harness`）下发。
 
 **Payload:**
@@ -547,7 +547,7 @@ Content-Type: application/json
 ```
 
 - `billingAccountId` 可选（费用中心）：非空时容器参与计费，`markOnline` 首次就绪写入 `billingStartedAt` 并经 outbox 投递 `container.ready`；为空表示不计费（存量/未接入计费调用方），不投递计费事件。
-- 云电脑（`purpose=harness`）额外字段：
+- 云容器（`purpose=harness`）额外字段：
 
 ```jsonc
 {
@@ -622,7 +622,7 @@ Content-Type: application/json
   - 非法返回 `400 INVALID_HARNESS`，不创建 Job；同一存储同时被两个活跃容器引用返回 `409 STORAGE_IN_USE`（纵深防御，互斥权威在 agent-api 的 CAS + 唯一索引）。
 
 - `hostId`/`refId`/`userId`/`hostName`/`expiresAt`/`agentGearMinVersion`/`secrets` 为 harness 必填（`refId` 即标准连接 ControllerKey ID，`containerApiKeyId` 为运行专用模型 Key ID；`secrets` 各字段非空）；缺失或非法返回 `400 INVALID_HARNESS`，不创建 Job。
-- `harnessTypes`（harness）**允许空数组**：0 个 harness 的云电脑合法（harness 为可选工作负载，可在设置-工作负载中后期补装）；非空时每一项须为合法 `harnessKey`（`^[a-z][a-z0-9_-]{0,31}$`），非法返回 `400 INVALID_HARNESS`。
+- `harnessTypes`（harness）**允许空数组**：0 个 harness 的云容器合法（harness 为可选工作负载，可在设置-工作负载中后期补装）；非空时每一项须为合法 `harnessKey`（`^[a-z][a-z0-9_-]{0,31}$`），非法返回 `400 INVALID_HARNESS`。
 - `harnessSpecs`（harness）：运行期最小规格数组，元素 `{ key, displayName, command, args, probeCommand }`。校验：与 `harnessTypes` 集合一致（不多不少）、`key` 格式合法、`command` 非空、`args` ≤20 项且单项 ≤128 字符、`probeCommand` ≤512 字符；非法返回 `400 INVALID_HARNESS`。**含自定义 Harness key（非内置 opencode/kimi_code/deepseek_harness）时必须携带**；旧调用方仅使用内置 key 且不传该字段时保持旧行为（仅注入 `ZAG_HARNESS_TYPES`）。
 - `workloadPlan`（harness）**允许为空**（省略或空数组）：0 harness + 0 standard 场景合法，容器无初始化脚本直接 `online`；显式下发时校验规则同下方 `workloadPlan` 通用条款。
 - `tenantId` **可选**（滚动升级兼容）：前台用户所属租户 id，落库到 `cloudcontainers.tenantId`；旧版 agent-api 未下发时回退为 `tenantId = userId` 并记录 warn（个人租户恒等，发布顺序已保证新版 agent-api 先上线，回退仅兜底）。显式下发但非法（空串/非字符串）返回 `400 INVALID_HARNESS`。
@@ -632,7 +632,7 @@ Content-Type: application/json
 - `secrets` 同时持有于进程内 `SecretStore` 与持久化集合 `cloudcontainersecrets`（仅供 cloud-controller 在重启/滚动发布后恢复，Issue #446）；**不返回、不打印**，容器进入终态（exited/failed/destroying）后删除。cloud-controller 启动时把活跃容器的记录加载回内存，并清理已终态/不存在容器的残留记录。
 - `secrets.modelContextLengths` 为**可选**字段：`模型 ID → 最长上下文（token，正整数）` 的 JSON object 字符串（无有效条目时为 `{}`）；缺省/空串表示无上下文信息（滚动升级期间旧调用方不下发），不纳入「secrets 各字段非空」必填校验；携带时经 `workload:run.env` 的 `ZAG_MODEL_CONTEXT_LENGTHS` 透传给 worker。
 - `secrets.modelProviders` 为**可选**字段（agent-gear 2.20.0 起）：`ModelProvision` JSON 字符串（多 vendor 模型清单，见 §2.13），用于运行期全量替换模型配置；缺省/空串表示旧调用方（读取侧回退由 `modelIds` / `modelContextLengths` 合成的单 `zag` 组），不纳入「secrets 各字段非空」必填校验；携带时持久化到 `cloudcontainersecrets.modelProviders` 并经 `workload:run.env` 的 `ZAG_MODEL_PROVIDERS` 透传给 worker。
-- Job env：`ZAG_SERVER_ENDPOINT` + `ZAG_CONTROLLER_KEY`（`/worker` 一次性 token）维持不变；harness 追加 `ZAG_HOST_ENDPOINT`、`ZAG_HOST_KEY`（标准连接）、`ZAG_HOST_NAME`、`ZAG_HARNESS_TYPES`、`ZAG_DEFAULT_WORKSPACE`、`ZAG_USER_TYPE`、`ZAG_USER_ID`、`ZAG_AGENT_API_ENDPOINT`（agent-api 内部地址，来自 `AGENT_API_URL`）、`ZAG_CONTROLLER_ID`（云主机 controllerId）。携带 `harnessSpecs` 时额外注入 `ZAG_HARNESS_SPECS`（JSON 数组引导快照；不持久化）。模型 Key/BaseURL/模型列表仅经 `workload:run.env` 下发，不进入 Job env。
+- Job env：`ZAG_SERVER_ENDPOINT` + `ZAG_CONTROLLER_KEY`（`/worker` 一次性 token）维持不变；harness 追加 `ZAG_HOST_ENDPOINT`、`ZAG_HOST_KEY`（标准连接）、`ZAG_HOST_NAME`、`ZAG_HARNESS_TYPES`、`ZAG_DEFAULT_WORKSPACE`、`ZAG_USER_TYPE`、`ZAG_USER_ID`、`ZAG_AGENT_API_ENDPOINT`（agent-api 内部地址，来自 `AGENT_API_URL`）、`ZAG_CONTROLLER_ID`（云容器 controllerId）。携带 `harnessSpecs` 时额外注入 `ZAG_HARNESS_SPECS`（JSON 数组引导快照；不持久化）。模型 Key/BaseURL/模型列表仅经 `workload:run.env` 下发，不进入 Job env。
 - `workloadIds` 可选（缺省或空数组行为与现状一致）。传入时服务端校验：必须为字符串数组、**数组长度（去重前）≤ 10**、去重且保持选择顺序、每个 ID 均为已存在的 `cloudworkloads` 记录；校验通过后按选择顺序落库到容器 `workloadIds`。
 - `workloadPlan` 可选，为**已展开、已排序、已去重**的最终执行计划，数组顺序即执行顺序。服务端校验：必须为数组、**长度 ≤ 10**、`workloadId` 去重且全部存在、`params` 为对象（缺省归一为 `{}`）、`implicit` 为布尔（缺省归一为 `false`）、`required` 为布尔（缺省或 `null` 归一为 `false`；非布尔返回 `400` `INVALID_WORKLOAD`）；非法返回 `400` `INVALID_WORKLOAD`。
 - `workloadPlan[].required`（可选）语义：本次启动该条是否为「必须」；缺省/`null` 归一 `false`，仅 `true` 生效；仅对含初始化脚本的工作负载产生硬失败语义（见 §2.9「必须失败语义」）。
@@ -703,7 +703,7 @@ Content-Type: application/json
   自定义 key 一律取 `MIN_HARNESS_SPECS_WORKER_VERSION = 2.30.0`（动态规格能力版本）。
   与在线 worker 上报版本（`register` 的 `version`）比较；不满足返回 `400 INVALID_WORKLOAD`（可读原因）。
   在线版本不可得（未注册/注册信息缺失）时放行并 `warn` 留痕。
-- runtime 批次与 init 批次**同口径注入云电脑初始化 env**（§2.9：`ZAG_HARNESS_TYPES` / `ZAG_MODEL_*` /
+- runtime 批次与 init 批次**同口径注入云容器初始化 env**（§2.9：`ZAG_HARNESS_TYPES` / `ZAG_MODEL_*` /
   `ZAG_DEFAULT_WORKSPACE` 等，`purpose=harness` 时）。**仅当本次批次包含 harness 负载时**才强制要求 env：
   env 无法构建（secret 缺失/模型配置不完整）时该次安装判失败并返回可读原因，不下发 `undefined` 或半套配置
   （沿用 T-CC13 口径）；**standard 负载不依赖该 env**（如 MongoDB），secret 缺失时仍正常安装、批次不带 `env`
@@ -795,7 +795,7 @@ POST /internal/containers/:id/archive
 { "archiveId": "<id>", "fileName": "<hostName>-<YYYYMMDD-HHmmss>.tar.gz2" }
 ```
 
-- 归档只在销毁云电脑后触发；容器仍活跃 → `409 CONTAINER_ACTIVE`；已有 `pending/running` 归档 → `409 ARCHIVE_RUNNING`（幂等返回已有 archiveId）；容器未挂载存储 → `409 NO_STORAGE`。
+- 归档只在销毁云容器后触发；容器仍活跃 → `409 CONTAINER_ACTIVE`；已有 `pending/running` 归档 → `409 ARCHIVE_RUNNING`（幂等返回已有 archiveId）；容器未挂载存储 → `409 NO_STORAGE`。
 - `fileName` 由 agent-api 生成（ASCII 安全化），cloud-controller 原样落库并用于归档路径。
 
 **响应 200：** `{ "accepted": true, "archiveId": "<id>" }`
@@ -820,7 +820,7 @@ POST /internal/storages/:storageId/usage-refresh
 { "containerId": "<id>" }
 ```
 
-- 从云电脑 Pod 读取 `nodeName`，以 `nodeName` 直指该节点创建 du Job（只读挂载源 PVC，`du -sb` 输出 `ZAG_ARCHIVE_RESULT` 标记行），完成后回调 `/internal/cloud-storages/:id/usage`。
+- 从云容器 Pod 读取 `nodeName`，以 `nodeName` 直指该节点创建 du Job（只读挂载源 PVC，`du -sb` 输出 `ZAG_ARCHIVE_RESULT` 标记行），完成后回调 `/internal/cloud-storages/:id/usage`。
 - 仅 `ATTACHED` 且源 PVC 存在；容器非活跃 → `409 CONTAINER_NOT_ACTIVE`；无存储 → `409 NO_STORAGE`。
 
 **响应 200：** `{ "accepted": true }`
@@ -833,7 +833,7 @@ Content-Type: application/json
 
 {
   "archiveId": "<id>", "storageId": "<id>",
-  "cloudHostId": "<id>", "containerId": "<id>", "cloudHostName": "我的云电脑",
+  "cloudHostId": "<id>", "containerId": "<id>", "cloudHostName": "我的云容器",
   "fileName": "my-host-20261102-153012.tar.gz2",
   "path": "/archive/<workspaceId>/<storageId>/<fileName>",
   "status": "RUNNING|SUCCEEDED|FAILED",
@@ -854,7 +854,7 @@ POST /internal/cloud-storages/:storageId/usage
 - 均 Bearer `INTERNAL_API_TOKEN`；按 `archiveId` 幂等，终态单调（SUCCEEDED 后迟到的 RUNNING 忽略）；回调失败按 `0/250ms/1s/3s` 退避重试，最终失败只记 error（agent-api 以 `GET /internal/containers/:id/archive` 兜底对账）。
 - terminal 回调（websocket `container:terminal` → agent-api `/internal/cloud-hosts/:id/terminal`）报文新增
   `storage: { "id": "<storageId>", "archiveStatus": "pending|running|succeeded|failed|null", "archiveId": "<本次归档 id>", "archiveSkipped": true }`；agent-api 据此把存储
-  `ATTACHED → ARCHIVING`（避免「云电脑已 STOPPED、存储仍显示已挂载」）；`archiveStatus=null` 表示未触发归档，
+  `ATTACHED → ARCHIVING`（避免「云容器已 STOPPED、存储仍显示已挂载」）；`archiveStatus=null` 表示未触发归档，
   agent-api 走 `releaseStorage` 回滚；`archiveId` 用于开启新归档周期（旧周期迟到回调忽略）。未挂载存储时不携带该字段。
   `archiveSkipped=true` **仅在本次销毁显式跳过归档（destroy `storageArchive:false`）时携带**，agent-api 据此走
   `ATTACHED → IDLE`（不归档、不回滚到 ARCHIVED）；未触发归档且未跳过（如从未 ready）不携带该字段，行为与现状一致。
@@ -920,7 +920,7 @@ Content-Type: application/json
 - 操作查询与回调均 Bearer `INTERNAL_API_TOKEN`；restores 回调按 `operationId` 幂等、终态单调；回调失败按 `0/250ms/1s/3s` 退避重试，agent-api 以操作查询端点兜底对账（与归档回调同模式）。
 - 台账巡检并入既有 15s `status-sync`：`pending/running` 超 `ARCHIVE_TIMEOUT_MS` → `failed` + 回调；本进程无执行任务（重启）→ 重跑；终态且 `callbackDeliveredAt=null` → 重投一次（幂等）。
 
-### A.2.14 云电脑工作组件立即升级
+### A.2.14 云容器工作组件立即升级
 
 ```
 POST /internal/containers/:id/upgrade-agent-gear
@@ -1020,8 +1020,8 @@ Content-Type: application/json
 | `currentWorkloadName` | `string \| null` | 初始化中当前正在执行的工作负载脚本名称；非初始化中为 `null` |
 | `billingAccountId` | `string \| null` | 计费账户 ID；`null` 表示不计费（存量/未接入计费） |
 | `billingStartedAt` | `string \| null` | 就绪计费起点（首次 `markOnline` 的时刻，ISO 时间戳）；`null` 表示未就绪/不计费 |
-| `hostId` | `string \| null` | 云电脑 ID（`purpose=harness`） |
-| `hostName` | `string \| null` | 云电脑用户命名 |
+| `hostId` | `string \| null` | 云容器 ID（`purpose=harness`） |
+| `hostName` | `string \| null` | 云容器用户命名 |
 | `harnessTypes` | `string[]` | harness key 集合（`purpose=harness`，缺省 `[]`）；读模型口径 =「创建时选定 ∪ 运行期成功安装的 harness 负载」（去重，小写 slug） |
 | `controllerKeyId` | `string \| null` | 标准连接使用的 ControllerKey ID |
 | `containerApiKeyId` | `string \| null` | 运行专用模型 Key ID |
@@ -1114,7 +1114,7 @@ cloud-controller 在容器生命周期节点写入集合 `billingoutbox`（与 a
 | 值 | 说明 |
 |----|------|
 | `idle` | 空闲测试（后台启动维持仅此用途） |
-| `harness` | 前台云电脑（OpenCode 等工作负载；创建即启动、停止即销毁） |
+| `harness` | 前台云容器（OpenCode 等工作负载；创建即启动、停止即销毁） |
 | `admin-task` | 管理后台任务（构建等，预留） |
 | `workflow` | 用户工作流（预留） |
 | `session` | 独立会话（预留） |
@@ -1169,7 +1169,7 @@ cloud-controller 在容器生命周期节点写入集合 `billingoutbox`（与 a
 
 ### B.2 Job env 注入表
 
-cloud-controller 创建云电脑（`purpose=harness`）Job 时经 `buildHarnessJobEnv` 注入以下观测相关环境变量：
+cloud-controller 创建云容器（`purpose=harness`）Job 时经 `buildHarnessJobEnv` 注入以下观测相关环境变量：
 
 | 变量 | 注入条件 | 说明 |
 |------|----------|------|

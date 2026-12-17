@@ -40,7 +40,7 @@ const cloudWorkloadSchema = new mongoose.Schema(
     postScript: { type: String, default: null },
     paramSchema: { type: [workloadParamFieldSchema], default: [] },
     dependsOnWorkloadIds: { type: [mongoose.Schema.Types.ObjectId], default: [], index: true },
-    // 工作负载类别：standard（通用初始化）/ harness（云电脑 harness 运行环境）
+    // 工作负载类别：standard（通用初始化）/ harness（云容器 harness 运行环境）
     workloadKind: {
       type: String,
       enum: ['standard', 'harness'],

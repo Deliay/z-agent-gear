@@ -9,7 +9,9 @@ import {
   resolveGroupWorktreeMode,
   resolveMemberWorktreeMode,
   resolveMemberWorktreeScope,
+  toStoredMemberWorktreeMode,
 } from './worktree-mode.js';
+import { config } from '../../config/index.js';
 
 /** T-WGWTM1~3：组级三态解析、成员生效矩阵与存量派生（纯函数） */
 describe('resolveGroupWorktreeMode（T-WGWTM1）', () => {
@@ -86,7 +88,7 @@ describe('resolveMemberWorktreeScope（T-WGWTM2 3×3 矩阵）', () => {
     expect(resolveMemberWorktreeMode(undefined)).toBe('INHERIT');
     expect(resolveMemberWorktreeMode(null)).toBe('INHERIT');
     for (const mode of WORKGROUP_MEMBER_WORKTREE_MODES) {
-      expect(resolveMemberWorktreeMode(mode)).toBe(mode);
+      expect(resolveMemberWorktreeMode(mode)).toBe(mode === 'WORKSPACE' ? 'WORKING_DIRECTORY' : mode);
     }
     try {
       resolveMemberWorktreeMode('SHARED');
@@ -94,8 +96,8 @@ describe('resolveMemberWorktreeScope（T-WGWTM2 3×3 矩阵）', () => {
     } catch (err) {
       const error = err as WorkgroupError;
       expect(error.code).toBe('INVALID_PARAMS');
-      expect(error.message).toContain('INHERIT / ISOLATED / WORKSPACE');
-      expect(error.details?.allowed).toEqual([...WORKGROUP_MEMBER_WORKTREE_MODES]);
+      expect(error.message).toContain('INHERIT / ISOLATED / WORKING_DIRECTORY');
+      expect(error.details?.allowed).toEqual(['INHERIT', 'ISOLATED', 'WORKING_DIRECTORY']);
     }
   });
 });
@@ -132,5 +134,21 @@ describe('存量派生（T-WGWTM3）', () => {
     expect(mirrorInitNewWorktree('PER_MEMBER')).toBe(true);
     expect(mirrorInitNewWorktree('GROUP_SHARED')).toBe(false);
     expect(mirrorInitNewWorktree('NONE')).toBe(false);
+  });
+});
+
+describe('toStoredMemberWorktreeMode 兼容写值开关', () => {
+  it('flag=false writes legacy WORKSPACE for canonical WORKING_DIRECTORY; flag=true writes canonical', () => {
+    const original = config.workgroupMemberWorktreeModeWriteCanonical;
+    try {
+      config.workgroupMemberWorktreeModeWriteCanonical = false;
+      expect(toStoredMemberWorktreeMode('WORKING_DIRECTORY')).toBe('WORKSPACE');
+      expect(toStoredMemberWorktreeMode('INHERIT')).toBe('INHERIT');
+      expect(toStoredMemberWorktreeMode('ISOLATED')).toBe('ISOLATED');
+      config.workgroupMemberWorktreeModeWriteCanonical = true;
+      expect(toStoredMemberWorktreeMode('WORKING_DIRECTORY')).toBe('WORKING_DIRECTORY');
+    } finally {
+      config.workgroupMemberWorktreeModeWriteCanonical = original;
+    }
   });
 });

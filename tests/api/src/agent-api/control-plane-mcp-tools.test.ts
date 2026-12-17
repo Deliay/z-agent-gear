@@ -474,7 +474,7 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
         projectWorkspaceId: secondWorkspace,
       });
       expect(mismatch.isError).toBe(true);
-      expect(mismatch.code).toBe('WORKSPACE_NOT_FOUND');
+      expect(mismatch.code).toBe('WORKING_DIRECTORY_NOT_FOUND');
     }
     second.stop();
   }, 30_000);

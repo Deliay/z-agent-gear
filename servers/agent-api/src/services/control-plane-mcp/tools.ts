@@ -12,6 +12,7 @@ import { Session as SessionModel } from '../../models/session.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Workgroup } from '../../models/workgroup.js';
 import { ControlPlaneError, toToolError } from './errors.js';
+import { resolveRequiredWorkingDirectoryId, WorkingDirectoryAliasError } from '../working-directory-alias.js';
 import { auditToolResult } from './audit.js';
 import {
   assertWorkspaceAllowed,
@@ -125,7 +126,8 @@ function mapSessionItem(session: Record<string, unknown>, workspaceId: string) {
     controllerId: session.controllerId ?? null,
     acpServerType: session.acpServerType ?? null,
     workspaceId,
-    projectWorkspaceId: session.controllerWorkspaceId ?? null,
+    workingDirectoryId: session.workingDirectoryId ?? session.controllerWorkspaceId ?? null,
+    projectWorkspaceId: session.workingDirectoryId ?? session.controllerWorkspaceId ?? null,
     createdAt: session.createdAt ?? null,
     updatedAt: session.updatedAt ?? null,
     endedAt: session.endedAt ?? null,
@@ -294,7 +296,8 @@ async function getSessionSummary(
       controllerId: session.controllerId,
       acpServerType: session.acpServerType,
       workspaceId,
-      projectWorkspaceId: session.controllerWorkspaceId ?? null,
+      workingDirectoryId: session.workingDirectoryId ?? session.controllerWorkspaceId ?? null,
+      projectWorkspaceId: session.workingDirectoryId ?? session.controllerWorkspaceId ?? null,
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
       endedAt: session.endedAt ?? null,
@@ -371,7 +374,12 @@ async function getWorkflowRun(
       status: instanceStatus((instance.nodes as Array<Record<string, unknown>>) ?? []),
       controllerId: instance.controllerId ? String(instance.controllerId) : null,
       workspaceId,
-      projectWorkspaceId: instance.workspaceId ? String(instance.workspaceId) : null,
+      workingDirectoryId: (instance.workingDirectoryId ?? instance.workspaceId)
+        ? String(instance.workingDirectoryId ?? instance.workspaceId)
+        : null,
+      projectWorkspaceId: (instance.workingDirectoryId ?? instance.workspaceId)
+        ? String(instance.workingDirectoryId ?? instance.workspaceId)
+        : null,
       createdAt: iso(instance.createdAt),
       finishedAt: iso(instance.finishedAt),
       nodes,
@@ -385,7 +393,7 @@ async function createSession(
 ): Promise<unknown> {
   const workspaceId = requireObjectId(args, 'workspaceId');
   const controllerId = requireObjectId(args, 'controllerId');
-  const projectWorkspaceId = requireObjectId(args, 'projectWorkspaceId');
+  const workingDirectoryId = resolveControlPlaneWorkingDirectoryId(args);
   const acpServerType = optionalString(args, 'acpServerType') ?? 'opencode';
   const initialPromptRaw = args.initialPrompt;
   let initialPrompt: string | undefined;
@@ -400,7 +408,8 @@ async function createSession(
     const created = await sessionService.create(auth.userId, {
       controllerId,
       acpServerType,
-      workspaceId: projectWorkspaceId,
+      workingDirectoryId,
+      workspaceId: workingDirectoryId,
       resourceWorkspaceId: workspaceId,
       ...(optionalBool(args, 'enableWorktree') !== undefined
         ? { enableWorktree: optionalBool(args, 'enableWorktree') }
@@ -494,7 +503,7 @@ async function triggerWorkflow(
   const workspaceId = requireObjectId(args, 'workspaceId');
   const configuredWorkflowId = requireObjectId(args, 'configuredWorkflowId');
   const controllerId = requireObjectId(args, 'controllerId');
-  const projectWorkspaceId = requireObjectId(args, 'projectWorkspaceId');
+  const workingDirectoryId = resolveControlPlaneWorkingDirectoryId(args);
   const name = optionalString(args, 'name');
   const createWorkflowWorktree = optionalBool(args, 'createWorkflowWorktree');
 
@@ -529,7 +538,8 @@ async function triggerWorkflow(
       source: 'CONFIGURED',
       configuredWorkflowId,
       controllerId,
-      workspaceId: projectWorkspaceId,
+      workingDirectoryId,
+      workspaceId: workingDirectoryId,
       name: name ?? String(configured.name),
       nodes,
       creationOrigin: 'AUTOMATION',
@@ -573,6 +583,25 @@ async function dispatchWorkgroupTask(
 // ---------------------------------------------------------------------------
 // 注册表
 // ---------------------------------------------------------------------------
+
+/** 控制面 MCP 工作目录入参归一（Required 组）：支持 canonical 与旧 projectWorkspaceId。 */
+function resolveControlPlaneWorkingDirectoryId(args: Record<string, unknown>): string {
+  try {
+    const id = resolveRequiredWorkingDirectoryId(
+      {
+        workingDirectoryId: typeof args.workingDirectoryId === 'string' ? args.workingDirectoryId : null,
+        legacyId: typeof args.projectWorkspaceId === 'string' ? args.projectWorkspaceId : null,
+      },
+      'projectWorkspaceId',
+      { surface: 'mcp', legacyName: 'projectWorkspaceId', canonicalName: 'workingDirectoryId' },
+    );
+    if (!isValidObjectId(id)) throw new ValidationError();
+    return id;
+  } catch (err) {
+    if (err instanceof WorkingDirectoryAliasError) throw new ValidationError();
+    throw err;
+  }
+}
 
 const inputSchemaBase = {
   workspaceId: z.string().optional(),
@@ -637,7 +666,8 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       workspaceId: z.string(),
       controllerId: z.string(),
-      projectWorkspaceId: z.string(),
+      workingDirectoryId: z.string().optional(),
+      projectWorkspaceId: z.string().optional(),
       acpServerType: z.string().optional(),
       enableWorktree: z.boolean().optional(),
       worktreeBranchSuffix: z.string().optional(),
@@ -667,7 +697,8 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
       workspaceId: z.string(),
       configuredWorkflowId: z.string(),
       controllerId: z.string(),
-      projectWorkspaceId: z.string(),
+      workingDirectoryId: z.string().optional(),
+      projectWorkspaceId: z.string().optional(),
       name: z.string().optional(),
       createWorkflowWorktree: z.boolean().optional(),
     },

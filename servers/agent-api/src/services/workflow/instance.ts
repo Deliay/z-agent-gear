@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
+import { GraphQLError } from 'graphql';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
+import { legacyFindOneWorkingDirectory, workingDirectoryFieldFilter } from '../working-directory-compat.js';
 import { Session } from '../../models/session.js';
 import { sessionService } from '../session.js';
 import { workflowEngine } from './engine.js';
@@ -20,7 +22,7 @@ import { resolveInstanceUnavailableReason, loadControllerStatus } from './unavai
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { GITHUB_PR_PROMPT, GITHUB_PR_PROMPT_KEY, SYSTEM_PROMPT_KEYS } from './pr-prompts.js';
 import { actorFilter, assertWorkspaceWritable, getWorkspaceContext as getWorkspaceContextForWrite } from '../workspace-context.js';
-import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { getWorkspaceContext } from '../workspace-context.js';
 import {
   commitSettingsService,
@@ -52,7 +54,7 @@ export async function invalidateWorkflowInstanceCache(instanceId: string): Promi
 
 export type InstantiateSource = 'CONFIGURED' | 'TEMPLATE' | 'BLANK';
 
-/** 实例改名长度上限（与云电脑/工作区命名口径一致） */
+/** 实例改名长度上限（与云容器/工作区命名口径一致） */
 export const WORKFLOW_NAME_MAX_LENGTH = 64;
 /** 实例改名非法名称统一文案（GraphQL/MCP 两个入口共用） */
 export const WORKFLOW_NAME_INVALID = 'invalid workflow name';
@@ -117,7 +119,9 @@ export interface InstantiateWorkflowInput {
   configuredWorkflowId?: string | null;
   templateId?: string | null;
   controllerId: string;
-  workspaceId: string;
+  workingDirectoryId?: string;
+  /** @deprecated 兼容别名：请使用 workingDirectoryId */
+  workspaceId?: string;
   name: string;
   nodes: InstantiateNodeInput[];
   createWorkflowWorktree?: boolean | null;
@@ -142,23 +146,32 @@ class WorkflowInstanceService {
    */
   async list(
     userId: string,
-    options: { workspaceId?: string | null; controllerId?: string | null; archived?: boolean } = {},
+    options: {
+      workingDirectoryId?: string | null;
+      /** @deprecated 兼容别名 */
+      workspaceId?: string | null;
+      controllerId?: string | null;
+      archived?: boolean;
+    } = {},
   ) {
     const filter: Record<string, unknown> = {
       ...actorFilter(userId),
       deletedAt: null,
       archivedAt: options.archived ? { $ne: null } : null,
     };
-    if (options.workspaceId) filter.workspaceId = options.workspaceId;
+    const directoryId = options.workingDirectoryId ?? options.workspaceId;
+    if (directoryId) {
+      Object.assign(filter, workingDirectoryFieldFilter(directoryId, 'workspaceId'));
+    }
     if (options.controllerId) filter.controllerId = options.controllerId;
     return WorkflowInstance.find(filter)
       .sort({ createdAt: -1 })
       .lean();
   }
 
-  /** 兼容旧调用：按工作区列举（委托 list，语义不变） */
+  /** 兼容旧调用：按工作目录列举（委托 list，语义不变） */
   async listForWorkspace(userId: string, workspaceId: string, archived = false) {
-    return this.list(userId, { workspaceId, archived });
+    return this.list(userId, { workingDirectoryId: workspaceId, archived });
   }
 
   async findById(id: string, userId: string) {
@@ -211,14 +224,24 @@ class WorkflowInstanceService {
       throw new Error('来源为模板时必须提供 templateId');
     }
 
-    // 2. controller/workspace 归属校验（项目工作区跟随控制器可见性，团队成员可复用）
-    const workspace = await ControllerWorkspace.findOne(
-      getWorkspaceContext()
-        ? { _id: input.workspaceId, controllerId: input.controllerId }
-        : { _id: input.workspaceId, userId, controllerId: input.controllerId },
-    ).lean();
+    const workingDirectoryId = input.workingDirectoryId ?? input.workspaceId;
+    if (!workingDirectoryId) {
+      throw new GraphQLError('Provide workingDirectoryId or workspaceId', {
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+    }
+    // 2. controller/working directory 归属校验（工作目录跟随控制器可见性，团队成员可复用）
+    const query = getWorkspaceContext()
+      ? { _id: workingDirectoryId, controllerId: input.controllerId }
+      : { _id: workingDirectoryId, userId, controllerId: input.controllerId };
+    const workspace = ((await WorkingDirectory.findOne(query).lean()) ??
+      (await legacyFindOneWorkingDirectory(query as Record<string, unknown>))) as Record<string, unknown> | null;
     if (!workspace) {
-      throw new Error('工作区不存在、无权限或不属于该控制器');
+      throw new Error('工作目录不存在、无权限或不属于该控制器');
+    }
+    if (!workspace.defaultBranch) {
+      const legacy = await legacyFindOneWorkingDirectory({ _id: workingDirectoryId });
+      if (legacy?.defaultBranch) workspace.defaultBranch = legacy.defaultBranch;
     }
     const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
 
@@ -230,16 +253,16 @@ class WorkflowInstanceService {
     // 4. requiresWorktree git 校验（缺失时先自动识别默认分支；识别失败按场景显式报错）
     const needsWorktree = fullNodes.some((n) => n.requiresWorktree && n.agentConfig?.initNewWorktree);
     if ((needsWorktree || input.createWorkflowWorktree) && !workspace.defaultBranch) {
-      const resolved = await resolveWorkspaceDefaultBranch({
+      const resolved = await resolveWorkingDirectoryDefaultBranch({
         userId,
         controllerId: input.controllerId,
-        workspaceId: input.workspaceId,
+        workingDirectoryId,
       });
       if (resolved) {
         workspace.defaultBranch = resolved;
       } else if (needsWorktree) {
         throw new Error(
-          '该工作流包含需要 Worktree 隔离的节点，但工作区不是 Git 仓库（未设置默认分支），无法实例化',
+          '该工作流包含需要 Worktree 隔离的节点，但工作目录不是 Git 仓库（未设置默认分支），无法实例化',
         );
       }
       // 仅 createWorkflowWorktree=true 但非 Git 工作区：忽略 Worktree（不阻断实例化，字段保持 null）。
@@ -259,10 +282,10 @@ class WorkflowInstanceService {
       const result = await this.createWorkflowWorktree(
         input.controllerId,
         {
-          _id: workspace._id.toString(),
-          name: workspace.name,
-          path: workspace.path,
-          defaultBranch,
+          _id: String(workspace._id),
+          name: String(workspace.name),
+          path: String(workspace.path),
+          defaultBranch: String(defaultBranch),
         },
         input.name,
         worktreeCommitter,
@@ -350,7 +373,8 @@ class WorkflowInstanceService {
         ...(creationOrigin !== 'AUTOMATION' ? { _id: rootId } : {}),
         userId,
         controllerId: input.controllerId,
-        workspaceId: input.workspaceId,
+        workingDirectoryId,
+        workspaceId: workingDirectoryId,
         resourceWorkspaceId: resourceWorkspaceId ?? undefined,
         configuredWorkflowId: input.source === 'CONFIGURED' ? input.configuredWorkflowId : null,
         name: input.name,
@@ -385,7 +409,7 @@ class WorkflowInstanceService {
         try {
           await this.removeWorkflowWorktree(
             input.controllerId,
-            workspace.path,
+            String(workspace.path),
             workflowWorktreePath,
             workflowWorktreeBranch,
           );
@@ -1072,7 +1096,9 @@ class WorkflowInstanceService {
       if (instance.workflowWorktreePath) {
         try {
           // 查询工作区路径作为 repoPath
-          const workspace = await ControllerWorkspace.findOne({ _id: instance.workspaceId }).lean();
+          const directoryQuery = { _id: instance.workingDirectoryId ?? instance.workspaceId };
+          const workspace = (((await WorkingDirectory.findOne(directoryQuery).lean()) ??
+            (await legacyFindOneWorkingDirectory(directoryQuery as Record<string, unknown>))) as { path?: string } | null);
           if (!workspace) {
             // 所属工作区已删除：无法推导 repoPath，记录并标记待回收（不静默丢弃）
             logger.warn(
@@ -1083,7 +1109,7 @@ class WorkflowInstanceService {
           } else {
             await this.removeWorkflowWorktree(
               instance.controllerId.toString(),
-              workspace.path,
+              String(workspace.path),
               instance.workflowWorktreePath,
               instance.workflowWorktreeBranch ?? undefined,
             );

@@ -299,7 +299,7 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
 
     const result = await service.revert('sess-1', 'cp-1', 'CODE_AND_CONVERSATION', 'user-1');
     expect(result.success).toBe(false);
-    expect(result.error).toBe('代码回退失败，请手动检查工作区后再恢复会话');
+    expect(result.error).toBe('代码回退失败，请手动检查运行目录后再恢复会话');
     expect(String(result.error)).not.toContain('已回退');
     expect(sessionService.resume).not.toHaveBeenCalled();
     expect(AcpMessage.updateMany).toHaveBeenCalledWith(
@@ -309,7 +309,7 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
     const failedEvent = vi.mocked(publish).mock.calls.find(
       (call) => call[0] === 'session:checkpoint' && (call[1] as Record<string, unknown>).event === 'rebuild-failed',
     );
-    expect(failedEvent![1]).toMatchObject({ error: '代码回退失败，请手动检查工作区后再恢复会话' });
+    expect(failedEvent![1]).toMatchObject({ error: '代码回退失败，请手动检查运行目录后再恢复会话' });
   });
 
   it('T-CKS4d CODE_AND_CONVERSATION 目标轮次消息缺失：拒绝且不全会话折叠', async () => {

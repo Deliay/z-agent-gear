@@ -604,9 +604,9 @@ type Session {
   userId: ID!
   controllerId: ID!
   controllerName: String!
-  # 控制器类型；软删除云电脑的 Controller 可能不在列表结果中，会话详情以此判定只读
+  # 控制器类型；软删除云容器的 Controller 可能不在列表结果中，会话详情以此判定只读
   controllerType: ControllerType
-  # 会话所属云电脑（含已软删除留档）；普通主机/不存在时为 null
+  # 会话所属云容器（含已软删除留档）；普通主机/不存在时为 null
   cloudHost: CloudHost
   acpServerType: String!
   status: SessionStatus!
@@ -648,6 +648,8 @@ type Session {
   workflowInstanceId: ID
   # 归属实例节点（工作流节点会话才有，普通会话为 null）
   workflowNodeId: ID
+  # 工作目录 id（原 DB 字段 controllerWorkspaceId；租户工作区仍为 workspaceId，不改）
+  workingDirectoryId: ID
   # 归属工作组（工作组角色会话才有，普通会话为 null）；不进 CreateSessionInput，随会话只读透出
   workgroupInstanceId: ID
   # 归属工作组成员（工作组角色会话才有，普通会话为 null）；不进 CreateSessionInput，随会话只读透出
@@ -655,7 +657,7 @@ type Session {
   # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
   archived: Boolean!
   # 只读原因：null=可写；取值见 SessionReadOnlyReason。
-  # 控制器缺失 / 项目工作区缺失 / 云电脑终态三场景统一（写路径拒绝文案统一 session is ended）
+  # 控制器缺失 / 工作目录缺失 / 云容器终态三场景统一（写路径拒绝文案统一 session is ended）
   readOnlyReason: SessionReadOnlyReason
   # 会话所属控制器是否支持交互式 PTY 终端
   # （派生读模型：Controller.ptyAvailable 且部署已配置 endpoint；不落库）
@@ -667,11 +669,11 @@ type Session {
 
 # 会话只读原因（统一只读判定场景，由服务端字段 resolver 实时计算，不落库）
 enum SessionReadOnlyReason {
-  # 项目工作区已删除
+  # 工作目录已删除
   WORKSPACE_MISSING
   # 控制器已解绑（不存在）
   CONTROLLER_MISSING
-  # 云电脑已停止/销毁/删除
+  # 云容器已停止/销毁/删除
   CLOUD_HOST_DESTROYED
   # 工作组角色已销毁（成员 DESTROYED 或成员行缺失；role_destroy / 归档后的成员会话）
   WORKGROUP_MEMBER_DESTROYED
@@ -682,9 +684,15 @@ enum SessionReadOnlyReason {
   WORKGROUP_ARCHIVED
 }
 
-# 删除工作区影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）
+# 删除工作目录影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）
+type WorkingDirectoryArchiveImpact {
+  # 该工作目录下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
+  sessionCount: Int!
+}
+
+# @deprecated 兼容别名：请使用 WorkingDirectoryArchiveImpact
 type WorkspaceArchiveImpact {
-  # 该工作区下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
+  # 该工作目录下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
   sessionCount: Int!
 }
 
@@ -889,8 +897,10 @@ type AuthenticateSessionPayload {
 input CreateSessionInput {
   controllerId: ID!
   acpServerType: String! = opencode
-  # 项目工作区（ControllerWorkspace）id；租户工作区取当前请求上下文（x-workspace-id），不在此入参暴露
-  workspaceId: ID!
+  # 工作目录 id（Required 组：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT）
+  workingDirectoryId: ID
+  # @deprecated 兼容别名：请使用 workingDirectoryId
+  workspaceId: ID @deprecated(reason: "use workingDirectoryId")
   enableWorktree: Boolean = false
   worktreeBranchSuffix: String
   existingWorktreePath: String
@@ -1122,7 +1132,8 @@ type Query {
   # 历史会话列表（按 Agent 侧 session/list 分页）：
   # cursor 缺省取第一页；返回 nextCursor 为空即末页，续拉时原样回传 nextCursor。
   # 已导入到系统的会话会被过滤，分页仍按 Agent 游标推进（单页可能少于 Agent 返回条数）。
-  listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, cursor: String): HistorySessionPage!
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  listHistorySessions(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID, acpServerType: String = opencode, cursor: String): HistorySessionPage!
   getTodoList: [TodoItem!]!
   getUnreadTodoCount: Int!
   # Review 查询：status 单值或 statuses 集合过滤（二者互斥，同给报
@@ -1187,8 +1198,10 @@ type Mutation {
   # 工作流节点会话拒绝 ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED；工作组角色会话拒绝
   # ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED（会话由 /workgroups/:id 页面承载）
   archiveSession(id: ID!, archived: Boolean!): Boolean!
-  # 删除工作区影响预查询：将连带归档的普通会话数（用于删除确认提示，数量与实际归档一致）
-  workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!
+  # 删除工作目录影响预查询：将连带归档的普通会话数（用于删除确认提示，数量与实际归档一致）
+  workingDirectoryArchiveImpact(id: ID!): WorkingDirectoryArchiveImpact!
+  # @deprecated 兼容别名：请使用 workingDirectoryArchiveImpact
+  workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact! @deprecated(reason: "use workingDirectoryArchiveImpact")
   # parts 为有序提示词片段（text/image）；parts 非空时以 parts 为准组装提示词，content 保留合并文本兼容。
   # 服务端过滤 trim 为空的文本片段，全空抛 BAD_USER_INPUT('empty prompt')。
   # attachments 与 parts 同口径全量接线：image/audio/resource/resource_link 均归一进有序 parts
@@ -1225,7 +1238,8 @@ type Mutation {
   # additionalDirectories 透传至 ACP session/new / session/resume：
   # 仅在 Agent 声明 supportsAdditionalDirectories=true 时生效（否则上下发忽略、零报错）。
   resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
-  importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
+  # 入参归一（Required 组）：workingDirectoryId / workspaceId 恰好提供其一；同值幂等；冲突或缺失 BAD_USER_INPUT
+  importHistorySessions(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID, acpServerType: String = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
   setSessionMode(sessionId: ID!, modeId: String!): Boolean!
   setSessionModel(sessionId: ID!, modelId: String!): Boolean!
   # value 为字符串承载；服务端按该 configId 的 configOption.type 权威校验与转换：

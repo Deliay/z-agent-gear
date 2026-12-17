@@ -630,7 +630,7 @@ export class ReconciliationService {
    * `STARTING` 属于创建窗口（Key 在 STARTING 期铸造、本期无重铸），必须放行——由网关实时校验
    * 拒绝非 `RUNNING` 调用；账号 Key 不在扫描范围，绝不误伤。
    *
-   * 云电脑 Key 已改为**随容器回收**（新 Key 不再写 `expiresAt`），因此无有效期的 Key 属于正常状态，
+   * 云容器 Key 已改为**随容器回收**（新 Key 不再写 `expiresAt`），因此无有效期的 Key 属于正常状态，
    * 撤销依据只为宿主状态与历史过期值。
    *
    * 网关鉴权已做实时失效（双保险）；本线兜底「停止/删除编排未显式 revoke」「容器自然退出」等遗漏。

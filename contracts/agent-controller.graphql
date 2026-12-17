@@ -61,7 +61,7 @@ type ControllerDefaultMcp {
 
 extend type Controller {
   defaultMcp: ControllerDefaultMcp!
-  # agent-gear 版本信息：仅 `type=local` 求值（云主机走 CloudHost.agentGearVersion，其它类型 null）。
+  # agent-gear 版本信息：仅 `type=local` 求值（云容器走 CloudHost.agentGearVersion，其它类型 null）。
   # 只读派生，不提供远程升级；本地控制器需按「复制升级命令」引导手动升级并重启。
   agentGearVersion: AgentGearVersion
 }
@@ -76,20 +76,20 @@ type AgentGearVersion {
   upgradeAvailable: Boolean!
 }
 
-# 云电脑约定（ControllerType.cloud）：
+# 云容器约定（ControllerType.cloud）：
 # - 由 agent-api 在 createCloudHost 时预创建：status=registering、name=用户命名、hostname=name、version='0.0.0'
 # - controller-api register 的 upsert 使用 $setOnInsert{name:hostname}，不覆盖用户命名
-# - 云电脑停止后 Controller 行保留（连接态 offline）；删除云电脑仅软删除 cloudhosts，Controller 与会话留档
+# - 云容器停止后 Controller 行保留（连接态 offline）；删除云容器仅软删除 cloudhosts，Controller 与会话留档
 # - 标准连接凭据为 ControllerKey(type=cloud)（容器 env ZAG_HOST_KEY/ZAG_HOST_ENDPOINT）
 # - 容器销毁由 agent-api 编排，worker 不发送 unregister
 #
 # 云控制器（type=cloud）操作限制：
-# 目标控制器 `type=cloud`（云电脑）时，下列三个 mutation 拒绝执行且零副作用
+# 目标控制器 `type=cloud`（云容器）时，下列三个 mutation 拒绝执行且零副作用
 # （凭据不失效、档案不删除、实例不收指令）；`local` / `github` 行为不变：
 # - renameController：拒绝，名称不变，无副作用
 # - unbindController：拒绝，档案与凭据不变，不下发任何指令
 # - regenerateControllerKey：拒绝，旧凭据保持有效，连接状态不变
-# 云电脑生命周期操作不由本契约承载（见 contracts/cloud-host.graphql 的 stopCloudHost / deleteCloudHost）。
+# 云容器生命周期操作不由本契约承载（见 contracts/cloud-host.graphql 的 stopCloudHost / deleteCloudHost）。
 #
 # 错误文案（逐字，resolver 以 GraphQLError 原样透传）：
 # | Mutation                | 云控制器错误文案                              | 目标不存在（现状不变）      |

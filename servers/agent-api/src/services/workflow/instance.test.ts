@@ -7,8 +7,8 @@ vi.mock('../../models/configured-workflow.js', () => ({
   },
 }));
 
-vi.mock('../../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../../models/working-directory.js', () => ({
+  WorkingDirectory: {
     findOne: vi.fn(),
   },
 }));
@@ -62,8 +62,8 @@ vi.mock('./pr-handler-registry.js', () => ({
   },
 }));
 
-vi.mock('../workspace-default-branch.js', () => ({
-  resolveWorkspaceDefaultBranch: vi.fn(),
+vi.mock('../working-directory-default-branch.js', () => ({
+  resolveWorkingDirectoryDefaultBranch: vi.fn(),
 }));
 
 vi.mock('../commit-settings-service.js', () => ({
@@ -88,14 +88,14 @@ childSpy.mockRestore();
 
 import { workflowEngine } from './engine.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
-import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Controller } from '../../models/controller.js';
 import { Session } from '../../models/session.js';
 import { sessionService } from '../session.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
-import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { commitSettingsService } from '../commit-settings-service.js';
 
 function oid(id: string) {
@@ -192,7 +192,7 @@ function instantiateInput(overrides: Record<string, unknown> = {}) {
     source: 'CONFIGURED',
     configuredWorkflowId: 'cfg-1',
     controllerId: 'ctrl-1',
-    workspaceId: 'ws-1',
+    workingDirectoryId: 'ws-1',
     name: '需求A开发',
     nodes: makeNodes(),
     ...overrides,
@@ -234,8 +234,8 @@ describe('WorkflowInstanceService.instantiate', () => {
     mockControllerFound();
     mockCapabilities(['opencode', 'claude_code']);
     vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(leanQuery(makeConfigured()));
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace()));
-    vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue(null);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue(null);
     vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue(null);
   });
 
@@ -267,7 +267,7 @@ describe('WorkflowInstanceService.instantiate', () => {
     expect(created).toMatchObject({
       userId: 'user-1',
       controllerId: 'ctrl-1',
-      workspaceId: 'ws-1',
+      workingDirectoryId: 'ws-1',
       configuredWorkflowId: 'cfg-1',
       name: '需求A开发',
       currentNodeNames: [],
@@ -401,10 +401,10 @@ describe('WorkflowInstanceService.instantiate', () => {
   });
 
   it('工作区不存在或不属于该控制器时拒绝', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(null));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(null));
     await expect(
       workflowInstanceService.instantiate('user-1', instantiateInput() as never),
-    ).rejects.toThrow(/工作区/);
+    ).rejects.toThrow(/工作目录/);
     expect(WorkflowInstance.create).not.toHaveBeenCalled();
   });
 
@@ -435,11 +435,11 @@ describe('WorkflowInstanceService.instantiate', () => {
   });
 
   it('I5: requiresWorktree 但解析不到默认分支 → 抛原错误文案', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
     await expect(
       workflowInstanceService.instantiate('user-1', instantiateInput() as never),
     ).rejects.toThrow(/Git|git/);
-    expect(resolveWorkspaceDefaultBranch).toHaveBeenCalled();
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalled();
     expect(WorkflowInstance.create).not.toHaveBeenCalled();
   });
 
@@ -447,33 +447,33 @@ describe('WorkflowInstanceService.instantiate', () => {
     const nodes = makeNodes();
     nodes[1].requiresWorktree = false;
     nodes[1].agentConfig = { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false };
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
     vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
 
     await expect(
       workflowInstanceService.instantiate('user-1', instantiateInput({ nodes }) as never),
     ).resolves.toBeTruthy();
-    expect(resolveWorkspaceDefaultBranch).not.toHaveBeenCalled();
+    expect(resolveWorkingDirectoryDefaultBranch).not.toHaveBeenCalled();
   });
 
   it('I7: needsWorktree 且默认分支缺失 → 解析回填后实例化成功', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
-    vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue('main');
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
     vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
 
     await expect(
       workflowInstanceService.instantiate('user-1', instantiateInput() as never),
     ).resolves.toBeTruthy();
 
-    expect(resolveWorkspaceDefaultBranch).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: 'user-1', controllerId: 'ctrl-1', workspaceId: 'ws-1' }),
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' }),
     );
     expect(WorkflowInstance.create).toHaveBeenCalledTimes(1);
   });
 
   it('I8: createWorkflowWorktree 且默认分支缺失 → 解析后创建实例级 Worktree', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
-    vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue('main');
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
     vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
     mockWorktreeRedis();
 
@@ -496,7 +496,7 @@ describe('WorkflowInstanceService.instantiate', () => {
   });
 
   it('I9a: needsWorktree 且解析失败 → 原错误文案', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
 
     await expect(
       workflowInstanceService.instantiate('user-1', instantiateInput() as never),
@@ -508,7 +508,7 @@ describe('WorkflowInstanceService.instantiate', () => {
     const nodes = makeNodes();
     nodes[1].requiresWorktree = false;
     nodes[1].agentConfig = { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false };
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace({ defaultBranch: null })));
 
     await expect(
       workflowInstanceService.instantiate(
@@ -1178,9 +1178,17 @@ describe('WorkflowInstanceService 查询排除已删除实例', () => {
 
     expect(WorkflowInstance.find).toHaveBeenCalledWith({
       userId: 'user-1',
-      workspaceId: 'ws-1',
       deletedAt: null,
       archivedAt: null,
+      $or: [
+        { workingDirectoryId: 'ws-1' },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { workspaceId: 'ws-1' },
+          ],
+        },
+      ],
     });
   });
 
@@ -1193,9 +1201,17 @@ describe('WorkflowInstanceService 查询排除已删除实例', () => {
 
     expect(WorkflowInstance.find).toHaveBeenCalledWith({
       userId: 'user-1',
-      workspaceId: 'ws-1',
       deletedAt: null,
       archivedAt: { $ne: null },
+      $or: [
+        { workingDirectoryId: 'ws-1' },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { workspaceId: 'ws-1' },
+          ],
+        },
+      ],
     });
   });
 
@@ -1236,12 +1252,20 @@ describe('WorkflowInstanceService.list 过滤条件组装', () => {
 
   it('仅 workspaceId', async () => {
     mockFind();
-    await workflowInstanceService.list('user-1', { workspaceId: 'ws-1' });
+    await workflowInstanceService.list('user-1', { workingDirectoryId: 'ws-1' });
     expect(WorkflowInstance.find).toHaveBeenCalledWith({
       userId: 'user-1',
       deletedAt: null,
       archivedAt: null,
-      workspaceId: 'ws-1',
+      $or: [
+        { workingDirectoryId: 'ws-1' },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { workspaceId: 'ws-1' },
+          ],
+        },
+      ],
     });
   });
 
@@ -1258,13 +1282,21 @@ describe('WorkflowInstanceService.list 过滤条件组装', () => {
 
   it('workspaceId + controllerId 同传取交集', async () => {
     mockFind();
-    await workflowInstanceService.list('user-1', { workspaceId: 'ws-1', controllerId: 'ctrl-1' });
+    await workflowInstanceService.list('user-1', { workingDirectoryId: 'ws-1', controllerId: 'ctrl-1' });
     expect(WorkflowInstance.find).toHaveBeenCalledWith({
       userId: 'user-1',
       deletedAt: null,
       archivedAt: null,
-      workspaceId: 'ws-1',
       controllerId: 'ctrl-1',
+      $or: [
+        { workingDirectoryId: 'ws-1' },
+        {
+          $and: [
+            { $or: [{ workingDirectoryId: { $exists: false } }, { workingDirectoryId: null }] },
+            { workspaceId: 'ws-1' },
+          ],
+        },
+      ],
     });
   });
 
@@ -1355,7 +1387,7 @@ describe('WorkflowInstanceService.deleteInstance', () => {
       );
     vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({} as never);
     mockSessions([]);
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(
       leanQuery({ _id: oid('ws-1'), path: '/home/user/project', name: 'my-project' }),
     );
     // 模拟 git:worktree:remove 返回失败
@@ -1392,7 +1424,7 @@ describe('WorkflowInstanceService.deleteInstance', () => {
     );
     vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({} as never);
     mockSessions([]);
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(null));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(null));
     testLog.reset();
 
     const result = await workflowInstanceService.deleteInstance('user-1', 'inst-1');
@@ -1672,7 +1704,7 @@ describe('WorkflowInstanceService 追加提示词与联动注销', () => {
   });
 
   it('实例化时任一人类节点勾选则写入 github-pr', async () => {
-    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(makeWorkspace()));
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
     mockCapabilities(['opencode']);
     vi.mocked(WorkflowInstance.create).mockImplementation(((doc: unknown) => Promise.resolve(doc)) as never);
     const nodes = makeNodes().map((n) =>

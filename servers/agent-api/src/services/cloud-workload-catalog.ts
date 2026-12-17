@@ -41,7 +41,7 @@ export class CloudWorkloadCatalog {
     return docs.map((doc) => this.map(doc as Record<string, unknown>));
   }
 
-  /** 仅可见 standard 目录：创建云电脑时的「预装工作负载」勾选使用（harness 走 `harnessKeys`）。 */
+  /** 仅可见 standard 目录：创建云容器时的「预装工作负载」勾选使用（harness 走 `harnessKeys`）。 */
   async listStandard(tenantId?: string | null): Promise<CloudWorkloadCatalogItem[]> {
     const docs = await CloudWorkload.find({
       workloadKind: 'standard',

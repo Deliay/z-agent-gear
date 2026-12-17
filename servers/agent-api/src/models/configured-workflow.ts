@@ -74,7 +74,13 @@ const configuredWorkflowSchema = new mongoose.Schema(
     sourceKind: { type: String, enum: ['PLATFORM', 'REPO'], default: 'PLATFORM' },
     // REPO 来源：模板文件相对仓库根的路径（.zag/workflow/templates/<fileName>）；PLATFORM 恒 null
     sourceRepoPath: { type: String, default: null },
-    // REPO 来源：模板所在项目工作区（ControllerWorkspace）
+    // REPO 来源：模板所在工作目录（WorkingDirectory）
+    sourceWorkingDirectoryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'WorkingDirectory',
+      default: null,
+    },
+    // @deprecated 兼容窗口旧字段：双写同值
     sourceWorkspaceId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'ControllerWorkspace',

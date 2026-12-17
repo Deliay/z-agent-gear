@@ -24,9 +24,9 @@ export const CLOUD_HOST_STATUSES = [
 export type CloudHostStatus = (typeof CLOUD_HOST_STATUSES)[number];
 
 /**
- * 前台云电脑（集合 `cloudhosts`）。
+ * 前台云容器（集合 `cloudhosts`；代码标识 CloudHost 保持不变）。
  *
- * 生命周期：创建即启动 → 停止即销毁。`status` 是云电脑生命周期的唯一事实源；
+ * 生命周期：创建即启动 → 停止即销毁。`status` 是云容器生命周期的唯一事实源；
  * `STARTING/RUNNING/STOPPING` 为活跃态，`STOPPED/FAILED` 为终态。数量无限制（PRD v1.0）。
  * `deletedAt` 非空表示软删除（列表隐藏，Controller/会话/消息留档）。
  */
@@ -53,15 +53,21 @@ const cloudHostSchema = new mongoose.Schema(
     },
     controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', required: true, index: true },
     keyId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerKey', required: true },
+    workingDirectoryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'WorkingDirectory',
+      required: false,
+      default: null,
+    },
+    // @deprecated 兼容窗口旧字段（原工作目录引用）：双写同值，读取 fallback
     workspaceId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'ControllerWorkspace',
       required: false,
       default: null,
     },
-    // 多租户二期（计划期裁决，对齐 F1 命名口径）：`workspaceId` 已为「项目工作区
-    // （ControllerWorkspace）」语义并被默认工作区链路强消费，租户工作区维度改用
-    // `resourceWorkspaceId`；契约 `CloudHost.workspaceId` 由 resolver 映射本字段。
+    // 多租户二期：租户工作区维度使用 `resourceWorkspaceId`；
+    // 契约 `CloudHost.workspaceId` 由 resolver 映射本字段。
     resourceWorkspaceId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Workspace',
@@ -93,7 +99,7 @@ const cloudHostSchema = new mongoose.Schema(
     stoppedAt: { type: Date, default: null },
     failureReason: { type: String, default: null },
     deletedAt: { type: Date, default: null },
-    // 创建时规格快照（零迁移，可缺省）：旧数据全 null = 旧版云电脑（分钟计费）。
+    // 创建时规格快照（零迁移，可缺省）：旧数据全 null = 旧版云容器（分钟计费）。
     // 规格修改/删除只影响后续创建；展示与计费均以本快照为准，不回查规格表。
     specId: { type: String, default: null },
     specName: { type: String, default: null },
@@ -103,6 +109,14 @@ const cloudHostSchema = new mongoose.Schema(
   },
   { collection: 'cloudhosts', timestamps: true },
 );
+
+cloudHostSchema.pre('validate', function preValidate(this: {
+  workingDirectoryId?: mongoose.Types.ObjectId | null;
+  workspaceId?: mongoose.Types.ObjectId | null;
+}) {
+  if (this.workingDirectoryId && !this.workspaceId) this.workspaceId = this.workingDirectoryId;
+  if (this.workspaceId && !this.workingDirectoryId) this.workingDirectoryId = this.workspaceId;
+});
 
 cloudHostSchema.index({ userId: 1, status: 1 });
 cloudHostSchema.index({ controllerId: 1 });

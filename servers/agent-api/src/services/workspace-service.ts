@@ -441,8 +441,8 @@ export class WorkspaceService {
       .select('workspaceId controllerId userId')
       .lean();
     if (!session) return undefined;
-    // 租户工作区优先取会话自身；历史/后台链路可能缺失（如云电脑自动建会话），
-    // 回退到控制器（再回退云电脑）的租户工作区，保证 MCP 工具与工作区成员口径一致。
+    // 租户工作区优先取会话自身；历史/后台链路可能缺失（如云容器自动建会话），
+    // 回退到控制器（再回退云容器）的租户工作区，保证 MCP 工具与工作区成员口径一致。
     let workspaceId = session.workspaceId ? String(session.workspaceId) : '';
     if (!workspaceId && session.controllerId) {
       const controller = await Controller.findById(session.controllerId)

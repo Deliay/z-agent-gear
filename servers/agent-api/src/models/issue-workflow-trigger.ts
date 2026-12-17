@@ -47,6 +47,8 @@ const issueWorkflowTriggerSchema = new mongoose.Schema(
     /** Issue 正文快照（首个人类节点输入用；≤64000） */
     issueBody: { type: String, default: null },
     status: { type: String, enum: ISSUE_TRIGGER_STATUSES, default: 'PENDING_WORKSPACE' },
+    workingDirectoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkingDirectory', default: null },
+    // @deprecated 兼容窗口旧字段：双写同值
     workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace', default: null },
     setupOperationId: { type: mongoose.Schema.Types.ObjectId, default: null },
     workflowInstanceId: {
@@ -70,7 +72,7 @@ const issueWorkflowTriggerSchema = new mongoose.Schema(
 
 // 幂等闸：同一 Issue 对同一（控制器 × 仓库 × 标签 × 联动配置）只触发一次。
 // 联动配置维度（linkageId）承载本地「同控制器不同工作区复用同标签」语义（#613）：
-// 两条配置各自幂等，互不吞并；云电脑因标签唯一性天然一条。
+// 两条配置各自幂等，互不吞并；云容器因标签唯一性天然一条。
 issueWorkflowTriggerSchema.index(
   { controllerId: 1, repoFullName: 1, labelName: 1, issueId: 1, linkageId: 1 },
   { unique: true, name: 'uniq_issue_workflow_trigger' },

@@ -107,7 +107,8 @@ describe('workgroup resolvers（Phase 3）', () => {
           goal: 'g',
           controllerId: 'c',
           acpServerType: 'opencode',
-          controllerWorkspaceId: 'w',
+          workingDirectoryId: 'w',
+        controllerWorkspaceId: 'w',
           modeId: null,
           modelId: 'm',
         },
@@ -122,6 +123,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         goal: 'g',
         controllerId: 'c',
         acpServerType: 'opencode',
+        workingDirectoryId: 'w',
         controllerWorkspaceId: 'w',
         modeId: undefined,
         modelId: 'm',
@@ -142,7 +144,8 @@ describe('workgroup resolvers（Phase 3）', () => {
           goal: 'g',
           controllerId: 'c',
           acpServerType: 'opencode',
-          controllerWorkspaceId: 'w',
+          workingDirectoryId: 'w',
+        controllerWorkspaceId: 'w',
           worktreeMode: 'GROUP_SHARED',
           initNewWorktree: null,
         },
@@ -157,6 +160,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         goal: 'g',
         controllerId: 'c',
         acpServerType: 'opencode',
+        workingDirectoryId: 'w',
         controllerWorkspaceId: 'w',
         worktreeMode: 'GROUP_SHARED',
         initNewWorktree: undefined,
@@ -217,7 +221,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     await expect(
       workgroupResolvers.Mutation.createWorkgroup(
         {},
-        { input: {} as never },
+        { input: { workingDirectoryId: 'w' } as never },
         context,
         EMPTY_INFO,
       ),
@@ -227,7 +231,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     await expect(
       workgroupResolvers.Mutation.createWorkgroup(
         {},
-        { input: {} as never },
+        { input: { workingDirectoryId: 'w' } as never },
         context,
         EMPTY_INFO,
       ),
@@ -239,7 +243,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     await expect(
       workgroupResolvers.Mutation.createWorkgroup(
         {},
-        { input: {} as never },
+        { input: { workingDirectoryId: 'w' } as never },
         context,
         EMPTY_INFO,
       ),
@@ -462,11 +466,11 @@ describe('workgroup resolvers（Phase 3）', () => {
     expect(destroySharedWorktree).toHaveBeenCalledWith('user-1', 'wg-1');
   });
 
-  it('越界文案逐字透传（worktree path is not managed by this workspace）', async () => {
+  it('越界文案逐字透传（worktree path is not managed by this working directory）', async () => {
     vi.mocked(destroyMemberWorktree).mockRejectedValueOnce(
       new WorkgroupError(
         'WORKTREE_PATH_INVALID',
-        'worktree path is not managed by this workspace',
+        'worktree path is not managed by this working directory',
       ),
     );
     await expect(
@@ -475,7 +479,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         { id: 'wg-1', memberId: 'm-1' },
         context,
       ),
-    ).rejects.toMatchObject({ message: 'worktree path is not managed by this workspace' });
+    ).rejects.toMatchObject({ message: 'worktree path is not managed by this working directory' });
   });
 
   it('WorkgroupMember.agentConfig 字段 resolver 归一空对象为 null', () => {
@@ -552,7 +556,8 @@ describe('workgroup resolvers（Phase 3）', () => {
           goal: 'g',
           controllerId: 'c',
           acpServerType: 'opencode',
-          controllerWorkspaceId: 'w',
+          workingDirectoryId: 'w',
+        controllerWorkspaceId: 'w',
         },
       },
       context,

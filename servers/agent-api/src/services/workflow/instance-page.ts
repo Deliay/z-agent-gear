@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { GraphQLError } from 'graphql';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { actorFilter } from '../workspace-context.js';
+import { workingDirectoryFieldFilter } from './../working-directory-compat.js';
 
 /** 实例列表默认页大小（契约 `first: Int = 20`） */
 export const DEFAULT_WORKFLOW_INSTANCE_PAGE_SIZE = 20;
@@ -17,7 +18,9 @@ export interface InstanceCursor {
 }
 
 export interface WorkflowInstancePageOptions {
-  workspaceId?: string | null;
+  workingDirectoryId?: string | null;
+    /** @deprecated 兼容别名 */
+    workspaceId?: string | null;
   controllerId?: string | null;
   archived?: boolean;
   first?: number | null;
@@ -109,15 +112,24 @@ export async function listWorkflowInstancePage(
     // 归档 true 使用 $type:'date' 命中归档 partial 索引；等价于 archivedAt != null
     archivedAt: options.archived ? { $type: 'date' } : null,
   };
-  if (options.workspaceId) filter.workspaceId = options.workspaceId;
+  const directoryId = options.workingDirectoryId ?? options.workspaceId;
+  if (directoryId) {
+    Object.assign(filter, workingDirectoryFieldFilter(directoryId, 'workspaceId'));
+  }
   if (options.controllerId) filter.controllerId = options.controllerId;
 
   if (cursor) {
-    // 稳定游标：createdAt 严格更早，或 createdAt 相同且 _id 更小
-    filter.$or = [
+    const cursorOr = [
       { createdAt: { $lt: cursor.createdAt } },
       { createdAt: cursor.createdAt, _id: { $lt: new mongoose.Types.ObjectId(cursor.id) } },
     ];
+    const existingOr = filter.$or;
+    if (existingOr) {
+      delete filter.$or;
+      filter.$and = [{ $or: existingOr }, { $or: cursorOr }];
+    } else {
+      filter.$or = cursorOr;
+    }
   }
 
   const rows = (await WorkflowInstance.find(filter, projection)

@@ -104,7 +104,7 @@ export class ApiKeyService {
     let sessionId: string | null = null;
     if (scope === 'cloud_host') {
       if (!input.cloudHostId || !mongoose.isValidObjectId(input.cloudHostId)) {
-        throw new Error('云电脑 ID 非法');
+        throw new Error('云容器 ID 非法');
       }
       cloudHostId = input.cloudHostId;
     }
@@ -136,7 +136,7 @@ export class ApiKeyService {
   }
 
   /**
-   * 云电脑运行专用 Key：
+   * 云容器运行专用 Key：
    * - **先铸造成功再撤销同宿主旧 active Key**，避免铸造失败导致旧 Key 提前失效；
    * - B-4：同一 `cloudHostId` 的「铸造 + 撤销」由 `cloudHostKeyMutex` 串行化，避免并发轮换时
    *   两次铸造互相撤销导致全部失效；
@@ -150,7 +150,7 @@ export class ApiKeyService {
     name: string;
     cloudHostId: string;
   }): Promise<{ apiKey: BillingApiKeyDTO; secret: string }> {
-    if (!mongoose.isValidObjectId(input.cloudHostId)) throw new Error('云电脑 ID 非法');
+    if (!mongoose.isValidObjectId(input.cloudHostId)) throw new Error('云容器 ID 非法');
     return cloudHostKeyMutex.runExclusive(`cloudHost:${input.cloudHostId}`, async () => {
       const created = await this.create({
         ...input,
@@ -271,7 +271,7 @@ export class ApiKeyService {
     return result.modifiedCount ?? 0;
   }
 
-  /** 按云电脑撤销全部 active Key（停止/删除/终态兜底）：幂等，返回本次实际撤销数量。 */
+  /** 按云容器撤销全部 active Key（停止/删除/终态兜底）：幂等，返回本次实际撤销数量。 */
   async revokeByCloudHost(cloudHostId: string): Promise<number> {
     if (!mongoose.isValidObjectId(cloudHostId)) return 0;
     const result = await BillingApiKey.updateMany(

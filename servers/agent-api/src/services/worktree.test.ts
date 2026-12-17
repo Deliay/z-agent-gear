@@ -30,8 +30,8 @@ vi.mock('../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../models/controller-workspace.js', () => ({
-  ControllerWorkspace: {
+vi.mock('../models/working-directory.js', () => ({
+  WorkingDirectory: {
     findOne: vi.fn(),
   },
 }));
@@ -58,7 +58,7 @@ import { worktreeService } from './worktree.js';
 import { sessionService } from './session.js';
 import { Session } from '../models/session.js';
 import { Controller } from '../models/controller.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
 import { getRedisClient } from '../middleware/redis.js';
 
 const mockRedis = {
@@ -92,7 +92,7 @@ function mockSessionDoc(overrides: Record<string, unknown> = {}) {
 }
 
 function mockWorkspace() {
-  vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+  vi.mocked(WorkingDirectory.findOne).mockReturnValue({
     lean: vi.fn().mockResolvedValue({ _id: oid('ws-1'), name: 'my-project', path: '/home/user/project' }),
   } as never);
 }
@@ -188,7 +188,7 @@ describe('WorktreeService', () => {
 
     it('should expand ~ and sanitize workspace name consistently with session.create (T-A7)', async () => {
       // worktreeDir 含 ~ + 工作区名含空格/斜杠：list 归属判断与会话创建入口同一口径
-      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ _id: oid('ws-1'), name: 'My WS/名', path: '/home/user/project' }),
       } as never);
       vi.mocked(Controller.findById).mockReturnValue({

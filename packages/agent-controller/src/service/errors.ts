@@ -2,7 +2,7 @@
  * `service` / `ssh-bootstrap` 的服务错误码与退出码。
  *
  * 与 `src/exit-codes.ts`（运行时 `0/1/42`）**物理分离**：守护安装结果不能污染
- * 既有前台运行/云电脑的退出码语义。契约见 `contracts/agent-gear-cli.md` §1.2/§1.3。
+ * 既有前台运行/云容器的退出码语义。契约见 `contracts/agent-gear-cli.md` §1.2/§1.3。
  */
 export const SERVICE_ERROR_CODES = {
   UNSUPPORTED_PLATFORM: 2,

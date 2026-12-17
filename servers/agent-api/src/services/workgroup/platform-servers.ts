@@ -154,9 +154,9 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
         },
         worktree_mode: {
           type: 'string',
-          enum: ['INHERIT', 'ISOLATED', 'WORKSPACE'],
+          enum: ['INHERIT', 'ISOLATED', 'WORKING_DIRECTORY', 'WORKSPACE'],
           description:
-            '成员级工作目录覆盖：INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区（缺省 INHERIT）',
+            '成员级工作目录覆盖：INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKING_DIRECTORY 直接工作目录（缺省 INHERIT；旧值 WORKSPACE 仅窗口期兼容并归一为 WORKING_DIRECTORY）',
         },
       },
       required: ['slug', 'subject', 'initial_prompt'],

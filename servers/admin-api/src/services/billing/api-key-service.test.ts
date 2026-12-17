@@ -73,6 +73,20 @@ describe('ApiKeyService', () => {
     ).rejects.toThrow();
   });
 
+  it('T-WDC5: 云容器 ID 非法（create / createCloudHostScopedKey 统一文案）', async () => {
+    const base = {
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'front_user' as const,
+      ownerId: 'u-invalid-host',
+      name: 'host-key',
+      cloudHostId: 'not-an-object-id',
+    };
+    await expect(
+      apiKeyService.create({ ...base, scope: 'cloud_host' }),
+    ).rejects.toThrow('云容器 ID 非法');
+    await expect(apiKeyService.createCloudHostScopedKey(base)).rejects.toThrow('云容器 ID 非法');
+  });
+
   // ===== Phase 2：scope=cloud_host 运行专用 Key =====
 
   it('T-BK1: 账号 Key 回归 — scope=account、cloudHostId/expiresAt 为 null', async () => {

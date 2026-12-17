@@ -17,13 +17,14 @@ import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
-import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { WorkingDirectory } from '../models/working-directory.js';
+import { legacyFindWorkingDirectories } from './working-directory-compat.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { config } from '../config/index.js';
-import { actorFilter } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { assertHarnessKey } from './workload-visibility.js';
 import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { sessionService } from './session.js';
@@ -71,6 +72,7 @@ interface SourceSessionDoc {
   _id: mongoose.Types.ObjectId;
   controllerId: mongoose.Types.ObjectId;
   controllerName?: string;
+  workingDirectoryId?: mongoose.Types.ObjectId | null;
   controllerWorkspaceId?: mongoose.Types.ObjectId | null;
   workspaceId?: mongoose.Types.ObjectId | null;
   tenantId?: mongoose.Types.ObjectId;
@@ -184,6 +186,11 @@ export class SessionHandoffService {
     input: HandoffSessionServiceInput,
     userId: string,
   ): Promise<{ session: Record<string, unknown> }> {
+    try {
+      assertWorkspaceWritable(getWorkspaceContext());
+    } catch (err) {
+      throw new GraphQLError(err instanceof Error ? err.message : String(err));
+    }
     const startedAt = Date.now();
     const source = (await Session.findOne({
       _id: input.sourceSessionId,
@@ -510,15 +517,23 @@ export class SessionHandoffService {
 
   /** 工作区归属：优先源 `controllerWorkspaceId`，旧数据按 cwd 前缀回退匹配。 */
   private async resolveWorkspaceId(source: SourceSessionDoc, userId: string): Promise<string> {
-    if (source.controllerWorkspaceId) return String(source.controllerWorkspaceId);
-    const workspaces = (await ControllerWorkspace.find({
+    if (source.workingDirectoryId ?? source.controllerWorkspaceId) {
+      return String(source.workingDirectoryId ?? source.controllerWorkspaceId);
+    }
+    const canonical = (await WorkingDirectory.find({
       controllerId: source.controllerId,
       ...actorFilter(userId),
     })
       .select('_id path')
       .lean()) as unknown as Array<{ _id: unknown; path?: string }>;
+    const legacy = (await legacyFindWorkingDirectories({
+      controllerId: source.controllerId,
+      ...actorFilter(userId),
+    })) as unknown as Array<{ _id: unknown; path?: string }>;
+    const byId = new Map<string, { _id: unknown; path?: string }>();
+    for (const row of [...legacy, ...canonical]) byId.set(String(row._id), row);
     const dir = source.worktreePath ?? source.cwd ?? '';
-    const matched = workspaces
+    const matched = [...byId.values()]
       .filter((workspace) => typeof workspace.path === 'string')
       .sort((a, b) => String(b.path).length - String(a.path).length)
       .find((workspace) => dir === workspace.path || dir.startsWith(`${workspace.path}/`));

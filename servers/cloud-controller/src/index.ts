@@ -57,7 +57,7 @@ export interface CloudControllerApp {
 }
 
 /**
- * 云电脑终态映射（契约 A19）：exited→stopped、failed→failed、其它→stopped。
+ * 云容器终态映射（契约 A19）：exited→stopped、failed→failed、其它→stopped。
  *
  * 必须工作负载失败走 `forceDestroy` 链路（终态固定 `exited`），仅靠 `status==='failed'`
  * 会被误映射为「已销毁」并丢弃 `exitReason`（C-1）。因此 `mustFailure===true` 时同样
@@ -137,7 +137,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     ephemeralStorage: config.jobEphemeralStorage,
     archiverImage: config.archiverImage,
   });
-  // 云电脑运行期 secret：内存 `SecretStore` + Mongo 持久化（重启恢复，Issue #446）；
+  // 云容器运行期 secret：内存 `SecretStore` + Mongo 持久化（重启恢复，Issue #446）；
   // 地址为空时对应回调为 no-op。
   const secretStore = new SecretStore();
   const harnessSecretRepository = new MongoHarnessSecretRepository();
@@ -154,7 +154,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
   if (!agentApiClient.configured) {
     logger.warn(
       { component: 'harness' },
-      'AGENT_API_URL 未配置：云电脑 ready/terminal 回调将不会发送（云电脑可能停在 STARTING/RUNNING）',
+      'AGENT_API_URL 未配置：云容器 ready/terminal 回调将不会发送（云容器可能停在 STARTING/RUNNING）',
     );
   }
   if (!adminBillingClient.configured) {
@@ -212,7 +212,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     },
     logger.child({ component: 'container-service' }),
     {
-      // 生命周期钩子：先计费（只写本地 outbox，relay 异步发布），再云电脑回调；
+      // 生命周期钩子：先计费（只写本地 outbox，relay 异步发布），再云容器回调；
       // 二者互不影响，各自失败独立告警（计费失败保留既有 3 次重试语义）。
       onReady: async (container) => {
         let billingError: unknown;

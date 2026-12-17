@@ -45,8 +45,8 @@ import type { ResourceScopeCapabilities, ScopeManager, ScopeReconcileDesired } f
 // 版本号唯一事实源为 package.json（register 上报的完整版本；服务端按 MIN_WORKER_VERSION=2.2.0 门禁）。
 // 2.23.0 起仓库知识库扫描新增第三来源 `docs-root`（docs 一层文件夹，跳过 knowledges 容器）；
 // 2.8.0 起 `kimi_code` 使用前登录闸门（`kimi login` stdio 判定 + `harness:login:*` 事件族）；
-// 2.6.0 起支持 `workload:run.githubAuth` 与云电脑 Github 凭据管理器（该能力自 2.10.0 起，当前 harness 基线 MIN_HARNESS_WORKER_VERSION=2.12.0）；
-// 2.5.0 起支持云电脑双连接（`/worker` + controller-api）与 `harness prepare`。
+// 2.6.0 起支持 `workload:run.githubAuth` 与云容器 Github 凭据管理器（该能力自 2.10.0 起，当前 harness 基线 MIN_HARNESS_WORKER_VERSION=2.12.0）；
+// 2.5.0 起支持云容器双连接（`/worker` + controller-api）与 `harness prepare`。
 // 进程内全局单实例：工作负载批次严格串行（新批次打断旧批次，见 workload-executor）。
 const workloadExecutor = new WorkloadExecutor();
 // shutdown 到达时若仍有 post 批次在跑，最多等待该时长后退出（契约 §2.8）。
@@ -54,8 +54,8 @@ const SHUTDOWN_WORKLOAD_WAIT_MS = 5000;
 // 升级回执 emit 后延迟约 100ms 再优雅停机（D5）：保证 ack flush 出 socket 缓冲，
 // 避免服务端误判回执超时（`UPGRADE_NOT_ACCEPTED`）而用户侧已重启。
 const AGENT_GEAR_UPGRADE_SHUTDOWN_DELAY_MS = 100;
-// 云电脑模式 `KEY_ALREADY_ONLINE` 退避重连：断开后手动重连（1s→2s→…→30s）。
-// 非云电脑模式保持既有行为（仅断开，不做额外兜底）。
+// 云容器模式 `KEY_ALREADY_ONLINE` 退避重连：断开后手动重连（1s→2s→…→30s）。
+// 非云容器模式保持既有行为（仅断开，不做额外兜底）。
 const CLOUD_HOST_RECONNECT_BASE_MS = 1000;
 const CLOUD_HOST_RECONNECT_MAX_MS = 30_000;
 const acpBridges = new Map<string, AcpSessionBridge>();
@@ -141,7 +141,7 @@ export function authFailureFields(error: unknown): { reason?: 'auth' } {
 interface RegisteredPayload {
   controllerId: string;
   resumeToken?: string;
-  /** 云电脑场景：是否存在待执行的初始化脚本（缺省/false 立即建立标准连接）。 */
+  /** 云容器场景：是否存在待执行的初始化脚本（缺省/false 立即建立标准连接）。 */
   initializing?: boolean;
 }
 
@@ -167,7 +167,7 @@ export interface ConnectToServerOptions {
    * - 缺省：endpoint query `?token=`（兼容旧注入）否则用 `key`（cloud-controller 场景 key=token）。
    */
   handshakeToken?: string | false;
-  /** `registered` 回调（云电脑 supervisor 据此判断 `initializing`）。 */
+  /** `registered` 回调（云容器 supervisor 据此判断 `initializing`）。 */
   onRegistered?: (payload: RegisteredPayload) => void;
   /**
    * 连接生命周期回调（仅在 `--service-managed` 守护托管模式下注入）。
@@ -179,7 +179,7 @@ export interface ConnectToServerOptions {
   onWorkloadBatchComplete?: (summary: WorkloadBatchSummary) => void;
   /**
    * `workload:run` 批次开始前的预处理（仅 `githubAuth === true` 批次触发）。
-   * 云电脑 worker 连接用于申请 Github 凭据；抛错时本批所有 item 回报 failed 且不执行脚本。
+   * 云容器 worker 连接用于申请 Github 凭据；抛错时本批所有 item 回报 failed 且不执行脚本。
    */
   onBeforeWorkloadBatch?: (payload: WorkloadRunPayload) => Promise<void>;
   /**
@@ -188,22 +188,22 @@ export interface ConnectToServerOptions {
    */
   skipLocalMcpStart?: boolean;
   /**
-   * 是否处理 `workload:run` / 重连重放（默认 true）。云电脑的 controller-api 标准连接
+   * 是否处理 `workload:run` / 重连重放（默认 true）。云容器的 controller-api 标准连接
    * 不处理工作负载事件，避免结果被重放到非 cloud-controller 侧。
    */
   handleWorkload?: boolean;
   /**
-   * 是否持久化本地配置（resumeToken/清除 Key）。云电脑模式必须为 false：
+   * 是否持久化本地配置（resumeToken/清除 Key）。云容器模式必须为 false：
    * 容器内不读写 `~/.zag/config.toml`，避免凭据落盘。
    */
   persistConfig?: boolean;
   /**
-   * 自定义 `shutdown` 处理（云电脑双连接需同时关闭两端）。缺省保持既有行为：
+   * 自定义 `shutdown` 处理（云容器双连接需同时关闭两端）。缺省保持既有行为：
    * 清理本地 Key、关闭 socket、退出进程。
    */
   onShutdown?: (payload: ShutdownPayload) => void;
   /**
-   * 资源进程域管理器：仅标准 controller-api 连接注入（云电脑 `/worker` 连接不注入）。
+   * 资源进程域管理器：仅标准 controller-api 连接注入（云容器 `/worker` 连接不注入）。
    * 未注入时保持旧行为：register 不上报能力、不注册 scope:* 处理器、不发送 scope:adopted。
    */
   scopeManager?: ScopeManager;
@@ -227,7 +227,7 @@ interface ErrorPayload {
 
 interface ShutdownPayload {
   reason: string;
-  /** 显式退出码（云电脑升级事件传 0；缺省按 reason 分类，见 exit-codes.ts）。 */
+  /** 显式退出码（云容器升级事件传 0；缺省按 reason 分类，见 exit-codes.ts）。 */
   exitCode?: number;
 }
 
@@ -610,7 +610,7 @@ export function describeConnectError(err: Error): string {
 }
 
 /**
- * 云电脑模式重连退避：`1s → 2s → 4s → …`，封顶 30s（C-3）。
+ * 云容器模式重连退避：`1s → 2s → 4s → …`，封顶 30s（C-3）。
  * `attempt` 从 0 开始（首次断开后等待 1s）。
  */
 export function cloudHostReconnectDelay(attempt: number): number {
@@ -687,7 +687,7 @@ export function connectToServer(
   if (handleWorkload) {
     dynamicHarnessRegistry.replace(parseHarnessSpecsEnv(process.env.ZAG_HARNESS_SPECS));
   }
-  // 双连接（云电脑）只启动一个本地 MCP 回环服务：worker 连接传 skipLocalMcpStart=true，
+  // 双连接（云容器）只启动一个本地 MCP 回环服务：worker 连接传 skipLocalMcpStart=true，
   // controller-api 标准连接负责启动（ACP 会话的 `mcpEndpoint` 走标准连接）。
   const localServer = options?.skipLocalMcpStart ? null : new LocalMcpServer(mcpRelay);
   // 回环 HTTP 服务在守护进程内只启动一次、进程退出前不停止（提案 Phase 2 要求全守护进程共享一个端口）。
@@ -704,7 +704,7 @@ export function connectToServer(
     fsHandler.registerAllowedPath(entry.cwd);
   }
 
-  // 云电脑模式（supervisor 注入 onShutdown）下，`KEY_ALREADY_ONLINE` 的主动 disconnect
+  // 云容器模式（supervisor 注入 onShutdown）下，`KEY_ALREADY_ONLINE` 的主动 disconnect
   // 会停掉 Socket.IO 自动重连，且 supervisor 无兜底 → 主机永久离线（C-3）。
   // 这里用指数退避手动重连；正常 shutdown 时清除定时器，避免退出前再连。
   const cloudHostMode = typeof options?.onShutdown === 'function';
@@ -731,7 +731,7 @@ export function connectToServer(
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
       if (shutdownStarted) return;
-      // 云电脑保活/重启循环：每轮一个 span（attrs attempt），不逐 socket/进程事件开 span。
+      // 云容器保活/重启循环：每轮一个 span（attrs attempt），不逐 socket/进程事件开 span。
       withSpan(
         'cloud-host.reconnect',
         { attempt, delayMs: delay },
@@ -1028,7 +1028,7 @@ export function connectToServer(
       log.info({ event: 'key_already_online' }, 'clearing resume token and retrying connection');
       if (persistConfig) clearResumeTokenFromConfig();
       if (cloudHostMode) {
-        // 云电脑模式：disconnect() 会关闭 Socket.IO 自动重连，按指数退避手动重试（C-3）。
+        // 云容器模式：disconnect() 会关闭 Socket.IO 自动重连，按指数退避手动重试（C-3）。
         log.info({ event: 'cloud_host_retry' }, 'cloud-host mode: retrying connection with backoff');
         socket.disconnect();
         scheduleReconnect();
@@ -1067,13 +1067,13 @@ export function connectToServer(
       ptyManager.closeAll('shutdown');
       heartbeat.stop();
       if (options?.onShutdown) {
-        // 云电脑双连接：由 supervisor 统一关闭两端并退出（不发送 unregister）。
+        // 云容器双连接：由 supervisor 统一关闭两端并退出（不发送 unregister）。
         notifyShutdown(data);
         return;
       }
       if (persistConfig) clearConfigKey();
       socket.close();
-      // idle / 单连接：服务端终止 42、失败类 1（与云电脑 supervisor 同一分类）。
+      // idle / 单连接：服务端终止 42、失败类 1（与云容器 supervisor 同一分类）。
       process.exit(resolveShutdownExitCode(data.reason));
     };
     // post 批次仍在执行时，等待其结束（≤5s）后再退出，避免清理脚本被中途打断。
@@ -1085,7 +1085,7 @@ export function connectToServer(
     }
   });
 
-  // 云电脑升级事件（契约 `cloud-controller-websocket.md` §2.11/§2.12，agent-gear 2.20.0 起）。
+  // 云容器升级事件（契约 `cloud-controller-websocket.md` §2.11/§2.12，agent-gear 2.20.0 起）。
   // worker **不执行安装**：回执后延迟 ~100ms（D5，保证 ack flush）再优雅退出 0，
   // 由入口保活链路完成「钉版安装 → 以新版本重启」。本地模式同样注册但事件永不到达
   // （controller-api 从不下发），仅保留 `process.exit(0)` 死路径。
@@ -1108,7 +1108,7 @@ export function connectToServer(
     setTimeout(() => {
       if (shutdownStarted) return;
       if (options?.onShutdown) {
-        // 云电脑模式：由 supervisor 关闭双连接，以退出码 0 结束（入口保活重启并钉版安装）。
+        // 云容器模式：由 supervisor 关闭双连接，以退出码 0 结束（入口保活重启并钉版安装）。
         notifyShutdown({ reason: 'agent-gear upgrade', exitCode: 0 });
         return;
       }

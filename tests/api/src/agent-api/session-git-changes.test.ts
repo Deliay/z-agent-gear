@@ -701,7 +701,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(invalid.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'PATH_OUT_OF_BOUNDS',
-      error: '文件路径不在当前会话工作区内',
+      error: '文件路径不在当前会话运行目录内',
     });
     expect(controller.stagePayloads.length).toBe(before);
 
@@ -727,7 +727,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(ctrlRejected.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'PATH_OUT_OF_BOUNDS',
-      error: '文件路径不在当前会话工作区内',
+      error: '文件路径不在当前会话运行目录内',
     });
   });
 
@@ -1035,6 +1035,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(false);
     expect(controller.prPayloads.at(-1)).toMatchObject({ action: 'create', title: 'feat: x' });
     },
+    60_000,
   );
 
   it('API-GDC18 PR 前置边界三码（校验先行，零 git:pr 调用）', async () => {
@@ -1193,7 +1194,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       code: 'GH_UNAVAILABLE',
       error: '当前环境不支持创建/查看 PR',
     });
-  });
+  }, 60_000);
 
   it('API-GDC6 截断/二进制/失败统一口径', async () => {
     controller.diffResult = {
@@ -1309,7 +1310,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(shared.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'WORKSPACE_SHARED',
-      error: '当前工作区正被其他活跃会话共享，无法执行写操作',
+      error: '当前工作目录正被其他活跃会话共享，无法执行写操作',
     });
     await mongoose.connection.collection('sessions').deleteOne({ _id: siblingId });
   }, 60_000);
@@ -1410,6 +1411,6 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       filePath: '../etc/passwd',
     });
     expect(invalidPath.errors?.[0]?.extensions?.code).toBe('PATH_OUT_OF_BOUNDS');
-    expect(invalidPath.errors?.[0]?.message).toBe('文件路径不在当前会话工作区内');
+    expect(invalidPath.errors?.[0]?.message).toBe('文件路径不在当前会话运行目录内');
   });
 });

@@ -23,6 +23,8 @@ export type WorkgroupWorktreeCleanupState = (typeof WORKGROUP_WORKTREE_CLEANUP_S
 export const WORKGROUP_MEMBER_WORKTREE_MODES = [
   'INHERIT',
   'ISOLATED',
+  'WORKING_DIRECTORY',
+  // @deprecated 兼容窗口旧值：读侧归一为 WORKING_DIRECTORY，写侧按开关兼容
   'WORKSPACE',
 ] as const;
 export type WorkgroupMemberWorktreeMode = (typeof WORKGROUP_MEMBER_WORKTREE_MODES)[number];
@@ -82,7 +84,7 @@ const workgroupMemberSchema = new mongoose.Schema(
       enum: WORKGROUP_MEMBER_WORKTREE_MODES,
       default: 'INHERIT',
     },
-    // 生效范围物化：启动会话时冻结；null = 不持有 Worktree（直接项目工作区目录）
+    // 生效范围物化：启动会话时冻结；null = 不持有 Worktree（直接工作目录目录）
     worktreeScope: { type: String, enum: WORKGROUP_WORKTREE_SCOPES, default: null },
     // worktree 登记与清理状态机（Issue #648；会话创建成功后回写，存量由迁移 033 补登记）
     worktreePath: { type: String, default: null },

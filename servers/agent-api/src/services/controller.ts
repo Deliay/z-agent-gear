@@ -26,7 +26,7 @@ const log = rootLogger.child({ component: 'controller-service' });
 export class ControllerService {
   async findAllByUser(userId: string): Promise<Record<string, unknown>[]> {
     const controllers = await Controller.find({ ...actorFilter(userId) }).sort({ createdAt: -1 }).lean();
-    // 软删除的云电脑不再展示（Controller/会话保留）。普通主机不受影响。
+    // 软删除的云容器不再展示（Controller/会话保留）。普通主机不受影响。
     const cloudControllerIds = controllers
       .filter((controller) => controller.type === 'cloud')
       .map((controller) => controller._id);
@@ -45,7 +45,7 @@ export class ControllerService {
       .map(this.mapController.bind(this));
   }
 
-  /** 预创建云电脑 Controller（由 agent-api 编排；register upsert 不覆盖用户命名）。 */
+  /** 预创建云容器 Controller（由 agent-api 编排；register upsert 不覆盖用户命名）。 */
   async createCloudHostController(
     userId: string,
     controllerId: string,
@@ -65,7 +65,7 @@ export class ControllerService {
     return this.mapController(controller.toObject());
   }
 
-  /** 云电脑删除后 Controller 留档：仅置连接态 offline。 */
+  /** 云容器删除后 Controller 留档：仅置连接态 offline。 */
   async markCloudHostOffline(controllerId: string, userId: string): Promise<boolean> {
     const result = await Controller.findOneAndUpdate(
       { _id: controllerId, ...actorFilter(userId), type: 'cloud' },
@@ -103,7 +103,7 @@ export class ControllerService {
   }
 
   async rename(id: string, userId: string, name: string): Promise<Record<string, unknown> | null> {
-    // 先查存在性与类型：云电脑名称由 createCloudHost 编排，拒绝改名且零副作用。
+    // 先查存在性与类型：云容器名称由 createCloudHost 编排，拒绝改名且零副作用。
     const existing = await Controller.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!existing) return null;
     if (existing.type === 'cloud') {
@@ -121,7 +121,7 @@ export class ControllerService {
   async unbind(id: string, userId: string): Promise<boolean> {
     const controller = await Controller.findOne({ _id: id, ...actorFilter(userId) });
     if (!controller) return false;
-    // 拒绝必须先于任何副作用（sendShutdown / evict / 删除）：云电脑凭据与档案由生命周期流程管理。
+    // 拒绝必须先于任何副作用（sendShutdown / evict / 删除）：云容器凭据与档案由生命周期流程管理。
     if (controller.type === 'cloud') {
       throw new Error(CLOUD_CONTROLLER_UNBIND_REJECTED);
     }

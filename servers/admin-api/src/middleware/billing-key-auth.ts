@@ -60,13 +60,13 @@ function rejectInvalidApiKey(res: Response, source: string, message: string): vo
 /**
  * B9/A16：`scope=cloud_host` 的 Key 必须同时满足：
  * - 有 `cloudHostId`，且历史遗留的 `expiresAt`（若存在）未到期（新 Key 不再写有效期，随容器回收）；
- * - 云电脑存在、未软删除、状态为 `RUNNING`（STARTING 创建窗口也拒绝：初始化阶段不调模型网关）。
+ * - 云容器存在、未软删除、状态为 `RUNNING`（STARTING 创建窗口也拒绝：初始化阶段不调模型网关）。
  * 账号 Key 维持原行为（不做宿主校验）。
  */
 async function isCloudHostKeyUsable(verified: VerifiedApiKey): Promise<boolean> {
   if (verified.scope !== 'cloud_host') return true;
   if (!verified.cloudHostId || !mongoose.isValidObjectId(verified.cloudHostId)) return false;
-  // 云电脑 Key 的失效开关是容器状态而非时间；仅对历史遗留的 expiresAt 做防御性校验。
+  // 云容器 Key 的失效开关是容器状态而非时间；仅对历史遗留的 expiresAt 做防御性校验。
   if (verified.expiresAt && verified.expiresAt.getTime() <= Date.now()) return false;
   const host = await CloudHost.findById(verified.cloudHostId)
     .select({ status: 1, deletedAt: 1, userId: 1, tenantId: 1 })
@@ -77,7 +77,7 @@ async function isCloudHostKeyUsable(verified: VerifiedApiKey): Promise<boolean> 
       tenantId?: unknown;
     } | null>();
   if (!host || host.deletedAt || host.status !== 'RUNNING') return false;
-  // 纵深防御：运行 Key 的属主必须与云电脑属主一致（防止跨用户 Key 复用）。
+  // 纵深防御：运行 Key 的属主必须与云容器属主一致（防止跨用户 Key 复用）。
   // 口径与铸造端一致：tenant 比较 host.tenantId（ownerId=tenantId），
   // 历史行缺 tenantId 时回退 userId；admin_user 保留管理豁免。
   return isCloudHostOwnedBy(host, verified.ownerType, verified.ownerId);
@@ -137,7 +137,7 @@ export async function billingKeyAuth(
     rejectInvalidApiKey(res, source, 'API Key 无效或已吊销');
     return;
   }
-  // B9：云电脑 Key 实时失效（过期 / 宿主不存在 / 已删除 / 非 RUNNING）。
+  // B9：云容器 Key 实时失效（过期 / 宿主不存在 / 已删除 / 非 RUNNING）。
   if (!(await isCloudHostKeyUsable(verified))) {
     rejectInvalidApiKey(res, source, 'API Key 无效或已失效');
     return;

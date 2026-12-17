@@ -6,8 +6,8 @@ vi.mock('../../models/controller.js', () => ({
   },
 }));
 
-vi.mock('../controller-workspace.js', () => ({
-  controllerWorkspaceService: {
+vi.mock('../working-directory.js', () => ({
+  workingDirectoryService: {
     findById: vi.fn(),
   },
 }));
@@ -28,7 +28,7 @@ import {
   REPO_TEMPLATE_POLL_ATTEMPTS,
 } from './repo-templates.js';
 import { Controller } from '../../models/controller.js';
-import { controllerWorkspaceService } from '../controller-workspace.js';
+import { workingDirectoryService } from '../working-directory.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
 
@@ -282,13 +282,13 @@ describe('repoTemplateService.scan', () => {
     vi.clearAllMocks();
     vi.useFakeTimers();
     vi.mocked(getRedisClient).mockReturnValue(redis as never);
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue({
       id: 'ws-1',
       controllerId: 'ctrl-1',
       path: '/home/worker/workspace/project',
     } as never);
     vi.mocked(Controller.findOne).mockReturnValue(
-      lean({ _id: 'ctrl-1', status: 'online', version: '2.18.0' }),
+      lean({ _id: 'ctrl-1', type: 'local', status: 'online', version: '2.18.0' }),
     );
     vi.mocked(publish).mockResolvedValue(1);
   });
@@ -297,23 +297,33 @@ describe('repoTemplateService.scan', () => {
     vi.useRealTimers();
   });
 
-  it('T-SCAN1 工作区不可见 → 抛 Workspace not found', async () => {
-    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue(null);
+  it('T-SCAN1 工作区不可见 → 抛 Working directory not found', async () => {
+    vi.mocked(workingDirectoryService.findById).mockResolvedValue(null);
 
-    await expect(repoTemplateService.scan('user-1', 'ws-x')).rejects.toThrow('Workspace not found');
+    await expect(repoTemplateService.scan('user-1', 'ws-x')).rejects.toThrow('Working directory not found');
     expect(publish).not.toHaveBeenCalled();
   });
 
   it('T-SCAN2 控制器离线 / 版本不足 / version 缺失 → 返回 [] 且不发事件', async () => {
-    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ _id: 'ctrl-1', status: 'offline', version: '2.18.0' }));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ _id: 'ctrl-1', type: 'local', status: 'offline', version: '2.18.0' }));
     expect(await repoTemplateService.scan('user-1', 'ws-1')).toEqual([]);
 
-    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ _id: 'ctrl-1', status: 'online', version: '2.17.0' }));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ _id: 'ctrl-1', type: 'local', status: 'online', version: '2.17.0' }));
     expect(await repoTemplateService.scan('user-1', 'ws-1')).toEqual([]);
 
-    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ _id: 'ctrl-1', status: 'online' }));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ _id: 'ctrl-1', type: 'local', status: 'online' }));
     expect(await repoTemplateService.scan('user-1', 'ws-1')).toEqual([]);
 
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('T-SCAN2b 不支持的控制器类型（github）→ 拒绝并返回明确文案', async () => {
+    vi.mocked(Controller.findOne).mockReturnValueOnce(
+      lean({ _id: 'ctrl-1', type: 'github', status: 'online', version: '2.18.0' }),
+    );
+    await expect(repoTemplateService.scan('user-1', 'ws-1')).rejects.toThrow(
+      'repo workflow only supports cloud host or local controller',
+    );
     expect(publish).not.toHaveBeenCalled();
   });
 

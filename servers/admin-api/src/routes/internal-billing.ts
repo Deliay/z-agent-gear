@@ -266,7 +266,7 @@ export function createInternalBillingRouter(): Router {
     }
   });
 
-  /** 云电脑规格分段报价：specId（快照）优先，或 cpu/memoryGi/ephemeralStorageGi 三元组直接报价。 */
+  /** 云容器规格分段报价：specId（快照）优先，或 cpu/memoryGi/ephemeralStorageGi 三元组直接报价。 */
   router.get('/spec-quote', async (req: Request, res: Response) => {
     const rawSpecId = req.query.specId;
     let specId: string | null = null;
@@ -514,7 +514,7 @@ export function createInternalBillingRouter(): Router {
       res.status(400).json({ error: 'INVALID_BODY' });
       return;
     }
-    // 缺省 scope=account（既有 agent-api 调用零改动）；cloud_host 必须绑定云电脑与合法有效期。
+    // 缺省 scope=account（既有 agent-api 调用零改动）；cloud_host 必须绑定云容器与合法有效期。
     const scope = rawScope === undefined || rawScope === null ? 'account' : rawScope;
     if (scope !== 'account' && scope !== 'cloud_host' && scope !== 'session') {
       res.status(400).json({ error: 'INVALID_BODY' });
@@ -534,7 +534,7 @@ export function createInternalBillingRouter(): Router {
         res.status(400).json({ error: 'INVALID_BODY' });
         return;
       }
-      // `expiresAt` 已废弃：云电脑 Key 随容器回收，不再按时间失效。仍接受旧版 agent-api
+      // `expiresAt` 已废弃：云容器 Key 随容器回收，不再按时间失效。仍接受旧版 agent-api
       // 传入的合法 ISO 时间（滚动发布兼容）但忽略其值；不可解析时按脏输入拒绝。
       if (expiresAt !== undefined && expiresAt !== null && !toDate(expiresAt)) {
         res.status(400).json({ error: 'INVALID_BODY' });
@@ -543,7 +543,7 @@ export function createInternalBillingRouter(): Router {
       hostId = cloudHostId;
     }
     try {
-      // B-5/R2-14：非 admin_user 的 cloud_host Key 必须绑定本人且未软删除的云电脑，避免越权；
+      // B-5/R2-14：非 admin_user 的 cloud_host Key 必须绑定本人且未软删除的云容器，避免越权；
       // admin_user 与网关鉴权口径一致保留管理豁免（可代任意宿主铸造）。
       // 归属口径：tenant 比较 host.tenantId（ownerId=tenantId），front_user 比较 host.userId。
       if (hostId && ownerType !== 'admin_user') {
@@ -590,7 +590,7 @@ export function createInternalBillingRouter(): Router {
     } catch (err) {
       // P3：校验类失败 400，其余（Mongo/驱动等）500——基建故障不误报为请求错误。
       const message = (err as Error).message;
-      if (message === 'API Key 名称不能为空' || message === '云电脑 ID 非法' || message === '会话 ID 非法') {
+      if (message === 'API Key 名称不能为空' || message === '云容器 ID 非法' || message === '会话 ID 非法') {
         res.status(400).json({ error: 'INVALID_BODY' });
         return;
       }
@@ -599,7 +599,7 @@ export function createInternalBillingRouter(): Router {
     }
   });
 
-  // 按云电脑 ID 撤销全部 active Key（停止/删除/终态兜底）：幂等。
+  // 按云容器 ID 撤销全部 active Key（停止/删除/终态兜底）：幂等。
   router.post('/api-keys/revoke-by-host', async (req: Request, res: Response) => {
     const cloudHostId = req.body?.cloudHostId;
     if (typeof cloudHostId !== 'string' || !mongoose.isValidObjectId(cloudHostId)) {

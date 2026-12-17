@@ -67,7 +67,7 @@ export interface K8sPvcInfo {
 export interface K8sResourceList {
   cpu: string;
   memory: string;
-  /** 临时存储上限（键名含连字符需引号）；云电脑固定 10Gi（env 可覆盖）。 */
+  /** 临时存储上限（键名含连字符需引号）；云容器固定 10Gi（env 可覆盖）。 */
   'ephemeral-storage'?: string;
 }
 

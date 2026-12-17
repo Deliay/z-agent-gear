@@ -32,7 +32,7 @@ export interface PricedUsage {
 }
 
 const DEFAULT_CONTAINER_MINUTE_CENTS = 100; // 1 credit / 分钟
-/** 云电脑创建一次性费用：5 credits（价目档存在时不覆盖既有调价）。 */
+/** 云容器创建一次性费用：5 credits（价目档存在时不覆盖既有调价）。 */
 export const DEFAULT_CLOUD_HOST_CREATE_CENTS = 500;
 
 /** 云存储价目（分）：前 10Gi 固定档 5 credits/小时。 */
@@ -46,19 +46,19 @@ export const CLOUD_STORAGE_BASE_PRODUCT_ID = 'cloud_storage.base.hour';
 export const CLOUD_STORAGE_TIER1_PRODUCT_ID = 'cloud_storage.tier1.gib_hour';
 export const CLOUD_STORAGE_TIER2_PRODUCT_ID = 'cloud_storage.tier2.gib_hour';
 
-/** 云电脑规格分段价目（分/单位/小时）：CPU ≤4 部分。 */
+/** 云容器规格分段价目（分/单位/小时）：CPU ≤4 部分。 */
 export const DEFAULT_CLOUD_SPEC_CPU_TIER1_CENTS = 1500;
-/** 云电脑规格分段价目（分）：CPU >4 部分。 */
+/** 云容器规格分段价目（分）：CPU >4 部分。 */
 export const DEFAULT_CLOUD_SPEC_CPU_TIER2_CENTS = 3000;
-/** 云电脑规格分段价目（分）：内存 ≤4GiB 部分。 */
+/** 云容器规格分段价目（分）：内存 ≤4GiB 部分。 */
 export const DEFAULT_CLOUD_SPEC_MEM_TIER1_CENTS = 1500;
-/** 云电脑规格分段价目（分）：内存 4~8GiB 部分。 */
+/** 云容器规格分段价目（分）：内存 4~8GiB 部分。 */
 export const DEFAULT_CLOUD_SPEC_MEM_TIER2_CENTS = 3000;
-/** 云电脑规格分段价目（分）：内存 8~16GiB 部分。 */
+/** 云容器规格分段价目（分）：内存 8~16GiB 部分。 */
 export const DEFAULT_CLOUD_SPEC_MEM_TIER3_CENTS = 4500;
-/** 云电脑规格分段价目（分）：内存 >16GiB 部分。 */
+/** 云容器规格分段价目（分）：内存 >16GiB 部分。 */
 export const DEFAULT_CLOUD_SPEC_MEM_TIER4_CENTS = 6000;
-/** 云电脑规格分段价目（分）：临时存储 >10GiB 部分。 */
+/** 云容器规格分段价目（分）：临时存储 >10GiB 部分。 */
 export const DEFAULT_CLOUD_SPEC_EPHEMERAL_TIER_CENTS = 1000;
 
 export const CLOUD_SPEC_CPU_TIER1_PRODUCT_ID = 'cloud_spec.cpu.tier1';
@@ -92,7 +92,7 @@ export class PricingService {
       {
         $setOnInsert: {
           productId: 'cloud_host.create',
-          productName: '云电脑创建（一次性）',
+          productName: '云容器创建（一次性）',
           pricingModel: 'per_unit',
           unitPrice: DEFAULT_CLOUD_HOST_CREATE_CENTS,
           rates: { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 },
@@ -137,41 +137,41 @@ export class PricingService {
         { upsert: true },
       );
     }
-    // 云电脑规格七档分段价目：`$setOnInsert` 不覆盖管理员调价（PRD 验收「后台可调价」）。
+    // 云容器规格七档分段价目：`$setOnInsert` 不覆盖管理员调价（PRD 验收「后台可调价」）。
     const specPrices: Array<{ productId: string; productName: string; unitPrice: number }> = [
       {
         productId: CLOUD_SPEC_CPU_TIER1_PRODUCT_ID,
-        productName: '云电脑规格 CPU（≤4 核部分/小时）',
+        productName: '云容器规格 CPU（≤4 核部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_CPU_TIER1_CENTS,
       },
       {
         productId: CLOUD_SPEC_CPU_TIER2_PRODUCT_ID,
-        productName: '云电脑规格 CPU（>4 核部分/小时）',
+        productName: '云容器规格 CPU（>4 核部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_CPU_TIER2_CENTS,
       },
       {
         productId: CLOUD_SPEC_MEM_TIER1_PRODUCT_ID,
-        productName: '云电脑规格内存（≤4GiB 部分/小时）',
+        productName: '云容器规格内存（≤4GiB 部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_MEM_TIER1_CENTS,
       },
       {
         productId: CLOUD_SPEC_MEM_TIER2_PRODUCT_ID,
-        productName: '云电脑规格内存（4~8GiB 部分/小时）',
+        productName: '云容器规格内存（4~8GiB 部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_MEM_TIER2_CENTS,
       },
       {
         productId: CLOUD_SPEC_MEM_TIER3_PRODUCT_ID,
-        productName: '云电脑规格内存（8~16GiB 部分/小时）',
+        productName: '云容器规格内存（8~16GiB 部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_MEM_TIER3_CENTS,
       },
       {
         productId: CLOUD_SPEC_MEM_TIER4_PRODUCT_ID,
-        productName: '云电脑规格内存（>16GiB 部分/小时）',
+        productName: '云容器规格内存（>16GiB 部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_MEM_TIER4_CENTS,
       },
       {
         productId: CLOUD_SPEC_EPHEMERAL_TIER_PRODUCT_ID,
-        productName: '云电脑规格临时存储（>10GiB 部分/小时）',
+        productName: '云容器规格临时存储（>10GiB 部分/小时）',
         unitPrice: DEFAULT_CLOUD_SPEC_EPHEMERAL_TIER_CENTS,
       },
     ];

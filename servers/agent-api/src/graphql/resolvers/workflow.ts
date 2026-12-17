@@ -12,6 +12,12 @@ import { resolveInstanceUnavailableReason } from '../../services/workflow/unavai
 import { resourceScopeService } from '../../services/resource-scope/service.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
+import { pickWorkingDirectoryId } from '../../services/working-directory-compat.js';
+import {
+  resolveOptionalWorkingDirectoryId,
+  resolveRequiredWorkingDirectoryId,
+  WorkingDirectoryAliasError,
+} from '../../services/working-directory-alias.js';
 
 const pageLog = rootLogger.child({ component: 'workflow-instance-list' });
 
@@ -73,7 +79,8 @@ export function mapConfigured(doc: Doc) {
     // 来源字段归一：存量行无字段视为 PLATFORM
     sourceKind: doc.sourceKind ?? 'PLATFORM',
     sourceRepoPath: doc.sourceRepoPath ?? null,
-    sourceWorkspaceId: toId(doc.sourceWorkspaceId),
+    sourceWorkingDirectoryId: toId(doc.sourceWorkingDirectoryId ?? doc.sourceWorkspaceId),
+    sourceWorkspaceId: toId(doc.sourceWorkingDirectoryId ?? doc.sourceWorkspaceId),
     nodes: ((doc.nodes as Doc[]) ?? []).map((node) => ({
       ...mapTemplateNode(node),
       // 归一化：空对象物化为 null（HUMAN/FLAG 节点无 agentConfig）
@@ -175,7 +182,8 @@ export function mapInstance(doc: Doc) {
     id: toId(doc._id),
     configuredWorkflowId: toId(doc.configuredWorkflowId),
     controllerId: toId(doc.controllerId),
-    workspaceId: toId(doc.workspaceId),
+    workingDirectoryId: toId(pickWorkingDirectoryId(doc, 'workspaceId')),
+    workspaceId: toId(pickWorkingDirectoryId(doc, 'workspaceId')),
     resourceWorkspaceId: toId(doc.resourceWorkspaceId),
     resourceScopeId: toId(doc.resourceScopeId),
     resourceScopeRelation: doc.resourceScopeRelation ?? null,
@@ -194,9 +202,11 @@ export function mapInstance(doc: Doc) {
     // 接续历史（时间升序；存量行缺字段归一为空数组）
     continuationHistory: ((doc.continuationHistory as Doc[]) ?? []).map((entry) => ({
       fromControllerId: toId(entry.fromControllerId),
-      fromWorkspaceId: toId(entry.fromWorkspaceId),
+      fromWorkingDirectoryId: toId(entry.fromWorkingDirectoryId ?? entry.fromWorkspaceId),
+      fromWorkspaceId: toId(entry.fromWorkingDirectoryId ?? entry.fromWorkspaceId),
       toControllerId: toId(entry.toControllerId),
-      toWorkspaceId: toId(entry.toWorkspaceId),
+      toWorkingDirectoryId: toId(entry.toWorkingDirectoryId ?? entry.toWorkspaceId),
+      toWorkspaceId: toId(entry.toWorkingDirectoryId ?? entry.toWorkspaceId),
       at: toIso(entry.at),
     })),
     createdAt: toIso(doc.createdAt),
@@ -249,16 +259,29 @@ export const workflowResolvers = {
     },
     repoWorkflowTemplates: async (
       _parent: unknown,
-      args: { workspaceId: string },
+      args: { workingDirectoryId?: string | null; workspaceId?: string | null },
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
-      return wrap(() => repoTemplateService.scan(userId, args.workspaceId));
+      let workingDirectoryId: string;
+      try {
+        workingDirectoryId = resolveRequiredWorkingDirectoryId(
+          { workingDirectoryId: args.workingDirectoryId, legacyId: args.workspaceId },
+          'workspaceId',
+        );
+      } catch (err) {
+        if (err instanceof WorkingDirectoryAliasError) {
+          throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
+      return wrap(() => repoTemplateService.scan(userId, workingDirectoryId));
     },
     workflowInstances: async (
       _parent: unknown,
       args: {
-        workspaceId?: string;
+        workingDirectoryId?: string | null;
+        workspaceId?: string | null;
         controllerId?: string;
         archived?: boolean;
         first?: number;
@@ -270,10 +293,23 @@ export const workflowResolvers = {
       const userId = requireUser(context);
       const first = args.first ?? 20;
       const projection = buildWorkflowInstanceListProjection(info);
+      let workingDirectoryId: string | null;
+      try {
+        workingDirectoryId = resolveOptionalWorkingDirectoryId(
+          { workingDirectoryId: args.workingDirectoryId, legacyId: args.workspaceId },
+          'workspaceId',
+        );
+      } catch (err) {
+        if (err instanceof WorkingDirectoryAliasError) {
+          throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
       const page = await listWorkflowInstancePage(
         userId,
         {
-          workspaceId: args.workspaceId,
+          workingDirectoryId: workingDirectoryId ?? undefined,
+          workspaceId: workingDirectoryId ?? undefined,
           controllerId: args.controllerId,
           archived: args.archived ?? false,
           first,
@@ -350,13 +386,32 @@ export const workflowResolvers = {
     },
     configureRepoWorkflow: async (
       _parent: unknown,
-      args: { input: never },
+      args: { input: Record<string, unknown> },
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
+      let workingDirectoryId: string;
+      try {
+        workingDirectoryId = resolveRequiredWorkingDirectoryId(
+          {
+            workingDirectoryId: args.input.workingDirectoryId as string | null | undefined,
+            legacyId: args.input.workspaceId as string | null | undefined,
+          },
+          'workspaceId',
+        );
+      } catch (err) {
+        if (err instanceof WorkingDirectoryAliasError) {
+          throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
       return wrap(async () =>
         mapConfigured(
-          (await configuredWorkflowService.configureFromRepo(userId, args.input as never)) as unknown as Doc,
+          (await configuredWorkflowService.configureFromRepo(userId, {
+            ...args.input,
+            workingDirectoryId,
+            workspaceId: workingDirectoryId,
+          } as never)) as unknown as Doc,
         ),
       );
     },
@@ -366,10 +421,27 @@ export const workflowResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
+      let workingDirectoryId: string;
+      try {
+        workingDirectoryId = resolveRequiredWorkingDirectoryId(
+          {
+            workingDirectoryId: args.input.workingDirectoryId as string | null | undefined,
+            legacyId: args.input.workspaceId as string | null | undefined,
+          },
+          'workspaceId',
+        );
+      } catch (err) {
+        if (err instanceof WorkingDirectoryAliasError) {
+          throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
       return wrap(async () =>
         mapInstance(
           (await workflowInstanceService.instantiate(userId, {
             ...(args.input as never as Record<string, unknown>),
+            workingDirectoryId,
+            workspaceId: workingDirectoryId,
             creationOrigin: 'USER',
             callerSessionId: null,
             isolationMode: args.input?.isolationMode ?? null,
@@ -494,13 +566,32 @@ export const workflowResolvers = {
     },
     continueWorkflowInstance: async (
       _parent: unknown,
-      args: { id: string; input: never },
+      args: { id: string; input: Record<string, unknown> },
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
+      let workingDirectoryId: string;
+      try {
+        workingDirectoryId = resolveRequiredWorkingDirectoryId(
+          {
+            workingDirectoryId: args.input.workingDirectoryId as string | null | undefined,
+            legacyId: args.input.workspaceId as string | null | undefined,
+          },
+          'workspaceId',
+        );
+      } catch (err) {
+        if (err instanceof WorkingDirectoryAliasError) {
+          throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
       return wrap(async () =>
         mapInstance(
-          (await continueWorkflowInstance(userId, args.id, args.input as never)) as unknown as Doc,
+          (await continueWorkflowInstance(userId, args.id, {
+            ...args.input,
+            workingDirectoryId,
+            workspaceId: workingDirectoryId,
+          } as never)) as unknown as Doc,
         ),
       );
     },
@@ -552,11 +643,18 @@ export const workflowResolvers = {
         lastSyncError: row.lastSyncError ?? null,
       }));
     },
-    // 归属字段（惰性解析）：仅查询语句选择时执行；工作区/控制器可能已被删除，返回 null
+    // 归属字段（惰性解析）：仅查询语句选择时执行；工作目录/控制器可能已被删除，返回 null
+    workingDirectory: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const userId = context.currentUser?.id;
+      const id = parent.workingDirectoryId ?? parent.workspaceId;
+      if (!userId || !id || !context.loaders) return null;
+      return context.loaders.workspace.load(String(id));
+    },
     workspace: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
-      if (!userId || !parent.workspaceId || !context.loaders) return null;
-      return context.loaders.workspace.load(String(parent.workspaceId));
+      const id = parent.workingDirectoryId ?? parent.workspaceId;
+      if (!userId || !id || !context.loaders) return null;
+      return context.loaders.workspace.load(String(id));
     },
     controller: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;

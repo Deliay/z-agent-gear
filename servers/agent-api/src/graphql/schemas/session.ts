@@ -307,12 +307,14 @@ export const sessionTypeDefs = `#graphql
 
   type Session {
     id: ID!
+    # 工作目录 id（原 DB 字段 controllerWorkspaceId；租户工作区仍为 workspaceId）
+    workingDirectoryId: ID
     userId: ID!
     controllerId: ID!
     controllerName: String!
-    # 控制器类型；软删除云电脑的 Controller 可能不在列表结果中，会话详情以此判定只读
+    # 控制器类型；软删除云容器的 Controller 可能不在列表结果中，会话详情以此判定只读
     controllerType: ControllerType
-    # 会话所属云电脑（含已软删除留档）；普通主机/不存在时为 null
+    # 会话所属云容器（含已软删除留档）；普通主机/不存在时为 null
     cloudHost: CloudHost
     acpServerType: String!
     status: SessionStatus!
@@ -358,7 +360,7 @@ export const sessionTypeDefs = `#graphql
     # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
     archived: Boolean!
     # 只读原因：null=可写；取值见 SessionReadOnlyReason。
-    # 控制器缺失 / 项目工作区缺失 / 云电脑终态三场景统一（写路径拒绝文案统一 session is ended）
+    # 控制器缺失 / 工作目录缺失 / 云容器终态三场景统一（写路径拒绝文案统一 session is ended）
     readOnlyReason: SessionReadOnlyReason
     # 会话所属控制器是否支持交互式 PTY 终端
     # （派生读模型：Controller.ptyAvailable 且部署已配置 endpoint；不落库）
@@ -370,11 +372,11 @@ export const sessionTypeDefs = `#graphql
 
   # 会话只读原因（统一只读判定场景，由服务端字段 resolver 实时计算，不落库）
   enum SessionReadOnlyReason {
-    # 项目工作区已删除
+    # 工作目录已删除
     WORKSPACE_MISSING
     # 控制器已解绑（不存在）
     CONTROLLER_MISSING
-    # 云电脑已停止/销毁/删除
+    # 云容器已停止/销毁/删除
     CLOUD_HOST_DESTROYED
     # 工作组角色已销毁（成员 DESTROYED 或成员行缺失；role_destroy / 归档后的成员会话）
     WORKGROUP_MEMBER_DESTROYED
@@ -386,8 +388,14 @@ export const sessionTypeDefs = `#graphql
   }
 
   # 删除工作区影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）
+  type WorkingDirectoryArchiveImpact {
+    # 该工作目录下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
+    sessionCount: Int!
+  }
+
+  # @deprecated 兼容别名：请使用 WorkingDirectoryArchiveImpact
   type WorkspaceArchiveImpact {
-    # 该工作区下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
+    # 该工作目录下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
     sessionCount: Int!
   }
 
@@ -697,7 +705,8 @@ export const sessionTypeDefs = `#graphql
   input CreateSessionInput {
     controllerId: ID!
     acpServerType: String! = opencode
-    workspaceId: ID!
+    workingDirectoryId: ID
+    workspaceId: ID @deprecated(reason: "use workingDirectoryId")
     enableWorktree: Boolean = false
     worktreeBranchSuffix: String
     existingWorktreePath: String
@@ -915,7 +924,7 @@ export const sessionTypeDefs = `#graphql
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
     acpServerOptions(controllerId: ID!, acpServerType: String!): AcpServerOptions!
     # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
-    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, cursor: String): HistorySessionPage!
+    listHistorySessions(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID, acpServerType: String = opencode, cursor: String): HistorySessionPage!
     # Review 查询：status 单值或 statuses 集合过滤（二者互斥，同给报
     # Provide either status or statuses, not both / BAD_USER_INPUT）；sessionId 过滤；缺省返回当前用户全部（PENDING 在前）。
     # statuses 为空数组等价无过滤；按非空 statuses 过滤上限 50，其余维持 20。
@@ -961,7 +970,8 @@ export const sessionTypeDefs = `#graphql
     # 工作流节点会话拒绝 ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED
     archiveSession(id: ID!, archived: Boolean!): Boolean!
     # 删除工作区影响预查询：将连带归档的普通会话数（用于删除确认提示，数量与实际归档一致）
-    workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!
+    workingDirectoryArchiveImpact(id: ID!): WorkingDirectoryArchiveImpact!
+    workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact! @deprecated(reason: "use workingDirectoryArchiveImpact")
     # parts 为有序提示词片段（text/image）；parts 非空时以 parts 为准组装提示词，content 保留合并文本兼容。
     # 服务端过滤 trim 为空的文本片段，全空抛 BAD_USER_INPUT('empty prompt')。
     # parts 为有序提示词片段（text/image）；attachments（image/audio/resource/resource_link）
@@ -993,7 +1003,7 @@ export const sessionTypeDefs = `#graphql
     undoCheckpointRevert(sessionId: ID!, preRevertCheckpointId: ID!): Boolean!
     # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
     resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
-    importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
+    importHistorySessions(controllerId: ID!, workingDirectoryId: ID, workspaceId: ID, acpServerType: String = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
     setSessionMode(sessionId: ID!, modeId: String!): Boolean!
     setSessionModel(sessionId: ID!, modelId: String!): Boolean!
     # value 为字符串承载；服务端按 configOption.type 校验：boolean 仅接受 "true"/"false"

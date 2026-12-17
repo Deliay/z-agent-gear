@@ -52,13 +52,26 @@ const failInfoSchema = new mongoose.Schema(
 const workflowContinuationSchema = new mongoose.Schema(
   {
     fromControllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller' },
+    fromWorkingDirectoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkingDirectory' },
+    // @deprecated 兼容窗口旧字段：双写同值
     fromWorkspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace' },
     toControllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller' },
+    toWorkingDirectoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkingDirectory' },
+    // @deprecated 兼容窗口旧字段：双写同值
     toWorkspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace' },
     at: { type: Date, required: true },
   },
   { _id: false },
 );
+workflowContinuationSchema.pre('validate', function normalizeContinuation(this: {
+  fromWorkingDirectoryId?: unknown; fromWorkspaceId?: unknown;
+  toWorkingDirectoryId?: unknown; toWorkspaceId?: unknown;
+}) {
+  if (this.fromWorkingDirectoryId && !this.fromWorkspaceId) this.fromWorkspaceId = this.fromWorkingDirectoryId;
+  if (this.fromWorkspaceId && !this.fromWorkingDirectoryId) this.fromWorkingDirectoryId = this.fromWorkspaceId;
+  if (this.toWorkingDirectoryId && !this.toWorkspaceId) this.toWorkspaceId = this.toWorkingDirectoryId;
+  if (this.toWorkspaceId && !this.toWorkingDirectoryId) this.toWorkingDirectoryId = this.toWorkspaceId;
+});
 
 const instanceNodeSchema = new mongoose.Schema(
   {
@@ -123,8 +136,10 @@ const workflowInstanceSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
     controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', required: true },
-    // 项目工作区（ControllerWorkspace）id —— 既有语义，零改动
-    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace', required: true },
+    // 工作目录（WorkingDirectory，原 ControllerWorkspace）id
+    workingDirectoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkingDirectory', required: false, default: null },
+    // @deprecated 兼容窗口旧字段：双写同值；窗口期不设 required（旧文档/旧实例可安全 .save()）
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace', required: false, default: null },
     // 多租户二期（F1）：租户工作区维度（继承自已配置工作流 / 实例化时当前工作区）
     resourceWorkspaceId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -189,6 +204,19 @@ const workflowInstanceSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+workflowInstanceSchema.pre('validate', function normalizeWorkingDirectory(this: {
+  workingDirectoryId?: mongoose.Types.ObjectId | null;
+  workspaceId?: mongoose.Types.ObjectId | null;
+  isNew?: boolean;
+  invalidate?: (path: string, err: Error) => void;
+}) {
+  if (this.workingDirectoryId && !this.workspaceId) this.workspaceId = this.workingDirectoryId;
+  if (this.workspaceId && !this.workingDirectoryId) this.workingDirectoryId = this.workspaceId;
+  if (!this.workingDirectoryId && !this.workspaceId) {
+    this.invalidate?.('workingDirectoryId', new mongoose.Error.ValidationError());
+  }
+});
+
 workflowInstanceSchema.index(
   { resourceScopeId: 1 },
   { name: 'workflow_instance_resource_scope' },
@@ -219,6 +247,14 @@ workflowInstanceSchema.index(
 workflowInstanceSchema.index(
   { resourceWorkspaceId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
   { name: 'workflow_instance_resource_active_created_id' },
+);
+workflowInstanceSchema.index(
+  { tenantId: 1, userId: 1, workingDirectoryId: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_user_working_directory_created_id' },
+);
+workflowInstanceSchema.index(
+  { resourceWorkspaceId: 1, workingDirectoryId: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_resource_working_directory_created_id' },
 );
 workflowInstanceSchema.index(
   { resourceWorkspaceId: 1, workspaceId: 1, createdAt: -1, _id: -1 },

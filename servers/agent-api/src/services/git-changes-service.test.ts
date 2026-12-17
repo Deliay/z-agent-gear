@@ -25,8 +25,8 @@ vi.mock('./github.js', () => ({
   },
 }));
 
-vi.mock('./workspace-default-branch.js', () => ({
-  resolveWorkspaceDefaultBranch: vi.fn(),
+vi.mock('./working-directory-default-branch.js', () => ({
+  resolveWorkingDirectoryDefaultBranch: vi.fn(),
 }));
 
 vi.mock('./billing-client.js', () => ({
@@ -65,7 +65,7 @@ import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { sessionService } from './session.js';
 import { commitSettingsService } from './commit-settings-service.js';
 import { githubService } from './github.js';
-import { resolveWorkspaceDefaultBranch } from './workspace-default-branch.js';
+import { resolveWorkingDirectoryDefaultBranch } from './working-directory-default-branch.js';
 import { billingClient } from './billing-client.js';
 import { llmApiService } from './llm-api.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -116,7 +116,7 @@ beforeEach(() => {
   vi.mocked(publish).mockResolvedValue(undefined as never);
   vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
   vi.mocked(isGitWriteTargetShared).mockResolvedValue(false);
-  vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue(null);
+  vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue(null);
   vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue(null);
   vi.mocked(billingClient.revokeApiKeyById).mockResolvedValue(undefined);
 });
@@ -757,5 +757,45 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
     const err = new GitChangesError('基准分支不存在，无法对比', 'BASE_REF_NOT_FOUND');
     expect(err.code).toBe('BASE_REF_NOT_FOUND');
     expect(err.message).toBe('基准分支不存在，无法对比');
+  });
+});
+
+describe('GitChangesService 旧字段工作目录 baseBranch 解析（#482）', () => {
+  it('status 的 baseBranch 解析使用 controllerWorkspaceId 而非租户 workspaceId', async () => {
+    useSession(
+      sessionDoc({
+        workspaceId: 'tenant-workspace-id',
+        workingDirectoryId: undefined,
+        controllerWorkspaceId: 'dir-legacy-id',
+      }),
+    );
+    queueResult({ isGitRepo: true, currentBranch: 'feat/x', staged: [], unstaged: [], untracked: [] });
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
+    await gitChangesService.status('sess-1', 'user-1');
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'dir-legacy-id',
+      }),
+    );
+    expect(resolveWorkingDirectoryDefaultBranch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ workingDirectoryId: 'tenant-workspace-id' }),
+    );
+  });
+
+  it('canonical workingDirectoryId 优先于 controllerWorkspaceId', async () => {
+    useSession(
+      sessionDoc({
+        workspaceId: 'tenant-workspace-id',
+        workingDirectoryId: 'dir-new-id',
+        controllerWorkspaceId: 'dir-old-id',
+      }),
+    );
+    queueResult({ isGitRepo: true, currentBranch: 'feat/x', staged: [], unstaged: [], untracked: [] });
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
+    await gitChangesService.status('sess-1', 'user-1');
+    expect(resolveWorkingDirectoryDefaultBranch).toHaveBeenCalledWith(
+      expect.objectContaining({ workingDirectoryId: 'dir-new-id' }),
+    );
   });
 });

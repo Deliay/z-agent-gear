@@ -1,5 +1,5 @@
 /**
- * 云电脑（`purpose=harness`）运行期 secret 的内存仓库。
+ * 云容器（`purpose=harness`）运行期 secret 的内存仓库。
  *
  * 约束（提案 §1.3 / 计划 Phase 5）：
  * - **不落库**：`cloudcontainers` 只保存 ID/引用，secret 明文仅在进程内存；

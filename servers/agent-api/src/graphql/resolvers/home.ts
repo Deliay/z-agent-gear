@@ -1,7 +1,7 @@
 import { GraphQLError } from 'graphql';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { controllerService } from '../../services/controller.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { workingDirectoryService } from '../../services/working-directory.js';
 import { sessionService } from '../../services/session.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
 import { configuredWorkflowService } from '../../services/workflow/configured.js';
@@ -81,7 +81,7 @@ export const homeResolvers = {
           'sessions',
         ),
         degrade<Doc[]>(
-          async () => (await controllerWorkspaceService.findAllByUser(userId)) as Doc[],
+          async () => (await workingDirectoryService.findAllByUser(userId)) as Doc[],
           [],
           'workspaces',
         ),
@@ -145,6 +145,7 @@ export const homeResolvers = {
         controllers,
         sessions,
         sessionTotalCount: sessions.length,
+        workingDirectories: workspaces,
         workspaces,
         workflowInstances: activeDocs.map((doc) => mapInstance(doc)),
         todos,
@@ -170,7 +171,7 @@ export const homeResolvers = {
       );
     },
   },
-  ControllerWorkspace: {
+  WorkingDirectory: {
     // 嵌套惰性解析：仅查询语句选择 worktrees 时执行；离线或失败降级为空列表
     worktrees: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
@@ -185,8 +186,30 @@ export const homeResolvers = {
             [],
           ),
         [],
+        `WorkingDirectory(${String(parent.id)}).worktrees`,
+      );
+    },
+  },
+  ControllerWorkspace: {
+    worktrees: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const userId = context.currentUser?.id;
+      if (!userId) return [];
+      return degrade(
+        () =>
+          withTimeout(
+            worktreeService.list(String(parent.controllerId), String(parent.id), userId),
+            WORKTREE_FANOUT_TIMEOUT_MS,
+            [],
+          ),
+        [],
         `ControllerWorkspace(${String(parent.id)}).worktrees`,
       );
     },
+  },
+  WorkingDirectoryWorktree: {
+    sessions: (parent: Doc) => parent.sessions ?? [],
+  },
+  WorkspaceWorktree: {
+    sessions: (parent: Doc) => parent.sessions ?? [],
   },
 };

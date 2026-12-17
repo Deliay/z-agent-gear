@@ -24,12 +24,12 @@ export const CLOUD_HOST_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'workload_list',
     description:
-      '列出当前云主机可安装的工作负载（含 Aspire / Docker / .NET 等运行环境负载、已安装标记与参数定义）',
+      '列出当前云容器可安装的工作负载（含 Aspire / Docker / .NET 等运行环境负载、已安装标记与参数定义）',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'workload_install',
-    description: '在当前云主机安装工作负载，等待完成并返回结果',
+    description: '在当前云容器安装工作负载，等待完成并返回结果',
     inputSchema: {
       type: 'object',
       properties: {
@@ -41,7 +41,7 @@ export const CLOUD_HOST_TOOL_DEFINITIONS: ToolDefinition[] = [
   },
 ];
 
-/** 幂等 upsert 云主机平台工具服务，返回其 _id。 */
+/** 幂等 upsert 云容器平台工具服务，返回其 _id。 */
 export async function ensureCloudHostToolsServer(userId: string): Promise<string> {
   try {
     const server = await McpServer.findOneAndUpdate(
@@ -94,8 +94,8 @@ export interface CloudHostToolCaller {
 }
 
 /**
- * 云主机平台 MCP 工具处理：`workload_list` / `workload_install`。
- * 仅云主机会话可用；安装会等待 operation 完成（上限 10 分钟）。
+ * 云容器平台 MCP 工具处理：`workload_list` / `workload_install`。
+ * 仅云容器会话可用；安装会等待 operation 完成（上限 10 分钟）。
  */
 export async function handleCloudHostToolRequest(
   caller: CloudHostToolCaller,
@@ -132,7 +132,7 @@ export async function handleCloudHostToolRequest(
           return {
             error: {
               code: 'UNAVAILABLE',
-              message: '当前会话不在云主机上',
+              message: '当前会话不在云容器上',
             },
           };
         }

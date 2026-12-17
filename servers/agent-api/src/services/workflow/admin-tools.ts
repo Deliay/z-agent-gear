@@ -4,6 +4,7 @@ import { workflowTemplateService } from './template.js';
 import { configuredWorkflowService } from './configured.js';
 import { workflowInstanceService, type InstantiateSource } from './instance.js';
 import { ResourceScopeError } from '../resource-scope/errors.js';
+import { resolveRequiredWorkingDirectoryId } from '../working-directory-alias.js';
 import {
   ADMIN_PROMPT_RESOURCES,
   getAdminPromptResource,
@@ -174,7 +175,8 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       templateId: { type: 'string', description: '模板 ID（必填）' },
       controllerId: { type: 'string', description: '控制器 ID（必填）' },
-      workspaceId: { type: 'string', description: '工作区 ID（必填）' },
+      workingDirectoryId: { type: 'string', description: '工作目录 ID（必填；与旧 workspaceId 二选一）' },
+      workspaceId: { type: 'string', description: '工作目录 ID（已弃用；请使用 workingDirectoryId，二者同值幂等）' },
       name: { type: 'string', description: '实例名称（必填）' },
       nodes: {
         type: 'array',
@@ -182,14 +184,16 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
         items: { type: 'object' },
       },
     },
-    required: ['templateId', 'controllerId', 'workspaceId', 'name', 'nodes'],
+    required: ['templateId', 'controllerId', 'name', 'nodes'],
+    anyOf: [{ required: ['workingDirectoryId'] }, { required: ['workspaceId'] }],
   },
   instantiateWorkflowFromConfigured: {
     type: 'object',
     properties: {
       configuredWorkflowId: { type: 'string', description: '已配置工作流 ID（必填）' },
       controllerId: { type: 'string', description: '控制器 ID（必填）' },
-      workspaceId: { type: 'string', description: '工作区 ID（必填）' },
+      workingDirectoryId: { type: 'string', description: '工作目录 ID（必填；与旧 workspaceId 二选一）' },
+      workspaceId: { type: 'string', description: '工作目录 ID（已弃用；请使用 workingDirectoryId，二者同值幂等）' },
       name: { type: 'string', description: '实例名称（必填）' },
       nodes: {
         type: 'array',
@@ -197,14 +201,16 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
         items: { type: 'object' },
       },
     },
-    required: ['configuredWorkflowId', 'controllerId', 'workspaceId', 'name', 'nodes'],
+    required: ['configuredWorkflowId', 'controllerId', 'name', 'nodes'],
+    anyOf: [{ required: ['workingDirectoryId'] }, { required: ['workspaceId'] }],
   },
   instantiateWorkflowFromContent: {
     type: 'object',
     description: '从原始工作流内容直接实例化（不落库模板/已配置工作流）',
     properties: {
       controllerId: { type: 'string', description: '控制器 ID（必填）' },
-      workspaceId: { type: 'string', description: '工作区 ID（必填）' },
+      workingDirectoryId: { type: 'string', description: '工作目录 ID（必填；与旧 workspaceId 二选一）' },
+      workspaceId: { type: 'string', description: '工作目录 ID（已弃用；请使用 workingDirectoryId，二者同值幂等）' },
       name: { type: 'string', description: '实例名称（必填）' },
       nodes: {
         type: 'array',
@@ -246,7 +252,8 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
         },
       },
     },
-    required: ['controllerId', 'workspaceId', 'name', 'nodes'],
+    required: ['controllerId', 'name', 'nodes'],
+    anyOf: [{ required: ['workingDirectoryId'] }, { required: ['workspaceId'] }],
   },
   getWorkflowToolInputSchema: {
     type: 'object',
@@ -423,17 +430,17 @@ export async function callAdminTool(
 
     // ---- 实例化 ----
     case 'instantiateWorkflowFromTemplate': {
-      requireArgs(args, ['templateId', 'controllerId', 'workspaceId', 'name', 'nodes'], name);
+      requireArgs(args, ['templateId', 'controllerId', 'name', 'nodes'], name);
       return instantiateFromSource(userId, 'TEMPLATE', args, sessionId);
     }
 
     case 'instantiateWorkflowFromConfigured': {
-      requireArgs(args, ['configuredWorkflowId', 'controllerId', 'workspaceId', 'name', 'nodes'], name);
+      requireArgs(args, ['configuredWorkflowId', 'controllerId', 'name', 'nodes'], name);
       return instantiateFromSource(userId, 'CONFIGURED', args, sessionId);
     }
 
     case 'instantiateWorkflowFromContent': {
-      requireArgs(args, ['controllerId', 'workspaceId', 'name', 'nodes'], name);
+      requireArgs(args, ['controllerId', 'name', 'nodes'], name);
       return instantiateFromSource(userId, 'BLANK', args, sessionId);
     }
 
@@ -461,13 +468,27 @@ async function instantiateFromSource(
   args: Record<string, unknown>,
   sessionId?: string,
 ) {
+  let workingDirectoryId: string;
+  try {
+    workingDirectoryId = resolveRequiredWorkingDirectoryId(
+      {
+        workingDirectoryId: typeof args.workingDirectoryId === 'string' ? args.workingDirectoryId : null,
+        legacyId: typeof args.workspaceId === 'string' ? args.workspaceId : null,
+      },
+      'workspaceId',
+      { surface: 'mcp', legacyName: 'workspaceId', canonicalName: 'workingDirectoryId' },
+    );
+  } catch (err) {
+    throw new AdminToolError('VALIDATION_ERROR', err instanceof Error ? err.message : 'invalid parameters');
+  }
   try {
     const inst = await workflowInstanceService.instantiate(userId, {
       source,
       configuredWorkflowId: source === 'CONFIGURED' ? requireString(args, 'configuredWorkflowId') : null,
       templateId: source === 'TEMPLATE' ? requireString(args, 'templateId') : null,
       controllerId: requireString(args, 'controllerId'),
-      workspaceId: requireString(args, 'workspaceId'),
+      workingDirectoryId,
+      workspaceId: workingDirectoryId,
       name: requireString(args, 'name'),
       nodes: args.nodes as never,
       creationOrigin: 'SESSION',

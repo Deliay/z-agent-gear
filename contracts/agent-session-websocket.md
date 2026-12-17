@@ -2404,7 +2404,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 
 ### 3.27 `workflow-templates:scan`（Server → Controller）
 
-请求扫描项目工作区内固定子目录 `.zag/workflow/templates/` 下的工作流模板文件。用于「工作流模板项目持久化」：仓库为模板唯一事实源，平台侧不做持久化。
+请求扫描工作目录内固定子目录 `.zag/workflow/templates/` 下的工作流模板文件。用于「工作流模板项目持久化」：仓库为模板唯一事实源，平台侧不做持久化。
 
 **Payload:**
 
@@ -2418,7 +2418,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `requestId` | `string` | 是 | 请求 ID，用于匹配响应 |
-| `path` | `string` | 是 | 项目工作区绝对路径；扫描固定子目录 `<path>/.zag/workflow/templates/` |
+| `path` | `string` | 是 | 工作目录绝对路径；扫描固定子目录 `<path>/.zag/workflow/templates/` |
 
 **约束：**
 
@@ -2463,7 +2463,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 
 ### 3.29 `knowledge-bases:scan`（Server → Controller）
 
-请求扫描项目工作区内三个来源的内建知识库：`.zag/knowledges/`、`docs/knowledges/` 与 `docs/` 的一层文件夹（来源 `docs-root`，跳过 `docs/knowledges` 容器目录）。用于「知识库支持在代码仓库中内建」：仓库为知识库唯一事实源，平台侧不落库、只读展示。
+请求扫描工作目录内三个来源的内建知识库：`.zag/knowledges/`、`docs/knowledges/` 与 `docs/` 的一层文件夹（来源 `docs-root`，跳过 `docs/knowledges` 容器目录）。用于「知识库支持在代码仓库中内建」：仓库为知识库唯一事实源，平台侧不落库、只读展示。
 
 **Payload:**
 
@@ -2477,7 +2477,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `requestId` | `string` | 是 | 请求 ID，用于匹配响应 |
-| `path` | `string` | 是 | 项目工作区绝对路径；扫描 `<path>/.zag/knowledges/`、`<path>/docs/knowledges/` 与 `<path>/docs/` 的一层文件夹 |
+| `path` | `string` | 是 | 工作目录绝对路径；扫描 `<path>/.zag/knowledges/`、`<path>/docs/knowledges/` 与 `<path>/docs/` 的一层文件夹 |
 
 **约束：**
 

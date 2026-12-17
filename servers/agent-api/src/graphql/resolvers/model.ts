@@ -19,7 +19,7 @@ async function invalidateAcpOptionsBestEffort(userId: string): Promise<void> {
 }
 
 /**
- * 用户侧模型/供应商变更成功后，尽力把最新模型清单实时下发到该租户运行中的云电脑。
+ * 用户侧模型/供应商变更成功后，尽力把最新模型清单实时下发到该租户运行中的云容器。
  * fire-and-forget：失败只告警，不影响 mutation 返回（D3）。
  */
 export function scheduleModelPush(context: AuthContext): void {
