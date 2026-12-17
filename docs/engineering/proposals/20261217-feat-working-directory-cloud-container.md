@@ -7,11 +7,11 @@ type: Permanent
 
 **功能名称**: 命名区分：工作目录与云容器（Issue #482）
 **关联 PRD**: [[../../product/draft/20261217-working-directory-cloud-container.md]]
-**技术提案版本**: v1.0
+**技术提案版本**: v1.1（返工修订）
 **创建日期**: 2026-12-17
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261217-working-directory-cloud-container`
-**领域模型影响**: 更新 `docs/knowledges/domain/01-通用语言-术语表.md`、`02-上下文地图.md`、`00-领域模型库-索引.md`、`20-工作区/00-上下文概览.md`、`20-工作区/01-聚合与实体.md`、`30-控制器/00-上下文概览.md`、`30-控制器/01-聚合与实体.md`、`40-云资源与Harness/00-上下文概览.md`、`40-云资源与Harness/01-聚合与实体.md`、`50-会话与交互/00-上下文概览.md`、`50-会话与交互/01-聚合与实体.md`、`60-工作流/00-上下文概览.md`、`60-工作流/01-聚合与实体.md`、`A0-GitHub集成/00-上下文概览.md`、`A0-GitHub集成/01-聚合与实体.md`、`B0-知识库/00-上下文概览.md`、`B0-知识库/01-聚合与实体.md`、`C0-工作群组/00-上下文概览.md`、`C0-工作群组/01-聚合与实体.md`、`E0-资源进程域/00-上下文概览.md`、`E0-资源进程域/01-聚合与实体.md`（随本提案同一 PR 提交）
+**领域模型影响**: 更新 `docs/knowledges/domain/00-领域模型库-索引.md`、`01-通用语言-术语表.md`、`02-上下文地图.md`、`20-工作区/00-上下文概览.md`、`20-工作区/01-聚合与实体.md`、`30-控制器/00-上下文概览.md`、`30-控制器/01-聚合与实体.md`、`40-云资源与Harness/00-上下文概览.md`、`40-云资源与Harness/01-聚合与实体.md`、`50-会话与交互/00-上下文概览.md`、`50-会话与交互/01-聚合与实体.md`、`60-工作流/00-上下文概览.md`、`60-工作流/01-聚合与实体.md`、`70-模型网关/00-上下文概览.md`、`80-计费与计量/00-上下文概览.md`、`80-计费与计量/01-聚合与实体.md`、`A0-GitHub集成/00-上下文概览.md`、`A0-GitHub集成/01-聚合与实体.md`、`B0-知识库/00-上下文概览.md`、`B0-知识库/01-聚合与实体.md`、`C0-工作群组/00-上下文概览.md`、`C0-工作群组/01-聚合与实体.md`、`E0-资源进程域/00-上下文概览.md`、`E0-资源进程域/01-聚合与实体.md`（随本提案同一 PR 提交）
 
 > 本方案只写技术设计，不写实现步骤。任务拆解、测试矩阵、上线单、代码级实现细节与文件级改动由下游「实现方案」节点负责。
 
@@ -223,11 +223,19 @@ extend type Mutation {
   initGitRepo(controllerId: ID!, workingDirectoryId: ID!): Boolean!
   createFolder(controllerId: ID!, parentPath: String!, folderName: String!): FolderEntry!
   deleteWorktree(controllerId: ID!, workingDirectoryId: ID!, worktreePath: String!): DeleteWorktreeResult!
+  # 删除工作目录前预查询连带归档的普通会话数（原 workspaceArchiveImpact；与实际归档共用同一匹配口径）
+  workingDirectoryArchiveImpact(id: ID!): WorkingDirectoryArchiveImpact!
+}
+
+type WorkingDirectoryArchiveImpact {
+  # 该工作目录下将连带归档的普通会话数（不含工作流节点会话与已归档会话）
+  sessionCount: Int!
 }
 ```
 
 - `homeOverview` 的 `workspaces` 字段同步改为 `workingDirectories`（语义为工作目录；租户工作区仍经 `workspaceContext.myWorkspaces` 提供）。
 - `browseFolder` / `getHomeDirectory` / `createFolder` / `FolderEntry` / `GitRepoInfo` / `DeleteWorktreeResult` 名称与行为保持不变。
+- `WorkspaceArchiveImpact` / `workspaceArchiveImpact(id: ID!)`（删除控制器工作目录前预查询连带归档普通会话数）同步更名为 `WorkingDirectoryArchiveImpact` / `workingDirectoryArchiveImpact(id: ID!)`；兼容窗口内旧名作为 `@deprecated` 别名映射同一实现。
 
 #### 3.1.2 跨领域字段与参数语义改名规则
 
@@ -243,19 +251,22 @@ extend type Mutation {
 | 会话 | `listHistorySessions(controllerId, workspaceId)`、`importHistorySessions(controllerId, workspaceId)` | 参数改为 `workingDirectoryId` | 行为不变 |
 | 会话 | `Session.controllerWorkspaceId`（落库/透出） | `Session.workingDirectoryId` | `Session.workspaceId` 仍为租户工作区，不改 |
 | 会话 | `Session.cwd` 展示名 | 契约字段不变；文案称「运行目录」 | 不改数据结构 |
+| 会话 | `WorkspaceArchiveImpact`、`workspaceArchiveImpact(id: ID!)` | `WorkingDirectoryArchiveImpact`、`workingDirectoryArchiveImpact(id: ID!)` | 删除工作目录前预查询连带归档的普通会话数；兼容窗口内保留旧别名 |
 | 工作流 | `WorkflowInstance.workspaceId`（项目工作区）、`WorkflowInstance.workspace` | `WorkflowInstance.workingDirectoryId`、`WorkflowInstance.workingDirectory: WorkingDirectory` | `WorkflowInstance.resourceWorkspaceId` 为租户工作区，保持 |
 | 工作流 | `WorkflowContinuation.fromWorkspaceId` / `toWorkspaceId` | `fromWorkingDirectoryId` / `toWorkingDirectoryId` | 均为工作目录语义 |
 | 工作流 | `ConfigureRepoWorkflowInput.workspaceId`、`InstantiateWorkflowInput.workspaceId`、`ContinueWorkflowInstanceInput.workspaceId`、`repoWorkflowTemplates(workspaceId)`、`workflowInstances(workspaceId)` | 全部改为 `workingDirectoryId` | 全部为工作目录语义 |
 | 工作流 | `ConfiguredWorkflow.sourceWorkspaceId`（REPO 模板所在项目工作区） | `ConfiguredWorkflow.sourceWorkingDirectoryId` | `resourceWorkspaceId` 保持租户工作区 |
 | 工作流 | `IssueTrigger` 持久化 `workspaceId`（原 `ControllerWorkspace` 引用） | `workingDirectoryId` | 索引与事件匹配字段同步 |
-| 工作组 | `Workgroup.controllerWorkspaceId`、`WorkgroupProjectWorkspace`、`projectWorkspace` | `Workgroup.workingDirectoryId`、`WorkgroupWorkingDirectory`、`workingDirectory` | `Workgroup.workspaceId` 保持租户工作区；`workgroups` 集合字段与索引同步 |
-| 工作组 | `WorkgroupMember.worktreeMode` 枚举值 `WORKSPACE`（强制直接工作区目录） | 枚举值 `WORKING_DIRECTORY`（强制直接工作目录） | 前端标签同步为「直接工作目录」；`INHERIT` / `ISOLATED` / `NONE` / `GROUP_SHARED` / `PER_MEMBER` 不变 |
+| 工作组 | `CreateWorkgroupInput.controllerWorkspaceId`（DB `workgroups.controllerWorkspaceId`） | `CreateWorkgroupInput.workingDirectoryId`（DB `workgroups.workingDirectoryId`） | GraphQL `Workgroup` 类型本身没有 `controllerWorkspaceId` 字段；`Workgroup.workspaceId` 保持租户工作区；`workgroups` 集合字段与索引同步 |
+| 工作组 | `Workgroup.projectWorkspace`、`WorkgroupProjectWorkspace` | `Workgroup.workingDirectory`、`WorkgroupWorkingDirectory` | 非持久化读投影（按 `workingDirectoryId` join `workingdirectories`）；兼容窗口内旧名作为 `@deprecated` 别名 |
+| 工作组 | `WorkgroupMember.worktreeMode` 枚举值 `WORKSPACE`（强制直接工作区目录） | 枚举值 `WORKING_DIRECTORY`（强制直接工作目录） | 前端标签同步为「直接工作目录」；`INHERIT` / `ISOLATED` / `NONE` / `GROUP_SHARED` / `PER_MEMBER` 不变；兼容窗口内 GraphQL/MCP 同时接受旧值 `WORKSPACE` 并归一为 `WORKING_DIRECTORY`（见 §4.1.2、§4.2） |
 | 云容器 | `CloudHost.workspaceId`（DB 字段为工作目录引用）、`CloudHost.defaultWorkspace`、`CloudHost.hasDefaultWorkspace` | DB 字段改 `workingDirectoryId`；GraphQL 增补 `CloudHost.workingDirectoryId: ID`；`defaultWorkingDirectory`、`hasDefaultWorkingDirectory` | GraphQL `CloudHost.workspaceId` 现映射租户 `resourceWorkspaceId`，**保持 `workspaceId` 不变**以维持租户语义；解析层注释澄清 |
 | 云容器 | `CloudHostIssuesLinkage.controllerWorkspaceId`、`CloudHostIssuesLinkageInput.controllerWorkspaceId` | `workingDirectoryId` | 本地控制器必填、云容器为空，行为不变 |
-| 知识库 | `RepoKnowledgeBaseHost.workspaceId` / `workspaceName`（实为工作目录）、`RepoKnowledgeBase.workspaceId`、`repoKnowledgeBases(workspaceId)` | `workingDirectoryId` / `workingDirectoryName`，`repoKnowledgeBases(workingDirectoryId)` | 仓库知识库缓存键前缀与 id 编码中的语义名同步更新；租户工作区上下文仍走请求头 |
+| 知识库 | `RepoKnowledgeBaseHost.workspaceId` / `workspaceName`（实为工作目录）、`RepoKnowledgeBase.workspaceId`、`repoKnowledgeBases(workspaceId)` | `RepoKnowledgeBaseHost.workingDirectoryId` / `workingDirectoryName`、`RepoKnowledgeBase.workingDirectoryId`、`repoKnowledgeBases(workingDirectoryId)` | 仓库知识库缓存键前缀与 id 编码中的语义名同步更新；`resolveHostForWorkspace` → `resolveHostForWorkingDirectory`；租户工作区上下文仍走请求头 |
 | 控制面 MCP | `list_sessions` / `create_session` / `trigger_workflow` 等输出与入参 `projectWorkspaceId` | `workingDirectoryId`（入参兼容窗口内接受旧名） | 租户工作区参数 `workspaceId` 保持 |
 | 云容器产品名 | 类型名 `CloudHost`、`cloudHosts`、`createCloudHost`、`stopCloudHost`、`deleteCloudHost` 等 | **不变** | 仅修改字段描述、错误文案与界面展示；不改 GraphQL 类型/字段名 |
 | 内部配置 / 协议 | `ZAG_DEFAULT_WORKSPACE` 等运行环境变量与内部协议字段、`CloudContainer` 相关字段 | **不变** | 涉及执行侧跨版本兼容的 env/协议键不改名；仅中文文案/注释更新为「云容器 / 容器运行时实例」 |
+| 跨版本内部协议 | `HarnessSecret.defaultWorkspace`（`contracts/cloud-controller-websocket.md`）、`git:worktree:list` 载荷 `workspacePath`（`contracts/agent-session-websocket.md`） | **不变** | 执行侧与控制器跨版本兼容字段保持原名；仅 GraphQL `CloudHost.defaultWorkspace` / `hasDefaultWorkspace` 改为 `defaultWorkingDirectory` / `hasDefaultWorkingDirectory` |
 
 #### 3.1.3 错误码与错误文案
 
@@ -267,17 +278,39 @@ extend type Mutation {
 - 前端错误映射表同步改为新文案与中文提示；兼容窗口内服务端可在 `extensions.code` 中返回稳定错误码（如 `WORKING_DIRECTORY_NOT_FOUND` / `WORKING_DIRECTORY_ALREADY_EXISTS` / `WORKING_DIRECTORY_LIMIT_REACHED`），旧版本前端按原文案或错误码兜底展示。
 - 扩展现有错误白名单契约注释：租户工作区错误保持 `workspace not found` 等不变；工作目录错误使用独立白名单，禁止共用。
 - 用户可见提示中的「云电脑 / 云主机」统一替换为「云容器」；底层 `CloudContainer` 相关错误若面向后台管理员，使用「容器运行时实例」限定。
+- **控制面 MCP 错误映射**：服务层改抛 `Working directory not found`（含工作目录归属/可见性失败）后，`toToolError` 映射为独立工具错误码 `WORKING_DIRECTORY_NOT_FOUND`（message `working directory not found`），不得跌落 `INTERNAL_ERROR`，也不得与租户工作区 `WORKSPACE_NOT_FOUND` 共用；`workspace not found` 及 PAT allowlist 越界仍保持 `WORKSPACE_NOT_FOUND`。`contracts/control-plane-mcp.md` §4 错误表同步增加该码。
+
+#### 3.1.4 非空入参兼容规则（GraphQL）
+
+- GraphQL 不允许同一 Input / 参数列表同时存在两个必填（`ID!`）的互斥入参；兼容窗口内所有被改名的**非空入参**统一降级为可选 `ID`，由参数归一器在服务入口校验：
+  - 必须恰好提供 `workingDirectoryId`（新名）或对应旧名之一；
+  - 两者同时提供且值相同 → 按新名处理（幂等兼容）；
+  - 两者同时提供且值不同，或两者都缺失 → 返回 `BAD_USER_INPUT`（错误消息明确要求二选一，且不泄露 id 存在性）；MCP 工具侧对应 `VALIDATION_ERROR`。
+- 适用对象（当前为非空 `ID!` 的入参需在窗口期降级为可选 `ID`）：
+  - Input 字段：`CreateSessionInput.workspaceId`、`ConfigureRepoWorkflowInput.workspaceId`、`InstantiateWorkflowInput.workspaceId`、`ContinueWorkflowInstanceInput.workspaceId`、`CreateWorkgroupInput.controllerWorkspaceId`；
+  - Query / Mutation 参数：`detectGitRepo(workspaceId)`、`workspaceWorktrees(workspaceId)`、`initGitRepo(workspaceId)`、`deleteWorktree(workspaceId)`、`listHistorySessions(workspaceId)`、`importHistorySessions(workspaceId)`、`repoWorkflowTemplates(workspaceId)`、`repoKnowledgeBases(workspaceId)`。
+- 原已可选的入参（`CloudHostIssuesLinkageInput.controllerWorkspaceId`、`workflowInstances(workspaceId)`、`WorkflowInstance.workspace` 的输出别名等）同样纳入「二选一 / 同值兼容 / 冲突拒绝」规则；旧参数与旧类型在兼容窗口内标记 `@deprecated`，新前端与 codegen 只生成 canonical 名称。
+- 类型级兼容：`ControllerWorkspace`、`CreateWorkspaceInput`、`WorkspaceWorktree`、`WorkspaceArchiveImpact` 等旧类型在窗口内保留为 `@deprecated` 兼容对象/输入类型（映射同一底层数据与服务入口），不与 canonical 类型混用于新代码。
+- 收缩阶段：删除旧参数/旧类型，并将新参数恢复为 `ID!` 必填；兼容窗口结束后任何旧名调用按契约变更失败。
 
 ### 3.2 MCP、内部 REST 与事件契约
 
 - **控制面 MCP（`/mcp/control-plane`）**：
-  - 输出字段 `projectWorkspaceId` → `workingDirectoryId`；工具描述与 JSON Schema 参数说明同步更新。
-  - 输入参数改名：`projectWorkspaceId` → `workingDirectoryId`；兼容窗口内继续接受旧参数名并归一化到新字段，同时返回新字段，文档标注旧名弃用与移除窗口。
+  - 输出字段 `projectWorkspaceId` → `workingDirectoryId`（`list_sessions` / `get_session_summary` / `get_workflow_run` 等）；工具描述与 JSON Schema 参数说明同步更新。
+  - 输入参数改名：`create_session` / `trigger_workflow` 的 `projectWorkspaceId` → `workingDirectoryId`；兼容窗口内 JSON Schema 同时暴露新旧两个可选参数并用 `anyOf` 要求二选一，服务端校验「同值兼容、冲突拒绝」；文档标注旧名弃用与移除窗口。
+  - 错误码映射：`toToolError` 将 `Working directory not found`（及对应工作目录归属失败消息）映射为新增的 `WORKING_DIRECTORY_NOT_FOUND`（message `working directory not found`）；`workspace not found` 及 PAT allowlist 越界仍为 `WORKSPACE_NOT_FOUND`。`contracts/control-plane-mcp.md` §3、§3.1、§3.2、§4、§6 同步更新（参数说明、错误表、不变量 4）。
   - `workspaceId` 始终保留租户工作区语义与 PAT allowlist 裁决，不参与本次改名。
-- **平台 MCP 与提示词**：`workflow` / `workgroup` / `cloud-host` / `knowledge-base` 等工具的 schema 入参（若为工作目录语义，如 `workspace_id`）更名 `working_directory_id` 或对应 camelCase 新名；工具描述、字段描述与工作流/工作组提示词统一使用「工作目录」「云容器」「运行目录」。平台 MCP 参数兼容窗口与错误提示与 GraphQL 一致。
+- **工作流管理平台 MCP（`agent-workflow-admin-tools`）**：
+  - `instantiateWorkflowFromTemplate`、`instantiateWorkflowFromConfigured`、`instantiateWorkflowFromContent` 三个工具的必填入参 `workspaceId` → `workingDirectoryId`；描述更新为「工作目录 ID（必填）」。
+  - 兼容窗口内三个工具的 JSON Schema 同时提供可选的 `workingDirectoryId` 与旧 `workspaceId`，并以 `anyOf` 约束二选一；`required` 数组不再同时写死旧名，服务端对「仅旧名 / 仅新名 / 同值双传」放行、对「冲突双传 / 都缺失」返回 `VALIDATION_ERROR`；收缩阶段移除旧字段并把 `workingDirectoryId` 恢复为 `required`。
+- **工作组编排者平台 MCP（`agent-workgroup-orchestrator-tools`）**：
+  - `role_create.worktree_mode` 枚举 `['INHERIT', 'ISOLATED', 'WORKSPACE']` → `['INHERIT', 'ISOLATED', 'WORKING_DIRECTORY']`，描述更新为「WORKING_DIRECTORY 直接工作目录」；GraphQL `WorkgroupMemberWorktreeMode` 同步改名。
+  - 兼容窗口内 schema / resolver 同时接受旧值 `WORKSPACE` 并归一为 `WORKING_DIRECTORY`，对外回执与读模型只输出 `WORKING_DIRECTORY`；`contracts/workgroup.graphql` 注释与前端 `workgroup-worktree` 标签同步「直接工作目录」；收缩阶段移除旧枚举值。
+- **其他平台 MCP 与提示词**：`workflow` / `workgroup` / `cloud-host` / `knowledge-base` 等工具的 schema 入参（若为工作目录语义，如 `workspace_id`）更名 `working_directory_id` 或对应 camelCase 新名；当前仓库仅上述工作流管理 MCP 与工作组编排者 MCP 存在工作目录语义入参/枚举（其余平台工具参数为租户 `workspaceId`，保持不变），实现阶段仍按语义审计复检；工具描述、字段描述与工作流/工作组提示词统一使用「工作目录」「云容器」「运行目录」。平台 MCP 参数兼容窗口与错误提示（`VALIDATION_ERROR`）与 GraphQL 一致。
 - **WebSocket / 内部 REST**：
   - 对 `session:command`、`acp:start` / `acp:resume` / `acp:rebuild` 等载荷中承载目录的字段做语义审计：如 `workspaceId` 指代租户工作区则保持不变；若存在指代工作目录的字段，改名 `workingDirectoryId`，并在 `contracts/cloud-controller-websocket.md` / `contracts/agent-session-websocket.md` 等契约中同步。
   - 控制器注册与能力上报协议不因本次命名调整新增字段；`CloudHost`、`CloudContainer` 运行实例相关内部协议保持不变（仅文案/注释术语更新）。
+  - 显式豁免：`HarnessSecret.defaultWorkspace`（`contracts/cloud-controller-websocket.md`）与 `git:worktree:list` 载荷 `workspacePath`（`contracts/agent-session-websocket.md`）、`ZAG_DEFAULT_WORKSPACE` 等执行侧跨版本 env/协议键保持不变；仅 GraphQL `CloudHost.defaultWorkspace` / `hasDefaultWorkspace` 更名为 `defaultWorkingDirectory` / `hasDefaultWorkingDirectory`。
   - `pty-websocket.md` 中令牌 claims 的 `workspaceId` 为租户工作区上下文，保持不变。
 - **Redis 键与事件载荷**：
   - 工作目录相关缓存/结果键前缀若含 `workspace` 语义（如仓库知识库缓存 `repo-knowledge-bases:ws:{workingDirectoryId}`、工作区级 Git 结果键），按新术语调整键名，并在部署过渡期采用**新旧键双读、写新键**策略；带租户工作区语义的键（`workspaceId` 上下文、`applyWorkspaceScope` 相关）保持不变。
@@ -312,10 +345,11 @@ extend type Mutation {
 | `workflowinstances` | `workspaceId` | `workingDirectoryId` | 工作目录引用；`resourceWorkspaceId` 仍为租户工作区；分页/排序索引与 `{resourceWorkspaceId, workingDirectoryId, createdAt}` 索引同步 |
 | `workflowinstances.continuationHistory[]` | `fromWorkspaceId` / `toWorkspaceId` | `fromWorkingDirectoryId` / `toWorkingDirectoryId` | 接续历史中的工作目录 id |
 | `configuredworkflows` | `sourceWorkspaceId` | `sourceWorkingDirectoryId` | REPO 来源模板所在工作目录；`resourceWorkspaceId` 保持租户工作区 |
-| `issueworkflowtriggers` | `workspaceId` | `workingDirectoryId` | 触发记录落点工作目录 |
+| `issue_workflow_triggers` | `workspaceId` | `workingDirectoryId` | 触发记录落点工作目录 |
 | `cloudhosts` | `workspaceId` | `workingDirectoryId` | 工作目录引用；`resourceWorkspaceId` 仍为租户工作区；GraphQL `CloudHost.workspaceId` 映射 `resourceWorkspaceId` 的既有口径不变 |
 | `cloud_host_issues_linkages` | `controllerWorkspaceId` | `workingDirectoryId` | 唯一索引 `{controllerId, workingDirectoryId, labelNameLower}` 重建（保留 null 视为普通值语义） |
 | `workgroups` | `controllerWorkspaceId` | `workingDirectoryId` | 工作目录落点；`workspaceId` 仍为租户工作区；相关索引与只读投影的 join 集合名改为 `workingdirectories` |
+| `workgroupmembers` | `worktreeMode = 'WORKSPACE'`（枚举值） | `worktreeMode = 'WORKING_DIRECTORY'`（枚举值） | 存量枚举值迁移（非字段改名）：Expand 阶段模型 enum 同时接受新旧值、读侧均归一为 `WORKING_DIRECTORY`、对外 GraphQL/MCP 只输出新值；旧版本实例并存期间写路径保留旧值或在全部升级后切换写新值；Migrate 阶段回填 `filter({worktreeMode:'WORKSPACE'}) → $set:{worktreeMode:'WORKING_DIRECTORY'}` 并校验无残留；Contract 阶段移除旧值（见 §4.2） |
 | `sessions` / 工作流 / 工作组等引用的 `ControllerWorkspace` Mongoose ref | — | `WorkingDirectory` | 模型注册名与关联 ref 同步更新 |
 
 > 审计原则：以「是否指向控制器上的目录 / Git 项目」为唯一判据；`workspaceId` 若指向租户 `Workspace`（如 `sessions.workspaceId`、`workgroups.workspaceId`、`cloudhosts.resourceWorkspaceId`、`cloudcontainers.workspaceId`、`cloudstorages.resourceWorkspaceId`、`githubaccounts.workspaceId`、`workflowtemplates.resourceWorkspaceId`、`configuredworkflows.resourceWorkspaceId`）一律不改。
@@ -340,8 +374,9 @@ flowchart LR
 - **集合迁移**：新建 `workingdirectories`，幂等复制 `controllerworkspaces` 全量行（保留 `_id` 以维持所有引用关系不变），建索引后校验数量与校验和；过渡期双读（优先新集合，miss 回退旧集合）双写（新旧集合同步写，创建时复用同一 `_id`）；收缩阶段切换读写只走新集合，清理阶段删除旧集合。
 - **字段迁移**：对每个引用字段按上表执行幂等回填（仅处理旧字段存在且新字段不存在或为空的行），过渡期写入同时写新旧字段并读新字段回退旧字段；索引采用「先建新索引再删旧索引」避免唯一约束空窗；`{controllerId, workingDirectoryId, labelNameLower}` 等唯一索引在回填后校验重复冲突。
 - **回滚能力**：Expand/Migrate 阶段旧字段与旧集合保持写入，可回退到旧版本服务；Contract 之后回滚需反向迁移（由实现方案文件级设计，不在本提案展开）。
+- **枚举值迁移（`workgroupmembers.worktreeMode`）**：Expand 阶段模型 enum 同时接受 `WORKSPACE` 与 `WORKING_DIRECTORY`，读路径把旧值归一为 `WORKING_DIRECTORY`，对外 GraphQL/MCP 只输出新值（旧值输入兼容映射）；滚动发布期间若旧实例仍在运行，写路径按兼容开关保留旧值 `WORKSPACE` 落库（避免旧版本无法识别新值），全部实例升级后切为写新值；Migrate 阶段分批幂等回填 `WORKSPACE → WORKING_DIRECTORY` 并校验残留计数为 0；Contract 阶段移除旧枚举值与兼容归一。回滚窗口内旧值仍可被旧版本读取；Contract 之后回滚需执行反向迁移或前滚修复（由实现方案细化）。
 - **事件/缓存兼容**：过渡期事件与缓存可同时携带新旧字段或双键读写；旧键 TTL 自然过期后清理。
-- **一致性校验**：迁移应保证引用完整性（工作目录 id 在 `workingdirectories` 中存在、控制器归属不变、`labelNameLower` 唯一性等），并具备幂等可重跑能力。
+- **一致性校验**：迁移应保证引用完整性（工作目录 id 在 `workingdirectories` 中存在、控制器归属不变、`labelNameLower` 唯一性等），并具备幂等可重跑能力；`Outbox`/事件载荷与日志字段核对不得把租户 `workspaceId` 误写为 `workingDirectoryId`。
 
 ### 4.3 缓存与键命名
 
@@ -413,8 +448,8 @@ flowchart LR
 
 ### 6.4 兼容性与可维护性
 
-- **GraphQL**：新名称 canonical；旧类型/字段/查询/变更/参数在兼容窗口内以 `@deprecated` 别名保留，兼容层只做参数归一与结果映射，内部服务只存在 `WorkingDirectory` 类型。前端 codegen 仅生成新名操作；兼容窗口结束清理别名。
-- **MCP**：旧参数名在窗口内兼容并提示弃用，新工具描述只使用新术语；窗口结束移除旧参数。
+- **GraphQL**：新名称 canonical；旧类型/字段/查询/变更/参数在兼容窗口内以 `@deprecated` 别名保留，兼容层只做参数归一与结果映射，内部服务只存在 `WorkingDirectory` 类型。非空入参按 §3.1.4 在窗口期降为可选 `ID` 并做「恰好其一 / 同值兼容 / 冲突与缺失报 `BAD_USER_INPUT`」校验，收缩期删除旧名并恢复 `ID!`；枚举旧值 `WORKSPACE` 窗口期保留 `@deprecated` 并归一为 `WORKING_DIRECTORY`。前端 codegen 仅生成新名操作；兼容窗口结束清理别名与旧枚举值。
+- **MCP**：旧参数名（控制面 `projectWorkspaceId`、工作流管理工具 `workspaceId`）与旧枚举值 `WORKSPACE` 在窗口内兼容并提示弃用，新工具描述只使用新术语；新增 `WORKING_DIRECTORY_NOT_FOUND` 错误映射并更新 `contracts/control-plane-mcp.md`；窗口结束移除旧参数、旧枚举值与旧错误映射。
 - **WebSocket / Socket.IO**：协议频道不变；载荷字段改名在过渡期双字段兼容，消费方升级后停止读旧字段。
 - **数据**：按 4.2 的 Expand-Migrate-Contract 模式迁移；双写期间保持旧字段可回滚。
 - **文案**：前后台界面、错误映射、通知模板、提示词与工具描述统一更新；文案变更由术语检查与页面测试覆盖，不改变交互布局与无障碍语义。
@@ -461,7 +496,8 @@ flowchart LR
 - [ ] 技术方案评审通过，术语映射表无歧义。
 - [ ] 契约变更评审通过：工作目录 canonical 命名唯一，租户工作区字段零误改，兼容别名范围与移除窗口明确。
 - [ ] 领域模型已同步更新（`docs/knowledges/domain` 索引、上下文地图、术语表及受影响上下文文档），不残留指向旧概念的现行口径。
-- [ ] 数据迁移设计具备幂等、可验证、可回滚与滚动发布兼容性。
+- [ ] 数据迁移设计具备幂等、可验证、可回滚与滚动发布兼容性，含 `workgroupmembers.worktreeMode` 存量枚举值回填、兼容读与收缩方案。
+- [ ] GraphQL 非空入参兼容规则（§3.1.4）、`WorkspaceArchiveImpact` 改名、控制面 MCP 错误码映射与工作流管理/工作组编排者 MCP 契约变更明确且可验收。
 - [ ] 鉴权与多租户边界不变，`workspaceId` / `workingDirectoryId` 不可互换传参绕过权限。
 - [ ] 所有用户可见文案、通知、错误提示、提示词与工具描述中无「云电脑」旧称及指向工作目录的「工作区」旧称；历史归档文档除外。
 - [ ] 后续实现与测试按下游「实现方案」执行并通过验收（本节点不展开任务拆解、测试矩阵与上线单）。
