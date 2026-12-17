@@ -40,7 +40,7 @@ export default function InvoiceTable({ invoices, onViewReceipt }: Props) {
                   <Badge variant={invoiceType.variant}>{invoiceType.label}</Badge>
                 </td>
                 <td className={T.TABLE_CELL_CLASS}>
-                  {invoice.category === 'container' ? '容器' : invoice.category === 'model' ? '模型' : invoice.category === 'storage' ? '存储' : '手工'}
+                  {invoice.category === 'container' ? '云容器' : invoice.category === 'model' ? '模型' : invoice.category === 'storage' ? '存储' : '手工'}
                 </td>
                 <td className={`${T.TABLE_CELL_CLASS} max-w-[260px] truncate`} title={invoice.description}>
                   {invoice.description}

@@ -92,13 +92,13 @@ describe('harness login candidate 判定（T-HGG）', () => {
     expect(hasHarnessLoginCandidate([controller({ version: '2.25.0' })])).toBe(false);
   });
 
-  it('云电脑需 harnessTypes 含 KIMI_CODE 且未软删', () => {
+  it('云容器需 harnessTypes 含 KIMI_CODE 且未软删', () => {
     const cloud = (harnessTypes: HarnessType[], deletedAt: string | null = null) =>
       controller({
         type: 'cloud',
         cloudHost: {
           id: 'ch',
-          name: '云电脑',
+          name: '云容器',
           status: 'RUNNING',
           harnessTypes,
           defaultSessionId: null,
@@ -106,7 +106,7 @@ describe('harness login candidate 判定（T-HGG）', () => {
           failureReason: null,
           deletedAt,
 
-          hasDefaultWorkspace: false,
+          hasDefaultWorkingDirectory: false,
           workloadInstalling: null,
           githubAccountId: null,
           workspaceId: null,
@@ -242,16 +242,16 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
     );
   });
 
-  it('云电脑 + harnessTypes=[KIMI_CODE] 时渲染分区（主使用场景）', () => {
+  it('云容器 + harnessTypes=[KIMI_CODE] 时渲染分区（主使用场景）', () => {
     mockHome.mockReturnValue({
       data: {
         controllers: [
           controller({
             type: 'cloud',
-            name: '云电脑 Kimi',
+            name: '云容器 Kimi',
             cloudHost: {
               id: 'ch',
-              name: '云电脑 Kimi',
+              name: '云容器 Kimi',
               status: 'RUNNING',
               harnessTypes: ['KIMI_CODE'],
               defaultSessionId: null,
@@ -259,7 +259,7 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
               failureReason: null,
               deletedAt: null,
 
-              hasDefaultWorkspace: false,
+              hasDefaultWorkingDirectory: false,
               workloadInstalling: null,
               githubAccountId: null,
               workspaceId: null,
@@ -277,7 +277,7 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
     expect(screen.getByRole('button', { name: '立即登录' })).toBeEnabled();
   });
 
-  it('云电脑 harnessTypes 不含 KIMI_CODE 时不渲染', () => {
+  it('云容器 harnessTypes 不含 KIMI_CODE 时不渲染', () => {
     mockHome.mockReturnValue({
       data: {
         controllers: [
@@ -285,7 +285,7 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
             type: 'cloud',
             cloudHost: {
               id: 'ch',
-              name: '云电脑 OpenCode',
+              name: '云容器 OpenCode',
               status: 'RUNNING',
               harnessTypes: ['OPENCODE'],
               defaultSessionId: null,
@@ -293,7 +293,7 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
               failureReason: null,
               deletedAt: null,
 
-              hasDefaultWorkspace: false,
+              hasDefaultWorkingDirectory: false,
               workloadInstalling: null,
               githubAccountId: null,
               workspaceId: null,

@@ -745,7 +745,7 @@ describe('WorkgroupPage', () => {
       pageData: makeWorkgroup({
         goal: '长目标第一行\n第二行完整说明',
         agentConfig: { acpServerType: 'codex', modeId: 'plan', modelId: 'gpt-5' },
-        projectWorkspace: {
+        workingDirectory: {
           id: 'ws-1',
           name: '主仓库',
           path: '/home/worker/workspace/repo',

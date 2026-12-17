@@ -260,7 +260,7 @@ export default function CloudStorageDetailDialog({
                 </DetailRow>
                 <DetailRow label="创建人">{storage.createdBy.name}</DetailRow>
                 <DetailRow label="创建时间">{formatDateTime(storage.createdAt)}</DetailRow>
-                <DetailRow label="挂载的云电脑">
+                <DetailRow label="挂载的云容器">
                   {storage.attachedCloudHostName ?? '无'}
                 </DetailRow>
                 {storage.failureReason && (

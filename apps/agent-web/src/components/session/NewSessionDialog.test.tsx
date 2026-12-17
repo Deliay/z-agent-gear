@@ -4,12 +4,12 @@ import NewSessionDialog from './NewSessionDialog';
 import {
   GET_ACP_CAPABILITIES,
   GET_ACP_SERVER_OPTIONS,
-  GET_CONTROLLER_WORKSPACES_ENABLED,
+  GET_ENABLED_WORKING_DIRECTORIES,
   GET_MCP_SERVERS,
   GET_CUSTOM_MCP_SERVERS,
   GET_SESSION_CAPABILITY_SNAPSHOTS,
 } from '../../graphql/queries';
-import type { CloudHostData, ControllerWorkspaceData, CustomMcpServerData } from '../../graphql/types';
+import type { CloudHostData, WorkingDirectoryData, CustomMcpServerData } from '../../graphql/types';
 
 const mockUseQuery = vi.fn();
 const mockRefreshOptions = vi.fn();
@@ -23,7 +23,7 @@ vi.mock('@apollo/client/react', () => ({
 function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
   return {
     id: 'cloud-1',
-    name: '云电脑 A',
+    name: '云容器 A',
     controllerId: 'ctrl-cloud',
     status: 'RUNNING',
     harnessTypes: ['OPENCODE'],
@@ -49,7 +49,7 @@ describe('NewSessionDialog', () => {
         onCreate={vi.fn()}
         existingWorktreePath="/repo/.worktrees/feat-a"
         existingControllerId="ctrl-1"
-        existingWorkspaceId="ws-1"
+        existingWorkingDirectoryId="ws-1"
       />,
     );
 
@@ -68,13 +68,13 @@ describe('NewSessionDialog', () => {
     expect(screen.getByRole('option', { name: '本机' })).toBeInTheDocument();
   });
 
-  it('云电脑 RUNNING 时可选', () => {
+  it('云容器 RUNNING 时可选', () => {
     render(
       <NewSessionDialog
         controllers={[
           {
             id: 'ctrl-cloud',
-            name: '云电脑 A',
+            name: '云容器 A',
             status: 'online',
             type: 'cloud',
             cloudHost: makeCloudHost({ status: 'RUNNING' }),
@@ -85,18 +85,18 @@ describe('NewSessionDialog', () => {
       />,
     );
 
-    expect(screen.getByRole('option', { name: '云电脑 A' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '云容器 A' })).toBeInTheDocument();
   });
 
   it.each(['STOPPED', 'FAILED', 'STARTING', 'STOPPING'] as const)(
-    '预选云电脑 %s 时不可选并提示',
+    '预选云容器 %s 时不可选并提示',
     (status) => {
       render(
         <NewSessionDialog
           controllers={[
             {
               id: 'ctrl-cloud',
-              name: '云电脑 A',
+              name: '云容器 A',
               status: 'online',
               type: 'cloud',
               cloudHost: makeCloudHost({ status }),
@@ -108,18 +108,18 @@ describe('NewSessionDialog', () => {
         />,
       );
 
-      expect(screen.queryByRole('option', { name: '云电脑 A' })).not.toBeInTheDocument();
-      expect(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent('该云电脑未运行，无法创建会话');
+      expect(screen.queryByRole('option', { name: '云容器 A' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent('该云容器未运行，无法创建会话');
     },
   );
 
-  it('预选云电脑终态时提示无法创建会话且提交禁用', () => {
+  it('预选云容器终态时提示无法创建会话且提交禁用', () => {
     render(
       <NewSessionDialog
         controllers={[
           {
             id: 'ctrl-cloud',
-            name: '云电脑 A',
+            name: '云容器 A',
             status: 'online',
             type: 'cloud',
             cloudHost: makeCloudHost({ status: 'STOPPED' }),
@@ -131,18 +131,18 @@ describe('NewSessionDialog', () => {
       />,
     );
 
-    expect(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent('该云电脑未运行，无法创建会话');
+    expect(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent('该云容器未运行，无法创建会话');
     expect(screen.getByRole('button', { name: '创建会话' })).toBeDisabled();
   });
 
-  it('D-9 普通主机在线且存在未运行云电脑时不展示云电脑提示', () => {
+  it('D-9 普通主机在线且存在未运行云容器时不展示云容器提示', () => {
     render(
       <NewSessionDialog
         controllers={[
           { id: 'ctrl-local', name: '本机', status: 'online', type: 'local' },
           {
             id: 'ctrl-cloud',
-            name: '云电脑 A',
+            name: '云容器 A',
             status: 'offline',
             type: 'cloud',
             cloudHost: makeCloudHost({ status: 'STOPPED' }),
@@ -157,11 +157,11 @@ describe('NewSessionDialog', () => {
     expect(screen.queryByTestId('cloud-host-unavailable-hint')).not.toBeInTheDocument();
   });
 
-  it('D-9 已选中的云电脑变为未运行时展示提示', () => {
+  it('D-9 已选中的云容器变为未运行时展示提示', () => {
     const controllers = (status: 'RUNNING' | 'STOPPED') => [
       {
         id: 'ctrl-cloud',
-        name: '云电脑 A',
+        name: '云容器 A',
         status: 'online',
         type: 'cloud',
         cloudHost: makeCloudHost({ status }),
@@ -187,11 +187,11 @@ describe('NewSessionDialog', () => {
       />,
     );
 
-    expect(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent('云电脑未运行，暂不可创建会话');
+    expect(screen.getByTestId('cloud-host-unavailable-hint')).toHaveTextContent('云容器未运行，暂不可创建会话');
   });
 });
 
-function makeWorkspace(overrides: Partial<ControllerWorkspaceData> = {}): ControllerWorkspaceData {
+function makeWorkspace(overrides: Partial<WorkingDirectoryData> = {}): WorkingDirectoryData {
   return {
     id: 'ws-1',
     userId: 'u-1',
@@ -210,7 +210,7 @@ interface MockDialogOptions {
   customMcpServers?: CustomMcpServerData[];
   /** 模拟自定义 MCP 查询尚未返回（data=undefined） */
   customMcpQueryPending?: boolean;
-  workspaces?: ControllerWorkspaceData[];
+  workspaces?: WorkingDirectoryData[];
   options?: {
     modes: Array<{ id: string; name: string }>;
     models: Array<{ id: string; name: string }>;
@@ -230,9 +230,9 @@ function mockDialogQueries({
     if (query === GET_ACP_CAPABILITIES) {
       return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
     }
-    if (query === GET_CONTROLLER_WORKSPACES_ENABLED) {
+    if (query === GET_ENABLED_WORKING_DIRECTORIES) {
       return {
-        data: { controllerWorkspaces: workspaces },
+        data: { workingDirectories: workspaces },
         loading: false,
         refetch: refetchWorkspaces,
       };
@@ -679,8 +679,8 @@ describe('NewSessionDialog - 系统提示词（T-SXPW-SPT）', () => {
       if (query === GET_ACP_CAPABILITIES) {
         return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
       }
-      if (query === GET_CONTROLLER_WORKSPACES_ENABLED) {
-        return { data: { controllerWorkspaces: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
+      if (query === GET_ENABLED_WORKING_DIRECTORIES) {
+        return { data: { workingDirectories: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
       }
       if (query === GET_ACP_SERVER_OPTIONS) {
         return { data: { acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null } }, loading: false };
@@ -716,7 +716,7 @@ describe('NewSessionDialog - 系统提示词（T-SXPW-SPT）', () => {
         onCreate={onCreate}
         existingWorktreePath="/repo/.worktrees/feat-a"
         existingControllerId="ctrl-1"
-        existingWorkspaceId="ws-1"
+        existingWorkingDirectoryId="ws-1"
       />,
     );
     return onCreate;
@@ -772,8 +772,8 @@ describe('NewSessionDialog - 系统提示词能力切换（T-SXPW-SPT5）', () =
       if (query === GET_ACP_CAPABILITIES) {
         return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
       }
-      if (query === GET_CONTROLLER_WORKSPACES_ENABLED) {
-        return { data: { controllerWorkspaces: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
+      if (query === GET_ENABLED_WORKING_DIRECTORIES) {
+        return { data: { workingDirectories: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
       }
       if (query === GET_ACP_SERVER_OPTIONS) {
         return { data: { acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null } }, loading: false };

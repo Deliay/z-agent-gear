@@ -7,13 +7,13 @@ import type { CloudHostCapabilitiesData, CloudHostData } from '@/graphql/types';
 interface SettingsCloudHostEntryProps {
   /** CLOUD_HOST_CAPABILITIES 结果；未开通（enabled=false）时不渲染入口 */
   capabilities?: CloudHostCapabilitiesData | null;
-  /** 创建云电脑后回调（设置页用于刷新控制器列表并下钻配置页） */
+  /** 创建云容器后回调（设置页用于刷新控制器列表并下钻配置页） */
   onCreated?: (cloudHost: CloudHostData) => void;
 }
 
 /**
- * 设置主视图右上角「+ 新建云电脑」入口。
- * 复用侧边栏同源的 NewCloudHostDialog 与云主机能力门控，避免设置页自建创建流程。
+ * 设置主视图右上角「+ 新建云容器」入口。
+ * 复用侧边栏同源的 NewCloudHostDialog 与云容器能力门控，避免设置页自建创建流程。
  */
 export default function SettingsCloudHostEntry({
   capabilities,
@@ -27,7 +27,7 @@ export default function SettingsCloudHostEntry({
     <>
       <Button type="button" size="sm" onClick={() => setOpen(true)}>
         <Plus className="size-3.5" aria-hidden="true" />
-        新建云电脑
+        新建云容器
       </Button>
       {open && (
         <NewCloudHostDialog

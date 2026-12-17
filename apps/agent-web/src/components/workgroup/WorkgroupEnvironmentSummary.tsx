@@ -24,9 +24,9 @@ function goalFirstLine(goal: string): string {
  * 工作组详情页头部「目标与环境」折叠摘要（#765 / PRD 功能点 1 / 提案 §5.8）。
  *
  * - 默认折叠：目标首行 + 关键环境胶囊；展开后展示完整目标、组默认配置、
- *   项目工作区（名称/路径/控制器）与工作目录策略；
+ *   工作目录（名称/路径/控制器）与工作目录策略；
  * - 缺失降级：目标空串 → 「未记录」；组默认配置缺失 → 「组默认配置未记录」；
- *   项目工作区缺失 → 「项目工作区不可用或已删除」；
+ *   工作目录缺失 → 「工作目录不可用或已删除」；
  * - 目标与配置创建后冻结，本组件无任何编辑入口。
  */
 export default function WorkgroupEnvironmentSummary({
@@ -36,7 +36,7 @@ export default function WorkgroupEnvironmentSummary({
 
   const goal = workgroup.goal ?? '';
   const agentConfig = workgroup.agentConfig ?? null;
-  const projectWorkspace = workgroup.projectWorkspace ?? null;
+  const workingDirectory = workgroup.workingDirectory ?? null;
 
   const harness = agentConfig ? harnessLabel(agentConfig.acpServerType) : '';
   const modeLabel = agentConfig?.modeId?.trim() ? agentConfig.modeId : '默认模式';
@@ -68,12 +68,12 @@ export default function WorkgroupEnvironmentSummary({
             <span className="rounded-full bg-muted px-1.5 py-0.5">
               {harness || '配置未记录'}
             </span>
-            {projectWorkspace ? (
+            {workingDirectory ? (
               <span
                 className="max-w-[140px] truncate rounded-full bg-muted px-1.5 py-0.5"
-                title={projectWorkspace.path}
+                title={workingDirectory.path}
               >
-                {projectWorkspace.name}
+                {workingDirectory.name}
               </span>
             ) : (
               <span className="rounded-full bg-muted px-1.5 py-0.5">环境不可用</span>
@@ -118,23 +118,24 @@ export default function WorkgroupEnvironmentSummary({
           </div>
 
           <div className="min-w-0">
-            <dt className="text-muted-foreground">项目工作区</dt>
+            <dt className="text-muted-foreground">工作目录</dt>
+            {/* data-testid 保留旧值以兼容既有组件/E2E 断言 */}
             <dd
               data-testid="workgroup-environment-workspace"
               className="mt-0.5 min-w-0 text-foreground"
             >
-              {projectWorkspace ? (
+              {workingDirectory ? (
                 <div className="space-y-0.5">
-                  <p className="min-w-0 truncate font-medium">{projectWorkspace.name}</p>
+                  <p className="min-w-0 truncate font-medium">{workingDirectory.name}</p>
                   <p className="min-w-0 break-all font-mono text-muted-foreground">
-                    {projectWorkspace.path}
+                    {workingDirectory.path}
                   </p>
                   <p className="min-w-0 truncate text-muted-foreground">
-                    控制器：{projectWorkspace.controllerName ?? '不可用'}
+                    控制器：{workingDirectory.controllerName ?? '不可用'}
                   </p>
                 </div>
               ) : (
-                '项目工作区不可用或已删除'
+                '工作目录不可用或已删除'
               )}
             </dd>
           </div>

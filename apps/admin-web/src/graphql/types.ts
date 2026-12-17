@@ -183,7 +183,7 @@ export interface GetBaseImageQuery {
 /** 参数字段类型（契约 CloudWorkloadParamType）。 */
 export type CloudWorkloadParamType = 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'BOOLEAN';
 
-/** 工作负载分类（契约 CloudWorkloadKind）：standard = 运行环境/工具，harness = 云电脑 */
+/** 工作负载分类（契约 CloudWorkloadKind）：standard = 运行环境/工具，harness = 云容器 */
 export type CloudWorkloadKind = 'STANDARD' | 'HARNESS';
 
 /** 工作负载可见性（契约 CloudWorkloadVisibility）：PUBLIC 默认；HIDDEN 仅名单内租户可见。 */
@@ -269,7 +269,7 @@ export interface CloudWorkloadInputData {
   visibleTenantIds?: string[];
 }
 
-/** 启动容器时对单个工作负载的选择与参数值（契约 CloudWorkloadSelectionInput）。 */
+/** 启动容器运行时实例时对单个工作负载的选择与参数值（契约 CloudWorkloadSelectionInput）。 */
 export interface CloudWorkloadSelectionData {
   workloadId: string;
   /** 缺省/缺字段 = 使用该字段默认值 */
@@ -331,7 +331,7 @@ export interface AdminDeleteCloudWorkloadMutation {
   adminDeleteCloudWorkload: boolean;
 }
 
-// ---------- 云端容器（contracts/admin-cloud-container.graphql） ----------
+// ---------- 容器运行时实例（contracts/admin-cloud-container.graphql） ----------
 
 export type CloudContainerStatus =
   | 'CREATING'
@@ -607,9 +607,9 @@ export interface AdminRemoveTenantMemberMutation {
   adminRemoveTenantMember: boolean;
 }
 
-// ---------- 容器规格（contracts/admin-cloud-spec.graphql） ----------
+// ---------- 云容器规格（contracts/admin-cloud-spec.graphql） ----------
 
-/** 后台容器规格视图（AdminCloudSpec）。 */
+/** 后台云容器规格视图（AdminCloudSpec）。 */
 export interface AdminCloudSpecData {
   id: string;
   /** trim 后 1..64，全局唯一 */
@@ -620,7 +620,7 @@ export interface AdminCloudSpecData {
   memoryGi: number;
   /** 临时存储 GiB；不限制规格恒 0 */
   ephemeralStorageGi: number;
-  /** 派生：三项全 0（不限制容器） */
+  /** 派生：三项全 0（不限制云容器） */
   unlimited: boolean;
   /** true 时仅 allowedTenantIds 内租户可见；空名单 = 无租户可见 */
   whitelistEnabled: boolean;

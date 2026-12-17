@@ -27,13 +27,16 @@ export function worktreeModeLabel(mode?: WorktreeMode | string | null): string {
   }
 }
 
-/** 成员覆盖请求标签：跟随组默认 / 独立副本 / 直接工作区 */
+/** 成员覆盖请求标签：跟随组默认 / 独立副本 / 直接工作目录 */
 export function memberWorktreeModeLabel(mode?: WorkgroupMemberWorktreeMode | string | null): string {
   switch (mode) {
     case 'ISOLATED':
       return '独立副本';
+    case 'WORKING_DIRECTORY':
+      return '直接工作目录';
     case 'WORKSPACE':
-      return '直接工作区';
+      // deprecated 兼容值：兼容窗口内旧值/旧缓存仍归一为 canonical 标签
+      return '直接工作目录';
     case 'INHERIT':
       return '跟随组默认';
     default:
@@ -41,7 +44,7 @@ export function memberWorktreeModeLabel(mode?: WorkgroupMemberWorktreeMode | str
   }
 }
 
-/** 生效范围标签：组共享 / 成员独立 / 直接工作区（null = 不持有副本） */
+/** 生效范围标签：组共享 / 成员独立 / 直接工作目录（null = 不持有副本） */
 export function worktreeScopeLabel(scope?: WorkgroupWorktreeScope | string | null): string {
   switch (scope) {
     case 'GROUP_SHARED':
@@ -49,7 +52,7 @@ export function worktreeScopeLabel(scope?: WorkgroupWorktreeScope | string | nul
     case 'MEMBER_ISOLATED':
       return '成员独立';
     default:
-      return '直接工作区';
+      return '直接工作目录';
   }
 }
 

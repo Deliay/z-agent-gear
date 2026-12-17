@@ -22,8 +22,8 @@ export default function SpecTable({ specs, onEdit, onDelete }: SpecTableProps) {
       <div className="rounded-lg border border-dashed">
         <EmptyState
           icon={Cpu}
-          title="暂无容器规格"
-          description="点击「新建规格」定义云电脑算力档位，并按租户白名单控制前台可见性"
+          title="暂无云容器规格"
+          description="点击「新建规格」定义云容器算力档位，并按租户白名单控制前台可见性"
         />
       </div>
     );

@@ -7,7 +7,7 @@ import {
 } from '../../components/cloud-host/cloud-host-status';
 import { CLOUD_HOST_STATUS_MATRIX } from '../status-matrix';
 
-describe('云电脑状态矩阵接入（T-CH-STATUS）', () => {
+describe('云容器状态矩阵接入（T-CH-STATUS）', () => {
   it('五态文案/圆点/徽标全部来自 Phase 1 状态矩阵', () => {
     const statuses = ['STARTING', 'RUNNING', 'STOPPING', 'STOPPED', 'FAILED'] as const;
     for (const status of statuses) {

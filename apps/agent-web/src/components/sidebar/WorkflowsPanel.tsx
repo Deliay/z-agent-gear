@@ -135,7 +135,7 @@ export default function WorkflowsPanel({
     if (!normalizedQuery) return sortedWorkflows;
     return sortedWorkflows.filter((instance) => {
       const name = instance.name.toLowerCase();
-      const wsName = (instance.workspace?.name ?? '').toLowerCase();
+      const wsName = (instance.workingDirectory?.name ?? '').toLowerCase();
       return name.includes(normalizedQuery) || wsName.includes(normalizedQuery);
     });
   }, [sortedWorkflows, normalizedQuery]);

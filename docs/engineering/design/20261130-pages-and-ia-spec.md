@@ -28,7 +28,7 @@ flowchart TD
     Shell --> Workflows["工作流实例 /workflows/:id<br/>DAG 画布 / 列表 + 节点与资源抽屉"]
     Shell --> Workgroups["多 Agent 工作组 /workgroups/:id<br/>会话 + 概览/消息/拓扑图"]
     Shell --> KB["知识库 /knowledge-bases/:kbId/*<br/>平台知识库编辑 + 仓库只读视图"]
-    Shell --> Infra["主机与网关 (HostsPanel)<br/>本地控制器 / 云电脑 / Worktree / 端口网关"]
+    Shell --> Infra["主机与网关 (HostsPanel)<br/>本地控制器 / 云容器 / 工作目录 / Worktree / 端口网关"]
     Shell --> Billing["费用中心 /billing<br/>余额 · 账单 · 调用明细 · API Keys"]
     Shell --> Settings["设置工作室 /settings<br/>7 类主从视图 + ?controllerId= 控制器配置"]
     Shell --> Team["团队管理<br/>/workspaces · /tenants/:tenantId/members"]
@@ -43,7 +43,7 @@ flowchart TD
 ### 2.1 登录页（`/login` — `LoginPage`）
 
 - **桌面端分栏工作室布局（`lg:grid-cols-12`）**：
-  - **左侧品牌画布（7 列）**：柔和的表面纹理背景 + `AgentGearLogo` 几何徽标 + 版本胶囊 + `MESH READY` 状态胶囊 + 产品名称「ZeroAsh's Agent Gear」+ 一句话定位与 3 条精炼能力锚点（多端 Agent 会话、工作流 DAG 编排、云端容器与本地控制器协同）；中段展示品牌化「节点实时拓扑（ACTIVE TOPOLOGY）」装饰控制台卡（三节点 + DAG 调度状态），底部展示版本号/主题快捷切换。
+  - **左侧品牌画布（7 列）**：柔和的表面纹理背景 + `AgentGearLogo` 几何徽标 + 版本胶囊 + `MESH READY` 状态胶囊 + 产品名称「ZeroAsh's Agent Gear」+ 一句话定位与 3 条精炼能力锚点（多端 Agent 会话、工作流 DAG 编排、云容器与本地控制器协同）；中段展示品牌化「节点实时拓扑（ACTIVE TOPOLOGY）」装饰控制台卡（三节点 + DAG 调度状态），底部展示版本号/主题快捷切换。
   - **右侧登录卡片（5 列）**：居中 `max-w-md` 浮起卡片（`Surface-3`，`rounded-xl border p-8`）：
     - 标题「欢迎回来」与副标题。
     - 用户名 + 密码表单（`LOGIN_MUTATION`），校验错误以语义化 `destructive-text` 内联横幅呈现。
@@ -67,7 +67,7 @@ flowchart TD
 
 ## 3. 主工作区三层外壳与全局弹层（`MainLayout`）
 
-保留 `#584` 性能不变量：`HOME_OVERVIEW` 单次聚合查询 15s 轮询、`useUserEventStream` SSE、云电脑 `STARTING → RUNNING` 自动跳转 `defaultSessionId`、`WorkspaceContextSyncBridge`。
+保留 `#584` 性能不变量：`HOME_OVERVIEW` 单次聚合查询 15s 轮询、`useUserEventStream` SSE、云容器 `STARTING → RUNNING` 自动跳转 `defaultSessionId`、`WorkspaceContextSyncBridge`。
 
 ### 3.1 Tier 1：`ActivityRail`（56px 固定宽，`Surface-0 --rail`）
 
@@ -82,14 +82,14 @@ flowchart TD
 
 - **顶部区（`ContextPanelHeader`）**：
   - 紧凑型 `WorkspaceSwitcher`（改用 `@base-ui/react` Select 替代原生 `<select>`，支持个人/团队工作区分组及管理员直达 `/workspaces`、`/tenants/:id/members`）。
-  - 领域标题栏：领域名称 + 活跃数（`tabular-nums`）+ 领域主新建按钮（会话「+ 新建」、工作流「+ 实例化」、工作组「+ 新建」、知识库「+ 新建知识库」、主机「+ 新建云电脑」）。
+  - 领域标题栏：领域名称 + 活跃数（`tabular-nums`）+ 领域主新建按钮（会话「+ 新建」、工作流「+ 实例化」、工作组「+ 新建」、知识库「+ 新建知识库」、主机「+ 新建云容器」）。
   - 搜索/筛选框（会话与工作流域）：内置本地实时筛选 + 右侧 `⌘K` 快捷键提示胶囊。
 - **领域专属面板（一次仅渲染当前激活领域）**：
-  1. **`SessionsPanel`**：置顶 `ReviewSection`（待审/已审）→ 活跃会话 2 行卡片（行 1：状态圆点 + 标题 + 待介入徽标；行 2：工作区/控制器 + 相对时间）→ 底部常驻折叠 `ArchivedSessionGroup`（**严禁显示归档计数**，点击展开后按需懒加载 `GET_ARCHIVED_SESSIONS`）。
+  1. **`SessionsPanel`**：置顶 `ReviewSection`（待审/已审）→ 活跃会话 2 行卡片（行 1：状态圆点 + 标题 + 待介入徽标；行 2：工作目录/控制器 + 相对时间）→ 底部常驻折叠 `ArchivedSessionGroup`（**严禁显示归档计数**，点击展开后按需懒加载 `GET_ARCHIVED_SESSIONS`）。
   2. **`WorkflowsPanel`**：活跃工作流实例 2 行卡片（状态圆点 + 名称 + 进度 `X/Y`；离线主机实例带「迁移继续」提示）→ 底部常驻折叠已归档分组（**严禁显示计数**，懒加载）。
   3. **`WorkgroupsPanel`**：工作组列表卡片（成员数 + 状态）+ `CreateWorkgroupDialog`。
   4. **`KnowledgeBasesPanel`**：平台知识库树（新建/设置/新建文档）+ 折叠式「仓库内建知识库」只读树（`RepoKnowledgeBaseSection`）。
-  5. **`HostsPanel`**：主机树（`本地控制器 / 云电脑 → 工作区 → Worktree 分组 → 会话`，保留 `+` 新建会话、设置齿轮、GitHub 初始化、删除 Worktree 确认弹窗）+ 底部「端口转发网关」分区（`GatewayItem` + `GatewayDialog`）。
+  5. **`HostsPanel`**：主机树（`本地控制器 / 云容器 → 工作目录 → Worktree 分组 → 会话`，保留 `+` 新建会话、设置齿轮、GitHub 初始化、删除 Worktree 确认弹窗）+ 底部「端口转发网关」分区（`GatewayItem` + `GatewayDialog`）。
 - **底部区（`ContextPanelFooter`）**：
   - 桌面端精简为单行：用户名胶囊 + `TodoListPanel`（铃铛未读角标 + Popover + `immediate` 优先级待办互斥自动弹窗 + 一键已读）+ `ThemeToggle`（浅色 / 深色 / 跟随系统三态切换）。
 
@@ -144,7 +144,7 @@ flowchart TD
 ### 4.3 工作流工作室与实例详情（`/workflows/:id` — `WorkflowInstancePage`）
 
 - **`WorkflowTopBar`（`h-12 border-b bg-card/70 px-4`）**：名称 + 重命名按钮 + 状态与节点完成进度胶囊（`4/6`，`tabular-nums`）+ `EnvCapsulePopover` + 关联 PR 芯片 + 待人工审批琥珀胶囊（有人类节点待办/会话待处理交互时显示）+ 分段视图切换器（`画布` / `列表`，**默认画布**，持久化 `localStorage`）+「实例资源」抽屉按钮（画布模式随时呼出）+ 更多操作菜单（归档 / 删除）。
-- **`WorkflowAlertBanners`**：离线控制器/云主机保护横幅（含「迁移至在线环境继续」→ `ContinueWorkflowDialog`）+ 阻断/失败节点告警条（`AlertTriangle` 图标，点击直达对应节点抽屉或会话）。
+- **`WorkflowAlertBanners`**：离线控制器/云容器保护横幅（含「迁移至在线环境继续」→ `ContinueWorkflowDialog`）+ 阻断/失败节点告警条（`AlertTriangle` 图标，点击直达对应节点抽屉或会话）。
 - **画布视图（`WorkflowGraphView`）**：`@xyflow/react` + `@dagrejs/dagre` 纵向 DAG；`WorkflowNodeCard` 采用 `Surface-3` 卡片 + 左侧 `4px` 语义状态竖条 + 返工次数徽标 + 模型/Harness 标签 + 待人工介入琥珀 `!` 脉冲标 + 选中态 `ring-2 ring-primary/60`；Controls 与 MiniMap 完整适配亮/暗 Token。
 - **列表视图（`WorkflowNodeTree` + 右侧 `BlackboardPanel` & `WorkflowContextPanel`）**：卡片化层级节点树 + 结构化黑板产物/垃圾桶/PR 链接/追加提示词面板。
 - **抽屉与侧面板**：
@@ -187,14 +187,14 @@ flowchart TD
     1. **账号与安全**：个人资料与退出登录、`ExternalLoginBindingSection`（OIDC/GitHub 绑定）、`HarnessLoginSection`（条件展示，控制器 ≥2.26.0）。
     2. **Git 与 GitHub**：`GithubBindingSection`（账号导入/解绑/仓库列表）+ `GitSettingsSection`（提交者姓名/邮箱、Bot Co-Author 开关）。
     3. **模型与供应商**：`ProviderSection`（供应商增删改查与来源徽标）+ `ModelSection`（分组、自定义模型、批量操作栏）。
-    4. **控制器与云电脑**：`ControllerListSection`（生成/重置本地控制器密钥、在线状态、点击任一控制器无缝下钻至 `?controllerId=`）。
+    4. **控制器与云容器**：`ControllerListSection`（生成/重置本地控制器密钥、在线状态、点击任一控制器无缝下钻至 `?controllerId=`）。
     5. **MCP 与自定义工具**：`McpRegistrySection`（内置注册表）、`ValutSection`（密钥库）、`CustomMcpSection`（自定义 stdio/HTTP MCP）、`CustomToolSection`（含 `FragmentEditor` / `ArgsListEditor` / `CommandTemplate`）。
     6. **工作流编排**：`WorkflowSection`（工作流模板与配置列表，打开 `TemplateEditorDialog` / `WorkflowGraphEditor` / `ConfigureWorkflowDialog`）。
     7. **云存储**（能力门控）：`CloudStorageSection`（新建、详情、Fork 云存储）。
 - **控制器详情子页（`/settings?controllerId=:id` — `ControllerConfigPage`）**：
-  - 顶部统一面包屑返回栏：`设置中心 / 控制器与云电脑 / <主机名>`。
+  - 顶部统一面包屑返回栏：`设置中心 / 控制器与云容器 / <主机名>`。
   - 顶部摘要卡：`CloudHostPanel`（状态、活跃会话、Harness、规格与小时计费、agent-gear 版本与一键远程升级 2s 轮询、挂载云存储、停机/删除弹窗）或 `LocalAgentGearVersionCard`（版本与可复制 npm/pnpm 升级命令）。
-  - 下方 6 个水平 Underline Tab：**工作区**（`WorkspaceSection` + `DirectoryPicker`）、**Harness 工具**、**默认 MCP**、**工作负载**（仅云主机）、**GitHub 联动**（项目初始化与 Issues 联动弹窗）、**仓库工作流**（`RepoWorkflowSection`）。
+  - 下方 6 个水平 Underline Tab：**工作目录**（`WorkingDirectorySection` + `DirectoryPicker`）、**Harness 工具**、**默认 MCP**、**工作负载**（仅云容器）、**GitHub 联动**（项目初始化与 Issues 联动弹窗）、**仓库工作流**（`RepoWorkflowSection`）。
 
 ---
 

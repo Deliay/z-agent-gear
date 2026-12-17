@@ -11,8 +11,8 @@ export const HARNESS_LOGIN_MIN_AGENT_GEAR_VERSION = '2.26.0'
 export const HARNESS_SERVER_TYPE = 'kimi_code'
 
 /**
- * HarnessType（云电脑 harnessTypes 契约枚举，大写）——**与 ACP ServerType 大小写不同**，
- * 云电脑候选判定必须按此枚举比较（`harnessTypes` 落库为 `KIMI_CODE`）。
+ * HarnessType（云容器 harnessTypes 契约枚举，大写）——**与 ACP ServerType 大小写不同**，
+ * 云容器候选判定必须按此枚举比较（`harnessTypes` 落库为 `KIMI_CODE`）。
  */
 export const HARNESS_TYPE_FOR_SERVER: Record<string, HarnessType> = {
   [HARNESS_SERVER_TYPE]: 'KIMI_CODE',
@@ -45,7 +45,7 @@ export interface HarnessLoginCandidateController {
   } | null
 }
 
-/** 可主动登录的控制器：在线 ∧（云电脑须包含 KIMI_CODE 且未软删）∧ agent-gear ≥ 2.26.0。 */
+/** 可主动登录的控制器：在线 ∧（云容器须包含 KIMI_CODE 且未软删）∧ agent-gear ≥ 2.26.0。 */
 export function isHarnessLoginCandidate(controller: HarnessLoginCandidateController): boolean {
   if (controller.status !== 'online') return false
   if (controller.type === 'cloud') {

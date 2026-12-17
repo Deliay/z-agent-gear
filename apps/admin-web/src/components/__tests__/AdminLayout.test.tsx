@@ -53,8 +53,8 @@ describe('AdminLayout', () => {
     }
 
     const expected: Array<[string, string]> = [
-      ['云端容器', '/cloud-containers'],
-      ['容器规格', '/cloud-host-specs'],
+      ['容器运行时实例', '/cloud-containers'],
+      ['云容器规格', '/cloud-host-specs'],
       ['工作负载', '/cloud-workloads'],
       ['基础镜像', '/base-images'],
       ['模型配置', '/models'],

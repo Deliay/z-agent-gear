@@ -41,7 +41,7 @@ const QUICK_CREATE_ITEMS: QuickCreateItem[] = [
   {
     kind: 'session',
     label: '快速拉起会话',
-    description: '选择控制器、工作区与 Harness 后开始对话',
+    description: '选择控制器、工作目录与 Harness 后开始对话',
     icon: MessageSquarePlus,
   },
   {
@@ -70,7 +70,7 @@ export default function QuickCreatePanel() {
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const controllers = useMemo(() => data?.controllers ?? [], [data?.controllers]);
-  // 不可回退口径（F12）：工作区/控制器仅展示在线可用，离线控制器不得被回退选中
+  // 不可回退口径（F12）：工作目录/控制器仅展示在线可用，离线控制器不得被回退选中
   const onlineControllers = useMemo(
     () => controllers.filter((controller) => controller.status === 'online'),
     [controllers],

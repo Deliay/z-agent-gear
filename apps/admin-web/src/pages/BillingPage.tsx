@@ -420,7 +420,7 @@ export default function BillingPage() {
                     }}
                   >
                     <option value="">全部</option>
-                    <option value="container">容器</option>
+                    <option value="container">云容器</option>
                     <option value="model">模型</option>
                     <option value="manual">手工</option>
                     <option value="storage">存储</option>

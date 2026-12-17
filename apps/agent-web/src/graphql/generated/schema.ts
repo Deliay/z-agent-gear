@@ -376,6 +376,8 @@ export type CloudHost = {
   controllerId: Scalars['ID']['output'];
   createdAt: Scalars['String']['output'];
   defaultSessionId?: Maybe<Scalars['ID']['output']>;
+  defaultWorkingDirectory: Scalars['String']['output'];
+  /** @deprecated use defaultWorkingDirectory */
   defaultWorkspace: Scalars['String']['output'];
   deletedAt?: Maybe<Scalars['String']['output']>;
   failureReason?: Maybe<Scalars['String']['output']>;
@@ -383,6 +385,8 @@ export type CloudHost = {
   harnessKeys: Array<Scalars['String']['output']>;
   /** @deprecated use harnessKeys */
   harnessTypes: Array<HarnessType>;
+  hasDefaultWorkingDirectory: Scalars['Boolean']['output'];
+  /** @deprecated use hasDefaultWorkingDirectory */
   hasDefaultWorkspace: Scalars['Boolean']['output'];
   id: Scalars['ID']['output'];
   name: Scalars['String']['output'];
@@ -392,6 +396,7 @@ export type CloudHost = {
   stoppedAt?: Maybe<Scalars['String']['output']>;
   storage?: Maybe<CloudStorageSummary>;
   storageRestoring: Scalars['Boolean']['output'];
+  workingDirectoryId?: Maybe<Scalars['ID']['output']>;
   workloadInstalling?: Maybe<Scalars['String']['output']>;
   workspaceId: Scalars['ID']['output'];
 };
@@ -413,7 +418,7 @@ export type CloudHostBillingQuote = {
   __typename?: 'CloudHostBillingQuote';
   availableBalance?: Maybe<Scalars['Float']['output']>;
   createCredits: Scalars['Float']['output'];
-  /** @deprecated 新版云电脑按规格小时计费，仅旧版云电脑详情保留展示 */
+  /** @deprecated 新版云容器按规格小时计费，仅旧版云容器详情保留展示 */
   perMinuteCredits: Scalars['Float']['output'];
 };
 
@@ -444,20 +449,24 @@ export type CloudHostIssuesLinkage = {
   configuredWorkflowId: Scalars['ID']['output'];
   configuredWorkflowName: Scalars['String']['output'];
   controllerId: Scalars['ID']['output'];
+  /** @deprecated use workingDirectoryId */
   controllerWorkspaceId?: Maybe<Scalars['ID']['output']>;
   createdAt: Scalars['String']['output'];
   id: Scalars['ID']['output'];
   labelName: Scalars['String']['output'];
   repoFullNames: Array<Scalars['String']['output']>;
   updatedAt: Scalars['String']['output'];
+  workingDirectoryId?: Maybe<Scalars['ID']['output']>;
 };
 
 export type CloudHostIssuesLinkageInput = {
   configuredWorkflowId: Scalars['ID']['input'];
   controllerId: Scalars['ID']['input'];
+  /** @deprecated use workingDirectoryId */
   controllerWorkspaceId?: InputMaybe<Scalars['ID']['input']>;
   labelName: Scalars['String']['input'];
   repoFullNames: Array<Scalars['String']['input']>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 export type CloudHostSessionSummary = {
@@ -717,7 +726,9 @@ export type ConfigureRepoWorkflowInput = {
   fileName: Scalars['String']['input'];
   name: Scalars['String']['input'];
   nodes: Array<ConfiguredWorkflowNodeInput>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  /** @deprecated use workingDirectoryId */
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 export type ConfigureWorkflowInput = {
@@ -739,6 +750,8 @@ export type ConfiguredWorkflow = {
   sourceRepoPath?: Maybe<Scalars['String']['output']>;
   sourceTemplateId?: Maybe<Scalars['ID']['output']>;
   sourceTemplateVersion?: Maybe<Scalars['Int']['output']>;
+  sourceWorkingDirectoryId?: Maybe<Scalars['ID']['output']>;
+  /** @deprecated use sourceWorkingDirectoryId */
   sourceWorkspaceId?: Maybe<Scalars['ID']['output']>;
   updatedAt: Scalars['String']['output'];
 };
@@ -790,7 +803,9 @@ export type ContinueWorkflowInstanceInput = {
   controllerId: Scalars['ID']['input'];
   createWorkflowWorktree?: InputMaybe<Scalars['Boolean']['input']>;
   harnessMappings: Array<NodeHarnessMappingInput>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  /** @deprecated use workingDirectoryId */
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 export type Controller = {
@@ -957,7 +972,9 @@ export type CreateSessionInput = {
   modeId?: InputMaybe<Scalars['ID']['input']>;
   modelId?: InputMaybe<Scalars['ID']['input']>;
   systemPrompt?: InputMaybe<Scalars['String']['input']>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  /** @deprecated use workingDirectoryId */
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
   worktreeBranchSuffix?: InputMaybe<Scalars['String']['input']>;
 };
 
@@ -982,14 +999,21 @@ export type CreateWebhookEndpointInput = {
 export type CreateWorkgroupInput = {
   acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
-  controllerWorkspaceId: Scalars['ID']['input'];
+  /** @deprecated use workingDirectoryId */
+  controllerWorkspaceId?: InputMaybe<Scalars['ID']['input']>;
   goal: Scalars['String']['input'];
   initNewWorktree?: InputMaybe<Scalars['Boolean']['input']>;
   isolationMode?: InputMaybe<ResourceScopeIsolationMode>;
   modeId?: InputMaybe<Scalars['String']['input']>;
   modelId?: InputMaybe<Scalars['String']['input']>;
   name: Scalars['String']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
   worktreeMode?: InputMaybe<WorktreeMode>;
+};
+
+export type CreateWorkingDirectoryInput = {
+  controllerId: Scalars['ID']['input'];
+  path: Scalars['String']['input'];
 };
 
 export type CreateWorkspaceInput = {
@@ -1439,7 +1463,9 @@ export type HomeOverview = {
   unreadTodoCount: Scalars['Int']['output'];
   workflowInstances: Array<WorkflowInstance>;
   workflowTemplates: Array<WorkflowTemplate>;
+  workingDirectories: Array<WorkingDirectory>;
   workspaceContext: WorkspaceContext;
+  /** @deprecated use workingDirectories */
   workspaces: Array<ControllerWorkspace>;
 };
 
@@ -1473,7 +1499,9 @@ export type InstantiateWorkflowInput = {
   nodes: Array<ConfiguredWorkflowNodeInput>;
   source: InstantiateSource;
   templateId?: InputMaybe<Scalars['ID']['input']>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  /** @deprecated use workingDirectoryId */
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 export type InvoiceItem = {
@@ -1693,6 +1721,8 @@ export type Mutation = {
   cancelSessionTerminal: CancelSessionTerminalPayload;
   changeTenantMemberRole: WorkspaceMember;
   cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
+  clearWorkingDirectories: Scalars['Boolean']['output'];
+  /** @deprecated use clearWorkingDirectories */
   clearWorkspaces: Scalars['Boolean']['output'];
   closeSession: Scalars['Boolean']['output'];
   commitSessionChanges: CommitChangesPayload;
@@ -1725,6 +1755,8 @@ export type Mutation = {
   createWebhookEndpoint: WebhookEndpoint;
   createWorkflowTemplate: WorkflowTemplate;
   createWorkgroup: Workgroup;
+  createWorkingDirectory: WorkingDirectory;
+  /** @deprecated use createWorkingDirectory */
   createWorkspace: ControllerWorkspace;
   deleteCloudHost: Scalars['Boolean']['output'];
   deleteCloudHostIssuesLinkage: Scalars['Boolean']['output'];
@@ -1744,6 +1776,8 @@ export type Mutation = {
   deleteWorkflowInstance: Scalars['Boolean']['output'];
   deleteWorkflowTemplate: Scalars['Boolean']['output'];
   deleteWorkgroup: Scalars['Boolean']['output'];
+  deleteWorkingDirectory: Scalars['Boolean']['output'];
+  /** @deprecated use deleteWorkingDirectory */
   deleteWorkspace: Scalars['Boolean']['output'];
   deleteWorktree: DeleteWorktreeResult;
   destroyCloudStorage: CloudStorage;
@@ -1813,6 +1847,8 @@ export type Mutation = {
   setSessionMode: Scalars['Boolean']['output'];
   setSessionModel: Scalars['Boolean']['output'];
   setWorkflowAdditionalPrompt: WorkflowInstance;
+  setWorkingDirectoryDefaultBranch: WorkingDirectory;
+  /** @deprecated use setWorkingDirectoryDefaultBranch */
   setWorkspaceDefaultBranch: ControllerWorkspace;
   setupCloudHostGithubProject: CloudHostSetupOperation;
   stageSessionGitFiles: StageGitFilesPayload;
@@ -1827,6 +1863,8 @@ export type Mutation = {
   testWebhookEndpoint: WebhookTestResult;
   toggleModel: Model;
   toggleProvider: Provider;
+  toggleWorkingDirectory: WorkingDirectory;
+  /** @deprecated use toggleWorkingDirectory */
   toggleWorkspace: ControllerWorkspace;
   /** 在线活跃心跳（页面可见 + SSE 连接时上报；visible=false 立即失效） */
   touchNotificationActivity: Scalars['Boolean']['output'];
@@ -1859,6 +1897,8 @@ export type Mutation = {
   updateWorkflowNode: WorkflowNode;
   updateWorkflowTemplate: WorkflowTemplate;
   upgradeCloudHostAgentGear: CloudHostAgentGearUpgradeResult;
+  workingDirectoryArchiveImpact: WorkingDirectoryArchiveImpact;
+  /** @deprecated use workingDirectoryArchiveImpact */
   workspaceArchiveImpact: WorkspaceArchiveImpact;
 };
 
@@ -1957,6 +1997,11 @@ export type MutationChangeTenantMemberRoleArgs = {
 
 
 export type MutationCleanupCloudHostIssuesLabelsArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationClearWorkingDirectoriesArgs = {
   controllerId: Scalars['ID']['input'];
 };
 
@@ -2132,6 +2177,11 @@ export type MutationCreateWorkgroupArgs = {
 };
 
 
+export type MutationCreateWorkingDirectoryArgs = {
+  input: CreateWorkingDirectoryInput;
+};
+
+
 export type MutationCreateWorkspaceArgs = {
   input: CreateWorkspaceInput;
 };
@@ -2231,6 +2281,11 @@ export type MutationDeleteWorkgroupArgs = {
 };
 
 
+export type MutationDeleteWorkingDirectoryArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationDeleteWorkspaceArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2238,7 +2293,8 @@ export type MutationDeleteWorkspaceArgs = {
 
 export type MutationDeleteWorktreeArgs = {
   controllerId: Scalars['ID']['input'];
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
   worktreePath: Scalars['String']['input'];
 };
 
@@ -2322,13 +2378,15 @@ export type MutationImportHistorySessionsArgs = {
   acpServerType?: InputMaybe<Scalars['String']['input']>;
   controllerId: Scalars['ID']['input'];
   sessionIds: Array<Scalars['String']['input']>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
 export type MutationInitGitRepoArgs = {
   controllerId: Scalars['ID']['input'];
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -2624,6 +2682,12 @@ export type MutationSetWorkflowAdditionalPromptArgs = {
 };
 
 
+export type MutationSetWorkingDirectoryDefaultBranchArgs = {
+  defaultBranch: Scalars['String']['input'];
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationSetWorkspaceDefaultBranchArgs = {
   defaultBranch: Scalars['String']['input'];
   id: Scalars['ID']['input'];
@@ -2689,6 +2753,11 @@ export type MutationToggleModelArgs = {
 
 
 export type MutationToggleProviderArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationToggleWorkingDirectoryArgs = {
   id: Scalars['ID']['input'];
 };
 
@@ -2850,6 +2919,11 @@ export type MutationUpdateWorkflowTemplateArgs = {
 
 export type MutationUpgradeCloudHostAgentGearArgs = {
   controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationWorkingDirectoryArchiveImpactArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -3110,12 +3184,13 @@ export type Query = {
   cloudStorageBillingQuote: CloudStorageBillingQuote;
   cloudStorageCapabilities: CloudStorageCapabilities;
   cloudStorages: Array<CloudStorage>;
-  /** 当前成员的提交人设置（对云电脑与本地 Worktree 生效（本地非 Worktree 提交仍由本机 git 配置决定））；从未保存返回 UNSET 默认值 */
+  /** 当前成员的提交人设置（对云容器与本地 Worktree 生效（本地非 Worktree 提交仍由本机 git 配置决定））；从未保存返回 UNSET 默认值 */
   commitSettings: CommitSettings;
   configuredWorkflow?: Maybe<ConfiguredWorkflow>;
   configuredWorkflows: Array<ConfiguredWorkflow>;
   controller?: Maybe<Controller>;
   controllerKeys: Array<ControllerKey>;
+  /** @deprecated use workingDirectories */
   controllerWorkspaces: Array<ControllerWorkspace>;
   controllers: Array<Controller>;
   customMcpServer?: Maybe<CustomMcpServer>;
@@ -3187,6 +3262,7 @@ export type Query = {
   tenantMembers: Array<WorkspaceMember>;
   valutEntries: Array<ValutNamespaceGroup>;
   valutManualOptions: Array<ValutEntry>;
+  visibleWorkingDirectories: Array<WorkingDirectory>;
   workflowInstance?: Maybe<WorkflowInstance>;
   workflowInstances: WorkflowInstanceConnection;
   workflowTemplate?: Maybe<WorkflowTemplate>;
@@ -3197,8 +3273,12 @@ export type Query = {
   workgroupSummaries: Array<WorkgroupSummary>;
   workgroupWorktrees: Array<WorkgroupWorktree>;
   workgroups: Array<Workgroup>;
+  workingDirectories: Array<WorkingDirectory>;
+  workingDirectoryWorktrees: Array<WorkingDirectoryWorktree>;
   workspaceMembers: Array<WorkspaceMember>;
+  /** @deprecated use workingDirectoryWorktrees */
   workspaceWorktrees: Array<WorkspaceWorktree>;
+  /** @deprecated use visibleWorkingDirectories */
   workspaces: Array<ControllerWorkspace>;
 };
 
@@ -3298,7 +3378,8 @@ export type QueryCustomToolArgs = {
 
 export type QueryDetectGitRepoArgs = {
   controllerId: Scalars['ID']['input'];
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3342,7 +3423,8 @@ export type QueryListHistorySessionsArgs = {
   acpServerType?: InputMaybe<Scalars['String']['input']>;
   controllerId: Scalars['ID']['input'];
   cursor?: InputMaybe<Scalars['String']['input']>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3427,12 +3509,14 @@ export type QueryRepoKnowledgeBaseDocumentChildrenArgs = {
 
 export type QueryRepoKnowledgeBasesArgs = {
   refresh?: InputMaybe<Scalars['Boolean']['input']>;
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
 export type QueryRepoWorkflowTemplatesArgs = {
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3535,6 +3619,7 @@ export type QueryWorkflowInstancesArgs = {
   archived?: InputMaybe<Scalars['Boolean']['input']>;
   controllerId?: InputMaybe<Scalars['ID']['input']>;
   first?: InputMaybe<Scalars['Int']['input']>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
@@ -3574,6 +3659,18 @@ export type QueryWorkgroupsArgs = {
 };
 
 
+export type QueryWorkingDirectoriesArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkingDirectoryWorktreesArgs = {
+  controllerId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
 export type QueryWorkspaceMembersArgs = {
   workspaceId: Scalars['ID']['input'];
 };
@@ -3581,7 +3678,8 @@ export type QueryWorkspaceMembersArgs = {
 
 export type QueryWorkspaceWorktreesArgs = {
   controllerId: Scalars['ID']['input'];
-  workspaceId: Scalars['ID']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 export type QueuedPrompt = {
@@ -3653,6 +3751,8 @@ export type RepoKnowledgeBase = {
   source: RepoKnowledgeBaseSource;
   truncated: Scalars['Boolean']['output'];
   valid: Scalars['Boolean']['output'];
+  workingDirectoryId: Scalars['ID']['output'];
+  /** @deprecated use workingDirectoryId */
   workspaceId: Scalars['ID']['output'];
 };
 
@@ -3673,7 +3773,11 @@ export type RepoKnowledgeBaseHost = {
   controllerName: Scalars['String']['output'];
   controllerType: ControllerType;
   scanSupported: Scalars['Boolean']['output'];
+  workingDirectoryId: Scalars['ID']['output'];
+  workingDirectoryName: Scalars['String']['output'];
+  /** @deprecated use workingDirectoryId */
   workspaceId: Scalars['ID']['output'];
+  /** @deprecated use workingDirectoryName */
   workspaceName: Scalars['String']['output'];
 };
 
@@ -3838,6 +3942,7 @@ export type Session = {
   workflowNodeId?: Maybe<Scalars['ID']['output']>;
   workgroupInstanceId?: Maybe<Scalars['ID']['output']>;
   workgroupMemberId?: Maybe<Scalars['ID']['output']>;
+  workingDirectoryId?: Maybe<Scalars['ID']['output']>;
   worktreeBranch?: Maybe<Scalars['String']['output']>;
   worktreePath?: Maybe<Scalars['String']['output']>;
 };
@@ -4364,8 +4469,12 @@ export type WorkflowContinuation = {
   __typename?: 'WorkflowContinuation';
   at: Scalars['String']['output'];
   fromControllerId: Scalars['ID']['output'];
+  fromWorkingDirectoryId: Scalars['ID']['output'];
+  /** @deprecated use fromWorkingDirectoryId */
   fromWorkspaceId: Scalars['ID']['output'];
   toControllerId: Scalars['ID']['output'];
+  toWorkingDirectoryId: Scalars['ID']['output'];
+  /** @deprecated use toWorkingDirectoryId */
   toWorkspaceId: Scalars['ID']['output'];
 };
 
@@ -4397,7 +4506,11 @@ export type WorkflowInstance = {
   updatedAt: Scalars['String']['output'];
   workflowWorktreeBranch?: Maybe<Scalars['String']['output']>;
   workflowWorktreePath?: Maybe<Scalars['String']['output']>;
+  workingDirectory?: Maybe<WorkingDirectory>;
+  workingDirectoryId: Scalars['ID']['output'];
+  /** @deprecated use workingDirectory */
   workspace?: Maybe<ControllerWorkspace>;
+  /** @deprecated use workingDirectoryId */
   workspaceId: Scalars['ID']['output'];
 };
 
@@ -4575,12 +4688,14 @@ export type Workgroup = {
   members: Array<WorkgroupMember>;
   messages: Array<WorkgroupMessage>;
   name: Scalars['String']['output'];
+  /** @deprecated use workingDirectory */
   projectWorkspace?: Maybe<WorkgroupProjectWorkspace>;
   resourceScope?: Maybe<ResourceScope>;
   resourceScopeRelation?: Maybe<ResourceScopeRelation>;
   resourceUnreleased: Scalars['Boolean']['output'];
   status: WorkgroupStatus;
   unreadForHuman: Scalars['Int']['output'];
+  workingDirectory?: Maybe<WorkgroupWorkingDirectory>;
   workspaceId: Scalars['ID']['output'];
   worktreeBranch?: Maybe<Scalars['String']['output']>;
   worktreeCleanupAttemptedAt?: Maybe<Scalars['String']['output']>;
@@ -4663,6 +4778,7 @@ export type WorkgroupMemberState =
 export type WorkgroupMemberWorktreeMode =
   | 'INHERIT'
   | 'ISOLATED'
+  | 'WORKING_DIRECTORY'
   | 'WORKSPACE';
 
 export type WorkgroupMessage = {
@@ -4746,6 +4862,14 @@ export type WorkgroupSummary = {
   unreadForHuman: Scalars['Int']['output'];
 };
 
+export type WorkgroupWorkingDirectory = {
+  __typename?: 'WorkgroupWorkingDirectory';
+  controllerName?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+};
+
 export type WorkgroupWorktree = {
   __typename?: 'WorkgroupWorktree';
   acpServerType: Scalars['String']['output'];
@@ -4795,6 +4919,34 @@ export type WorkgroupWorktreeItemResult = {
 export type WorkgroupWorktreeScope =
   | 'GROUP_SHARED'
   | 'MEMBER_ISOLATED';
+
+export type WorkingDirectory = {
+  __typename?: 'WorkingDirectory';
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  defaultBranch?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  isEnabled: Scalars['Boolean']['output'];
+  isGitRepo?: Maybe<Scalars['Boolean']['output']>;
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  userId: Scalars['ID']['output'];
+  worktrees: Array<WorkingDirectoryWorktree>;
+};
+
+export type WorkingDirectoryArchiveImpact = {
+  __typename?: 'WorkingDirectoryArchiveImpact';
+  sessionCount: Scalars['Int']['output'];
+};
+
+export type WorkingDirectoryWorktree = {
+  __typename?: 'WorkingDirectoryWorktree';
+  branch?: Maybe<Scalars['String']['output']>;
+  path: Scalars['String']['output'];
+  sessionCount: Scalars['Int']['output'];
+  sessions: Array<Session>;
+};
 
 export type Workspace = {
   __typename?: 'Workspace';

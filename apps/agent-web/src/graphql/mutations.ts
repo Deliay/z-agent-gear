@@ -203,9 +203,9 @@ export const UPDATE_SESSION_TITLE = gql`
   }
 `
 
-export const CREATE_WORKSPACE = gql`
-  mutation CreateWorkspace($input: CreateWorkspaceInput!) {
-    createWorkspace(input: $input) {
+export const CREATE_WORKING_DIRECTORY = gql`
+  mutation CreateWorkingDirectory($input: CreateWorkingDirectoryInput!) {
+    createWorkingDirectory(input: $input) {
       id
       userId
       controllerId
@@ -218,21 +218,21 @@ export const CREATE_WORKSPACE = gql`
   }
 `
 
-export const DELETE_WORKSPACE = gql`
-  mutation DeleteWorkspace($id: ID!) {
-    deleteWorkspace(id: $id)
+export const DELETE_WORKING_DIRECTORY = gql`
+  mutation DeleteWorkingDirectory($id: ID!) {
+    deleteWorkingDirectory(id: $id)
   }
 `
 
-export const CLEAR_WORKSPACES = gql`
-  mutation ClearWorkspaces($controllerId: ID!) {
-    clearWorkspaces(controllerId: $controllerId)
+export const CLEAR_WORKING_DIRECTORIES = gql`
+  mutation ClearWorkingDirectories($controllerId: ID!) {
+    clearWorkingDirectories(controllerId: $controllerId)
   }
 `
 
-export const TOGGLE_WORKSPACE = gql`
-  mutation ToggleWorkspace($id: ID!) {
-    toggleWorkspace(id: $id) {
+export const TOGGLE_WORKING_DIRECTORY = gql`
+  mutation ToggleWorkingDirectory($id: ID!) {
+    toggleWorkingDirectory(id: $id) {
       id
       isEnabled
     }
@@ -277,12 +277,12 @@ export const LOGOUT_ACP_SESSION = gql`
 `
 
 /**
- * 删除工作区影响预查询：将连带归档的普通会话数（删除/清空确认提示，与实际归档同口径）。
+ * 删除工作目录影响预查询：将连带归档的普通会话数（删除/清空确认提示，与实际归档同口径）。
  * 契约位置为 Mutation（`contracts/agent-session.graphql`），必须经 `useMutation` 执行。
  */
-export const WORKSPACE_ARCHIVE_IMPACT = gql`
-  mutation WorkspaceArchiveImpact($id: ID!) {
-    workspaceArchiveImpact(id: $id) {
+export const WORKING_DIRECTORY_ARCHIVE_IMPACT = gql`
+  mutation WorkingDirectoryArchiveImpact($id: ID!) {
+    workingDirectoryArchiveImpact(id: $id) {
       sessionCount
     }
   }
@@ -537,8 +537,8 @@ export const SET_SESSION_CONFIG_OPTION = gql`
 `;
 
 export const IMPORT_HISTORY_SESSIONS = gql`
-  mutation ImportHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: String = "opencode", $sessionIds: [String!]!) {
-    importHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, sessionIds: $sessionIds) {
+  mutation ImportHistorySessions($controllerId: ID!, $workingDirectoryId: ID!, $acpServerType: String = "opencode", $sessionIds: [String!]!) {
+    importHistorySessions(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, acpServerType: $acpServerType, sessionIds: $sessionIds) {
       sessionId
       acpSessionId
       title
@@ -561,14 +561,14 @@ export const REFRESH_ACP_CAPABILITIES = gql`
 `
 
 export const INIT_GIT_REPO = gql`
-  mutation InitGitRepo($controllerId: ID!, $workspaceId: ID!) {
-    initGitRepo(controllerId: $controllerId, workspaceId: $workspaceId)
+  mutation InitGitRepo($controllerId: ID!, $workingDirectoryId: ID!) {
+    initGitRepo(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId)
   }
 `
 
-export const SET_WORKSPACE_DEFAULT_BRANCH = gql`
-  mutation SetWorkspaceDefaultBranch($id: ID!, $defaultBranch: String!) {
-    setWorkspaceDefaultBranch(id: $id, defaultBranch: $defaultBranch) {
+export const SET_WORKING_DIRECTORY_DEFAULT_BRANCH = gql`
+  mutation SetWorkingDirectoryDefaultBranch($id: ID!, $defaultBranch: String!) {
+    setWorkingDirectoryDefaultBranch(id: $id, defaultBranch: $defaultBranch) {
       id
       defaultBranch
     }
@@ -693,8 +693,8 @@ export const UPDATE_GLOBAL_PERMISSION_TIMEOUT = gql`
 `
 
 export const DELETE_WORKTREE = gql`
-  mutation DeleteWorktree($controllerId: ID!, $workspaceId: ID!, $worktreePath: String!) {
-    deleteWorktree(controllerId: $controllerId, workspaceId: $workspaceId, worktreePath: $worktreePath) {
+  mutation DeleteWorktree($controllerId: ID!, $workingDirectoryId: ID!, $worktreePath: String!) {
+    deleteWorktree(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, worktreePath: $worktreePath) {
       success
       closedSessionIds
       failures {
@@ -736,7 +736,7 @@ export const REGENERATE_CONTROLLER_KEY = gql`
   }
 `
 
-// ---------- 云电脑（contracts/cloud-host.graphql） ----------
+// ---------- 云容器（contracts/cloud-host.graphql） ----------
 
 export const CREATE_CLOUD_HOST = gql`
   mutation CreateCloudHost($input: CreateCloudHostInput!) {
@@ -750,7 +750,7 @@ export const CREATE_CLOUD_HOST = gql`
       activeSessionCount
       failureReason
       deletedAt
-      hasDefaultWorkspace
+      hasDefaultWorkingDirectory
     }
   }
 `
@@ -943,7 +943,7 @@ export const CREATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     createCloudHostIssuesLinkage(input: $input) {
       id
       controllerId
-      controllerWorkspaceId
+      workingDirectoryId
       configuredWorkflowId
       configuredWorkflowName
       labelName
@@ -959,7 +959,7 @@ export const UPDATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     updateCloudHostIssuesLinkage(id: $id, input: $input) {
       id
       controllerId
-      controllerWorkspaceId
+      workingDirectoryId
       configuredWorkflowId
       configuredWorkflowName
       labelName

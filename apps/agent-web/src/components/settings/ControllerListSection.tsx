@@ -68,7 +68,7 @@ function autoKeyName(): string {
 
 interface ControllerListSectionProps {
   onNavigateToConfig?: (controllerId: string) => void;
-  /** 云电脑能力是否开通：用于空态解释「新的云端入口」是否存在 */
+  /** 云容器能力是否开通：用于空态解释「新的云端入口」是否存在 */
   cloudHostEnabled?: boolean;
 }
 
@@ -207,8 +207,8 @@ export default function ControllerListSection({
       ) : unboundKeys.length === 0 && boundControllers.length === 0 && unboundControllers.length === 0 ? (
         <div className="rounded-[10px] border border-dashed border-border bg-card/50 p-10 text-center text-sm text-muted-foreground">
           {cloudHostEnabled
-            ? '暂无控制器，点击右上角「+ 新建云电脑」创建云端实例，或点击「生成 Key」接入本地控制器。'
-            : '暂无控制器，点击「生成 Key」接入本地控制器；云电脑功能未开通，暂不显示云端入口。'}
+            ? '暂无控制器，点击右上角「+ 新建云容器」创建云端实例，或点击「生成 Key」接入本地控制器。'
+            : '暂无控制器，点击「生成 Key」接入本地控制器；云容器功能未开通，暂不显示云端入口。'}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -271,7 +271,7 @@ export default function ControllerListSection({
                           : 'border-border bg-muted/50 text-muted-foreground'
                       }`}
                     >
-                      {isCloud ? '云电脑' : '本地控制器'}
+                      {isCloud ? '云容器' : '本地控制器'}
                     </span>
                   </div>
 
@@ -343,7 +343,7 @@ export default function ControllerListSection({
                     </span>
                   </div>
                   <span className="shrink-0 rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                    {ctrl.type === 'cloud' ? '云电脑' : '本地控制器'}
+                    {ctrl.type === 'cloud' ? '云容器' : '本地控制器'}
                   </span>
                 </div>
                 <div className="mt-1.5 truncate font-mono text-xs tabular-nums text-muted-foreground">

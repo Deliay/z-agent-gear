@@ -87,7 +87,7 @@ export default function CloudWorkloadsPage() {
         <div>
           <h1 className="font-heading text-xl font-semibold text-foreground">工作负载</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            定义容器初始化/清理脚本、参数与依赖；启动云端容器时按所选顺序执行。
+            定义容器初始化/清理脚本、参数与依赖；启动容器运行时实例时按所选顺序执行。
           </p>
         </div>
         <Button size="sm" onClick={handleCreate}>

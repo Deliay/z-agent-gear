@@ -36,11 +36,12 @@ function terminal(overrides: Partial<SessionTerminalData> = {}): SessionTerminal
 }
 
 describe('TerminalCard (T-TSW)', () => {
-  it('渲染命令/工作目录/运行中状态，并可从快照还原输出', async () => {
+  it('渲染命令/运行目录/运行中状态，并可从快照还原输出', async () => {
     render(<TerminalCard terminal={terminal()} onCancel={() => undefined} />);
 
     expect(screen.getByTestId('terminal-command').textContent).toBe('pnpm test');
     expect(screen.getByTestId('terminal-cwd').textContent).toBe('/workspace/project');
+    expect(screen.getByText('运行目录')).toBeTruthy();
     expect(screen.getByTestId('terminal-status-badge').textContent).toBe('运行中');
     expect(await screen.findByText('hello terminal')).toBeDefined();
     expect(screen.getByTestId('terminal-stop-button').textContent).toBe('停止');

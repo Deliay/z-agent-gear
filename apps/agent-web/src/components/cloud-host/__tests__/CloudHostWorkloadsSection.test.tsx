@@ -18,7 +18,7 @@ vi.mock('../GithubSetupProgressDialog', () => ({
 
 const cloudHost: Pick<CloudHostData, 'id' | 'name' | 'status' | 'deletedAt' | 'workloadInstalling'> = {
   id: 'cloud-1',
-  name: '云电脑 A',
+  name: '云容器 A',
   status: 'RUNNING',
   deletedAt: null,
   workloadInstalling: null,
@@ -142,7 +142,7 @@ describe('CloudHostWorkloadsSection', () => {
   it('T-AW-G13 非 RUNNING 主机安装按钮禁用并提示', () => {
     renderSection({ status: 'STOPPED' })
 
-    expect(screen.getByText('等待云电脑运行中')).toBeInTheDocument()
+    expect(screen.getByText('等待云容器运行中')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '安装 Node.js' })).toBeDisabled()
   })
 
@@ -202,7 +202,7 @@ describe('CloudHostWorkloadsSection', () => {
     renderSection()
 
     expect(screen.getByText('运行环境 / 工具')).toBeInTheDocument()
-    expect(screen.queryByText('云电脑（Harness）')).not.toBeInTheDocument()
+    expect(screen.queryByText('云容器（Harness）')).not.toBeInTheDocument()
     expect(screen.getByText('依赖：Docker、.NET')).toBeInTheDocument()
   })
 
@@ -238,7 +238,7 @@ describe('CloudHostWorkloadsSection', () => {
     ])
     renderSection()
 
-    expect(screen.getByText('云电脑（Harness）')).toBeInTheDocument()
+    expect(screen.getByText('云容器（Harness）')).toBeInTheDocument()
     expect(screen.getByText('运行环境 / 工具')).toBeInTheDocument()
     // harness 条目带「可选」徽标（两条），standard 条目不带
     expect(screen.getAllByText('可选')).toHaveLength(2)

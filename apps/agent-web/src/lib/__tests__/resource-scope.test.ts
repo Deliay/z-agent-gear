@@ -110,7 +110,7 @@ describe('resource-scope 展示纯函数（T-WFRS-WEB2）', () => {
     expect(isolationModeDescription('SHARED')).toContain('不建立进程域');
   });
 
-  it('默认隔离模式：云电脑 SUB_WORKER；本地/非云电脑/未知 SHARED', () => {
+  it('默认隔离模式：云容器 SUB_WORKER；本地/非云容器/未知 SHARED', () => {
     expect(resolveDefaultIsolationMode({ type: 'cloud' })).toBe('SUB_WORKER');
     expect(resolveDefaultIsolationMode({ type: 'local' })).toBe('SHARED');
     expect(resolveDefaultIsolationMode({ type: 'github' })).toBe('SHARED');

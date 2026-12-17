@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import WorktreeSidebarGroup from './WorktreeSidebarGroup';
-import type { SessionData, WorkspaceWorktreeData } from '@/graphql/types';
+import type { SessionData, WorkingDirectoryWorktreeData } from '@/graphql/types';
 
 vi.mock('react-router-dom', () => ({
   NavLink: ({ children, to }: { children: React.ReactNode; to: string }) => <a href={to}>{children}</a>,
@@ -38,7 +38,7 @@ function makeSession(overrides: Partial<SessionData> = {}): SessionData {
   };
 }
 
-function makeWorktree(): WorkspaceWorktreeData {
+function makeWorktree(): WorkingDirectoryWorktreeData {
   return {
     path: '/repo/.worktrees/feat-a',
     branch: 'feat-a',
@@ -50,15 +50,15 @@ function makeWorktree(): WorkspaceWorktreeData {
 }
 
 function renderGroup(
-  worktrees: WorkspaceWorktreeData[] = [],
+  worktrees: WorkingDirectoryWorktreeData[] = [],
   fallbackSessions: SessionData[] = [],
-  workspaceName = 'my-repo',
+  workingDirectoryName = 'my-repo',
 ) {
   return render(
     <WorktreeSidebarGroup
-      workspaceId="ws-1"
+      workingDirectoryId="ws-1"
       controllerId="ctrl-1"
-      workspaceName={workspaceName}
+      workingDirectoryName={workingDirectoryName}
       controllers={[]}
       worktrees={worktrees}
       onCreate={vi.fn()}
@@ -91,9 +91,9 @@ describe('WorktreeSidebarGroup', () => {
     const onCreate = vi.fn();
     render(
       <WorktreeSidebarGroup
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
-        workspaceName="my-repo"
+        workingDirectoryName="my-repo"
         controllers={[]}
         worktrees={[makeWorktree()]}
         onCreate={onCreate}
@@ -139,9 +139,9 @@ describe('WorktreeSidebarGroup', () => {
     const onCreate = vi.fn();
     render(
       <WorktreeSidebarGroup
-        workspaceId="ws-1"
+        workingDirectoryId="ws-1"
         controllerId="ctrl-1"
-        workspaceName="my-repo"
+        workingDirectoryName="my-repo"
         controllers={[]}
         worktrees={[makeWorktree()]}
         onCreate={onCreate}

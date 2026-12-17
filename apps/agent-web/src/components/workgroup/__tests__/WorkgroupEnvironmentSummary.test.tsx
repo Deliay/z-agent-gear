@@ -28,7 +28,7 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
       modeId: 'build',
       modelId: 'claude-sonnet-4',
     },
-    projectWorkspace: {
+    workingDirectory: {
       id: 'ws-1',
       name: '主仓库',
       path: '/home/worker/workspace/Deliay/z-agent-gear',
@@ -102,10 +102,10 @@ describe('WorkgroupEnvironmentSummary（T-WGFB-WEB1）', () => {
     );
   });
 
-  it('组默认配置与项目工作区缺失时降级，不阻塞其余内容查看', () => {
+  it('组默认配置与工作目录缺失时降级，不阻塞其余内容查看', () => {
     render(
       <WorkgroupEnvironmentSummary
-        workgroup={makeWorkgroup({ agentConfig: null, projectWorkspace: null })}
+        workgroup={makeWorkgroup({ agentConfig: null, workingDirectory: null })}
       />,
     );
     fireEvent.click(screen.getByTestId('workgroup-environment-toggle'));
@@ -114,7 +114,7 @@ describe('WorkgroupEnvironmentSummary（T-WGFB-WEB1）', () => {
       '组默认配置未记录',
     );
     expect(screen.getByTestId('workgroup-environment-workspace')).toHaveTextContent(
-      '项目工作区不可用或已删除',
+      '工作目录不可用或已删除',
     );
   });
 
@@ -122,7 +122,7 @@ describe('WorkgroupEnvironmentSummary（T-WGFB-WEB1）', () => {
     render(
       <WorkgroupEnvironmentSummary
         workgroup={makeWorkgroup({
-          projectWorkspace: {
+          workingDirectory: {
             id: 'ws-1',
             name: '主仓库',
             path: '/repo',

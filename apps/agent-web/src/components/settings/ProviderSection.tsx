@@ -88,7 +88,7 @@ export default function ProviderSection() {
         refetchQueries: [{ query: SETTINGS_OVERVIEW }],
       })
     }
-    // 创建/更新会触发服务端下发给运行中的云电脑；toggle/delete 保持静默（D18）
+    // 创建/更新会触发服务端下发给运行中的云容器；toggle/delete 保持静默（D18）
     notifyModelConfigApplied()
     setFormOpen(false)
     setEditingProvider(null)

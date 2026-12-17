@@ -3,13 +3,13 @@ import { statusBadgeProps, statusLabel } from '../status-labels'
 
 /**
  * 契约枚举覆盖（T-AUI-ST1）：
- * - 云端容器 `CloudContainerStatus` 七态（contracts/admin-cloud-container.graphql）；
+ * - 容器运行时实例 `CloudContainerStatus` 七态（contracts/admin-cloud-container.graphql）；
  * - 工作负载日志 `CloudWorkloadLogStatus` 五态（contracts/admin-cloud-workload.graphql）；
  * - 计费 `BillingLedgerType` recharge | charge | adjust（contracts/admin-billing.graphql）；
  * - 模型调用 `BillingApiCall.status` started | completed | aborted | failed。
  */
 const CONTRACT_STATUS_CASES: Array<[status: string, label: string, variant: string]> = [
-  // 云端容器七态
+  // 容器运行时实例七态
   ['CREATING', '创建中', 'warning'],
   ['CONNECTING', '连接中', 'warning'],
   ['INITIALIZING', '初始化中', 'warning'],

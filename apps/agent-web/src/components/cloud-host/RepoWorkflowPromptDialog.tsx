@@ -13,7 +13,7 @@ import { markRepoWorkflowPrompted } from '@/stores/repo-workflow-prompt'
 interface RepoWorkflowPromptDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  workspaceId: string
+  workingDirectoryId: string
   /** 检测到的合法模板（非空才应弹出） */
   templates: RepoWorkflowTemplateData[]
   /** 「去配置」：父级打开配置弹窗并预选第一个模板 */
@@ -23,24 +23,24 @@ interface RepoWorkflowPromptDialogProps {
 /**
  * 新增工作目录 / GitHub 项目设置成功后的检测提示：
  * 列出合法模板名，「去配置」（预选第一个模板）或「取消」。
- * 两种选择都会记入会话内记忆，同一工作区不再自动弹（设置区块常驻入口不受影响）。
+ * 两种选择都会记入会话内记忆，同一工作目录不再自动弹（设置区块常驻入口不受影响）。
  */
 export default function RepoWorkflowPromptDialog({
   open,
   onOpenChange,
-  workspaceId,
+  workingDirectoryId,
   templates,
   onConfigure,
 }: RepoWorkflowPromptDialogProps) {
   const handleCancel = () => {
-    markRepoWorkflowPrompted(workspaceId)
+    markRepoWorkflowPrompted(workingDirectoryId)
     onOpenChange(false)
   }
 
   const handleConfigure = () => {
     const first = templates[0]
     if (!first) return
-    markRepoWorkflowPrompted(workspaceId)
+    markRepoWorkflowPrompted(workingDirectoryId)
     onOpenChange(false)
     onConfigure(first)
   }

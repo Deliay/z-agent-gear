@@ -93,7 +93,7 @@ const members: WorkgroupMemberData[] = [
     state: 'FAILED',
     sessionId: null,
     agentConfig: null,
-    worktreeMode: 'WORKSPACE',
+    worktreeMode: 'WORKING_DIRECTORY',
     worktreeScope: null,
     worktreePath: null,
     worktreeBranch: null,
@@ -280,7 +280,7 @@ describe('WorkgroupDashboardTab', () => {
     expect(screen.queryByTestId('workgroup-member-config-human')).not.toBeInTheDocument();
   });
 
-  it('T-WGWTM-WEB6: 成员卡展示工作目录类型与生效范围（跟随 / 独立 / 直接工作区 / 共享复用）', () => {
+  it('T-WGWTM-WEB6: 成员卡展示工作目录类型与生效范围（跟随 / 独立 / 直接工作目录 / 共享复用）', () => {
     const sharedMember: WorkgroupMemberData = {
       ...members[1],
       id: 'm-shared',
@@ -307,12 +307,35 @@ describe('WorkgroupDashboardTab', () => {
     expect(backend).toHaveTextContent('成员独立 · 独立副本');
 
     const frontend = screen.getByTestId('workgroup-member-worktree-frontend');
-    expect(frontend).toHaveTextContent('直接工作区');
-    expect(frontend).toHaveTextContent('直接使用项目工作区目录');
+    expect(frontend).toHaveTextContent('直接工作目录');
+    expect(frontend).toHaveTextContent('直接使用工作目录');
 
     const shared = screen.getByTestId('workgroup-member-worktree-shared');
     expect(shared).toHaveTextContent('跟随组默认');
     expect(shared).toHaveTextContent('组共享 · 复用组共享副本');
+  });
+
+  it('T-WGWTM-WEB6b: 旧枚举 WORKSPACE 兼容读回退为「直接工作目录」', () => {
+    const legacyMember: WorkgroupMemberData = {
+      ...members[2],
+      id: 'm-legacy',
+      slug: 'legacy',
+      subject: '旧值成员',
+      worktreeMode: 'WORKSPACE',
+      worktreeScope: null,
+      worktreePath: null,
+      worktreeBranch: null,
+    };
+    render(
+      <WorkgroupDashboardTab
+        members={[legacyMember]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const capsule = screen.getByTestId('workgroup-member-worktree-legacy');
+    expect(capsule).toHaveTextContent('直接工作目录');
+    expect(capsule).toHaveTextContent('直接使用工作目录');
   });
 
   it('T-WGRW1: FAILED 且有 sessionId 展示失败原因与「继续」，重复点击仅触发一次', async () => {
@@ -400,7 +423,7 @@ describe('WorkgroupDashboardTab', () => {
       sessionId: `s-${slug}`,
       failReason: '控制器离线',
       agentConfig: null,
-      worktreeMode: 'WORKSPACE',
+      worktreeMode: 'WORKING_DIRECTORY',
       worktreeScope: null,
       worktreePath: null,
       worktreeBranch: null,

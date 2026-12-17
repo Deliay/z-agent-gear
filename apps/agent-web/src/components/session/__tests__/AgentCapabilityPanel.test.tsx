@@ -71,6 +71,7 @@ describe('AgentCapabilityPanel', () => {
     expect(screen.getByTestId('agent-capability-row-session.load')).toBeDefined();
     expect(screen.getByTestId('agent-capability-row-session.setTitle').textContent).toContain('会话标题同步');
     expect(screen.getByTestId('agent-capability-row-session.systemPrompt').textContent).toContain('系统提示词注入');
+    expect(screen.getByTestId('agent-capability-row-session.additionalDirectories').textContent).toContain('附加运行目录');
     expect(screen.getByText('Agent：OpenCode 2.0.31')).toBeDefined();
     expect(screen.getByTestId('agent-capability-row-prompt.audio').textContent).toContain('不支持');
     expect(screen.getByTestId('agent-capability-row-prompt.audio').textContent).toContain('未声明');

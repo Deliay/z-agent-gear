@@ -65,7 +65,7 @@ describe('SessionPage 新建会话参数映射', () => {
         input: {
           controllerId: 'ctrl-1',
           acpServerType: 'opencode',
-          workspaceId: 'ws-1',
+          workingDirectoryId: 'ws-1',
           enableWorktree: false,
           worktreeBranchSuffix: 'feat-x',
           mcpServerIds: ['mcp-1'],

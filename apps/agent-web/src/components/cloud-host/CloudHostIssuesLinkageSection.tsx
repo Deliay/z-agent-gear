@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
-import { CLOUD_HOST_ISSUES_LINKAGES, GET_CONTROLLER_WORKSPACES } from '../../graphql/queries'
+import { CLOUD_HOST_ISSUES_LINKAGES, GET_WORKING_DIRECTORIES } from '../../graphql/queries'
 import { DELETE_CLOUD_HOST_ISSUES_LINKAGE } from '../../graphql/mutations'
 import type {
   CloudHostIssuesLinkageData,
   CloudHostIssuesLinkagesQuery,
   DeleteCloudHostIssuesLinkageMutation,
-  GetControllerWorkspacesQuery,
+  GetWorkingDirectoriesQuery,
 } from '../../graphql/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,7 +14,7 @@ import IssuesLinkageDialog from './IssuesLinkageDialog'
 
 interface CloudHostIssuesLinkageSectionProps {
   controllerId: string
-  /** 控制器类型：local 时展示项目工作区并可复用同组件（云电脑保持现状） */
+  /** 控制器类型：local 时展示工作目录并可复用同组件（云容器保持现状） */
   controllerType?: string
   /** 无可用工作流时跳转工作流配置入口 */
   onConfigureWorkflow?: () => void
@@ -22,7 +22,7 @@ interface CloudHostIssuesLinkageSectionProps {
 
 /**
  * 控制器配置页「GitHub」区块：Issue 联动配置列表 + 新增/编辑/删除。
- * 云电脑与本地控制器共用（本地绑定的项目工作区在列表项展示）。
+ * 云容器与本地控制器共用（本地绑定的工作目录在列表项展示）。
  * 懒查询：仅在区块挂载（用户切到该 tab）时拉取。
  */
 export default function CloudHostIssuesLinkageSection({
@@ -35,8 +35,8 @@ export default function CloudHostIssuesLinkageSection({
     CLOUD_HOST_ISSUES_LINKAGES,
     { variables: { controllerId }, fetchPolicy: 'cache-and-network' },
   )
-  const { data: workspacesData } = useQuery<GetControllerWorkspacesQuery>(
-    GET_CONTROLLER_WORKSPACES,
+  const { data: workingDirectoriesData } = useQuery<GetWorkingDirectoriesQuery>(
+    GET_WORKING_DIRECTORIES,
     { variables: { controllerId }, skip: !isLocal },
   )
   const [deleteLinkage] = useMutation<DeleteCloudHostIssuesLinkageMutation>(
@@ -49,8 +49,8 @@ export default function CloudHostIssuesLinkageSection({
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
   const linkages = data?.cloudHostIssuesLinkages ?? []
-  const workspaceNameById = new Map(
-    (workspacesData?.controllerWorkspaces ?? []).map((ws) => [ws.id, ws.name]),
+  const workingDirectoryNameById = new Map(
+    (workingDirectoriesData?.workingDirectories ?? []).map((workingDirectory) => [workingDirectory.id, workingDirectory.name]),
   )
 
   const handleDelete = async (id: string) => {
@@ -106,10 +106,10 @@ export default function CloudHostIssuesLinkageSection({
                   </p>
                   {isLocal && (
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      项目工作区：
-                      {linkage.controllerWorkspaceId
-                        ? workspaceNameById.get(linkage.controllerWorkspaceId) ??
-                          linkage.controllerWorkspaceId
+                      工作目录：
+                      {linkage.workingDirectoryId
+                        ? workingDirectoryNameById.get(linkage.workingDirectoryId) ??
+                          linkage.workingDirectoryId
                         : '—'}
                     </p>
                   )}

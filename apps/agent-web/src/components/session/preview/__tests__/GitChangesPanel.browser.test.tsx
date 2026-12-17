@@ -54,7 +54,8 @@ function diffVariables(filePath: string | null, staged: boolean | null) {
 function mocks(): MockLink.MockedResponse[] {
   return [
     { request: { query: SESSION_PULL_REQUEST, variables: { sessionId: 's1' } }, result: { data: { sessionPullRequest: null } } },
-    {
+    // 暂存 / 提交成功后组件会主动 refetchDiff，提供多份相同响应避免 mock 耗尽
+    ...[0, 1, 2].map(() => ({
       request: { query: SESSION_GIT_DIFF, variables: diffVariables('src/a.ts', true) },
       result: {
         data: {
@@ -73,7 +74,7 @@ function mocks(): MockLink.MockedResponse[] {
           },
         },
       },
-    },
+    })),
     {
       request: { query: STAGE_SESSION_GIT_FILES, variables: { sessionId: 's1', paths: ['src/a.ts'], staged: true } },
       result: { data: { stageSessionGitFiles: { success: true, status: mockStatus({ ...status, unstaged: [] }), code: null, error: null } } },

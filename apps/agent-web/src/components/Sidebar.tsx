@@ -92,7 +92,7 @@ export default function Sidebar({
   const [showNewCloudHost, setShowNewCloudHost] = useState(false);
   const [showInstantiateDialog, setShowInstantiateDialog] = useState<{
     controllerId: string;
-    workspaceId?: string;
+    workingDirectoryId?: string;
   } | null>(null);
   const [showGatewayDialog, setShowGatewayDialog] = useState<string | null>(null);
   const [showGithubSetup, setShowGithubSetup] = useState<{ controllerId: string } | null>(null);
@@ -124,7 +124,7 @@ export default function Sidebar({
   // 首页 + 侧边栏统一数据源（由 MainLayout 的 HOME_OVERVIEW 一次加载）
   const { data, refetch } = useHomeOverview();
 
-  // 云电脑能力查询（仅主机域或新建云电脑入口消费）
+  // 云容器能力查询（仅主机域或新建云容器入口消费）
   const { data: capabilitiesData } = useQuery<GetCloudHostCapabilitiesQuery>(CLOUD_HOST_CAPABILITIES);
   const capabilities: CloudHostCapabilitiesData | undefined = capabilitiesData?.cloudHostCapabilities;
 
@@ -132,7 +132,7 @@ export default function Sidebar({
 
   const sessions = data?.sessions ?? [];
   const controllers = data?.controllers ?? [];
-  const allWorkspaces = data?.workspaces ?? [];
+  const allWorkingDirectories = data?.workingDirectories ?? [];
   const workflowInstances = data?.workflowInstances ?? [];
   const sessionReviews = data?.sessionReviews ?? [];
 
@@ -154,12 +154,12 @@ export default function Sidebar({
     }
   };
 
-  const getWorkspaceNameForSession = useCallback(
+  const getWorkingDirectoryNameForSession = useCallback(
     (session: SessionData): string => {
       if (session.worktreePath) {
         const parts = session.worktreePath.split('/').filter(Boolean);
         const wsName = parts[parts.length - 2];
-        const ws = allWorkspaces.find(
+        const ws = allWorkingDirectories.find(
           (w) => w.name === wsName && w.controllerId === session.controllerId,
         );
         return ws?.name || wsName || '';
@@ -167,7 +167,7 @@ export default function Sidebar({
       if (session.cwd && session.cwd.length > 0) {
         let bestMatch = '';
         let bestMatchLength = 0;
-        for (const w of allWorkspaces) {
+        for (const w of allWorkingDirectories) {
           if (w.controllerId !== session.controllerId || !w.isEnabled) continue;
           if (session.cwd.startsWith(w.path)) {
             const rest = session.cwd.slice(w.path.length);
@@ -183,13 +183,13 @@ export default function Sidebar({
       }
       return '';
     },
-    [allWorkspaces],
+    [allWorkingDirectories],
   );
 
   const handleCreateSession = async (
     controllerId: string,
     acpServerType: string,
-    workspaceId: string,
+    workingDirectoryId: string,
     enableWorktree?: boolean,
     worktreeBranchSuffix?: string,
     mcpServerIds?: string[],
@@ -202,7 +202,7 @@ export default function Sidebar({
     const sessionId = await submitCreateSession(
       controllerId,
       acpServerType,
-      workspaceId,
+      workingDirectoryId,
       enableWorktree,
       worktreeBranchSuffix,
       mcpServerIds,
@@ -284,13 +284,13 @@ export default function Sidebar({
     headerAction = capabilities?.enabled ? (
       <button
         type="button"
-        aria-label="新建云电脑"
-        title="新建云电脑"
+        aria-label="新建云容器"
+        title="新建云容器"
         onClick={() => setShowNewCloudHost(true)}
         className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Cloud className="size-3.5" />
-        <span>新建云电脑</span>
+        <span>新建云容器</span>
       </button>
     ) : null;
   }
@@ -321,7 +321,7 @@ export default function Sidebar({
           controllers={controllers}
           filterQuery={filterQuery}
           onClearFilter={() => setFilterQuery('')}
-          resolveWorkspaceName={getWorkspaceNameForSession}
+          resolveWorkingDirectoryName={getWorkingDirectoryNameForSession}
           todos={data?.todos ?? []}
           mobile={mobile}
         />
@@ -342,9 +342,9 @@ export default function Sidebar({
       {activeDomain === 'hosts' && (
         <HostsPanel
           controllers={controllers}
-          allWorkspaces={allWorkspaces}
+          allWorkingDirectories={allWorkingDirectories}
           sessions={sessions}
-          resolveWorkspaceName={getWorkspaceNameForSession}
+          resolveWorkingDirectoryName={getWorkingDirectoryNameForSession}
           onCreateSession={handleCreateSession}
           onOpenNewSession={(controllerId) => setShowNewDialog({ controllerId })}
           onOpenGithubSetup={(controllerId) => setShowGithubSetup({ controllerId })}
@@ -355,7 +355,7 @@ export default function Sidebar({
       <ContextPanelFooter
         activeDomain={activeDomain}
         controllers={controllers}
-        resolveWorkspaceName={getWorkspaceNameForSession}
+        resolveWorkingDirectoryName={getWorkingDirectoryNameForSession}
         sessionReviews={sessionReviews}
       />
 
@@ -382,7 +382,7 @@ export default function Sidebar({
           open={true}
           onOpenChange={() => setShowInstantiateDialog(null)}
           controllerId={showInstantiateDialog.controllerId}
-          workspaceId={showInstantiateDialog.workspaceId}
+          workingDirectoryId={showInstantiateDialog.workingDirectoryId}
         />
       )}
 

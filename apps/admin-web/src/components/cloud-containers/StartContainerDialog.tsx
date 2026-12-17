@@ -101,7 +101,7 @@ export default function StartContainerDialog({
     },
     {
       key: 'HARNESS',
-      title: '云电脑（harness）',
+      title: '容器运行时实例（harness）',
       items: workloads.filter((workload) => workload.workloadKind === 'HARNESS'),
     },
   ].filter((group) => group.items.length > 0);
@@ -192,7 +192,7 @@ export default function StartContainerDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="min-w-0 max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>启动容器</DialogTitle>
+          <DialogTitle>启动容器运行时实例</DialogTitle>
         </DialogHeader>
         <div className="min-w-0 space-y-4">
           <div className="space-y-2">
@@ -213,7 +213,7 @@ export default function StartContainerDialog({
                 ))}
               </SelectPopup>
             </Select>
-            <p className="text-xs text-muted-foreground">本期仅支持 idle（空闲测试容器）。</p>
+            <p className="text-xs text-muted-foreground">本期仅支持 idle（空闲测试容器运行时实例）。</p>
           </div>
 
           <div className="min-w-0 space-y-2">

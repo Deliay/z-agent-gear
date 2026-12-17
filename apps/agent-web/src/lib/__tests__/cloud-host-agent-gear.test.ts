@@ -22,7 +22,7 @@ const CONTRACT_ERRORS = [
 function makeHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
   return {
     id: 'cloud-1',
-    name: '云电脑 A',
+    name: '云容器 A',
     status: 'RUNNING',
     harnessTypes: ['OPENCODE'],
     activeSessionCount: 0,
@@ -53,7 +53,7 @@ describe('cloud-host-agent-gear', () => {
         'unexpected failure',
       )
       expect(agentGearUpgradeErrorMessage(new Error('  container is not online  '))).toBe(
-        '云电脑未在线，请稍后重试或等待自动升级',
+        '云容器未在线，请稍后重试或等待自动升级',
       )
       expect(agentGearUpgradeErrorMessage('boom')).toBe('工作组件升级失败，请稍后重试')
       expect(agentGearUpgradeErrorMessage(null, '自定义兜底')).toBe('自定义兜底')

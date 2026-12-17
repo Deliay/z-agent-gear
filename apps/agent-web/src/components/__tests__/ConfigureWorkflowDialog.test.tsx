@@ -281,7 +281,7 @@ function editingFixture(overrides: Partial<ConfiguredWorkflowData> = {}): Config
     sourceTemplateVersion: 1,
     sourceKind: 'PLATFORM',
     sourceRepoPath: null,
-    sourceWorkspaceId: null,
+    sourceWorkingDirectoryId: null,
     createdBy: 'AI',
     createdAt: '',
     updatedAt: '',

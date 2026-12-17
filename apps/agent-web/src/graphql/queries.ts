@@ -467,7 +467,7 @@ export const GET_ACP_SERVER_OPTIONS = gql`
   }
 `
 
-/** 云电脑字段选择（对齐 contracts/cloud-host.graphql），供 GET_CONTROLLERS / HOME_OVERVIEW 复用 */
+/** 云容器字段选择（对齐 contracts/cloud-host.graphql），供 GET_CONTROLLERS / HOME_OVERVIEW 复用 */
 export const CLOUD_HOST_FIELDS = gql`
   fragment CloudHostFields on CloudHost {
     id
@@ -479,11 +479,11 @@ export const CLOUD_HOST_FIELDS = gql`
     activeSessionCount
     failureReason
     deletedAt
-    defaultWorkspace
-    hasDefaultWorkspace
+    defaultWorkingDirectory
+    hasDefaultWorkingDirectory
     workloadInstalling
     githubAccountId
-    workspaceId
+    workingDirectoryId
     storage {
       id
       name
@@ -564,7 +564,7 @@ export const CLOUD_HOST_CAPABILITIES = gql`
   }
 `
 
-/** 云电脑创建/运行报价（credits；计费不可用时 availableBalance=null） */
+/** 云容器创建/运行报价（credits；计费不可用时 availableBalance=null） */
 export const CLOUD_HOST_BILLING_QUOTE = gql`
   query CloudHostBillingQuote {
     cloudHostBillingQuote {
@@ -605,7 +605,7 @@ export const CLOUD_HOST_SPEC_BILLING_QUOTE = gql`
   }
 `
 
-/** 单台云电脑（进度对话框轮询启动状态；1.5s 级） */
+/** 单台云容器（进度对话框轮询启动状态；1.5s 级） */
 export const CLOUD_HOST = gql`
   query CloudHost($id: ID!) {
     cloudHost(id: $id) {
@@ -666,7 +666,7 @@ export const CLOUD_HOST_WORKLOADS = gql`
   }
 `
 
-/** 无主机上下文的 standard 负载目录（新建云电脑时勾选预装） */
+/** 无主机上下文的 standard 负载目录（新建云容器时勾选预装） */
 export const CLOUD_HOST_WORKLOAD_CATALOG = gql`
   query CloudHostWorkloadCatalog {
     cloudHostWorkloadCatalog {
@@ -811,9 +811,9 @@ export const CLOUD_HOST_SETUP_OPERATION = gql`
   ${CLOUD_HOST_SETUP_OPERATION_FIELDS}
 `
 
-export const GET_CONTROLLER_WORKSPACES = gql`
-  query GetControllerWorkspaces($controllerId: ID!) {
-    controllerWorkspaces(controllerId: $controllerId) {
+export const GET_WORKING_DIRECTORIES = gql`
+  query GetWorkingDirectories($controllerId: ID!) {
+    workingDirectories(controllerId: $controllerId) {
       id
       userId
       controllerId
@@ -826,9 +826,9 @@ export const GET_CONTROLLER_WORKSPACES = gql`
   }
 `
 
-export const GET_CONTROLLER_WORKSPACES_ENABLED = gql`
-  query GetControllerWorkspacesEnabled($controllerId: ID!) {
-    controllerWorkspaces(controllerId: $controllerId) {
+export const GET_ENABLED_WORKING_DIRECTORIES = gql`
+  query GetEnabledWorkingDirectories($controllerId: ID!) {
+    workingDirectories(controllerId: $controllerId) {
       id
       name
       path
@@ -838,9 +838,9 @@ export const GET_CONTROLLER_WORKSPACES_ENABLED = gql`
   }
 `
 
-export const GET_WORKSPACES = gql`
-  query GetWorkspaces {
-    workspaces {
+export const GET_VISIBLE_WORKING_DIRECTORIES = gql`
+  query GetVisibleWorkingDirectories {
+    visibleWorkingDirectories {
       id
       controllerId
       name
@@ -851,9 +851,9 @@ export const GET_WORKSPACES = gql`
   }
 `
 
-// WORKSPACE_ARCHIVE_IMPACT 定义在 mutations.ts：契约（contracts/agent-session.graphql）
-// 将 workspaceArchiveImpact 放在 Mutation，只能经 useMutation 执行（useQuery 会报
-// Cannot query field "workspaceArchiveImpact" on type "Query"）。
+// WORKING_DIRECTORY_ARCHIVE_IMPACT 定义在 mutations.ts：契约（contracts/agent-session.graphql）
+// 将 workingDirectoryArchiveImpact 放在 Mutation，只能经 useMutation 执行（useQuery 会报
+// Cannot query field "workingDirectoryArchiveImpact" on type "Query"）。
 
 export const BROWSE_FOLDER = gql`
   query BrowseFolder($controllerId: ID!, $path: String) {
@@ -872,8 +872,8 @@ export const GET_HOME_DIRECTORY = gql`
 `
 
 export const LIST_HISTORY_SESSIONS = gql`
-  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: String = "opencode", $cursor: String) {
-    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, cursor: $cursor) {
+  query ListHistorySessions($controllerId: ID!, $workingDirectoryId: ID!, $acpServerType: String = "opencode", $cursor: String) {
+    listHistorySessions(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId, acpServerType: $acpServerType, cursor: $cursor) {
       sessions {
         sessionId
         title
@@ -886,8 +886,8 @@ export const LIST_HISTORY_SESSIONS = gql`
 `
 
 export const DETECT_GIT_REPO = gql`
-  query DetectGitRepo($controllerId: ID!, $workspaceId: ID!) {
-    detectGitRepo(controllerId: $controllerId, workspaceId: $workspaceId) {
+  query DetectGitRepo($controllerId: ID!, $workingDirectoryId: ID!) {
+    detectGitRepo(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId) {
       isGitRepo
       currentBranch
       branches
@@ -1024,7 +1024,7 @@ export const GET_GITHUB_APP_URL = gql`
   }
 `
 
-/** 当前成员的提交人设置（成员独立、无共享/继承；对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定） */
+/** 当前成员的提交人设置（成员独立、无共享/继承；对云容器与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定） */
 export const GET_COMMIT_SETTINGS = gql`
   query GetCommitSettings {
     commitSettings {
@@ -1048,9 +1048,9 @@ export const GET_PERSONAL_GITHUB_ACCOUNTS = gql`
   }
 `
 
-export const WORKSPACE_WORKTREES = gql`
-  query WorkspaceWorktrees($controllerId: ID!, $workspaceId: ID!) {
-    workspaceWorktrees(controllerId: $controllerId, workspaceId: $workspaceId) {
+export const GET_WORKING_DIRECTORY_WORKTREES = gql`
+  query WorkingDirectoryWorktrees($controllerId: ID!, $workingDirectoryId: ID!) {
+    workingDirectoryWorktrees(controllerId: $controllerId, workingDirectoryId: $workingDirectoryId) {
       path
       branch
       sessionCount
@@ -1208,7 +1208,7 @@ export const CLOUD_HOST_ISSUES_LINKAGES = gql`
     cloudHostIssuesLinkages(controllerId: $controllerId) {
       id
       controllerId
-      controllerWorkspaceId
+      workingDirectoryId
       configuredWorkflowId
       configuredWorkflowName
       labelName

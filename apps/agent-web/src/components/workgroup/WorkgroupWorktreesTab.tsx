@@ -83,7 +83,7 @@ const HEADERS = ['成员', 'Harness', '成员状态', '会话状态', '分支', 
 function emptyStateText(worktreeMode: WorktreeMode | undefined): string {
   switch (worktreeMode) {
     case 'NONE':
-      return '该工作组未启用 Worktree，成员直接使用项目工作区目录';
+      return '该工作组未启用 Worktree，成员直接使用工作目录';
     case 'GROUP_SHARED':
       return '工作组共享 Worktree 暂无记录';
     default:

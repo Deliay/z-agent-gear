@@ -22,13 +22,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { DETECT_GIT_REPO, GET_ACP_CAPABILITIES, GET_CONTROLLERS, GET_WORKSPACES } from '@/graphql/queries'
-import { CREATE_WORKSPACE } from '@/graphql/mutations'
+import { DETECT_GIT_REPO, GET_ACP_CAPABILITIES, GET_CONTROLLERS, GET_VISIBLE_WORKING_DIRECTORIES } from '@/graphql/queries'
+import { CREATE_WORKING_DIRECTORY } from '@/graphql/mutations'
 import type {
   DetectGitRepoQuery,
   GetAcpCapabilitiesQuery,
   GetControllersQuery,
-  GetWorkspacesQuery,
+  GetVisibleWorkingDirectoriesQuery,
 } from '@/graphql/types'
 import { HOME_OVERVIEW } from '@/graphql/home'
 import {
@@ -42,7 +42,7 @@ import { useAcpServerOptions } from '@/hooks/useAcpServerOptions'
 import AgentOptionField from './AgentOptionField'
 import BatchAgentConfigToolbar from './BatchAgentConfigToolbar'
 import type { AgentConfigSelection } from './template-validation'
-import AddWorkspaceDialog from '@/components/settings/AddWorkspaceDialog'
+import AddWorkingDirectoryDialog from '@/components/settings/AddWorkingDirectoryDialog'
 import { harnessLabel } from '@/lib/harness-labels'
 
 interface ContinueWorkflowDialogProps {
@@ -55,8 +55,8 @@ interface ContinueWorkflowMutation {
   continueWorkflowInstance: { id: string; unavailableReason: string | null }
 }
 
-interface CreateWorkspaceMutation {
-  createWorkspace: { id: string }
+interface CreateWorkingDirectoryMutation {
+  createWorkingDirectory: { id: string }
 }
 
 /** 单节点接续 Harness / Mode / Model 三元组 */
@@ -151,7 +151,7 @@ function HarnessMappingRow({
 
 /**
  * 已实例化工作流接续对话框：
- * 新控制器（在线）→ 工作路径（既有工作区或浏览目录新建）→ 创建新 Worktree（默认勾选）
+ * 新控制器（在线）→ 工作目录（既有工作目录或浏览目录新建）→ 创建新 Worktree（默认勾选）
  * → 逐节点 Harness / Mode / Model 三元组映射（列出全部未完成 AI 节点，默认沿用可用原配置）。
  */
 export default function ContinueWorkflowDialog({
@@ -160,10 +160,10 @@ export default function ContinueWorkflowDialog({
   instance,
 }: ContinueWorkflowDialogProps) {
   const [controllerId, setControllerId] = useState('')
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [workingDirectoryId, setWorkingDirectoryId] = useState('')
   const [createWorkflowWorktree, setCreateWorkflowWorktree] = useState(true)
   const [mappings, setMappings] = useState<Record<string, HarnessMapping>>({})
-  const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false)
+  const [addWorkingDirectoryOpen, setAddWorkingDirectoryOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [discardOpen, setDiscardOpen] = useState(false)
@@ -177,7 +177,7 @@ export default function ContinueWorkflowDialog({
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
     fetchPolicy: 'cache-and-network',
   })
-  const { data: workspacesData, refetch: refetchWorkspaces } = useQuery<GetWorkspacesQuery>(GET_WORKSPACES, {
+  const { data: workingDirectoriesData, refetch: refetchWorkingDirectories } = useQuery<GetVisibleWorkingDirectoriesQuery>(GET_VISIBLE_WORKING_DIRECTORIES, {
     fetchPolicy: 'cache-and-network',
   })
   const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
@@ -185,11 +185,11 @@ export default function ContinueWorkflowDialog({
     skip: !controllerId,
   })
   const { data: gitData, loading: gitLoading } = useQuery<DetectGitRepoQuery>(DETECT_GIT_REPO, {
-    variables: { controllerId, workspaceId },
-    skip: !controllerId || !workspaceId,
+    variables: { controllerId, workingDirectoryId },
+    skip: !controllerId || !workingDirectoryId,
   })
   const [continueWorkflowInstance] = useMutation<ContinueWorkflowMutation>(CONTINUE_WORKFLOW_INSTANCE)
-  const [createWorkspace] = useMutation<CreateWorkspaceMutation>(CREATE_WORKSPACE)
+  const [createWorkingDirectory] = useMutation<CreateWorkingDirectoryMutation>(CREATE_WORKING_DIRECTORY)
 
   const onlineControllers = useMemo(
     () => (controllersData?.controllers ?? []).filter((c) => c.status === 'online'),
@@ -202,12 +202,12 @@ export default function ContinueWorkflowDialog({
         .map((c) => c.type),
     [capabilitiesData],
   )
-  const workspaces = useMemo(
+  const workingDirectories = useMemo(
     () =>
-      (workspacesData?.workspaces ?? []).filter(
+      (workingDirectoriesData?.visibleWorkingDirectories ?? []).filter(
         (w) => w.controllerId === controllerId && w.isEnabled,
       ),
-    [workspacesData, controllerId],
+    [workingDirectoriesData, controllerId],
   )
   const isGitRepo = gitData?.detectGitRepo?.isGitRepo ?? false
 
@@ -216,7 +216,7 @@ export default function ContinueWorkflowDialog({
     if (!open) return
     const initialControllerId = onlineControllers[0]?.id ?? ''
     setControllerId(initialControllerId)
-    setWorkspaceId('')
+    setWorkingDirectoryId('')
     setCreateWorkflowWorktree(true)
     setMappings({})
     setError(null)
@@ -225,7 +225,7 @@ export default function ContinueWorkflowDialog({
     setBaseline(
       JSON.stringify({
         controllerId: initialControllerId,
-        workspaceId: '',
+        workingDirectoryId: '',
         createWorkflowWorktree: true,
         mappings: {},
       }),
@@ -242,7 +242,7 @@ export default function ContinueWorkflowDialog({
       setBaseline(
         JSON.stringify({
           controllerId: nextControllerId,
-          workspaceId: '',
+          workingDirectoryId: '',
           createWorkflowWorktree: true,
           mappings: {},
         }),
@@ -255,7 +255,7 @@ export default function ContinueWorkflowDialog({
     open &&
     baseline != null &&
     baseline !==
-      JSON.stringify({ controllerId, workspaceId, createWorkflowWorktree, mappings })
+      JSON.stringify({ controllerId, workingDirectoryId, createWorkflowWorktree, mappings })
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -299,22 +299,22 @@ export default function ContinueWorkflowDialog({
 
   const handleControllerChange = (value: string) => {
     setControllerId(value)
-    setWorkspaceId('')
+    setWorkingDirectoryId('')
     // 控制器切换：清空全部映射，按新控制器能力重新初始化
     setMappings({})
     setError(null)
   }
 
-  const handleCreateWorkspace = async (path: string) => {
+  const handleCreateWorkingDirectory = async (path: string) => {
     try {
-      const { data } = await createWorkspace({ variables: { input: { controllerId, path } } })
-      await refetchWorkspaces()
-      const newId = data?.createWorkspace?.id
-      setAddWorkspaceOpen(false)
-      if (newId) setWorkspaceId(newId)
+      const { data } = await createWorkingDirectory({ variables: { input: { controllerId, path } } })
+      await refetchWorkingDirectories()
+      const newId = data?.createWorkingDirectory?.id
+      setAddWorkingDirectoryOpen(false)
+      if (newId) setWorkingDirectoryId(newId)
     } catch (err) {
-      setAddWorkspaceOpen(false)
-      setError(err instanceof Error ? err.message : '创建工作路径失败，请重试')
+      setAddWorkingDirectoryOpen(false)
+      setError(err instanceof Error ? err.message : '创建工作目录失败，请重试')
     }
   }
 
@@ -335,12 +335,12 @@ export default function ContinueWorkflowDialog({
   }
 
   const missingHarness = unfinishedAiNodes.some((node) => !mappingOf(node).acpServerType)
-  // 非 Git 工作区：不创建 Worktree（勾选框置灰并展示未勾选），提交强制 false
+  // 非 Git 工作目录：不创建 Worktree（勾选框置灰并展示未勾选），提交强制 false
   const effectiveCreateWorktree = isGitRepo && createWorkflowWorktree
   const canSubmit =
     !submitting &&
     Boolean(controllerId) &&
-    Boolean(workspaceId) &&
+    Boolean(workingDirectoryId) &&
     !missingHarness
 
   const handleSubmit = async () => {
@@ -363,7 +363,7 @@ export default function ContinueWorkflowDialog({
           id: instance.id,
           input: {
             controllerId,
-            workspaceId,
+            workingDirectoryId,
             createWorkflowWorktree: effectiveCreateWorktree,
             harnessMappings,
           },
@@ -389,7 +389,7 @@ export default function ContinueWorkflowDialog({
         <DialogHeader>
           <DialogTitle>接续工作流「{instance.name}」</DialogTitle>
           <DialogDescription>
-            选择新的控制器与工作路径，将实例迁移到新环境恢复流转。已完成节点与产物会完整保留；
+            选择新的控制器与工作目录，将实例迁移到新环境恢复流转。已完成节点与产物会完整保留；
             原控制器上的残留 Worktree 平台不做远程清理，请自行处理。
           </DialogDescription>
         </DialogHeader>
@@ -423,29 +423,29 @@ export default function ContinueWorkflowDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>工作路径</Label>
+            <Label>工作目录</Label>
             <div className="flex items-center gap-2">
               <Select
-                value={workspaceId}
-                onValueChange={(value) => setWorkspaceId(value || '')}
+                value={workingDirectoryId}
+                onValueChange={(value) => setWorkingDirectoryId(value || '')}
               >
-                <SelectTrigger className="w-full" aria-label="工作路径">
+                <SelectTrigger className="w-full" aria-label="工作目录">
                   <SelectValue>
-                    {workspaceId
-                      ? workspaces.find((w) => w.id === workspaceId)?.name || workspaceId
-                      : '选择工作路径'}
+                    {workingDirectoryId
+                      ? workingDirectories.find((w) => w.id === workingDirectoryId)?.name || workingDirectoryId
+                      : '选择工作目录'}
                   </SelectValue>
                   <SelectIcon />
                 </SelectTrigger>
                 <SelectPopup>
-                  {workspaces.length === 0 ? (
+                  {workingDirectories.length === 0 ? (
                     <SelectItem value="" disabled>
-                      暂无可用工作路径
+                      暂无可用工作目录
                     </SelectItem>
                   ) : (
-                    workspaces.map((workspace) => (
-                      <SelectItem key={workspace.id} value={workspace.id}>
-                        <SelectItemText>{workspace.name}</SelectItemText>
+                    workingDirectories.map((workingDirectory) => (
+                      <SelectItem key={workingDirectory.id} value={workingDirectory.id}>
+                        <SelectItemText>{workingDirectory.name}</SelectItemText>
                       </SelectItem>
                     ))
                   )}
@@ -456,7 +456,7 @@ export default function ContinueWorkflowDialog({
                 variant="outline"
                 size="sm"
                 disabled={!controllerId}
-                onClick={() => setAddWorkspaceOpen(true)}
+                onClick={() => setAddWorkingDirectoryOpen(true)}
               >
                 浏览目录新建…
               </Button>
@@ -469,16 +469,16 @@ export default function ContinueWorkflowDialog({
                 id="continue-create-worktree"
                 aria-label="创建新 Worktree"
                 checked={effectiveCreateWorktree}
-                disabled={!workspaceId || !isGitRepo}
+                disabled={!workingDirectoryId || !isGitRepo}
                 onCheckedChange={(checked) => setCreateWorkflowWorktree(checked === true)}
               />
               <Label htmlFor="continue-create-worktree" className="text-sm">
-                在新工作区创建新 Worktree
+                在新工作目录创建新 Worktree
               </Label>
             </div>
-            {workspaceId && !gitLoading && !isGitRepo && (
+            {workingDirectoryId && !gitLoading && !isGitRepo && (
               <p className="text-xs text-muted-foreground">
-                目标路径不是 Git 仓库，将不创建 Worktree 继续接续
+                目标工作目录不是 Git 仓库，将不创建 Worktree 继续接续
               </p>
             )}
           </div>
@@ -538,11 +538,11 @@ export default function ContinueWorkflowDialog({
           </Button>
         </DialogFooter>
 
-        <AddWorkspaceDialog
+        <AddWorkingDirectoryDialog
           controllerId={controllerId}
-          open={addWorkspaceOpen}
-          onOpenChange={setAddWorkspaceOpen}
-          onSelect={handleCreateWorkspace}
+          open={addWorkingDirectoryOpen}
+          onOpenChange={setAddWorkingDirectoryOpen}
+          onSelect={handleCreateWorkingDirectory}
         />
       </DialogContent>
 

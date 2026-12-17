@@ -55,7 +55,7 @@ export function isolationModeDescription(mode?: ResourceScopeIsolationMode | str
 }
 
 /**
- * 默认执行模式：云电脑默认子工作隔离；本地/非云电脑默认普通共享。
+ * 默认执行模式：云容器默认子工作隔离；本地/非云容器默认普通共享。
  * 与后端 resolveDefaultIsolationMode 同口径；未知控制器按保守的 SHARED 处理。
  */
 export function resolveDefaultIsolationMode(

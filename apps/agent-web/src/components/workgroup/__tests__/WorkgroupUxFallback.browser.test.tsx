@@ -109,7 +109,7 @@ function workgroup(): WorkgroupData {
     messages,
     goal: LONG_GOAL,
     agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null },
-    projectWorkspace: {
+    workingDirectory: {
       id: 'ws-1',
       name: `超长项目名${'名'.repeat(120)}`,
       path: LONG_PATH,

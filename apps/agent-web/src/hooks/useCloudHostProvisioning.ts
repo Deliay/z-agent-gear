@@ -30,16 +30,16 @@ export interface StartCloudHostProvisioningInput {
 }
 
 export interface CloudHostProvisioningState {
-  /** 编排中的云电脑（进度对话框据此轮询启动状态） */
+  /** 编排中的云容器（进度对话框据此轮询启动状态） */
   hostId: string | null
-  /** 服务端 setup operation，云电脑 RUNNING 后才创建 */
+  /** 服务端 setup operation，云容器 RUNNING 后才创建 */
   operationId: string | null
   submitting: boolean
   error: string | null
 }
 
 /**
- * 新建云电脑 + Git 项目准备的编排：
+ * 新建云容器 + Git 项目准备的编排：
  * createCloudHost(createDefaultSession=false) → 等待 RUNNING（由进度对话框轮询）
  * → setupCloudHostGithubProject(createSession = harnessKeys.length === 1)。
  *
@@ -62,7 +62,7 @@ export function useCloudHostProvisioning() {
     setState({ hostId: null, operationId: null, submitting: false, error: null })
   }, [])
 
-  /** 第一步：创建云电脑（不自动建默认会话） */
+  /** 第一步：创建云容器（不自动建默认会话） */
   const start = useCallback(
     async (input: StartCloudHostProvisioningInput): Promise<CloudHostData> => {
       setState({ hostId: null, operationId: null, submitting: true, error: null })
@@ -82,7 +82,7 @@ export function useCloudHostProvisioning() {
         },
       })
       const created = data?.createCloudHost
-      if (!created) throw new Error('创建云电脑失败，请稍后重试')
+      if (!created) throw new Error('创建云容器失败，请稍后重试')
       setState({
         hostId: created.id,
         operationId: null,
@@ -94,7 +94,7 @@ export function useCloudHostProvisioning() {
     [createCloudHost],
   )
 
-  /** 第三步：云电脑 RUNNING 后发起 Git 项目准备（工作负载 + clone + 会话） */
+  /** 第三步：云容器 RUNNING 后发起 Git 项目准备（工作负载 + clone + 会话） */
   const beginProjectSetup = useCallback(
     async (input: {
       controllerId: string

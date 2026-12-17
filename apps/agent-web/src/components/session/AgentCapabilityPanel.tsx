@@ -17,7 +17,7 @@ const FEATURE_LABELS: Record<string, string> = {
   'session.fork': '会话分叉（Fork）',
   'session.setTitle': '会话标题同步',
   'session.systemPrompt': '系统提示词注入',
-  'session.additionalDirectories': '附加工作目录',
+  'session.additionalDirectories': '附加运行目录',
   'prompt.image': '图片输入',
   'prompt.audio': '音频输入',
   'prompt.embeddedContext': '嵌入式上下文',

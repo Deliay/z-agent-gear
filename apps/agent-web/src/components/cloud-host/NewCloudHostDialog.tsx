@@ -61,7 +61,7 @@ function roundCredits(value: number): number {
 /** 服务端契约错误 → 前台中文文案；未登记的契约错误仍原样展示 */
 const SERVER_ERROR_MESSAGES: Record<string, string> = {
   'insufficient balance': '账户余额不足，请联系管理员充值后重试',
-  'github account is locked': '云电脑已绑定其他 Github 帐号，不可修改',
+  'github account is locked': '云容器已绑定其他 Github 帐号，不可修改',
   'too many workloads (max 5)': '创建时最多选择 5 个工作负载',
   'workloads exceed 10': '展开依赖后超过工作负载上限（10 个）',
   'storage is not attachable': '所选云存储已被占用或不可挂载，请刷新后重试',
@@ -88,11 +88,11 @@ function getErrorMessage(error: unknown): string {
     }
     return message
   }
-  return '创建云电脑失败，请稍后重试'
+  return '创建云容器失败，请稍后重试'
 }
 
 /**
- * 新建云电脑对话框：名称（trim 1~64）+ harness 多选（≥1）+ 可选预装 standard 负载。
+ * 新建云容器对话框：名称（trim 1~64）+ harness 多选（≥1）+ 可选预装 standard 负载。
  * 一期无存储/会话导入参数；选择 1 个 harness 时服务端会自动创建默认会话。
  */
 function StepBadge({ step }: { step: number }) {
@@ -131,10 +131,10 @@ export default function NewCloudHostDialog({
   const projectForm = useGithubProjectForm({
     open,
     controllerId: '',
-    // 云电脑尚未创建，没有 controllerId；Github 预制负载由服务端 setup 自动补齐
+    // 云容器尚未创建，没有 controllerId；Github 预制负载由服务端 setup 自动补齐
     includeWorkloads: false,
   })
-  // 编排启动后只允许发起一次 setup（云电脑 RUNNING 回调可能重复触发）
+  // 编排启动后只允许发起一次 setup（云容器 RUNNING 回调可能重复触发）
   const setupStartedRef = useRef(false)
   const runningHostRef = useRef<CloudHostData | null>(null)
 
@@ -271,7 +271,7 @@ export default function NewCloudHostDialog({
 
   const trimmedName = name.trim()
   const nameError = trimmedName.length === 0
-    ? '请输入云电脑名称'
+    ? '请输入云容器名称'
     : trimmedName.length > NAME_MAX_LENGTH
       ? `名称不能超过 ${NAME_MAX_LENGTH} 个字符`
       : null
@@ -349,7 +349,7 @@ export default function NewCloudHostDialog({
         },
       })
     } catch (err) {
-      // 允许用户原地重试（云电脑仍可用）
+      // 允许用户原地重试（云容器仍可用）
       setupStartedRef.current = false
       setSetupError(getErrorMessage(err))
     }
@@ -424,7 +424,7 @@ export default function NewCloudHostDialog({
 
   const supportedHarnesses = harnessOptions
 
-  // 编排中：同一对话框推进「启动云电脑 → 工作负载 → Git 项目 → 会话创建」
+  // 编排中：同一对话框推进「启动云容器 → 工作负载 → Git 项目 → 会话创建」
   if (provisioning.hostId) {
     return (
       <GithubSetupProgressDialog
@@ -454,9 +454,9 @@ export default function NewCloudHostDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <DialogContent className="min-w-0 max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>新建云电脑</DialogTitle>
+          <DialogTitle>新建云容器</DialogTitle>
           <DialogDescription>
-            云电脑创建后立即启动，使用所选 Harness 工具。
+            云容器创建后立即启动，使用所选 Harness 工具。
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex min-w-0 flex-col gap-4">
@@ -469,7 +469,7 @@ export default function NewCloudHostDialog({
               type="text"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="例如：我的 OpenCode 云电脑"
+              placeholder="例如：我的 OpenCode 云容器"
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
             />
             {nameError && (
@@ -573,10 +573,10 @@ export default function NewCloudHostDialog({
                 可不选，之后在设置-工作负载中补装
               </p>
             )}
-            {/* 默认工作区只在「Git 项目设置」初始化时创建：普通创建就绪后不会自动进会话 */}
+            {/* 默认工作目录只在「Git 项目设置」初始化时创建：普通创建就绪后不会自动进会话 */}
             {selectedHarnesses.length === 1 && (
               <p className="mt-1 text-xs text-muted-foreground">
-                就绪后不会自动创建会话，需先创建或绑定工作区
+                就绪后不会自动创建会话，需先创建或绑定工作目录
               </p>
             )}
             {selectedHarnesses.length > 1 && (
@@ -587,7 +587,7 @@ export default function NewCloudHostDialog({
           <div className="min-w-0">
             <span className="mb-1 block text-sm font-medium"><StepBadge step={3} />预装工作负载（可选）</span>
             {catalogError ? (
-              <p className="text-xs text-muted-foreground">负载列表加载失败，可仅创建基础云电脑</p>
+              <p className="text-xs text-muted-foreground">负载列表加载失败，可仅创建基础云容器</p>
             ) : catalogLoading && !catalogData ? (
               <p className="text-sm text-muted-foreground">正在加载工作负载...</p>
             ) : workloads.length === 0 ? (
@@ -649,7 +649,7 @@ export default function NewCloudHostDialog({
                 <span className="text-sm font-medium"><StepBadge step={4} />云存储（可选）</span>
               </label>
               <p className="mt-1 text-xs text-muted-foreground">
-                将云电脑主目录 /home/worker 挂载到云存储，停止云电脑时自动归档数据
+                将云容器主目录 /home/worker 挂载到云存储，停止云容器时自动归档数据
               </p>
               {storageAttachEnabled && (
                 <div className="mt-3 space-y-2">
@@ -839,7 +839,7 @@ export default function NewCloudHostDialog({
                     {`合计运行费用：${roundCredits(specQuote.hourlyCredits + attachedStorageHourlyCredits)} credits/小时`}
                   </p>
                 )}
-                <p>余额不足持续 10 分钟云电脑将被强制销毁</p>
+                <p>余额不足持续 10 分钟云容器将被强制销毁</p>
                 {balanceInsufficient && (
                   <p className="text-destructive-text">
                     当前可用余额：{quote.availableBalance} credits，余额不足，请联系管理员充值
@@ -860,7 +860,7 @@ export default function NewCloudHostDialog({
           </div>
 
           {featureDisabled && (
-            <p className="text-sm text-destructive-text">云电脑功能未开启</p>
+            <p className="text-sm text-destructive-text">云容器功能未开启</p>
           )}
           {error && (
             <p role="alert" className="break-words text-sm text-destructive-text">
@@ -873,7 +873,7 @@ export default function NewCloudHostDialog({
               取消
             </Button>
             <Button type="submit" disabled={submitDisabled}>
-              {submitting ? '创建中...' : '创建云电脑'}
+              {submitting ? '创建中...' : '创建云容器'}
             </Button>
           </DialogFooter>
         </form>

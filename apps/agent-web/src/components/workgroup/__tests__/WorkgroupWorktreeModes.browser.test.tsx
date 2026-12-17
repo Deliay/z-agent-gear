@@ -75,13 +75,13 @@ const members: WorkgroupMemberData[] = [
     id: 'm-2',
     slug: 'workspace-member',
     kind: 'MEMBER',
-    subject: '工作区成员',
+    subject: '工作目录成员',
     statusSubject: null,
     statusDescription: null,
     state: 'ACTIVE',
     sessionId: 's-2',
     agentConfig: null,
-    worktreeMode: 'WORKSPACE',
+    worktreeMode: 'WORKING_DIRECTORY',
     worktreeScope: null,
     worktreePath: null,
     worktreeBranch: null,
@@ -107,10 +107,10 @@ function installQueries() {
       if (name === 'GetAcpCapabilities') {
         return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
       }
-      if (name === 'GetControllerWorkspacesEnabled') {
+      if (name === 'GetEnabledWorkingDirectories') {
         return {
           data: {
-            controllerWorkspaces: [
+            workingDirectories: [
               { id: 'ws-1', name: '项目 A', path: '/tmp/a', controllerId: 'c-local' },
             ],
           },
@@ -151,7 +151,16 @@ describe('Worktree 三态窄视口（T-WGWTM-WEB-B1）', () => {
     );
 
     await expect
+      .element(screen.getByLabelText('工作目录', { exact: true }))
+      .toBeInTheDocument();
+    expect((screen.getByLabelText('工作目录', { exact: true }).element() as HTMLSelectElement).options[0].textContent).toBe(
+      '选择工作目录',
+    );
+    await expect
       .element(screen.getByRole('radiogroup', { name: '工作目录策略' }))
+      .toBeInTheDocument();
+    await expect
+      .element(screen.getByRole('radio', { name: '不建 Worktree（直接使用工作目录）' }))
       .toBeInTheDocument();
     const shared = screen.getByRole('radio', { name: '工作组共享一个 Worktree' });
     await shared.click();
@@ -186,11 +195,21 @@ describe('Worktree 三态窄视口（T-WGWTM-WEB-B1）', () => {
     expectNoHorizontalOverflow(card);
   });
 
-  it('375px 下成员卡工作目录标签不溢出', async () => {
+  it('375px 下成员卡工作目录标签不溢出且旧枚举 WORKSPACE 兼容读为直接工作目录', async () => {
     await setViewport({ width: 375, height: 812 });
+    const legacyMember: WorkgroupMemberData = {
+      ...members[1],
+      id: 'm-legacy',
+      slug: 'legacy-member',
+      subject: '旧值成员',
+      worktreeMode: 'WORKSPACE',
+      worktreeScope: null,
+      worktreePath: null,
+      worktreeBranch: null,
+    };
     const screen = await renderWithProviders(
       <div className="min-h-dvh w-full bg-background p-2">
-        <WorkgroupDashboardTab members={members} onSelectMember={vi.fn()} />
+        <WorkgroupDashboardTab members={[...members, legacyMember]} onSelectMember={vi.fn()} />
       </div>,
       { withToaster: false },
     );
@@ -200,6 +219,10 @@ describe('Worktree 三态窄视口（T-WGWTM-WEB-B1）', () => {
     const element = capsule.element() as HTMLElement;
     const detail = element.querySelector('span:last-child') as HTMLElement | null;
     expect(detail?.className).toContain('truncate');
+
+    const legacyCapsule = screen.getByTestId('workgroup-member-worktree-legacy-member');
+    await expect.element(legacyCapsule).toHaveTextContent('直接工作目录');
+    await expect.element(legacyCapsule).toHaveTextContent('直接使用工作目录');
     expectNoHorizontalOverflow(document.documentElement);
   });
 });

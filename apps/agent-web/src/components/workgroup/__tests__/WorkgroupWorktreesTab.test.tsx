@@ -270,7 +270,7 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7 + T-WGWTM-WEB3~5）', () => {
       <WorkgroupWorktreesTab workgroupId="wg-1" worktreeMode="NONE" />,
     );
     expect(
-      screen.getByText('该工作组未启用 Worktree，成员直接使用项目工作区目录'),
+      screen.getByText('该工作组未启用 Worktree，成员直接使用工作目录'),
     ).toBeInTheDocument();
     expect(screen.queryByText('暂无成员独立 Worktree')).not.toBeInTheDocument();
     unmount();

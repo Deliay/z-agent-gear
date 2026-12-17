@@ -26,10 +26,10 @@ function renderDialog(props: Partial<Parameters<typeof DeleteWorktreeConfirmDial
       open
       onOpenChange={vi.fn()}
       controllerId="ctrl-1"
-      workspaceId="ws-1"
+      workingDirectoryId="ws-1"
       worktreePath="/repo/.worktrees/feat-a"
       sessionCount={1}
-      workspaceName="my-repo"
+      workingDirectoryName="my-repo"
       {...props}
     />,
   );
@@ -45,12 +45,14 @@ describe('DeleteWorktreeConfirmDialog', () => {
     mockPathname = '/';
   });
 
-  it('弹框文案包含所属 workspace 名称', () => {
+  it('弹框文案包含所属工作目录名称且为中文文案', () => {
     mockDeleteWorktree.mockReturnValue(new Promise(() => {}));
 
     renderDialog();
 
-    expect(screen.getByText(/my-repo/)).toBeDefined();
+    const description = screen.getByText(/确定要删除/);
+    expect(description.textContent).toContain('确定要删除 工作目录 my-repo 下的 worktree');
+    expect(description.textContent).not.toContain('Working Directory');
   });
 
   it('非删除状态 ESC 可关闭弹框', () => {

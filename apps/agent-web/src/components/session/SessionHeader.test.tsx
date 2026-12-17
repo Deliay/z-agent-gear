@@ -351,7 +351,7 @@ describe('SessionHeader', () => {
     expect(screen.getByTestId('session-env-capsule')).toHaveTextContent('My Dev Machine');
   });
 
-  it('T-SESS-H1: 环境胶囊收敛为紧凑 Popover，展开显示控制器 / Harness / 工作目录 / Worktree / 时间', () => {
+  it('T-SESS-H1: 环境胶囊收敛为紧凑 Popover，展开显示控制器 / Harness / 运行目录 / Worktree / 时间', () => {
     render(
       <SessionHeader
         session={{ ...baseSession, worktreePath: '/home/user/.worktrees/wt-1' }}
@@ -373,6 +373,8 @@ describe('SessionHeader', () => {
     expect(popover).toHaveTextContent('OpenCode');
     expect(popover).toHaveTextContent('/home/user/project');
     expect(popover).toHaveTextContent('/home/user/.worktrees/wt-1');
+    expect(popover).toHaveTextContent('运行目录');
+    expect(popover).toHaveTextContent('Worktree');
     expect(popover).toHaveTextContent(/2026/);
   });
 

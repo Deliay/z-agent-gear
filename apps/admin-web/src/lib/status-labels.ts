@@ -45,7 +45,7 @@ const TONE_VARIANTS: Record<StatusTone, StatusBadgeVariant> = {
  * 键保持后端契约原样（大小写敏感），文案统一简体中文。
  */
 const STATUS_META: Record<string, StatusMeta> = {
-  // 云端容器
+  // 容器运行时实例
   CREATING: { label: '创建中', tone: 'warning' },
   CONNECTING: { label: '连接中', tone: 'warning' },
   INITIALIZING: { label: '初始化中', tone: 'warning' },
