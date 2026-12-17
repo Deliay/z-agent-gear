@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CloudContainerEntity, ContainerRepository } from '../repositories/container-repository.js';
 import type { WorkloadPlanEntry } from '../models/cloud-container.js';
 import type { CloudWorkloadEntity, WorkloadRepository } from '../repositories/workload-repository.js';
@@ -369,6 +370,7 @@ export class WorkloadDispatcher {
     const requiredDeleted = entries.find((entry) => entry.deleted && entry.required);
     const firstRunIndex = entries.findIndex((entry) => !entry.deleted);
     const now = new Date(this.now());
+    const batchId = `start-${now.getTime()}-${randomUUID()}`;
     const inputs: CreateWorkloadLogInput[] = entries.map((entry, index) => {
       if (entry.deleted) {
         return {
@@ -380,6 +382,7 @@ export class WorkloadDispatcher {
           script: '',
           params: {},
           required: entry.required,
+          batchId,
           log: DELETED_WORKLOAD_LOG,
           exitCode: null,
           startedAt: now,
@@ -396,6 +399,7 @@ export class WorkloadDispatcher {
         script: entry.script,
         params: entry.params,
         required: entry.required,
+        batchId,
         log: '',
         exitCode: null,
         startedAt: isFirst ? now : null,
@@ -509,6 +513,7 @@ export class WorkloadDispatcher {
       }
 
       const now = new Date(this.now());
+      const batchId = `runtime-${now.getTime()}-${randomUUID()}`;
       const inputs: CreateWorkloadLogInput[] = input.entries.map((entry, index) => ({
         containerId,
         workloadId: entry.workloadId,
@@ -519,6 +524,7 @@ export class WorkloadDispatcher {
         params: entry.params,
         required: false,
         trigger: 'runtime',
+        batchId,
         source: input.source,
         log: '',
         exitCode: null,
@@ -541,7 +547,6 @@ export class WorkloadDispatcher {
         input.githubRepoFullName,
       );
 
-      const batchId = `runtime-${Date.now()}-${logs[0]!.id}`;
       return {
         batchId,
         items: logs.map((log) => ({
@@ -1099,10 +1104,17 @@ export class WorkloadDispatcher {
       }
     }
 
+    // 批次预算只统计当前批次：历史 init 日志（起始初始化/此前 runtime 安装）不得参与，
+    // 否则起始批次时间久远时，新 runtime 批次会在下一轮巡检被误判为批次超时（#834）。
+    const currentBatchId = activeInit[0]?.batchId ?? null;
+    const currentTrigger = activeInit[0]?.trigger ?? container.initTrigger ?? 'start';
+    const batchLogs = currentBatchId
+      ? initLogs.filter((log) => log.batchId === currentBatchId)
+      : initLogs.filter((log) => log.batchId === null && log.trigger === currentTrigger);
     const batchStart = Math.min(
-      ...initLogs.map((log) => (log.startedAt ?? log.createdAt).getTime()),
+      ...batchLogs.map((log) => (log.startedAt ?? log.createdAt).getTime()),
     );
-    const budget = initLogs.length * this.deps.initTimeoutMs + INIT_WATCHDOG_EXTRA_MS;
+    const budget = batchLogs.length * this.deps.initTimeoutMs + INIT_WATCHDOG_EXTRA_MS;
     if (now - batchStart > budget) {
       for (const log of activeInit) {
         await this.deps.workloadLogRepository.updateById(log.id, {

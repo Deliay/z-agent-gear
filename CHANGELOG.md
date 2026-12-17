@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### 修复（2.32.1）
+
+- 修复云电脑在线安装工作负载被看门狗误判超时（Issue #834，PR #835）：`cloudworkloadlogs` 增加内部 `batchId`，看门狗批次预算仅统计当前活跃批次，并兼容无 `batchId` 的历史日志回退
+- 修复云工作容器内 `worker` 无 cgroup v2 写权限导致资源进程域能力降级（Issue #836，PR #837）：worker 入口在启动 `agent-gear` 前 best-effort 将 cgroup v2 根目录、根 `cgroup.procs`、当前 cgroup 目录及其 `cgroup.procs` 委托给 `worker`（1000:1000）
+
+### 变更（2.32.1）
+
+- agent-gear 包版本提升至 `2.32.1`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.32.0`，本次仅缺陷修复，按语义化版本递增 patch）
+
+### 测试与验收（2.32.1）
+
+- cloud-controller 工作负载看门狗新增 T-WD-R6 / T-WD-R7 回归用例，`servers/cloud-controller` 469 用例通过；worker 入口新增 T-EP37~T-EP39 回归用例并通过（PR #835 #837）
+
 ### 新增能力（2.32.0）
 
 - 工作流资源管控（Issue #829，方案 PR #830，实现 PR #831 #832）：为顶层工作流 / 工作组引入工作流级子工作进程域与资源作用域（ResourceScope），沿途派生的会话、PTY、Gateway、容器与后台进程递归继承并整体释放；支持释放失败重试、能力降级提示、归档 / 删除前提示与未释放标识；新增 `contracts/resource-scope.graphql` 与 scope 协议契约、领域模型 E0 资源进程域，并补充 GraphQL 读模型、迁移 045 与 API 集成套件
