@@ -3,6 +3,19 @@ import { applyTenantScope } from '../services/tenant-scope.js';
 import { applyWorkspaceScope } from '../services/workspace-scope.js';
 import { WORKFLOW_NODE_TYPES, WORKFLOW_CREATED_BY, WORKFLOW_NODE_SESSION_BEHAVIORS } from './workflow-template.js';
 
+/** 已配置工作流优先执行模式（配置级默认偏好，非实例最终模式） */
+export const WORKFLOW_ISOLATION_PREFERENCES = ['SUB_WORKER_PREFERRED', 'SHARED'] as const;
+export type WorkflowIsolationPreference = (typeof WORKFLOW_ISOLATION_PREFERENCES)[number];
+export const DEFAULT_WORKFLOW_ISOLATION_PREFERENCE: WorkflowIsolationPreference = 'SUB_WORKER_PREFERRED';
+
+/**
+ * 读侧归一：仅显式 `SHARED` 保持共享偏好，其余（缺失/null/未知）一律按默认
+ * `SUB_WORKER_PREFERRED`，保证存量记录无需迁移即可读取非空字段。
+ */
+export function normalizeWorkflowIsolationPreference(raw: unknown): WorkflowIsolationPreference {
+  return raw === 'SHARED' ? 'SHARED' : DEFAULT_WORKFLOW_ISOLATION_PREFERENCE;
+}
+
 // 注意：agentConfig 使用独立子 Schema 声明，避免内联嵌套对象被 Mongoose 物化为 {}
 //（HUMAN/FLAG 节点的 agentConfig 必须保持为 null/undefined）
 const agentNodeConfigSchema = new mongoose.Schema(
@@ -67,6 +80,12 @@ const configuredWorkflowSchema = new mongoose.Schema(
       index: true,
     },
     name: { type: String, required: true },
+    // 配置级优先执行模式：缺省 SUB_WORKER_PREFERRED；存量缺失/null 读取侧归一
+    preferredIsolationMode: {
+      type: String,
+      enum: WORKFLOW_ISOLATION_PREFERENCES,
+      default: DEFAULT_WORKFLOW_ISOLATION_PREFERENCE,
+    },
     // 复制来源（仅展示用，无强关联；模板后续更新不影响本副本）
     sourceTemplateId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkflowTemplate' },
     sourceTemplateVersion: { type: Number },

@@ -781,7 +781,7 @@ export const SCOPE_FIELDS = `
 `;
 
 export const WORKFLOW_FIELDS = `
-  id name controllerId workspaceId resourceWorkspaceId
+  id name controllerId workingDirectoryId workspaceId resourceWorkspaceId
   resourceScope { ${SCOPE_FIELDS} }
   resourceScopeRelation isolationMode resourceUnreleased
   currentNodeNames lastNodeName lastNodeStatus archived
@@ -789,6 +789,7 @@ export const WORKFLOW_FIELDS = `
   continuationHistory { fromControllerId fromWorkspaceId toControllerId toWorkspaceId at }
   nodes {
     id nodeKey type name status stage sessionId requiresWorktree
+    prompts artifactTitles
     startedAt reworkedAt reworkCount retryCount nextRetryAt
     rejectInfo { reason fromNodeId at }
     failInfo { reason source at }

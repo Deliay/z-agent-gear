@@ -1,6 +1,7 @@
 import { GraphQLError, type GraphQLResolveInfo } from 'graphql';
 import { workflowTemplateService } from '../../services/workflow/template.js';
 import { configuredWorkflowService } from '../../services/workflow/configured.js';
+import { normalizeWorkflowIsolationPreference } from '../../models/configured-workflow.js';
 import { repoTemplateService } from '../../services/workflow/repo-templates.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
 import { listWorkflowInstancePage } from '../../services/workflow/instance-page.js';
@@ -74,6 +75,8 @@ export function mapConfigured(doc: Doc) {
     id: toId(doc._id),
     name: doc.name,
     controllerId: toId(doc.controllerId),
+    // 读侧归一：存量缺失/null 视为默认 SUB_WORKER_PREFERRED（非空契约字段）
+    preferredIsolationMode: normalizeWorkflowIsolationPreference(doc.preferredIsolationMode),
     sourceTemplateId: toId(doc.sourceTemplateId),
     sourceTemplateVersion: doc.sourceTemplateVersion ?? null,
     // 来源字段归一：存量行无字段视为 PLATFORM

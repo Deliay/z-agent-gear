@@ -72,6 +72,13 @@ vi.mock('../commit-settings-service.js', () => ({
   },
 }));
 
+vi.mock('../resource-scope/service.js', () => ({
+  resourceScopeService: {
+    resolveRootForCreation: vi.fn(),
+    deleteScope: vi.fn(),
+  },
+}));
+
 import { logger as rootLogger } from '../../observability/logger.js';
 import { createTestLogger } from '../../observability/testing.js';
 
@@ -97,13 +104,16 @@ import { getRedisClient } from '../../middleware/redis.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { commitSettingsService } from '../commit-settings-service.js';
+import { resourceScopeService } from '../resource-scope/service.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
 }
 
 function leanQuery(result: unknown) {
-  return { lean: vi.fn().mockResolvedValue(result) } as never;
+  const lean = vi.fn().mockResolvedValue(result);
+  const select = vi.fn().mockReturnValue({ lean });
+  return { lean, select } as never;
 }
 
 /** 控制器可用性默认桩（工作流流转门禁） */
@@ -665,6 +675,281 @@ describe('WorkflowInstanceService.instantiate', () => {
       expect(created.worktreeCommitterEmail).toBeNull();
       expect(findAddCall()).not.toHaveProperty('committer');
     });
+  });
+});
+
+describe('WorkflowInstanceService 隔离模式解析（T-WCIP-INST1~INST4）', () => {
+  const defaultScopeMock = async (input: {
+    origin?: string;
+    isolationMode?: 'SUB_WORKER' | 'SHARED' | null;
+  }) => {
+    if (input.origin === 'SESSION') {
+      return {
+        resourceScopeId: 'scope-inherited',
+        resourceScopeRelation: 'INHERITED' as const,
+        isolationMode: 'SUB_WORKER' as const,
+      };
+    }
+    if (input.isolationMode === 'SUB_WORKER') {
+      return {
+        resourceScopeId: 'scope-owned',
+        resourceScopeRelation: 'OWNED' as const,
+        isolationMode: 'SUB_WORKER' as const,
+      };
+    }
+    return { resourceScopeId: null, resourceScopeRelation: null, isolationMode: 'SHARED' as const };
+  };
+
+  function mockControllerCapability(capabilities: unknown) {
+    const controller: Record<string, unknown> = {
+      _id: oid('ctrl-1'),
+      userId: oid('user-1'),
+      name: 'dev-machine',
+    };
+    if (capabilities !== undefined) controller.resourceScopeCapabilities = capabilities;
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery(controller));
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    testLog.reset();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    mockCapabilities(['opencode', 'claude_code']);
+    mockControllerCapability({ supported: true });
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+      leanQuery(makeConfigured({ preferredIsolationMode: 'SUB_WORKER_PREFERRED' })),
+    );
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue(null);
+    vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue(null);
+    vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+    vi.mocked(resourceScopeService.resolveRootForCreation).mockImplementation(defaultScopeMock as never);
+    vi.mocked(resourceScopeService.deleteScope).mockResolvedValue(undefined as never);
+  });
+
+  function createdDoc() {
+    return vi.mocked(WorkflowInstance.create).mock.calls[0][0] as Record<string, unknown>;
+  }
+
+  function scopeArgs() {
+    return vi.mocked(resourceScopeService.resolveRootForCreation).mock.calls[0][0] as unknown as Record<string, unknown>;
+  }
+
+  function isolationLog() {
+    return testLog.records.find((r) => r.event === 'workflow.isolation_mode_resolved');
+  }
+
+  it('T-WCIP-INST1: USER+CONFIGURED 未显式 SUB_WORKER_PREFERRED + supported=true → SUB_WORKER 建域', async () => {
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'USER' }) as never,
+    );
+
+    expect(scopeArgs()).toMatchObject({ origin: 'USER', isolationMode: 'SUB_WORKER' });
+    expect(createdDoc()).toMatchObject({
+      isolationMode: 'SUB_WORKER',
+      resourceScopeId: 'scope-owned',
+      resourceScopeRelation: 'OWNED',
+    });
+    expect(isolationLog()).toMatchObject({
+      event: 'workflow.isolation_mode_resolved',
+      isolationMode: 'SUB_WORKER',
+      resolutionSource: 'CONFIGURED_PREFERENCE',
+      controllerId: 'ctrl-1',
+    });
+  });
+
+  it('T-WCIP-INST2: 偏好 SUB_WORKER_PREFERRED + 不支持/缺失/null → 直接 SHARED 不建域', async () => {
+    for (const capabilities of [
+      { supported: false },
+      undefined,
+      null,
+      {},
+    ]) {
+      vi.clearAllMocks();
+      testLog.reset();
+      mockControllerCapability(capabilities);
+      vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+        leanQuery(makeConfigured({ preferredIsolationMode: 'SUB_WORKER_PREFERRED' })),
+      );
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
+      vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+      vi.mocked(resourceScopeService.resolveRootForCreation).mockImplementation(defaultScopeMock as never);
+
+      await workflowInstanceService.instantiate(
+        'user-1',
+        instantiateInput({ creationOrigin: 'USER' }) as never,
+      );
+
+      expect(scopeArgs()).toMatchObject({ isolationMode: 'SHARED' });
+      expect(createdDoc()).toMatchObject({
+        isolationMode: 'SHARED',
+        resourceScopeId: null,
+        resourceScopeRelation: null,
+      });
+      expect(isolationLog()).toMatchObject({
+        isolationMode: 'SHARED',
+        resolutionSource: 'CONFIGURED_CAPABILITY_FALLBACK',
+      });
+    }
+  });
+
+  it('T-WCIP-INST2b: 偏好 SHARED 即使控制器支持也恒 SHARED（不查询能力）', async () => {
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+      leanQuery(makeConfigured({ preferredIsolationMode: 'SHARED' })),
+    );
+
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'USER' }) as never,
+    );
+
+    expect(scopeArgs()).toMatchObject({ isolationMode: 'SHARED' });
+    expect(createdDoc()).toMatchObject({
+      isolationMode: 'SHARED',
+      resourceScopeId: null,
+      resourceScopeRelation: null,
+    });
+    // 仅 getAvailableServerTypes 读取一次控制器；偏好 SHARED 无需查询能力
+    expect(Controller.findOne).toHaveBeenCalledTimes(1);
+    expect(isolationLog()).toMatchObject({
+      isolationMode: 'SHARED',
+      resolutionSource: 'CONFIGURED_PREFERENCE',
+    });
+  });
+
+  it('T-WCIP-INST2c: 存量缺失偏好按默认 SUB_WORKER_PREFERRED 解析', async () => {
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+      leanQuery(makeConfigured({ preferredIsolationMode: undefined })),
+    );
+
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'USER' }) as never,
+    );
+
+    expect(scopeArgs()).toMatchObject({ isolationMode: 'SUB_WORKER' });
+    expect(createdDoc()).toMatchObject({ isolationMode: 'SUB_WORKER', resourceScopeRelation: 'OWNED' });
+  });
+
+  it('T-WCIP-INST1b: 显式 isolationMode 始终优先于偏好与能力', async () => {
+    // 偏好 SUB_WORKER_PREFERRED + 能力不支持 + 显式 SHARED
+    mockControllerCapability({ supported: false });
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'USER', isolationMode: 'SHARED' }) as never,
+    );
+    expect(scopeArgs()).toMatchObject({ isolationMode: 'SHARED' });
+    expect(createdDoc()).toMatchObject({ isolationMode: 'SHARED', resourceScopeId: null });
+    // 显式入参无需额外查询控制器能力（仅 getAvailableServerTypes 一次）
+    expect(Controller.findOne).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    testLog.reset();
+    mockControllerCapability({ supported: true });
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+      leanQuery(makeConfigured({ preferredIsolationMode: 'SHARED' })),
+    );
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
+    vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+    vi.mocked(resourceScopeService.resolveRootForCreation).mockImplementation(defaultScopeMock as never);
+
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'USER', isolationMode: 'SUB_WORKER' }) as never,
+    );
+    expect(scopeArgs()).toMatchObject({ isolationMode: 'SUB_WORKER' });
+    expect(createdDoc()).toMatchObject({ isolationMode: 'SUB_WORKER', resourceScopeRelation: 'OWNED' });
+    expect(isolationLog()).toMatchObject({ resolutionSource: 'EXPLICIT', isolationMode: 'SUB_WORKER' });
+  });
+
+  it('T-WCIP-INST1c: USER+TEMPLATE/BLANK 未显式传 null 保持既有默认口径', async () => {
+    for (const source of ['TEMPLATE', 'BLANK'] as const) {
+      vi.clearAllMocks();
+      testLog.reset();
+      mockControllerCapability({ supported: true });
+      vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
+      vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+      vi.mocked(resourceScopeService.resolveRootForCreation).mockImplementation(defaultScopeMock as never);
+
+      await workflowInstanceService.instantiate(
+        'user-1',
+        instantiateInput({ source, templateId: source === 'TEMPLATE' ? 'tpl-1' : null, creationOrigin: 'USER' }) as never,
+      );
+
+      expect(scopeArgs()).toMatchObject({ isolationMode: null });
+      expect(ConfiguredWorkflow.findOne).not.toHaveBeenCalled();
+      expect(isolationLog()).toMatchObject({ resolutionSource: 'DEFAULT', isolationMode: 'SHARED' });
+    }
+  });
+
+  it('T-WCIP-INST1d: SESSION 忽略偏好并沿用父域继承结果', async () => {
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'SESSION', callerSessionId: 'sess-parent' }) as never,
+    );
+
+    expect(scopeArgs()).toMatchObject({ origin: 'SESSION', isolationMode: null });
+    expect(createdDoc()).toMatchObject({
+      isolationMode: 'SUB_WORKER',
+      resourceScopeId: 'scope-inherited',
+      resourceScopeRelation: 'INHERITED',
+    });
+    // SESSION 不查询控制器能力（仅 getAvailableServerTypes 一次）
+    expect(Controller.findOne).toHaveBeenCalledTimes(1);
+    expect(isolationLog()).toMatchObject({
+      resolutionSource: 'SESSION',
+      isolationMode: 'SUB_WORKER',
+    });
+  });
+
+  it('T-WCIP-INST1e: AUTOMATION 不调用 resolveRootForCreation，保持 SHARED', async () => {
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'AUTOMATION' }) as never,
+    );
+
+    expect(resourceScopeService.resolveRootForCreation).not.toHaveBeenCalled();
+    expect(createdDoc()).toMatchObject({
+      isolationMode: 'SHARED',
+      resourceScopeId: null,
+      resourceScopeRelation: null,
+    });
+    expect(isolationLog()).toMatchObject({
+      resolutionSource: 'AUTOMATION',
+      isolationMode: 'SHARED',
+    });
+  });
+
+  it('T-WCIP-INST3: 能力查询按 actorFilter 限定归属（无工作区上下文带 userId）', async () => {
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'USER' }) as never,
+    );
+
+    expect(Controller.findOne).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(Controller.findOne).mock.calls) {
+      expect(call[0]).toEqual({ _id: 'ctrl-1', userId: 'user-1' });
+    }
+  });
+
+  it('T-WCIP-INST4: CONFIGURED 缺失在创建 Worktree 之前拒绝（零副作用）', async () => {
+    mockWorktreeRedis();
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(leanQuery(null));
+
+    await expect(
+      workflowInstanceService.instantiate(
+        'user-1',
+        instantiateInput({ creationOrigin: 'USER', createWorkflowWorktree: true }) as never,
+      ),
+    ).rejects.toThrow('已配置工作流不存在或无权限');
+
+    expect(WorkflowInstance.create).not.toHaveBeenCalled();
+    expect(resourceScopeService.resolveRootForCreation).not.toHaveBeenCalled();
+    const worktreePublishes = vi
+      .mocked(mockRedis.publish)
+      .mock.calls.filter(([, payload]) => String(payload).includes('git:worktree:add'));
+    expect(worktreePublishes).toHaveLength(0);
   });
 });
 
@@ -1704,6 +1989,9 @@ describe('WorkflowInstanceService 追加提示词与联动注销', () => {
   });
 
   it('实例化时任一人类节点勾选则写入 github-pr', async () => {
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+      leanQuery(makeConfigured({ preferredIsolationMode: 'SUB_WORKER_PREFERRED' })),
+    );
     vi.mocked(WorkingDirectory.findOne).mockReturnValue(leanQuery(makeWorkspace()));
     mockCapabilities(['opencode']);
     vi.mocked(WorkflowInstance.create).mockImplementation(((doc: unknown) => Promise.resolve(doc)) as never);

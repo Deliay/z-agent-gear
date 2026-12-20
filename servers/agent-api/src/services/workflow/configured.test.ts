@@ -513,6 +513,220 @@ describe('copyFromTemplate linkUpstreamPullRequest', () => {
   });
 });
 
+describe('ConfiguredWorkflowService 优先执行模式与 REPO 编辑（T-WCIP-CFG1~CFG5）', () => {
+  const existingDoc = () => ({
+    _id: oid('cfg-1'),
+    userId: oid('user-1'),
+    name: '旧名字',
+    controllerId: oid('ctrl-1'),
+    sourceKind: 'PLATFORM',
+    preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+    nodes: [
+      { nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', stage: '需求', dependsOn: [], requiresWorktree: false, agentConfig: null },
+      {
+        nodeKey: 'tech-design',
+        type: 'AI',
+        name: '技术方案',
+        stage: '设计',
+        prompts: ['旧提示词'],
+        artifactTitles: ['旧产物'],
+        dependsOn: ['requirement'],
+        requiresWorktree: true,
+        agentConfig: { acpServerType: 'opencode', initNewWorktree: true },
+      },
+    ],
+    save: vi.fn().mockResolvedValue(undefined),
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    mockControllerFound();
+    mockCapabilities(['opencode', 'claude_code']);
+  });
+
+  it('T-WCIP-CFG1: 创建缺省/null 写默认 SUB_WORKER_PREFERRED，显式 SHARED 覆盖', async () => {
+    vi.mocked(WorkflowTemplate.findOne).mockReturnValue(leanQuery(makeTemplate()));
+    vi.mocked(ConfiguredWorkflow.create).mockResolvedValue({ _id: oid('cfg-1') } as never);
+
+    await configuredWorkflowService.configure('user-1', 'tpl-1', makeInput() as never);
+    expect(ConfiguredWorkflow.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preferredIsolationMode: 'SUB_WORKER_PREFERRED' }),
+    );
+
+    await configuredWorkflowService.configure(
+      'user-1',
+      'tpl-1',
+      makeInput({ preferredIsolationMode: null }) as never,
+    );
+    expect(ConfiguredWorkflow.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preferredIsolationMode: 'SUB_WORKER_PREFERRED' }),
+    );
+
+    await configuredWorkflowService.configure(
+      'user-1',
+      'tpl-1',
+      makeInput({ preferredIsolationMode: 'SHARED' }) as never,
+    );
+    expect(ConfiguredWorkflow.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preferredIsolationMode: 'SHARED' }),
+    );
+  });
+
+  const repoManagedDoc = (overrides: Record<string, unknown> = {}) => ({
+    _id: oid('cfg-repo'),
+    userId: oid('user-1'),
+    name: '旧项目流',
+    controllerId: oid('ctrl-1'),
+    sourceKind: 'REPO',
+    sourceRepoPath: '.zag/workflow/templates/dev-flow.json',
+    sourceWorkingDirectoryId: oid('ws-1'),
+    sourceWorkspaceId: oid('ws-1'),
+    resourceWorkspaceId: oid('ws-team'),
+    preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+    nodes: [],
+    save: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  });
+
+  it('T-WCIP-CFG2: 更新显式切换偏好；缺省/null 保持原值；名称归一 trim 落库', async () => {
+    const doc = existingDoc();
+    Object.assign(doc, { preferredIsolationMode: 'SUB_WORKER_PREFERRED' });
+    vi.mocked(ConfiguredWorkflow.findOne).mockResolvedValue(doc as never);
+
+    await configuredWorkflowService.update(
+      'user-1',
+      'cfg-1',
+      makeInput({ name: '  新名字  ', preferredIsolationMode: 'SHARED' }) as never,
+    );
+    expect(doc.name).toBe('新名字');
+    expect(doc.preferredIsolationMode).toBe('SHARED');
+    expect(doc.save).toHaveBeenCalledTimes(1);
+
+    await configuredWorkflowService.update(
+      'user-1',
+      'cfg-1',
+      makeInput({ preferredIsolationMode: null }) as never,
+    );
+    expect(doc.preferredIsolationMode).toBe('SHARED');
+
+    await configuredWorkflowService.update('user-1', 'cfg-1', makeInput() as never);
+    expect(doc.preferredIsolationMode).toBe('SHARED');
+  });
+
+  it('T-WCIP-CFG3: REPO 同控制器编辑保持来源字段不变且不重读来源', async () => {
+    const doc = repoManagedDoc();
+    vi.mocked(ConfiguredWorkflow.findOne).mockResolvedValue(doc as never);
+
+    await configuredWorkflowService.update(
+      'user-1',
+      'cfg-repo',
+      makeInput({
+        name: '项目工作流改',
+        preferredIsolationMode: 'SHARED',
+        nodes: [
+          { nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', stage: '需求', dependsOn: [], requiresWorktree: false },
+          {
+            nodeKey: 'tech-design',
+            type: 'AI',
+            name: '技术方案',
+            stage: '设计',
+            prompts: ['新提示词'],
+            dependsOn: ['requirement'],
+            requiresWorktree: true,
+            agentConfig: { acpServerType: 'opencode', initNewWorktree: true },
+          },
+        ],
+      }) as never,
+    );
+
+    expect(doc.name).toBe('项目工作流改');
+    expect(doc.preferredIsolationMode).toBe('SHARED');
+    expect(doc.sourceKind).toBe('REPO');
+    expect(doc.sourceRepoPath).toBe('.zag/workflow/templates/dev-flow.json');
+    expect(String(doc.sourceWorkingDirectoryId)).toBe('ws-1');
+    expect(String(doc.sourceWorkspaceId)).toBe('ws-1');
+    expect(String(doc.resourceWorkspaceId)).toBe('ws-team');
+    expect(String(doc.controllerId)).toBe('ctrl-1');
+    expect(doc.save).toHaveBeenCalled();
+  });
+
+  it('T-WCIP-CFG4: REPO 不同控制器抛 repo workflow controller cannot be changed 且零副作用', async () => {
+    for (const nextControllerId of ['ctrl-2', 'ctrl-missing']) {
+      const doc = repoManagedDoc();
+      vi.mocked(ConfiguredWorkflow.findOne).mockResolvedValue(doc as never);
+      const before = {
+        name: doc.name,
+        controllerId: String(doc.controllerId),
+        preferredIsolationMode: doc.preferredIsolationMode,
+      };
+
+      await expect(
+        configuredWorkflowService.update(
+          'user-1',
+          'cfg-repo',
+          makeInput({ name: '不应生效', controllerId: nextControllerId, preferredIsolationMode: 'SHARED' }) as never,
+        ),
+      ).rejects.toThrow('repo workflow controller cannot be changed');
+
+      expect(doc.name).toBe(before.name);
+      expect(String(doc.controllerId)).toBe(before.controllerId);
+      expect(doc.preferredIsolationMode).toBe(before.preferredIsolationMode);
+      expect(doc.save).not.toHaveBeenCalled();
+      // 能力探测未触发（Redis 缓存未读取）
+      expect(mockRedis.get).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-WCIP-CFG5: 非法名称/非法图/缺失 Agent 配置拒绝且零副作用；全局只读最先拒绝', async () => {
+    const doc = existingDoc();
+    Object.assign(doc, { preferredIsolationMode: 'SHARED' });
+    vi.mocked(ConfiguredWorkflow.findOne).mockResolvedValue(doc as never);
+
+    for (const badName of ['   ', 'x'.repeat(65)]) {
+      await expect(
+        configuredWorkflowService.update(
+          'user-1',
+          'cfg-1',
+          makeInput({ name: badName, preferredIsolationMode: 'SUB_WORKER_PREFERRED' }) as never,
+        ),
+      ).rejects.toThrow('invalid workflow name');
+    }
+    expect(doc.name).toBe('旧名字');
+    expect(doc.preferredIsolationMode).toBe('SHARED');
+    expect(doc.save).not.toHaveBeenCalled();
+
+    const missingAgent = makeInput({
+      preferredIsolationMode: 'SHARED',
+      nodes: [
+        { nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', stage: '需求', dependsOn: [], requiresWorktree: false },
+        { nodeKey: 'tech-design', type: 'AI', name: '技术方案', stage: '设计', prompts: ['x'], dependsOn: ['requirement'], requiresWorktree: false },
+      ],
+    });
+    await expect(configuredWorkflowService.update('user-1', 'cfg-1', missingAgent as never)).rejects.toThrow(
+      /Agent 配置/,
+    );
+    expect(doc.save).not.toHaveBeenCalled();
+
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    vi.clearAllMocks();
+    await expect(
+      runWithWorkspace(readOnlyContext, () =>
+        configuredWorkflowService.update('user-1', 'cfg-1', makeInput() as never),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(ConfiguredWorkflow.findOne).not.toHaveBeenCalled();
+    expect(mockRedis.get).not.toHaveBeenCalled();
+  });
+});
+
 describe('ConfiguredWorkflowService 全局只读入口保护（#482）', () => {
   const readOnlyContext = {
     id: 'ws-global',

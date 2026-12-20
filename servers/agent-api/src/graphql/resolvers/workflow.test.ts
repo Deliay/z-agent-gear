@@ -86,7 +86,7 @@ import { controllerService } from '../../services/controller.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
 import { createWorkflowInstanceLoaders } from '../loaders/workflow-instance-loaders.js';
 import { encodeBlackboardKey } from '../../services/workflow/blackboard.js';
-import { mapInstance } from './workflow.js';
+import { mapConfigured, mapInstance } from './workflow.js';
 
 const ctx = { currentUser: { id: 'user-1', username: 'u' } } as never;
 const emptyCtx = { currentUser: null } as never;
@@ -1048,6 +1048,96 @@ describe('WorkflowNode.tokenUsage（T-WCLP-TOKEN-API）', () => {
         ctxWithLoaders({ tokenUsage: { load } }),
       ),
     ).resolves.toBeNull();
+  });
+});
+
+describe('GraphQL 优先执行模式映射与透传（T-WCIP-RES1~RES2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-WCIP-RES1: mapConfigured 对缺失/null 偏好读侧归一为 SUB_WORKER_PREFERRED，SHARED 保持', () => {
+    expect(mapConfigured(configuredDoc as never).preferredIsolationMode).toBe('SUB_WORKER_PREFERRED');
+    expect(
+      mapConfigured({ ...configuredDoc, preferredIsolationMode: null } as never).preferredIsolationMode,
+    ).toBe('SUB_WORKER_PREFERRED');
+    expect(
+      mapConfigured({ ...configuredDoc, preferredIsolationMode: 'SHARED' } as never).preferredIsolationMode,
+    ).toBe('SHARED');
+    expect(
+      mapConfigured({ ...configuredDoc, preferredIsolationMode: 'SUB_WORKER_PREFERRED' } as never)
+        .preferredIsolationMode,
+    ).toBe('SUB_WORKER_PREFERRED');
+  });
+
+  it('T-WCIP-RES1b: configuredWorkflows / configuredWorkflow 输出非空 preferredIsolationMode', async () => {
+    vi.mocked(configuredWorkflowService.listForUser).mockResolvedValue([configuredDoc] as never);
+    vi.mocked(configuredWorkflowService.findById).mockResolvedValue(configuredDoc as never);
+
+    const list = await workflowResolvers.Query.configuredWorkflows({}, {}, ctx);
+    expect(list[0].preferredIsolationMode).toBe('SUB_WORKER_PREFERRED');
+
+    const one = await workflowResolvers.Query.configuredWorkflow({}, { id: 'cfg-1' }, ctx);
+    expect(one?.preferredIsolationMode).toBe('SUB_WORKER_PREFERRED');
+  });
+
+  it('T-WCIP-RES2: 三个 mutation 透传 preferredIsolationMode（含缺省/null）', async () => {
+    vi.mocked(configuredWorkflowService.configure).mockResolvedValue({
+      ...configuredDoc,
+      preferredIsolationMode: 'SHARED',
+    } as never);
+    vi.mocked(configuredWorkflowService.update).mockResolvedValue({
+      ...configuredDoc,
+      preferredIsolationMode: 'SHARED',
+    } as never);
+    vi.mocked(configuredWorkflowService.configureFromRepo).mockResolvedValue({
+      ...configuredDoc,
+      sourceKind: 'REPO',
+      preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+    } as never);
+
+    const configureInput = {
+      name: 'c',
+      controllerId: 'ctrl-1',
+      nodes: [],
+      preferredIsolationMode: 'SHARED',
+    };
+    await workflowResolvers.Mutation.configureWorkflow(
+      {},
+      { templateId: 'tpl-1', input: configureInput as never },
+      ctx,
+    );
+    expect(configuredWorkflowService.configure).toHaveBeenCalledWith('user-1', 'tpl-1', configureInput);
+
+    const updateInput = {
+      name: 'c2',
+      controllerId: 'ctrl-1',
+      nodes: [],
+      preferredIsolationMode: null,
+    };
+    await workflowResolvers.Mutation.updateConfiguredWorkflow(
+      {},
+      { id: 'cfg-1', input: updateInput as never },
+      ctx,
+    );
+    expect(configuredWorkflowService.update).toHaveBeenCalledWith('user-1', 'cfg-1', updateInput);
+
+    const repoInput = {
+      workingDirectoryId: 'ws-1',
+      fileName: 'dev.json',
+      name: 'repo',
+      nodes: [],
+      preferredIsolationMode: 'SHARED',
+    };
+    await workflowResolvers.Mutation.configureRepoWorkflow({}, { input: repoInput as never }, ctx);
+    expect(configuredWorkflowService.configureFromRepo).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        ...repoInput,
+        workingDirectoryId: 'ws-1',
+        workspaceId: 'ws-1',
+      }),
+    );
   });
 });
 

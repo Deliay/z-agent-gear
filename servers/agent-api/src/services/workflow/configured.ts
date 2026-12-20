@@ -1,4 +1,5 @@
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
+import type { WorkflowIsolationPreference } from '../../models/configured-workflow.js';
 import { actorFilter, actorOrBuiltinFilter, assertWorkspaceWritable, getWorkspaceContext } from '../workspace-context.js';
 import { WorkflowTemplate } from '../../models/workflow-template.js';
 import type { WorkflowNodeSessionBehavior } from '../../models/workflow-template.js';
@@ -54,6 +55,8 @@ export interface ConfigureWorkflowInput {
   name: string;
   controllerId: string;
   nodes: ConfiguredWorkflowNodeInput[];
+  /** 优先执行模式（可选）：创建缺省 SUB_WORKER_PREFERRED；更新缺省/null 保持原值 */
+  preferredIsolationMode?: WorkflowIsolationPreference | null;
 }
 
 /** 从项目（仓库）模板配置工作流入参 */
@@ -64,6 +67,16 @@ export interface ConfigureRepoWorkflowInput {
   fileName: string;
   name: string;
   nodes: ConfiguredWorkflowNodeInput[];
+  /** 优先执行模式（可选）：创建缺省 SUB_WORKER_PREFERRED */
+  preferredIsolationMode?: WorkflowIsolationPreference | null;
+}
+
+const DEFAULT_WORKFLOW_ISOLATION_PREFERENCE: WorkflowIsolationPreference = 'SUB_WORKER_PREFERRED';
+
+function resolveCreateIsolationPreference(
+  raw: WorkflowIsolationPreference | null | undefined,
+): WorkflowIsolationPreference {
+  return raw ?? DEFAULT_WORKFLOW_ISOLATION_PREFERENCE;
 }
 
 export interface ConfiguredWorkflowCreationMeta {
@@ -282,6 +295,7 @@ class ConfiguredWorkflowService {
       name: snapshot.name,
       sourceTemplateId: template._id,
       sourceTemplateVersion: snapshot.sourceTemplateVersion,
+      preferredIsolationMode: resolveCreateIsolationPreference(input.preferredIsolationMode),
       nodes: snapshot.nodes,
       createdBy: meta?.createdBy ?? 'HUMAN',
       createdBySessionId: meta?.createdBySessionId ?? undefined,
@@ -296,15 +310,29 @@ class ConfiguredWorkflowService {
       throw new Error('已配置工作流不存在或无权限');
     }
 
+    // REPO 来源控制器绑定不可变：早于能力探测与任何写入，拒绝且零副作用
+    if (
+      workflow.sourceKind === 'REPO' &&
+      String(workflow.controllerId) !== String(input.controllerId)
+    ) {
+      throw new Error('repo workflow controller cannot be changed');
+    }
+
+    const name = normalizeWorkflowName(input.name);
+
     const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
     const fullNodes = this.normalizeConfiguredNodes(input.nodes);
     // 完整图校验 + agentConfig 校验（与模板一致）
     validateTemplateGraph(fullNodes as never);
     validateAgentConfigs(fullNodes as unknown as SourceNodeLike[], availableServerTypes);
 
-    workflow.name = input.name;
+    workflow.name = name;
     workflow.controllerId = input.controllerId as never;
     workflow.nodes = fullNodes as never;
+    // 偏好仅在显式提供时覆盖；缺省/null 保持原值（避免旧客户端误重置）
+    if (input.preferredIsolationMode !== undefined && input.preferredIsolationMode !== null) {
+      workflow.preferredIsolationMode = input.preferredIsolationMode as never;
+    }
     if (meta?.createdBy) workflow.createdBy = meta.createdBy as never;
     if (meta?.createdBySessionId) workflow.createdBySessionId = meta.createdBySessionId as never;
     await workflow.save();
@@ -385,6 +413,7 @@ class ConfiguredWorkflowService {
       name: input.name,
       sourceTemplateId: undefined,
       sourceTemplateVersion: undefined,
+      preferredIsolationMode: resolveCreateIsolationPreference(input.preferredIsolationMode),
       nodes: fullNodes,
       createdBy: meta?.createdBy ?? 'HUMAN',
       createdBySessionId: meta?.createdBySessionId ?? undefined,
@@ -436,7 +465,8 @@ class ConfiguredWorkflowService {
       sourceKind: 'REPO',
       sourceRepoPath: `${REPO_TEMPLATE_SOURCE_PREFIX}${fileName}`,
       sourceWorkingDirectoryId: workingDirectoryId,
-          sourceWorkspaceId: workingDirectoryId,
+      sourceWorkspaceId: workingDirectoryId,
+      preferredIsolationMode: resolveCreateIsolationPreference(input.preferredIsolationMode),
       nodes: fullNodes,
       createdBy: 'HUMAN',
     });
