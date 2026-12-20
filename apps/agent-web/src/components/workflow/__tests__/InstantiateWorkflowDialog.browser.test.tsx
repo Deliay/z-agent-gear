@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import InstantiateWorkflowDialog from '../InstantiateWorkflowDialog'
+import ConfigureWorkflowDialog from '../ConfigureWorkflowDialog'
 import { HomeOverviewContext } from '@/stores/homeOverview'
 import {
   DETECT_GIT_REPO,
@@ -26,6 +27,7 @@ const configuredWorkflow = {
   id: 'cw-1',
   name: '工作流一',
   controllerId: 'ctrl-1',
+  preferredIsolationMode: 'SUB_WORKER_PREFERRED',
   sourceTemplateId: null,
   sourceTemplateVersion: null,
   sourceKind: 'PLATFORM',
@@ -169,6 +171,7 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
 
     await view.getByRole('button', { name: '工作流一' }).click()
     await expect.element(view.getByTestId('instantiate-summary')).toBeVisible()
+    await expect.element(view.getByTestId('instantiate-isolation-resolution-hint')).toBeVisible()
     await expect.element(view.getByRole('combobox', { name: '工作目录' })).toBeVisible()
     await expect.element(view.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('研发工作区')
     expectNoHorizontalOverflow()
@@ -229,6 +232,69 @@ describe('InstantiateWorkflowDialog 模板第二步阻断态（T-WFB2b）', () =
     await expect
       .element(view.getByTestId('instantiate-blocked-reason'))
       .toHaveTextContent('以下 AI 节点缺少 Harness')
+    expectNoHorizontalOverflow()
+  })
+})
+
+describe('工作流优先执行模式窄视口布局（T-WCIP-WEB-B1）', () => {
+  it('375px 实例化自动解析说明与编辑弹窗优先模式选择均无横向溢出', async () => {
+    await setViewport({ width: 375, height: 800 })
+
+    const homeWithController = {
+      ...homeValue,
+      data: {
+        ...homeValue.data,
+        controllers: [
+          {
+            id: 'ctrl-1',
+            name: '云容器',
+            type: 'cloud',
+            status: 'online',
+            resourceScopeCapabilities: {
+              supported: true,
+              cgroupV2: true,
+              dockerProxy: true,
+              platform: 'linux',
+            },
+          },
+        ],
+      },
+    }
+
+    const instantiateView = await renderWithProviders(
+      <HomeOverviewContext.Provider value={homeWithController as never}>
+        <InstantiateWorkflowDialog
+          open
+          onOpenChange={() => {}}
+          controllerId="ctrl-1"
+          workingDirectoryId="ws-1"
+        />
+      </HomeOverviewContext.Provider>,
+      { mocks },
+    )
+
+    await instantiateView.getByRole('button', { name: '工作流一' }).click()
+    await expect
+      .element(instantiateView.getByTestId('instantiate-isolation-resolution-hint'))
+      .toBeVisible()
+    expectNoHorizontalOverflow()
+    instantiateView.unmount()
+
+    const configureView = await renderWithProviders(
+      <HomeOverviewContext.Provider value={homeWithController as never}>
+        <ConfigureWorkflowDialog
+          open
+          onOpenChange={() => {}}
+          editing={configuredWorkflow as never}
+        />
+      </HomeOverviewContext.Provider>,
+      { mocks },
+    )
+
+    await expect.element(configureView.getByTestId('configured-isolation-preference')).toBeVisible()
+    await expect
+      .element(configureView.getByRole('radio', { name: '普通共享模式' }))
+      .toBeVisible()
     expectNoHorizontalOverflow()
   })
 })

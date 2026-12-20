@@ -116,6 +116,9 @@ export const workflowTypeDefs = `#graphql
     id: ID!
     name: String!
     controllerId: ID!
+    # 配置级优先执行模式（非实例最终模式）：SUB_WORKER_PREFERRED 实例化时按控制器能力解析为
+    # SUB_WORKER（支持）或直接 SHARED（不支持）；SHARED 恒普通共享。存量缺失读取归一 SUB_WORKER_PREFERRED。
+    preferredIsolationMode: WorkflowIsolationPreference!
     sourceTemplateId: ID
     sourceTemplateVersion: Int
     # 来源（缺省 PLATFORM；存量行无字段视为 PLATFORM）
@@ -137,6 +140,14 @@ export const workflowTypeDefs = `#graphql
   enum ConfiguredWorkflowSourceKind {
     PLATFORM
     REPO
+  }
+
+  # 已配置工作流优先执行模式（配置级默认偏好，非实例最终模式）
+  enum WorkflowIsolationPreference {
+    # 子工作隔离模式优先：实例化时控制器支持则进入 SUB_WORKER，否则使用 SHARED
+    SUB_WORKER_PREFERRED
+    # 普通共享模式：实例化始终使用 SHARED
+    SHARED
   }
 
   # 项目（仓库）内工作流模板：.zag/workflow/templates/ 下的 JSON 文件（一文件一模板）
@@ -380,6 +391,8 @@ export const workflowTypeDefs = `#graphql
     name: String!
     controllerId: ID!
     nodes: [ConfiguredWorkflowNodeInput!]!
+    # 优先执行模式（可选）：创建缺省 SUB_WORKER_PREFERRED；更新缺省/null 保持原值
+    preferredIsolationMode: WorkflowIsolationPreference
   }
 
   input ConfigureRepoWorkflowInput {
@@ -391,6 +404,8 @@ export const workflowTypeDefs = `#graphql
     name: String!
     # 全量节点图（以项目模板为基础，含每个 AI 节点的 agentConfig）；完整图校验
     nodes: [ConfiguredWorkflowNodeInput!]!
+    # 优先执行模式（可选）：创建缺省 SUB_WORKER_PREFERRED；更新缺省/null 保持原值
+    preferredIsolationMode: WorkflowIsolationPreference
   }
 
   # ---------- 统一实例化 ----------
@@ -406,7 +421,10 @@ export const workflowTypeDefs = `#graphql
     nodes: [ConfiguredWorkflowNodeInput!]!
     # 是否为工作流创建独立 Worktree（默认 false）
     createWorkflowWorktree: Boolean
-    # 执行模式（仅用户手动实例化生效；缺省由服务端按控制器环境解析）
+    # 执行模式（仅用户手动实例化生效；显式入参优先级最高）。
+    # 仅 creationOrigin=USER 且 source=CONFIGURED 且缺省/null 时按已配置工作流 preferredIsolationMode
+    # 与目标控制器 resourceScopeCapabilities.supported === true 解析；TEMPLATE/BLANK 维持既有默认；
+    # SESSION/AUTOMATION 忽略偏好。
     isolationMode: ResourceScopeIsolationMode
   }
 
@@ -485,6 +503,10 @@ export const workflowTypeDefs = `#graphql
     updateWorkflowTemplate(id: ID!, input: WorkflowTemplateInput!): WorkflowTemplate!
     deleteWorkflowTemplate(id: ID!): Boolean!
     configureWorkflow(templateId: ID!, input: ConfigureWorkflowInput!): ConfiguredWorkflow!
+    # 允许修改全量节点图（完整图校验），nodeKey 集合可变；实例保有自身快照不受影响。
+    # preferredIsolationMode 缺省/null 保持原值。适用于 PLATFORM 与 REPO 来源；
+    # REPO 来源保持来源字段不变，输入 controllerId 必须等于原绑定控制器，否则拒绝：
+    # repo workflow controller cannot be changed（零副作用）。
     updateConfiguredWorkflow(id: ID!, input: ConfigureWorkflowInput!): ConfiguredWorkflow!
     deleteConfiguredWorkflow(id: ID!): Boolean!
     configureRepoWorkflow(input: ConfigureRepoWorkflowInput!): ConfiguredWorkflow!

@@ -19,6 +19,7 @@ import {
   CONFIGURE_REPO_WORKFLOW,
   type ConfigureRepoWorkflowInput,
   type RepoWorkflowTemplateData,
+  type WorkflowIsolationPreference,
 } from '@/graphql/workflow'
 import { HOME_OVERVIEW } from '@/graphql/home'
 import {
@@ -27,6 +28,7 @@ import {
   validateConfiguredNodes,
   type EditableNode,
 } from './template-validation'
+import IsolationPreferenceField from './IsolationPreferenceField'
 import WorkflowGraphEditor from './WorkflowGraphEditor'
 
 interface ConfigureRepoWorkflowDialogProps {
@@ -60,6 +62,8 @@ export default function ConfigureRepoWorkflowDialog({
   onConfigured,
 }: ConfigureRepoWorkflowDialogProps) {
   const [name, setName] = useState('')
+  const [preferredIsolationMode, setPreferredIsolationMode] =
+    useState<WorkflowIsolationPreference>('SUB_WORKER_PREFERRED')
   const [nodes, setNodes] = useState<EditableNode[]>([])
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -85,15 +89,32 @@ export default function ConfigureRepoWorkflowDialog({
       const initialNodes = template.nodes.map(templateNodeToEditable)
       setNodes(initialNodes)
       setName(defaultName(template))
-      setBaseline(JSON.stringify({ name: defaultName(template), nodes: initialNodes }))
+      setPreferredIsolationMode('SUB_WORKER_PREFERRED')
+      setBaseline(
+        JSON.stringify({
+          name: defaultName(template),
+          preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+          nodes: initialNodes,
+        }),
+      )
     } else {
       setNodes([])
       setName('')
-      setBaseline(JSON.stringify({ name: '', nodes: [] }))
+      setPreferredIsolationMode('SUB_WORKER_PREFERRED')
+      setBaseline(
+        JSON.stringify({
+          name: '',
+          preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+          nodes: [],
+        }),
+      )
     }
   }, [open, template])
 
-  const isDirty = open && baseline != null && baseline !== JSON.stringify({ name, nodes })
+  const isDirty =
+    open &&
+    baseline != null &&
+    baseline !== JSON.stringify({ name, preferredIsolationMode, nodes })
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -127,6 +148,7 @@ export default function ConfigureRepoWorkflowDialog({
       fileName: template.fileName,
       name: name.trim(),
       nodes: nodes.map(toConfiguredNodeInput),
+      preferredIsolationMode,
     }
 
     setSaving(true)
@@ -169,6 +191,12 @@ export default function ConfigureRepoWorkflowDialog({
               placeholder="如: 项目开发流程"
             />
           </div>
+
+          <IsolationPreferenceField
+            value={preferredIsolationMode}
+            onChange={setPreferredIsolationMode}
+            disabled={saving}
+          />
 
           <WorkflowGraphEditor
             nodes={nodes}

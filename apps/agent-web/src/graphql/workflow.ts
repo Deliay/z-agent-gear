@@ -103,6 +103,9 @@ export interface ResourceScopeData {
 /** 已配置工作流来源：PLATFORM（平台模板/空白创建，默认）/ REPO（项目仓库模板） */
 export type ConfiguredWorkflowSourceKind = 'PLATFORM' | 'REPO'
 
+/** 已配置工作流优先执行模式（配置级默认偏好，非实例最终模式） */
+export type WorkflowIsolationPreference = 'SUB_WORKER_PREFERRED' | 'SHARED'
+
 export type WorkflowNodeStatus =
   | 'INITIALIZING'
   | 'READY'
@@ -158,6 +161,8 @@ export interface ConfiguredWorkflowData {
   id: string
   name: string
   controllerId: string
+  /** 配置级优先执行模式；存量缺失读取归一为 SUB_WORKER_PREFERRED */
+  preferredIsolationMode: WorkflowIsolationPreference
   sourceTemplateId: string | null
   sourceTemplateVersion: number | null
   /** 来源（存量行归一为 PLATFORM） */
@@ -375,6 +380,8 @@ export interface ConfigureWorkflowInput {
   name: string
   controllerId: string
   nodes: ConfiguredWorkflowNodeInput[]
+  /** 优先执行模式（可选）：创建缺省 SUB_WORKER_PREFERRED；更新缺省/null 保持原值 */
+  preferredIsolationMode?: WorkflowIsolationPreference | null
 }
 
 /** 从项目（仓库）模板配置工作流入参 */
@@ -383,6 +390,8 @@ export interface ConfigureRepoWorkflowInput {
   fileName: string
   name: string
   nodes: ConfiguredWorkflowNodeInput[]
+  /** 优先执行模式（可选）：创建缺省 SUB_WORKER_PREFERRED */
+  preferredIsolationMode?: WorkflowIsolationPreference | null
 }
 
 export interface InstantiateWorkflowInput {
@@ -567,6 +576,7 @@ export const GET_CONFIGURED_WORKFLOWS = gql`
       id
       name
       controllerId
+      preferredIsolationMode
       sourceTemplateId
       sourceTemplateVersion
       sourceKind
@@ -806,6 +816,8 @@ export const CONFIGURE_WORKFLOW = gql`
       id
       name
       controllerId
+      preferredIsolationMode
+      sourceKind
       sourceTemplateId
       sourceTemplateVersion
     }
@@ -819,6 +831,7 @@ export const CONFIGURE_REPO_WORKFLOW = gql`
       id
       name
       controllerId
+      preferredIsolationMode
       sourceKind
       sourceRepoPath
       sourceWorkingDirectoryId
@@ -832,6 +845,12 @@ export const UPDATE_CONFIGURED_WORKFLOW = gql`
       id
       name
       controllerId
+      preferredIsolationMode
+      sourceKind
+      sourceRepoPath
+      sourceWorkingDirectoryId
+      sourceTemplateId
+      sourceTemplateVersion
     }
   }
 `

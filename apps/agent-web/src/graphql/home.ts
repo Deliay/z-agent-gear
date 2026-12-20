@@ -197,6 +197,7 @@ export const HOME_OVERVIEW = gql`
         id
         name
         controllerId
+        preferredIsolationMode
         sourceTemplateId
         sourceTemplateVersion
         sourceKind

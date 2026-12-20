@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest'
 import { print } from 'graphql'
 import {
+  CONFIGURE_REPO_WORKFLOW,
+  CONFIGURE_WORKFLOW,
   GET_CONFIGURED_WORKFLOWS,
   GET_WORKFLOW_INSTANCE,
   GET_WORKFLOW_TEMPLATES,
   SET_WORKFLOW_ADDITIONAL_PROMPT,
   REMOVE_WORKFLOW_ADDITIONAL_PROMPT,
+  UPDATE_CONFIGURED_WORKFLOW,
 } from '../workflow'
 
 describe('工作流 PR 联动 GraphQL 文档', () => {
@@ -58,5 +61,16 @@ describe('工作流 PR 联动 GraphQL 文档', () => {
     expect(print(REMOVE_WORKFLOW_ADDITIONAL_PROMPT)).toContain(
       'removeWorkflowAdditionalPrompt(instanceId: $instanceId, key: $key)',
     )
+  })
+
+  it('已配置工作流查询与 mutation 选择 preferredIsolationMode', () => {
+    for (const document of [
+      GET_CONFIGURED_WORKFLOWS,
+      CONFIGURE_WORKFLOW,
+      CONFIGURE_REPO_WORKFLOW,
+      UPDATE_CONFIGURED_WORKFLOW,
+    ]) {
+      expect(print(document)).toContain('preferredIsolationMode')
+    }
   })
 })

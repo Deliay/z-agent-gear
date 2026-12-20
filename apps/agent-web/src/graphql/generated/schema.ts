@@ -726,6 +726,7 @@ export type ConfigureRepoWorkflowInput = {
   fileName: Scalars['String']['input'];
   name: Scalars['String']['input'];
   nodes: Array<ConfiguredWorkflowNodeInput>;
+  preferredIsolationMode?: InputMaybe<WorkflowIsolationPreference>;
   workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
   /** @deprecated use workingDirectoryId */
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
@@ -735,6 +736,7 @@ export type ConfigureWorkflowInput = {
   controllerId: Scalars['ID']['input'];
   name: Scalars['String']['input'];
   nodes: Array<ConfiguredWorkflowNodeInput>;
+  preferredIsolationMode?: InputMaybe<WorkflowIsolationPreference>;
 };
 
 export type ConfiguredWorkflow = {
@@ -745,6 +747,7 @@ export type ConfiguredWorkflow = {
   id: Scalars['ID']['output'];
   name: Scalars['String']['output'];
   nodes: Array<ConfiguredWorkflowNode>;
+  preferredIsolationMode: WorkflowIsolationPreference;
   resourceWorkspaceId: Scalars['ID']['output'];
   sourceKind: ConfiguredWorkflowSourceKind;
   sourceRepoPath?: Maybe<Scalars['String']['output']>;
@@ -4524,6 +4527,10 @@ export type WorkflowInstanceConnection = {
 export type WorkflowInstanceUnavailableReason =
   | 'CONTROLLER_DELETED'
   | 'CONTROLLER_OFFLINE';
+
+export type WorkflowIsolationPreference =
+  | 'SHARED'
+  | 'SUB_WORKER_PREFERRED';
 
 export type WorkflowNode = {
   __typename?: 'WorkflowNode';

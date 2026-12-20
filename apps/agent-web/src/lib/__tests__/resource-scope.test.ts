@@ -14,6 +14,7 @@ import {
   isolationModeLabel,
   releasedStaleBindings,
   resolveDefaultIsolationMode,
+  resolveInstantiateIsolationMode,
   resourceScopeStatusBadge,
   resourceScopeStatusLabel,
   resourceScopeSummary,
@@ -29,6 +30,7 @@ import {
   staleBindingControllerLabel,
   staleBindingLabel,
   staleBindingStatusLabel,
+  workflowIsolationPreferenceLabel,
 } from '../resource-scope';
 
 const STATUS_LABELS = {
@@ -261,5 +263,106 @@ describe('resource-scope 展示纯函数（T-WFRS-WEB2）', () => {
       '资源释放失败，请稍后重试',
     );
     expect(scopeReleaseErrorText(makeScope({ status: 'ACTIVE' }))).toBe('');
+  });
+});
+
+describe('工作流优先执行模式展示与实例化自动预选（T-WCIP-WEB1）', () => {
+  const supported = { resourceScopeCapabilities: capabilities(true) };
+  const unsupported = { resourceScopeCapabilities: capabilities(false) };
+  const missing = { resourceScopeCapabilities: null };
+
+  it('偏好标签：两态与缺失/空值归一 SUB_WORKER_PREFERRED', () => {
+    expect(workflowIsolationPreferenceLabel('SUB_WORKER_PREFERRED')).toBe('子工作隔离模式优先');
+    expect(workflowIsolationPreferenceLabel('SHARED')).toBe('普通共享模式');
+    expect(workflowIsolationPreferenceLabel(undefined)).toBe('子工作隔离模式优先');
+    expect(workflowIsolationPreferenceLabel(null)).toBe('子工作隔离模式优先');
+  });
+
+  it('resolveInstantiateIsolationMode 覆盖已配置偏好 × 控制器能力矩阵', () => {
+    expect(
+      resolveInstantiateIsolationMode({
+        source: 'CONFIGURED',
+        preference: 'SHARED',
+        controller: supported,
+      }),
+    ).toEqual({
+      mode: 'SHARED',
+      explanation: '该已配置工作流优先使用普通共享模式',
+    });
+
+    expect(
+      resolveInstantiateIsolationMode({
+        source: 'CONFIGURED',
+        preference: 'SHARED',
+        controller: unsupported,
+      }),
+    ).toEqual({
+      mode: 'SHARED',
+      explanation: '该已配置工作流优先使用普通共享模式',
+    });
+
+    expect(
+      resolveInstantiateIsolationMode({
+        source: 'CONFIGURED',
+        preference: 'SUB_WORKER_PREFERRED',
+        controller: supported,
+      }),
+    ).toEqual({
+      mode: 'SUB_WORKER',
+      explanation: '当前控制器支持子工作隔离，已按优先执行模式自动选择子工作隔离模式',
+    });
+
+    for (const controller of [unsupported, missing, {}, null]) {
+      expect(
+        resolveInstantiateIsolationMode({
+          source: 'CONFIGURED',
+          preference: 'SUB_WORKER_PREFERRED',
+          controller,
+        }),
+      ).toEqual({
+        mode: 'SHARED',
+        explanation: '当前控制器不支持子工作隔离，已按优先执行模式自动使用普通共享模式',
+      });
+    }
+
+    // 存量缺失偏好按 SUB_WORKER_PREFERRED 归一
+    expect(
+      resolveInstantiateIsolationMode({
+        source: 'CONFIGURED',
+        preference: undefined,
+        controller: supported,
+      }),
+    ).toEqual({
+      mode: 'SUB_WORKER',
+      explanation: '当前控制器支持子工作隔离，已按优先执行模式自动选择子工作隔离模式',
+    });
+  });
+
+  it('resolveInstantiateIsolationMode TEMPLATE / BLANK 维持既有默认且无自动解析说明', () => {
+    expect(
+      resolveInstantiateIsolationMode({
+        source: 'TEMPLATE',
+        preference: 'SHARED',
+        controller: { type: 'cloud', ...supported },
+      }),
+    ).toEqual({ mode: 'SUB_WORKER', explanation: null });
+    expect(
+      resolveInstantiateIsolationMode({
+        source: 'BLANK',
+        preference: 'SUB_WORKER_PREFERRED',
+        controller: { type: 'local', ...supported },
+      }),
+    ).toEqual({ mode: 'SHARED', explanation: null });
+  });
+
+  it('降级提示仅在当前实际选中 SUB_WORKER 且控制器不支持时展示', () => {
+    expect(shouldShowResourceScopeDegradeHint(unsupported, 'SUB_WORKER')).toBe(true);
+    expect(shouldShowResourceScopeDegradeHint(missing, 'SUB_WORKER')).toBe(true);
+    expect(shouldShowResourceScopeDegradeHint(unsupported, 'SHARED')).toBe(false);
+    expect(shouldShowResourceScopeDegradeHint(supported, 'SUB_WORKER')).toBe(false);
+    expect(shouldShowResourceScopeDegradeHint(null, 'SUB_WORKER')).toBe(false);
+    // 旧单参调用保持既有行为
+    expect(shouldShowResourceScopeDegradeHint(unsupported)).toBe(true);
+    expect(shouldShowResourceScopeDegradeHint(supported)).toBe(false);
   });
 });

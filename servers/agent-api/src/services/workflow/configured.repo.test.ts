@@ -126,6 +126,32 @@ describe('ConfiguredWorkflowService.configureFromRepo', () => {
     );
   });
 
+  it('T-WCIP-CFG1-REPO: 创建缺省/null 偏好写默认 SUB_WORKER_PREFERRED，显式 SHARED 覆盖', async () => {
+    await configuredWorkflowService.configureFromRepo('user-1', makeInput() as never);
+    expect(ConfiguredWorkflow.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceKind: 'REPO',
+        preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+      }),
+    );
+
+    await configuredWorkflowService.configureFromRepo(
+      'user-1',
+      makeInput({ preferredIsolationMode: null }) as never,
+    );
+    expect(ConfiguredWorkflow.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preferredIsolationMode: 'SUB_WORKER_PREFERRED' }),
+    );
+
+    await configuredWorkflowService.configureFromRepo(
+      'user-1',
+      makeInput({ preferredIsolationMode: 'SHARED' }) as never,
+    );
+    expect(ConfiguredWorkflow.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preferredIsolationMode: 'SHARED', sourceKind: 'REPO' }),
+    );
+  });
+
   it('T-CFR2/ T-LRW1 校验矩阵：github 拒绝 / 本地允许 / fileName 非法 / name 非法 → 白名单文案', async () => {
     mockCloudController('github');
     await expect(
