@@ -65,6 +65,7 @@ function baseConfigured() {
       id: 'cfg-1',
       name: '本机开发流',
       controllerId: 'ctrl-1',
+      preferredIsolationMode: 'SUB_WORKER_PREFERRED',
       sourceTemplateId: 'tpl-custom',
       sourceTemplateVersion: 1,
       nodes: [],
@@ -75,6 +76,7 @@ function baseConfigured() {
       id: 'cfg-2',
       name: '旧版开发流',
       controllerId: 'ctrl-1',
+      preferredIsolationMode: 'SHARED',
       sourceTemplateId: 'tpl-builtin',
       sourceTemplateVersion: 1,
       nodes: [],
@@ -223,5 +225,54 @@ describe('WorkflowSection', () => {
 
     expect(screen.getByText('暂无工作流模板，点击「创建工作流模板」开始定义')).toBeInTheDocument();
     expect(screen.getByText('暂无已配置工作流，点击「配置工作流」从模板复制一份并开始配置')).toBeInTheDocument();
+  });
+
+  it('已配置工作流卡片展示优先执行模式标签（T-WCIP-WEB4）', () => {
+    setupMocks();
+
+    render(<WorkflowSection />);
+
+    const cfg1Card = screen.getByText('本机开发流').closest('[data-slot="card"]')!;
+    expect(within(cfg1Card as HTMLElement).getByText('子工作隔离模式优先')).toBeInTheDocument();
+    const cfg2Card = screen.getByText('旧版开发流').closest('[data-slot="card"]')!;
+    expect(within(cfg2Card as HTMLElement).getByText('普通共享模式')).toBeInTheDocument();
+  });
+
+  it('项目来源已配置工作流点击编辑打开弹窗并展示只读来源信息（T-WCIP-WEB4）', async () => {
+    setupMocks({
+      configured: [
+        {
+          id: 'cfg-repo',
+          name: '项目工作流',
+          controllerId: 'ctrl-1',
+          preferredIsolationMode: 'SHARED',
+          sourceTemplateId: null,
+          sourceTemplateVersion: null,
+          sourceKind: 'REPO',
+          sourceRepoPath: '.zag/workflow/templates/dev.json',
+          sourceWorkingDirectoryId: 'ws-1',
+          nodes: [],
+          createdBy: 'HUMAN',
+          createdAt: '2026-01-05T00:00:00Z',
+          updatedAt: '2026-01-05T00:00:00Z',
+        },
+      ],
+    });
+
+    render(<WorkflowSection />);
+
+    const card = screen.getByText('项目工作流').closest('[data-slot="card"]')!;
+    expect(within(card as HTMLElement).getByText('项目模板')).toBeInTheDocument();
+    expect(within(card as HTMLElement).getByText('普通共享模式')).toBeInTheDocument();
+    expect(within(card as HTMLElement).getByText(/\.zag\/workflow\/templates\/dev\.json/)).toBeInTheDocument();
+
+    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: '编辑' }));
+
+    expect(await screen.findByText('编辑已配置工作流')).toBeInTheDocument();
+    expect(screen.getByTestId('repo-workflow-source-info')).toHaveTextContent(
+      '.zag/workflow/templates/dev.json',
+    );
+    expect(screen.getByLabelText('控制器')).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked();
   });
 });

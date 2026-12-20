@@ -63,6 +63,12 @@ describe('云容器 GraphQL 文档（T-AW15）', () => {
     expect(print(DELETE_CLOUD_HOST)).toContain('deleteCloudHost(id: $id)');
   });
 
+  it('HOME_OVERVIEW.configuredWorkflows 包含 preferredIsolationMode', () => {
+    const document = print(HOME_OVERVIEW);
+    expect(document).toContain('preferredIsolationMode');
+    expect(document).toContain('configuredWorkflows');
+  });
+
   it('HOME_OVERVIEW.todos 携带 harnessLoginData 全部字段', () => {
     const document = print(HOME_OVERVIEW);
 

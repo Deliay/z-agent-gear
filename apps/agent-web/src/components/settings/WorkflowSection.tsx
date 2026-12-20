@@ -19,6 +19,7 @@ import {
 } from '@/graphql/workflow'
 import { HOME_OVERVIEW } from '@/graphql/home'
 import { useHomeOverview } from '@/stores/homeOverview'
+import { workflowIsolationPreferenceLabel } from '@/lib/resource-scope'
 import TemplateEditorDialog from '@/components/workflow/TemplateEditorDialog'
 import ConfigureWorkflowDialog from '@/components/workflow/ConfigureWorkflowDialog'
 import { Plus, Copy, RefreshCw } from 'lucide-react'
@@ -207,6 +208,9 @@ export default function WorkflowSection() {
                     <span className="flex flex-wrap items-center gap-1.5">
                       {workflow.name}
                       {workflow.sourceKind === 'REPO' && <Badge variant="outline">项目模板</Badge>}
+                      <Badge variant="secondary">
+                        {workflowIsolationPreferenceLabel(workflow.preferredIsolationMode)}
+                      </Badge>
                     </span>
                   </CardTitle>
                   <CardDescription>

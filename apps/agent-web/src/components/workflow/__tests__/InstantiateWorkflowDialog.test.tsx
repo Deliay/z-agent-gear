@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import InstantiateWorkflowDialog from '../InstantiateWorkflowDialog'
+import type { ConfiguredWorkflowData, WorkflowIsolationPreference } from '@/graphql/workflow'
 
 const h = vi.hoisted(() => ({
   useQuery: vi.fn(),
@@ -92,11 +93,12 @@ function humanNode(nodeKey = 'req', name = '需求') {
   }
 }
 
-const CONFIGURED = [
+const CONFIGURED: ConfiguredWorkflowData[] = [
   {
     id: 'cw-1',
     name: '工作流一',
     controllerId: 'ctrl-1',
+    preferredIsolationMode: 'SUB_WORKER_PREFERRED',
     sourceTemplateId: null,
     sourceTemplateVersion: null,
     sourceKind: 'PLATFORM',
@@ -111,6 +113,7 @@ const CONFIGURED = [
     id: 'cw-2',
     name: '工作流二',
     controllerId: 'ctrl-1',
+    preferredIsolationMode: 'SUB_WORKER_PREFERRED',
     sourceTemplateId: null,
     sourceTemplateVersion: null,
     sourceKind: 'PLATFORM',
@@ -576,20 +579,35 @@ describe('InstantiateWorkflowDialog 执行模式选择与能力降级（T-WFRS-W
     },
   }
 
-  it('云容器默认子工作隔离模式并随实例化提交 isolationMode', async () => {
+  const cloudUnsupported = {
+    ...cloudSupported,
+    resourceScopeCapabilities: {
+      supported: false,
+      cgroupV2: false,
+      dockerProxy: false,
+      platform: 'linux',
+    },
+  }
+
+  it('云容器优先子工作隔离且未手动切换时提交省略 isolationMode', async () => {
     setup({ controllers: [cloudSupported] })
     renderDialog()
     await selectConfigured('工作流一')
 
     expect(screen.getByRole('radio', { name: '子工作隔离模式' })).toBeChecked()
+    expect(screen.getByTestId('instantiate-isolation-resolution-hint')).toHaveTextContent(
+      '当前控制器支持子工作隔离，已按优先执行模式自动选择子工作隔离模式',
+    )
     expect(screen.queryByTestId('instantiate-resource-scope-degrade-hint')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
     await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
-    expect(h.instantiate.mock.calls[0][0].variables.input.isolationMode).toBe('SUB_WORKER')
+    const input = h.instantiate.mock.calls[0][0].variables.input
+    expect(input.source).toBe('CONFIGURED')
+    expect(Object.hasOwn(input, 'isolationMode')).toBe(false)
   })
 
-  it('可切换普通共享模式并提交 SHARED', async () => {
+  it('可手动切换普通共享模式并提交 SHARED', async () => {
     setup({ controllers: [cloudSupported] })
     renderDialog()
     await selectConfigured('工作流一')
@@ -602,50 +620,254 @@ describe('InstantiateWorkflowDialog 执行模式选择与能力降级（T-WFRS-W
     expect(h.instantiate.mock.calls[0][0].variables.input.isolationMode).toBe('SHARED')
   })
 
-  it('本地控制器默认普通共享模式', async () => {
+  it('本地控制器不支持子工作隔离时按优先模式自动选中普通共享模式', async () => {
     setup({
       controllers: [
         {
-          ...cloudSupported,
+          ...cloudUnsupported,
           type: 'local',
           name: '本地主机',
         },
       ],
     })
     renderDialog()
-    await waitFor(() =>
-      expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked(),
-    )
+    await selectConfigured('工作流一')
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
   })
 
-  it('控制器不支持或能力缺失时展示降级提示但不阻断提交', async () => {
-    setup({
-      controllers: [
-        {
-          ...cloudSupported,
-          resourceScopeCapabilities: {
-            supported: false,
-            cgroupV2: false,
-            dockerProxy: false,
-            platform: 'linux',
-          },
-        },
-      ],
-    })
+  it('控制器不支持时手动选择子工作隔离展示降级提示但不阻断提交', async () => {
+    setup({ controllers: [cloudUnsupported] })
     const { unmount } = renderDialog()
     await selectConfigured('工作流一')
+    expect(screen.queryByTestId('instantiate-resource-scope-degrade-hint')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: '子工作隔离模式' }))
     expect(screen.getByTestId('instantiate-resource-scope-degrade-hint')).toHaveTextContent(
       '当前控制器不支持进程域隔离，仅回收平台侧资源（会话 / 端口映射）',
     )
     fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
     await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+    expect(h.instantiate.mock.calls[0][0].variables.input.isolationMode).toBe('SUB_WORKER')
     unmount()
 
     h.instantiate.mockClear()
-    setup({ controllers: [{ ...cloudSupported, resourceScopeCapabilities: undefined }] })
+    setup({ controllers: [{ ...cloudUnsupported, resourceScopeCapabilities: undefined }] })
     renderDialog()
     await selectConfigured('工作流一')
-    expect(screen.getByTestId('instantiate-resource-scope-degrade-hint')).toBeInTheDocument()
+    expect(screen.queryByTestId('instantiate-resource-scope-degrade-hint')).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
     expect(screen.getByRole('button', { name: '立即实例化' })).toBeEnabled()
+  })
+})
+
+describe('InstantiateWorkflowDialog 已配置工作流优先执行模式（T-WCIP-WEB3）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.useMutation.mockReturnValue([h.instantiate, { loading: false }])
+    h.instantiate.mockResolvedValue({ data: { instantiateWorkflow: { id: 'inst-1' } } })
+  })
+
+  const cloudSupported = {
+    id: 'ctrl-1',
+    name: '云容器',
+    type: 'cloud',
+    status: 'online',
+    resourceScopeCapabilities: {
+      supported: true,
+      cgroupV2: true,
+      dockerProxy: true,
+      platform: 'linux',
+    },
+  }
+
+  const cloudUnsupported = {
+    ...cloudSupported,
+    resourceScopeCapabilities: {
+      supported: false,
+      cgroupV2: false,
+      dockerProxy: false,
+      platform: 'linux',
+    },
+  }
+
+  const cloudMissingCapability = {
+    ...cloudSupported,
+    resourceScopeCapabilities: null,
+  }
+
+  function configuredWithPreference(preference: WorkflowIsolationPreference): ConfiguredWorkflowData[] {
+    return [{ ...CONFIGURED[0], preferredIsolationMode: preference }]
+  }
+
+  it('按偏好与控制器能力自动预选并展示说明，不展示误导性降级警告', async () => {
+    const cases: Array<{
+      preference: WorkflowIsolationPreference
+      controller: Record<string, unknown>
+      expectedMode: 'SUB_WORKER' | 'SHARED'
+      explanation: string
+    }> = [
+      {
+        preference: 'SUB_WORKER_PREFERRED',
+        controller: cloudSupported,
+        expectedMode: 'SUB_WORKER',
+        explanation: '当前控制器支持子工作隔离，已按优先执行模式自动选择子工作隔离模式',
+      },
+      {
+        preference: 'SUB_WORKER_PREFERRED',
+        controller: cloudUnsupported,
+        expectedMode: 'SHARED',
+        explanation: '当前控制器不支持子工作隔离，已按优先执行模式自动使用普通共享模式',
+      },
+      {
+        preference: 'SUB_WORKER_PREFERRED',
+        controller: cloudMissingCapability,
+        expectedMode: 'SHARED',
+        explanation: '当前控制器不支持子工作隔离，已按优先执行模式自动使用普通共享模式',
+      },
+      {
+        preference: 'SHARED',
+        controller: cloudSupported,
+        expectedMode: 'SHARED',
+        explanation: '该已配置工作流优先使用普通共享模式',
+      },
+    ]
+
+    for (const testCase of cases) {
+      setup({
+        configuredWorkflows: configuredWithPreference(testCase.preference),
+        controllers: [testCase.controller],
+      })
+      const { unmount } = renderDialog()
+      await selectConfigured('工作流一')
+
+      const expectedLabel =
+        testCase.expectedMode === 'SUB_WORKER' ? '子工作隔离模式' : '普通共享模式'
+      expect(screen.getByRole('radio', { name: expectedLabel })).toBeChecked()
+      expect(screen.getByTestId('instantiate-isolation-resolution-hint')).toHaveTextContent(
+        testCase.explanation,
+      )
+      expect(screen.queryByTestId('instantiate-resource-scope-degrade-hint')).not.toBeInTheDocument()
+      // 未手动切换：提交省略 isolationMode 字段
+      fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+      await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+      const input = h.instantiate.mock.calls[0][0].variables.input
+      expect(Object.hasOwn(input, 'isolationMode')).toBe(false)
+      h.instantiate.mockClear()
+      unmount()
+    }
+  })
+
+  it('手动切换仅本次生效并显式提交；不支持控制器上手动选子工作隔离重新展示降级警告', async () => {
+    setup({
+      configuredWorkflows: configuredWithPreference('SHARED'),
+      controllers: [cloudSupported],
+    })
+    const { unmount } = renderDialog()
+    await selectConfigured('工作流一')
+
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: '子工作隔离模式' }))
+    expect(screen.getByRole('radio', { name: '子工作隔离模式' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+    expect(h.instantiate.mock.calls[0][0].variables.input.isolationMode).toBe('SUB_WORKER')
+
+    h.instantiate.mockClear()
+    unmount()
+    setup({
+      configuredWorkflows: configuredWithPreference('SUB_WORKER_PREFERRED'),
+      controllers: [cloudUnsupported],
+    })
+    renderDialog()
+    await selectConfigured('工作流一')
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
+    expect(screen.queryByTestId('instantiate-resource-scope-degrade-hint')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: '子工作隔离模式' }))
+    expect(screen.getByTestId('instantiate-resource-scope-degrade-hint')).toBeInTheDocument()
+  })
+
+  it('切换已配置工作流时重置手动切换状态并按新配置自动预选', async () => {
+    setup({
+      configuredWorkflows: [
+        { ...CONFIGURED[0], preferredIsolationMode: 'SUB_WORKER_PREFERRED' },
+        { ...CONFIGURED[1], preferredIsolationMode: 'SUB_WORKER_PREFERRED' },
+      ],
+      controllers: [cloudSupported],
+    })
+    renderDialog()
+    await selectConfigured('工作流一')
+    expect(screen.getByRole('radio', { name: '子工作隔离模式' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }))
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '工作流二' }))
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: '子工作隔离模式' })).toBeChecked(),
+    )
+  })
+
+  it('再次打开弹窗后恢复按配置自动预选，不继承上次手动选择', async () => {
+    setup({
+      configuredWorkflows: configuredWithPreference('SUB_WORKER_PREFERRED'),
+      controllers: [cloudSupported],
+    })
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开实例化
+          </button>
+          <InstantiateWorkflowDialog
+            open={open}
+            onOpenChange={setOpen}
+            controllerId="ctrl-1"
+            workingDirectoryId="ws-1"
+          />
+        </>
+      )
+    }
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: '打开实例化' }))
+    await selectConfigured('工作流一')
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '打开实例化' }))
+    await selectConfigured('工作流一')
+    expect(screen.getByRole('radio', { name: '子工作隔离模式' })).toBeChecked()
+  })
+
+  it('TEMPLATE / BLANK 维持既有默认与显式提交口径且不展示自动解析说明', async () => {
+    setup({ configuredWorkflows: [], controllers: [cloudSupported] })
+    const { unmount } = renderDialog()
+    fireEvent.click(screen.getByRole('button', { name: /从模板实例化/ }))
+    fireEvent.click(screen.getByRole('button', { name: /需求模板/ }))
+    expect(screen.queryByTestId('instantiate-isolation-resolution-hint')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认实例化' }))
+    await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+    const templateInput = h.instantiate.mock.calls[0][0].variables.input
+    expect(templateInput.source).toBe('TEMPLATE')
+    expect(templateInput.isolationMode).toBe('SUB_WORKER')
+    unmount()
+
+    h.instantiate.mockClear()
+    setup({
+      configuredWorkflows: [],
+      controllers: [{ ...cloudUnsupported, type: 'local', name: '本地主机' }],
+    })
+    renderDialog()
+    fireEvent.click(screen.getByRole('button', { name: /从零搭建节点图/ }))
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
+    expect(screen.queryByTestId('instantiate-isolation-resolution-hint')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: '空白实例' } })
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    expect(screen.getByText('实例化前配置')).toBeInTheDocument()
+    expect(screen.getByText(/执行模式：普通共享模式/)).toBeInTheDocument()
+    expect(screen.queryByTestId('instantiate-isolation-resolution-hint')).not.toBeInTheDocument()
   })
 })

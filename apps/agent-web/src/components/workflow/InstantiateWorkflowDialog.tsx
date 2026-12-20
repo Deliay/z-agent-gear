@@ -27,6 +27,7 @@ import type { DetectGitRepoQuery, GetAcpCapabilitiesQuery, GetVisibleWorkingDire
 import {
   INSTANTIATE_WORKFLOW,
   type InstantiateSource,
+  type InstantiateWorkflowInput,
   type ResourceScopeIsolationMode,
 } from '@/graphql/workflow'
 import { useHomeOverview } from '@/stores/homeOverview'
@@ -37,7 +38,7 @@ import {
   degradeHint,
   isolationModeDescription,
   isolationModeLabel,
-  resolveDefaultIsolationMode,
+  resolveInstantiateIsolationMode,
   shouldShowResourceScopeDegradeHint,
 } from '@/lib/resource-scope'
 import {
@@ -118,8 +119,6 @@ export default function InstantiateWorkflowDialog({
 
   const selectedController =
     (homeData?.controllers ?? []).find((controller) => controller.id === controllerId) ?? null
-  const selectedControllerId = selectedController?.id ?? null
-  const selectedControllerType = selectedController?.type ?? null
   const configuredWorkflows = (homeData?.configuredWorkflows ?? []).filter(
     (workflow) => workflow.controllerId === controllerId,
   )
@@ -136,6 +135,11 @@ export default function InstantiateWorkflowDialog({
   const selectedTemplate = templates.find((t) => t.id === sourceId)
   const sourceKey = `${source}:${sourceId}`
   const isGitRepo = gitData?.detectGitRepo?.isGitRepo ?? false
+  const isolationResolution = resolveInstantiateIsolationMode({
+    source,
+    preference: selectedWorkflow?.preferredIsolationMode,
+    controller: selectedController,
+  })
 
   const loadNodesForSource = (): EditableNode[] => {
     if (source === 'CONFIGURED') {
@@ -185,7 +189,13 @@ export default function InstantiateWorkflowDialog({
     userTouchedWorktreeRef.current = false
     setCreateWorkflowWorktree(isGitRepo)
     userTouchedIsolationRef.current = false
-    setIsolationMode(resolveDefaultIsolationMode(selectedController))
+    setIsolationMode(
+      resolveInstantiateIsolationMode({
+        source: 'CONFIGURED',
+        preference: null,
+        controller: selectedController,
+      }).mode,
+    )
     setError(null)
     setSubmitting(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -204,13 +214,11 @@ export default function InstantiateWorkflowDialog({
     setCreateWorkflowWorktree(isGitRepo)
   }, [isGitRepo, open])
 
-  // 控制器能力/类型随首页聚合延迟到达时，用户未手动切换则按控制器环境更新默认执行模式
+  // 来源 / 已配置偏好 / 控制器能力变化时，用户未手动切换则按自动解析结果预选
   useEffect(() => {
     if (!open || userTouchedIsolationRef.current) return
-    setIsolationMode(
-      resolveDefaultIsolationMode(selectedControllerType ? { type: selectedControllerType } : null),
-    )
-  }, [open, selectedControllerId, selectedControllerType])
+    setIsolationMode(isolationResolution.mode)
+  }, [open, isolationResolution.mode])
 
   // 来源变化（source/sourceId）时按需重建草稿；同一来源内保持用户修改
   useEffect(() => {
@@ -241,6 +249,14 @@ export default function InstantiateWorkflowDialog({
     if (next === source) return
     setSource(next)
     setSourceId('')
+    userTouchedIsolationRef.current = false
+    setIsolationMode(
+      resolveInstantiateIsolationMode({
+        source: next,
+        preference: null,
+        controller: selectedController,
+      }).mode,
+    )
     setStep(1)
     setAdvancedOpen(false)
     setError(null)
@@ -253,6 +269,16 @@ export default function InstantiateWorkflowDialog({
 
   const handleSourceIdSelect = (id: string, sourceName?: string) => {
     setSourceId(id)
+    userTouchedIsolationRef.current = false
+    const nextWorkflow =
+      source === 'CONFIGURED' ? configuredWorkflows.find((workflow) => workflow.id === id) : undefined
+    setIsolationMode(
+      resolveInstantiateIsolationMode({
+        source,
+        preference: nextWorkflow?.preferredIsolationMode,
+        controller: selectedController,
+      }).mode,
+    )
     if (!name || name === autoFilledNameRef.current) {
       const next = sourceName ?? ''
       autoFilledNameRef.current = next
@@ -317,7 +343,7 @@ export default function InstantiateWorkflowDialog({
     setSubmitting(true)
     setError(null)
     try {
-      const input = {
+      const input: InstantiateWorkflowInput = {
         source,
         configuredWorkflowId: source === 'CONFIGURED' ? sourceId : null,
         templateId: source === 'TEMPLATE' ? sourceId : null,
@@ -326,7 +352,10 @@ export default function InstantiateWorkflowDialog({
         name: name.trim(),
         nodes: nodesToSubmit.map(toConfiguredNodeInput),
         createWorkflowWorktree: isGitRepo ? createWorkflowWorktree : false,
-        isolationMode,
+        // 已配置工作流且未手动切换时省略 isolationMode，由服务端按偏好与实时能力权威解析
+        ...(source === 'CONFIGURED' && !userTouchedIsolationRef.current
+          ? {}
+          : { isolationMode }),
       }
       const { data } = await instantiateWorkflow({
         variables: { input },
@@ -411,7 +440,15 @@ export default function InstantiateWorkflowDialog({
           );
         })}
       </div>
-      {shouldShowResourceScopeDegradeHint(selectedController) && (
+      {source === 'CONFIGURED' && selectedWorkflow && isolationResolution.explanation && (
+        <p
+          data-testid="instantiate-isolation-resolution-hint"
+          className="mt-2 min-w-0 break-words rounded-md bg-muted/50 p-2 text-xs text-muted-foreground"
+        >
+          {isolationResolution.explanation}
+        </p>
+      )}
+      {shouldShowResourceScopeDegradeHint(selectedController, isolationMode) && (
         <p
           data-testid="instantiate-resource-scope-degrade-hint"
           className="mt-2 min-w-0 break-words rounded-md bg-warning/10 p-2 text-xs text-warning-text"

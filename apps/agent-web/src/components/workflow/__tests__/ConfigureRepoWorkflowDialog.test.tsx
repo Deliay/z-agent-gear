@@ -207,3 +207,68 @@ describe('ConfigureRepoWorkflowDialog 布局与脏检查（T-WFUX12）', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });
+
+describe('ConfigureRepoWorkflowDialog 优先执行模式（T-WCIP-WEB2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.useQuery.mockReturnValue({
+      data: { acpCapabilities: [{ type: 'opencode', available: true }] },
+      loading: false,
+    });
+    h.useMutation.mockReturnValue([h.configure]);
+    h.configure.mockResolvedValue({ data: { configureRepoWorkflow: { id: 'cfg-1' } } });
+  });
+
+  it('默认子工作隔离模式优先，切换普通共享模式后随 configureRepoWorkflow 提交', async () => {
+    render(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        workingDirectoryId="ws-1"
+        controllerId="ctrl-1"
+        template={humanOnlyTemplate}
+      />,
+    );
+
+    expect(screen.getByTestId('configured-isolation-preference')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '子工作隔离模式优先' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }));
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(h.configure).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: {
+            input: expect.objectContaining({
+              workingDirectoryId: 'ws-1',
+              fileName: 'dev.json',
+              name: '开发流程',
+              preferredIsolationMode: 'SHARED',
+            }),
+          },
+        }),
+      );
+    });
+  });
+
+  it('仅修改优先执行模式也触发脏检查确认', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={onOpenChange}
+        workingDirectoryId="ws-1"
+        controllerId="ctrl-1"
+        template={humanOnlyTemplate}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument();
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import {
   GET_WORKING_DIRECTORIES,
 } from '@/graphql/queries';
@@ -23,6 +23,33 @@ vi.mock('@apollo/client/react', () => ({
 vi.mock('../../workflow/ConfigureRepoWorkflowDialog', () => ({
   default: ({ open, template }: { open: boolean; template: { fileName: string } | null }) =>
     open ? <div data-testid="stub-configure-dialog">{template?.fileName}</div> : null,
+}));
+
+vi.mock('../../workflow/ConfigureWorkflowDialog', () => ({
+  default: ({
+    open,
+    editing,
+    onOpenChange,
+    onSaved,
+  }: {
+    open: boolean;
+    editing: { id: string; name: string } | null;
+    onOpenChange: (open: boolean) => void;
+    onSaved?: () => void;
+  }) =>
+    open ? (
+      <div data-testid="stub-edit-workflow-dialog">
+        <span>
+          {editing?.id}:{editing?.name}
+        </span>
+        <button type="button" onClick={() => onSaved?.()}>
+          触发编辑保存完成
+        </button>
+        <button type="button" onClick={() => onOpenChange(false)}>
+          关闭编辑弹窗
+        </button>
+      </div>
+    ) : null,
 }));
 
 vi.mock('@/stores/homeOverview', () => ({
@@ -82,6 +109,7 @@ function setupQueries(overrides: {
   workspaceList?: Array<Record<string, unknown>>;
 } = {}) {
   const refetchTemplates = overrides.refetchTemplates ?? vi.fn();
+  const refetchHome = vi.fn();
   const workspaceList = overrides.workspaceList ?? workspaces;
   h.home.mockReturnValue({
     data: {
@@ -91,7 +119,7 @@ function setupQueries(overrides: {
       })),
     },
     loading: false,
-    refetch: vi.fn(),
+    refetch: refetchHome,
   });
   h.useQuery.mockImplementation((query: unknown) => {
     if (query === GET_WORKING_DIRECTORIES) {
@@ -110,7 +138,7 @@ function setupQueries(overrides: {
     return { data: null, loading: false, refetch: vi.fn() };
   });
   h.useMutation.mockReturnValue([h.deleteConfigured]);
-  return { refetchTemplates };
+  return { refetchTemplates, refetchHome };
 }
 
 const baseProps = {
@@ -220,6 +248,7 @@ describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
           sourceKind: 'REPO',
           sourceRepoPath: '.zag/workflow/templates/dev.json',
           sourceWorkingDirectoryId: 'ws-default',
+          preferredIsolationMode: 'SUB_WORKER_PREFERRED',
           nodes: [],
           createdBy: 'HUMAN',
           createdAt: '',
@@ -255,6 +284,65 @@ describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
         expect.objectContaining({ variables: { id: 'repo-1' } }),
       );
     });
+  });
+
+  it('已配置项目条目展示优先执行模式并提供编辑入口，保存后刷新列表并通知父级', async () => {
+    const { refetchHome } = setupQueries({
+      templates: [],
+      configured: [
+        {
+          id: 'repo-1',
+          name: '项目开发流',
+          controllerId: 'ctrl-1',
+          sourceTemplateId: null,
+          sourceTemplateVersion: null,
+          sourceKind: 'REPO',
+          sourceRepoPath: '.zag/workflow/templates/dev.json',
+          sourceWorkingDirectoryId: 'ws-default',
+          preferredIsolationMode: 'SUB_WORKER_PREFERRED',
+          nodes: [],
+          createdBy: 'HUMAN',
+          createdAt: '',
+          updatedAt: '',
+        },
+        {
+          id: 'repo-2',
+          name: '共享项目流',
+          controllerId: 'ctrl-1',
+          sourceTemplateId: null,
+          sourceTemplateVersion: null,
+          sourceKind: 'REPO',
+          sourceRepoPath: '.zag/workflow/templates/shared.json',
+          sourceWorkingDirectoryId: 'ws-default',
+          preferredIsolationMode: 'SHARED',
+          nodes: [],
+          createdBy: 'HUMAN',
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+    const onChanged = vi.fn();
+
+    render(<RepoWorkflowSection {...baseProps} onChanged={onChanged} />);
+
+    const row1 = screen.getByTestId('repo-configured-repo-1');
+    expect(within(row1).getByText('子工作隔离模式优先')).toBeInTheDocument();
+    expect(within(row1).getByRole('button', { name: '编辑' })).toBeInTheDocument();
+    expect(within(row1).getByRole('button', { name: '删除' })).toBeInTheDocument();
+
+    const row2 = screen.getByTestId('repo-configured-repo-2');
+    expect(within(row2).getByText('普通共享模式')).toBeInTheDocument();
+
+    fireEvent.click(within(row1).getByRole('button', { name: '编辑' }));
+    expect(screen.getByTestId('stub-edit-workflow-dialog')).toHaveTextContent('repo-1:项目开发流');
+
+    fireEvent.click(screen.getByRole('button', { name: '触发编辑保存完成' }));
+    expect(refetchHome).toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭编辑弹窗' }));
+    expect(screen.queryByTestId('stub-edit-workflow-dialog')).not.toBeInTheDocument();
   });
 });
 
