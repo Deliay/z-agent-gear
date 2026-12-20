@@ -1,10 +1,12 @@
 import type { ControllerResourceScopeCapabilitiesData } from '@/graphql/types'
 import type {
+  InstantiateSource,
   ResourceScopeData,
   ResourceScopeIsolationMode,
   ResourceScopeRootKind,
   ResourceScopeStaleBindingData,
   ResourceScopeStatus,
+  WorkflowIsolationPreference,
 } from '@/graphql/workflow'
 import {
   RESOURCE_SCOPE_STATUS_MATRIX,
@@ -54,6 +56,13 @@ export function isolationModeDescription(mode?: ResourceScopeIsolationMode | str
   return ''
 }
 
+/** 已配置工作流优先执行模式中文标签（缺失/未知归一 SUB_WORKER_PREFERRED） */
+export function workflowIsolationPreferenceLabel(
+  preference?: WorkflowIsolationPreference | string | null,
+): string {
+  return preference === 'SHARED' ? '普通共享模式' : '子工作隔离模式优先'
+}
+
 /**
  * 默认执行模式：云容器默认子工作隔离；本地/非云容器默认普通共享。
  * 与后端 resolveDefaultIsolationMode 同口径；未知控制器按保守的 SHARED 处理。
@@ -70,12 +79,58 @@ export function controllerSupportsResourceScope(controller?: {
   return controller?.resourceScopeCapabilities?.supported === true
 }
 
-/** 能力缺失/不支持时展示降级提示（不阻断提交） */
-export function shouldShowResourceScopeDegradeHint(controller?: {
-  resourceScopeCapabilities?: ControllerResourceScopeCapabilitiesData | null
-} | null): boolean {
+/** 能力缺失/不支持时展示降级提示（不阻断提交）；仅当前实际选中子工作隔离模式时展示 */
+export function shouldShowResourceScopeDegradeHint(
+  controller?: {
+    resourceScopeCapabilities?: ControllerResourceScopeCapabilitiesData | null
+  } | null,
+  isolationMode: ResourceScopeIsolationMode = 'SUB_WORKER',
+): boolean {
   if (!controller) return false
+  if (isolationMode !== 'SUB_WORKER') return false
   return !controllerSupportsResourceScope(controller)
+}
+
+export interface ResolveInstantiateIsolationModeInput {
+  source: InstantiateSource
+  preference?: WorkflowIsolationPreference | null
+  controller?: {
+    type?: string | null
+    resourceScopeCapabilities?: ControllerResourceScopeCapabilitiesData | null
+  } | null
+}
+
+export interface InstantiateIsolationModeResolution {
+  mode: ResourceScopeIsolationMode
+  explanation: string | null
+}
+
+/**
+ * 实例化弹窗执行模式自动预选唯一口径：
+ * - 已配置工作流：按配置优先执行模式 + 目标控制器当前能力解析并给出说明；
+ * - 模板 / 空白：维持既有默认规则，无自动解析说明。
+ */
+export function resolveInstantiateIsolationMode({
+  source,
+  preference,
+  controller,
+}: ResolveInstantiateIsolationModeInput): InstantiateIsolationModeResolution {
+  if (source !== 'CONFIGURED') {
+    return { mode: resolveDefaultIsolationMode(controller), explanation: null }
+  }
+  if (preference === 'SHARED') {
+    return { mode: 'SHARED', explanation: '该已配置工作流优先使用普通共享模式' }
+  }
+  if (controllerSupportsResourceScope(controller)) {
+    return {
+      mode: 'SUB_WORKER',
+      explanation: '当前控制器支持子工作隔离，已按优先执行模式自动选择子工作隔离模式',
+    }
+  }
+  return {
+    mode: 'SHARED',
+    explanation: '当前控制器不支持子工作隔离，已按优先执行模式自动使用普通共享模式',
+  }
 }
 
 export interface ResourceScopeSummary {

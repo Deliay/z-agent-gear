@@ -68,11 +68,23 @@ const TEMPLATES: GetWorkflowTemplatesQuery = {
   ],
 } as unknown as GetWorkflowTemplatesQuery;
 
-function setupQueries(optionsData: unknown, optionsLoading = false) {
+function setupQueries(
+  optionsData: unknown,
+  optionsLoading = false,
+  extra: {
+    workingDirectories?: unknown[];
+    availableTypes?: string[];
+    controllers?: Array<Record<string, unknown>>;
+  } = {},
+) {
+  const controllers = extra.controllers ?? [
+    { id: 'ctrl-1', name: '本机', hostname: 'localhost', status: 'online' },
+  ];
   mockHome.mockReturnValue({
     data: {
       workflowTemplates: TEMPLATES.workflowTemplates,
-      controllers: [{ id: 'ctrl-1', name: '本机', hostname: 'localhost', status: 'online' }],
+      controllers,
+      workingDirectories: extra.workingDirectories ?? [],
     },
     loading: false,
     refetch: vi.fn(),
@@ -82,18 +94,19 @@ function setupQueries(optionsData: unknown, optionsLoading = false) {
     if (doc === GET_CONTROLLERS) {
       return {
         data: {
-          controllers: [
-            { id: 'ctrl-1', name: '本机', hostname: 'localhost', status: 'online' },
-          ],
+          controllers,
         },
       };
     }
     if (doc === GET_ACP_CAPABILITIES) {
       return {
         data: {
-          acpCapabilities: [
-            { type: 'opencode', available: true, version: '1.0.0', checkedAt: null },
-          ],
+          acpCapabilities: (extra.availableTypes ?? ['opencode']).map((type) => ({
+            type,
+            available: true,
+            version: '1.0.0',
+            checkedAt: null,
+          })),
         },
       };
     }
@@ -277,6 +290,7 @@ function editingFixture(overrides: Partial<ConfiguredWorkflowData> = {}): Config
     id: 'cfg-1',
     name: '已配置工作流',
     controllerId: 'ctrl-1',
+    preferredIsolationMode: 'SUB_WORKER_PREFERRED',
     sourceTemplateId: 'tpl-1',
     sourceTemplateVersion: 1,
     sourceKind: 'PLATFORM',
@@ -351,10 +365,14 @@ describe('ConfigureWorkflowDialog 控制器体验（T-WFCON1~4）', () => {
     );
 
     await waitFor(() => expect(screen.getByLabelText('控制器')).toHaveTextContent('原控制器 · 离线'));
-    expect(screen.getByText('当前控制器已离线，请选择在线控制器')).toBeInTheDocument();
+    expect(
+      screen.getByText('控制器能力信息不可用（可能离线），请确认控制器在线后重试'),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    expect(screen.getAllByText('当前控制器已离线，请选择在线控制器').length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText('控制器能力信息不可用（可能离线），请确认控制器在线后重试').length,
+    ).toBeGreaterThan(0);
     expect(mutate).not.toHaveBeenCalled();
   });
 
@@ -376,5 +394,251 @@ describe('ConfigureWorkflowDialog 控制器体验（T-WFCON1~4）', () => {
     render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} editing={editingFixture()} />);
     expect(screen.getAllByText('正在获取能力清单…').length).toBeGreaterThan(0);
     expect(screen.queryByText(/以下节点的 Harness 在当前控制器不可用/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ConfigureWorkflowDialog 优先执行模式与项目来源编辑（T-WCIP-WEB2）', () => {
+  const serverOptions = {
+    acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function renderNewDialog(onOpenChange = vi.fn(), onSaved = vi.fn()) {
+    return render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={onOpenChange}
+        initialTemplateId="tpl-1"
+        onSaved={onSaved}
+      />,
+    );
+  }
+
+  it('新建默认选中子工作隔离模式优先，可切换并随 configureWorkflow 提交', async () => {
+    const mutate = vi.fn().mockResolvedValue({});
+    mockUseMutation.mockReturnValue([mutate]);
+    setupQueries(serverOptions, false, { availableTypes: ['opencode'] });
+
+    renderNewDialog();
+
+    await waitFor(() => expect(screen.getByLabelText('控制器')).toHaveTextContent('本机'));
+    expect(screen.getByTestId('configured-isolation-preference')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '子工作隔离模式优先' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }));
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }));
+    fireEvent.click(screen.getByLabelText('AI执行 Harness 工具'));
+    fireEvent.click(await screen.findByText('opencode'));
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+    const variables = mutate.mock.calls[0][0].variables;
+    expect(variables.input.preferredIsolationMode).toBe('SHARED');
+  });
+
+  it('编辑以已保存快照预填 preferredIsolationMode 并随 updateConfiguredWorkflow 提交', async () => {
+    const mutate = vi.fn().mockResolvedValue({});
+    mockUseMutation.mockReturnValue([mutate]);
+    setupQueries(serverOptions, false, { availableTypes: ['kimi_code'] });
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        editing={editingFixture({ preferredIsolationMode: 'SHARED' })}
+      />,
+    );
+
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: '子工作隔离模式优先' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+    const variables = mutate.mock.calls[0][0].variables;
+    expect(variables.id).toBe('cfg-1');
+    expect(variables.input.preferredIsolationMode).toBe('SUB_WORKER_PREFERRED');
+    expect(variables.input.controllerId).toBe('ctrl-1');
+  });
+
+  it('存量缺失 preferredIsolationMode 编辑时归一为子工作隔离模式优先', async () => {
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+    setupQueries(serverOptions, false, { availableTypes: ['kimi_code'] });
+
+    const legacy = editingFixture();
+    delete (legacy as Partial<ConfiguredWorkflowData>).preferredIsolationMode;
+
+    render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} editing={legacy} />);
+
+    expect(screen.getByRole('radio', { name: '子工作隔离模式优先' })).toBeChecked();
+  });
+
+  it('REPO 来源编辑只读展示来源路径与工作目录、控制器固定不可切换并提交原 controllerId', async () => {
+    const mutate = vi.fn().mockResolvedValue({});
+    mockUseMutation.mockReturnValue([mutate]);
+    setupQueries(serverOptions, false, {
+      availableTypes: ['kimi_code'],
+      workingDirectories: [
+        {
+          id: 'ws-1',
+          userId: 'user-1',
+          controllerId: 'ctrl-1',
+          name: '项目仓库',
+          path: '/repo/project',
+          isEnabled: true,
+          isGitRepo: true,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+    });
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        editing={editingFixture({
+          sourceKind: 'REPO',
+          sourceTemplateId: null,
+          sourceTemplateVersion: null,
+          sourceRepoPath: '.zag/workflow/templates/dev.json',
+          sourceWorkingDirectoryId: 'ws-1',
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId('repo-workflow-source-info')).toHaveTextContent('项目模板');
+    expect(screen.getByTestId('repo-workflow-source-info')).toHaveTextContent(
+      '.zag/workflow/templates/dev.json',
+    );
+    expect(screen.getByTestId('repo-workflow-source-info')).toHaveTextContent('项目仓库（/repo/project）');
+    expect(screen.queryByLabelText('工作流模板')).not.toBeInTheDocument();
+    const controllerTrigger = screen.getByLabelText('控制器');
+    expect(controllerTrigger).toBeDisabled();
+    expect(controllerTrigger).toHaveTextContent('本机');
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+    expect(mutate.mock.calls[0][0].variables.input.controllerId).toBe('ctrl-1');
+  });
+
+  it('REPO 来源工作目录缺失时展示不可用/已删除并保留 id 说明', async () => {
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+    setupQueries(serverOptions, false, { availableTypes: ['kimi_code'], workingDirectories: [] });
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        editing={editingFixture({
+          sourceKind: 'REPO',
+          sourceTemplateId: null,
+          sourceTemplateVersion: null,
+          sourceRepoPath: '.zag/workflow/templates/dev.json',
+          sourceWorkingDirectoryId: 'ws-gone',
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId('repo-workflow-source-info')).toHaveTextContent('工作目录不可用或已删除');
+    expect(screen.getByTestId('repo-workflow-source-info')).toHaveTextContent('ws-gone');
+  });
+
+  it('REPO 绑定离线控制器时控制器固定并提示能力不可用，阻止保存', async () => {
+    const mutate = vi.fn().mockResolvedValue({});
+    mockUseMutation.mockReturnValue([mutate]);
+    setupQueries(serverOptions, false, { availableTypes: ['kimi_code'] });
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        editing={editingFixture({
+          controllerId: 'ctrl-offline',
+          sourceKind: 'REPO',
+          sourceTemplateId: null,
+          sourceTemplateVersion: null,
+          sourceRepoPath: '.zag/workflow/templates/dev.json',
+          sourceWorkingDirectoryId: 'ws-1',
+        })}
+      />,
+    );
+
+    expect(screen.getByLabelText('控制器')).toBeDisabled();
+    expect(
+      screen.getByText('控制器能力信息不可用（可能离线），请确认控制器在线后重试'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('未保存改动关闭时弹出放弃确认，无改动直接关闭', async () => {
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+    setupQueries(serverOptions, false, { availableTypes: ['kimi_code'] });
+    const onOpenChange = vi.fn();
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={onOpenChange}
+        editing={editingFixture()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByText('放弃未保存的改动？')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('工作流名称'), { target: { value: '修改后的名称' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '放弃并关闭' }));
+    expect(onOpenChange).toHaveBeenCalledTimes(2);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('保存成功后调用 onSaved 并直接关闭不弹放弃确认', async () => {
+    const mutate = vi.fn().mockResolvedValue({});
+    mockUseMutation.mockReturnValue([mutate]);
+    setupQueries(serverOptions, false, { availableTypes: ['kimi_code'] });
+    const onOpenChange = vi.fn();
+    const onSaved = vi.fn();
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={onOpenChange}
+        editing={editingFixture()}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('工作流名称'), { target: { value: '更新后的工作流' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByText('放弃未保存的改动？')).not.toBeInTheDocument();
+  });
+
+  it('新建模式在模板节点自动加载与单控制器自动选中完成后同步基线，不误判为脏', async () => {
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+    setupQueries(serverOptions, false, { availableTypes: ['opencode'] });
+    const onOpenChange = vi.fn();
+
+    renderNewDialog(onOpenChange);
+
+    await waitFor(() => expect(screen.getByLabelText('控制器')).toHaveTextContent('本机'));
+    expect(screen.getByRole('button', { name: '展开节点 2' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByText('放弃未保存的改动？')).not.toBeInTheDocument();
   });
 });

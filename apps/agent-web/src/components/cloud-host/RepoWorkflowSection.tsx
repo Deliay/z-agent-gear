@@ -15,7 +15,9 @@ import {
 import { HOME_OVERVIEW } from '@/graphql/home'
 import { useHomeOverview } from '@/stores/homeOverview'
 import { isRepoTemplateScanSupported } from '@/lib/repo-workflow'
+import { workflowIsolationPreferenceLabel } from '@/lib/resource-scope'
 import ConfigureRepoWorkflowDialog from '@/components/workflow/ConfigureRepoWorkflowDialog'
+import ConfigureWorkflowDialog from '@/components/workflow/ConfigureWorkflowDialog'
 
 interface RepoWorkflowTemplatesQuery {
   repoWorkflowTemplates: RepoWorkflowTemplateData[]
@@ -42,7 +44,7 @@ export interface RepoWorkflowSectionProps {
 /**
  * 控制器配置页「工作流」区块（云容器 / 本地控制器统一）：
  * 工作目录选择 → 扫描仓库 `.zag/workflow/templates/*.json` → 模板列表（合法可配置、不合法标示原因）→
- * 已配置的项目来源工作流列表（sourceKind=REPO，展示来源路径，可删除）。
+ * 已配置的项目来源工作流列表（sourceKind=REPO，展示来源路径与优先执行模式，可编辑/删除）。
  */
 export default function RepoWorkflowSection({
   controllerId,
@@ -55,6 +57,7 @@ export default function RepoWorkflowSection({
   const [workingDirectoryId, setWorkingDirectoryId] = useState<string>('')
   const [configureTemplate, setConfigureTemplate] = useState<RepoWorkflowTemplateData | null>(null)
   const [configureOpen, setConfigureOpen] = useState(false)
+  const [editingWorkflow, setEditingWorkflow] = useState<ConfiguredWorkflowData | null>(null)
 
   // 类型优先（已删除云容器 cloudHost=null 时仍按云文案）；旧调用方未传类型时回退 cloudHost 存在性
   const isCloud = controllerType ? controllerType === 'cloud' : Boolean(cloudHost)
@@ -238,19 +241,31 @@ export default function RepoWorkflowSection({
             >
               <span className="font-medium">{workflow.name}</span>
               <Badge variant="outline">项目模板</Badge>
+              <Badge variant="secondary">
+                {workflowIsolationPreferenceLabel(workflow.preferredIsolationMode)}
+              </Badge>
               {workflow.sourceRepoPath && (
                 <span className="min-w-0 break-all text-xs text-muted-foreground">
                   {workflow.sourceRepoPath}
                 </span>
               )}
-              <Button
-                size="sm"
-                variant="ghost"
-                className="ml-auto text-destructive-text"
-                onClick={() => void handleDelete(workflow)}
-              >
-                删除
-              </Button>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setEditingWorkflow(workflow)}
+                >
+                  编辑
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-destructive-text"
+                  onClick={() => void handleDelete(workflow)}
+                >
+                  删除
+                </Button>
+              </div>
             </div>
           ))
         )}
@@ -263,6 +278,18 @@ export default function RepoWorkflowSection({
         controllerId={controllerId}
         template={configureTemplate}
         onConfigured={() => {
+          void refetchHome()
+          onChanged?.()
+        }}
+      />
+
+      <ConfigureWorkflowDialog
+        open={editingWorkflow != null}
+        onOpenChange={(open) => {
+          if (!open) setEditingWorkflow(null)
+        }}
+        editing={editingWorkflow}
+        onSaved={() => {
           void refetchHome()
           onChanged?.()
         }}
