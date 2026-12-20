@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { GraphQLError } from 'graphql';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
+import { Controller } from '../../models/controller.js';
 import { WorkingDirectory } from '../../models/working-directory.js';
 import { legacyFindOneWorkingDirectory, workingDirectoryFieldFilter } from '../working-directory-compat.js';
 import { Session } from '../../models/session.js';
@@ -9,6 +10,7 @@ import { sessionService } from '../session.js';
 import { workflowEngine } from './engine.js';
 import { validateTemplateGraph } from './template.js';
 import { validateAgentConfigs } from './configured.js';
+import { resolveWorkflowIsolationMode } from './isolation.js';
 import { normalizeNodeSessionBehavior } from './node-config.js';
 import type { WorkflowNodeSessionBehavior } from '../../models/workflow-template.js';
 import { getRedisClient } from '../../middleware/redis.js';
@@ -243,6 +245,24 @@ class WorkflowInstanceService {
       const legacy = await legacyFindOneWorkingDirectory({ _id: workingDirectoryId });
       if (legacy?.defaultBranch) workspace.defaultBranch = legacy.defaultBranch;
     }
+    // CONFIGURED 来源：提前校验已配置工作流存在且归属当前 actor（先于能力探测与 Worktree 创建，失败零副作用）
+    let configuredWorkflow: {
+      resourceWorkspaceId?: unknown;
+      preferredIsolationMode?: unknown;
+    } | null = null;
+    if (input.source === 'CONFIGURED' && input.configuredWorkflowId) {
+      const configured = await ConfiguredWorkflow.findOne({
+        _id: input.configuredWorkflowId,
+        ...actorFilter(userId),
+      }).lean();
+      if (!configured) {
+        throw new Error('已配置工作流不存在或无权限');
+      }
+      configuredWorkflow = configured as unknown as {
+        resourceWorkspaceId?: unknown;
+        preferredIsolationMode?: unknown;
+      };
+    }
     const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
 
     // 3. 完整图校验 + agentConfig 校验（以提交图为准）
@@ -329,22 +349,40 @@ class WorkflowInstanceService {
     let createdScopeIdToRollback: string | null = null;
     try {
       const anyLink = nodes.some((n) => n.type === 'HUMAN' && n.linkUpstreamPullRequest);
-      // CONFIGURED 来源：校验已配置工作流存在且归属当前 actor（工作区上下文内由 scope 插件隔离）
-      let inheritedWorkspaceId: string | undefined;
-      if (input.source === 'CONFIGURED' && input.configuredWorkflowId) {
-        const configured = await ConfiguredWorkflow.findOne({
-          _id: input.configuredWorkflowId,
-          ...actorFilter(userId),
-        }).lean();
-        if (!configured) {
-          throw new Error('已配置工作流不存在或无权限');
-        }
-        inheritedWorkspaceId = configured.resourceWorkspaceId
-          ? String(configured.resourceWorkspaceId)
-          : undefined;
-      }
+      const inheritedWorkspaceId = configuredWorkflow?.resourceWorkspaceId
+        ? String(configuredWorkflow.resourceWorkspaceId)
+        : undefined;
       const resourceWorkspaceId = inheritedWorkspaceId ?? getWorkspaceContext()?.id ?? null;
       const creationOrigin = input.creationOrigin ?? 'AUTOMATION';
+      const requestedIsolationMode = input.isolationMode ?? null;
+      // 仅 USER + CONFIGURED + 未显式指定且偏好非 SHARED 时才需要按 actorFilter 读取目标控制器能力
+      let controllerSupportsResourceScope: boolean | undefined;
+      if (
+        creationOrigin === 'USER' &&
+        input.source === 'CONFIGURED' &&
+        requestedIsolationMode == null &&
+        configuredWorkflow &&
+        configuredWorkflow.preferredIsolationMode !== 'SHARED'
+      ) {
+        const capabilityController = (await Controller.findOne({
+          _id: input.controllerId,
+          ...actorFilter(userId),
+        })
+          .select('resourceScopeCapabilities')
+          .lean()) as { resourceScopeCapabilities?: { supported?: boolean } | null } | null;
+        controllerSupportsResourceScope =
+          capabilityController?.resourceScopeCapabilities?.supported === true;
+      }
+      const isolationResolution = resolveWorkflowIsolationMode({
+        creationOrigin,
+        source: input.source,
+        requestedIsolationMode,
+        configuredPreference: (configuredWorkflow?.preferredIsolationMode ?? null) as
+          | 'SUB_WORKER_PREFERRED'
+          | 'SHARED'
+          | null,
+        controllerSupportsResourceScope,
+      });
       const rootId = new mongoose.Types.ObjectId();
       let scopeResolution: {
         resourceScopeId: string | null;
@@ -362,13 +400,22 @@ class WorkflowInstanceService {
           rootId: rootId.toString(),
           rootName: input.name,
           controllerId: input.controllerId,
-          isolationMode: input.isolationMode ?? null,
+          isolationMode: isolationResolution.isolationMode,
           callerSessionId: input.callerSessionId ?? null,
         });
         if (scopeResolution.resourceScopeRelation === 'OWNED' && scopeResolution.resourceScopeId) {
           createdScopeIdToRollback = scopeResolution.resourceScopeId;
         }
       }
+      logger.info(
+        {
+          event: 'workflow.isolation_mode_resolved',
+          isolationMode: scopeResolution.isolationMode,
+          resolutionSource: isolationResolution.resolutionSource,
+          controllerId: input.controllerId,
+        },
+        'workflow isolation mode resolved',
+      );
       const created = await WorkflowInstance.create({
         ...(creationOrigin !== 'AUTOMATION' ? { _id: rootId } : {}),
         userId,

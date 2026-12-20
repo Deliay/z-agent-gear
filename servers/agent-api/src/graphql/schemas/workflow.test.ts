@@ -156,6 +156,76 @@ describe('WorkflowNode.tokenUsage 与 workflowInstances 连接双写守卫（T-W
   });
 });
 
+/**
+ * T-WCIP-SCHEMA1：已配置工作流优先执行模式契约双写守卫。
+ * `WorkflowIsolationPreference` 枚举与 `preferredIsolationMode` 字段/入参在两份 SDL 必须一致。
+ */
+describe('WorkflowIsolationPreference 契约双写守卫（T-WCIP-SCHEMA1）', () => {
+  function definitions(source: string) {
+    return parse(source).definitions;
+  }
+
+  function objectFields(source: string, name: string) {
+    const definition = definitions(source).find(
+      (item) =>
+        (item.kind === 'ObjectTypeDefinition' || item.kind === 'ObjectTypeExtension' || item.kind === 'InputObjectTypeDefinition') &&
+        item.name.value === name,
+    );
+    if (
+      !definition ||
+      (definition.kind !== 'ObjectTypeDefinition' &&
+        definition.kind !== 'ObjectTypeExtension' &&
+        definition.kind !== 'InputObjectTypeDefinition')
+    ) {
+      throw new Error(`${name} missing`);
+    }
+    return new Map(definition.fields?.map((field) => [field.name.value, field]));
+  }
+
+  function enumValues(source: string, name: string) {
+    const definition = definitions(source).find(
+      (item) => item.kind === 'EnumTypeDefinition' && item.name.value === name,
+    );
+    if (!definition || definition.kind !== 'EnumTypeDefinition') {
+      throw new Error(`${name} missing`);
+    }
+    return definition.values?.map((value) => value.name.value) ?? [];
+  }
+
+  it('两份 SDL 均含 WorkflowIsolationPreference 两个枚举值', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      expect(enumValues(source, 'WorkflowIsolationPreference').sort()).toEqual([
+        'SHARED',
+        'SUB_WORKER_PREFERRED',
+      ]);
+    }
+  });
+
+  it('ConfiguredWorkflow.preferredIsolationMode 为非空枚举字段', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const field = objectFields(source, 'ConfiguredWorkflow').get('preferredIsolationMode');
+      expect(field, 'ConfiguredWorkflow.preferredIsolationMode 应存在').toBeDefined();
+      expect(field!.type).toMatchObject({
+        kind: 'NonNullType',
+        type: { kind: 'NamedType', name: { value: 'WorkflowIsolationPreference' } },
+      });
+    }
+  });
+
+  it('ConfigureWorkflowInput / ConfigureRepoWorkflowInput 的 preferredIsolationMode 为可选枚举', () => {
+    for (const name of ['ConfigureWorkflowInput', 'ConfigureRepoWorkflowInput']) {
+      for (const source of [CONTRACT, workflowTypeDefs]) {
+        const field = objectFields(source, name).get('preferredIsolationMode');
+        expect(field, `${name}.preferredIsolationMode 应存在`).toBeDefined();
+        expect(field!.type).toMatchObject({
+          kind: 'NamedType',
+          name: { value: 'WorkflowIsolationPreference' },
+        });
+      }
+    }
+  });
+});
+
 describe('NodeHarnessMappingInput 接续 Mode/Model 双写守卫', () => {
   function blockOf(source: string, name: string): string {
     const match = source.match(new RegExp(`input ${name} \\{([\\s\\S]*?)\\n\\s*\\}`, 'm'));
