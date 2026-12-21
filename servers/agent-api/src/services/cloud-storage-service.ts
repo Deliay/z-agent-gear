@@ -364,6 +364,36 @@ export class CloudStorageService {
     };
   }
 
+  /** 批量读取云容器挂载存储摘要（请求级 loader 单源；不暴露 currentArchive 仅给 hasCurrentArchive）。 */
+  async getSummariesByIds(
+    storageIds: string[],
+  ): Promise<Map<string, { summary: Doc; hasCurrentArchive: boolean }>> {
+    const validIds = [
+      ...new Set(storageIds.filter((id) => typeof id === 'string' && mongoose.isValidObjectId(id))),
+    ];
+    if (validIds.length === 0) return new Map();
+    const docs = (await CloudStorage.find({
+      _id: { $in: validIds.map((id) => new mongoose.Types.ObjectId(id)) },
+    })
+      .select('name sizeGi status usageBytes currentArchive')
+      .lean()) as Doc[];
+    const result = new Map<string, { summary: Doc; hasCurrentArchive: boolean }>();
+    for (const doc of docs) {
+      const id = String(doc._id);
+      result.set(id, {
+        summary: {
+          id,
+          name: String(doc.name),
+          sizeGi: Number(doc.sizeGi),
+          status: doc.status,
+          usageBytes: doc.usageBytes ?? null,
+        },
+        hasCurrentArchive: Boolean(doc.currentArchive),
+      });
+    }
+    return result;
+  }
+
   async destroy(id: string, userId: string): Promise<Doc> {
     const context = this.requireContext();
     assertWorkspaceWritable(context);
@@ -857,9 +887,7 @@ export class CloudStorageService {
       { event: 'storage_archive_requested', storageId: id, operationId, archiveId },
       'cloud storage archive requested',
     );
-    const current = (await CloudStorage.findById(id).lean()) as Doc | null;
-    if (!current) throw new Error('storage not found');
-    return this.present(current);
+    return this.present(moved);
   }
 
   /**
@@ -996,9 +1024,7 @@ export class CloudStorageService {
       { event: 'storage_restore_requested', storageId: id, operationId },
       'cloud storage restore requested',
     );
-    const current = (await CloudStorage.findById(id).lean()) as Doc | null;
-    if (!current) throw new Error('storage not found');
-    return this.present(current);
+    return this.present(moved);
   }
 
   /**
@@ -1052,8 +1078,9 @@ export class CloudStorageService {
     const restoreStartedAt = new Date();
     const archiveUsageBytes =
       typeof archive.usageBytes === 'number' ? archive.usageBytes : null;
+    let createdDoc: Doc;
     try {
-      await CloudStorage.create({
+      const created = await CloudStorage.create({
         _id: storageId,
         name,
         nameKey,
@@ -1077,6 +1104,9 @@ export class CloudStorageService {
           failureReason: null,
         },
       });
+      const plain = created as unknown as { toObject?: () => Doc };
+      createdDoc =
+        typeof plain.toObject === 'function' ? plain.toObject() : (created as unknown as Doc);
     } catch (err) {
       if ((err as { code?: number }).code === 11000) {
         throw new Error('storage name already exists');
@@ -1135,9 +1165,7 @@ export class CloudStorageService {
       { event: 'storage_forked', storageId: String(storageId), sourceStorageId: id, operationId },
       'cloud storage forked',
     );
-    const created = (await CloudStorage.findById(storageId).lean()) as Doc | null;
-    if (!created) throw new Error('storage not found');
-    return this.present(created);
+    return this.present(createdDoc);
   }
 
   /**

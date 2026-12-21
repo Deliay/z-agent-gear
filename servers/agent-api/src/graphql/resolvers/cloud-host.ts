@@ -2,12 +2,11 @@ import { GraphQLError } from 'graphql';
 import mongoose from 'mongoose';
 import { config } from '../../config/index.js';
 import { logger as rootLogger } from '../../observability/logger.js';
-import { Session } from '../../models/session.js';
-import { CloudContainer } from '../../models/cloud-container.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { CloudHostSetupOperation } from '../../models/cloud-host-setup-operation.js';
 import {
   cloudHostService,
+  resolveDefaultWorkingDirectoryPath,
   toCloudHostGraphQLError,
 } from '../../services/cloud-host-service.js';
 import {
@@ -23,9 +22,9 @@ import {
 import { cloudHostGithubService } from '../../services/cloud-host-github-service.js';
 import { billingClient } from '../../services/billing-client.js';
 import { cloudHostIssuesLinkageService, type CloudHostIssuesLinkageInput } from '../../services/cloud-host-issues-linkage.js';
-import { cloudStorageService } from '../../services/cloud-storage-service.js';
+import { getCloudHostLoaders } from '../loaders/cloud-host-loaders.js';
 import type { AuthContext } from './auth.js';
-import { actorFilter } from '../../services/workspace-context.js';
+import { actorFilter, getWorkspaceContext } from '../../services/workspace-context.js';
 import { resolveOptionalWorkingDirectoryId } from '../../services/working-directory-alias.js';
 
 type Doc = Record<string, unknown>;
@@ -49,19 +48,6 @@ function normalizeIssuesLinkageInput<T extends { workingDirectoryId?: string | n
   return { ...input, workingDirectoryId: resolved, controllerWorkspaceId: resolved };
 }
 
-/** 同一 GraphQL 请求内 CloudHost.storage / storageRestoring 共享一次查询。 */
-const hostStorageCache = new WeakMap<object, Promise<Doc | null>>();
-
-async function loadHostStorage(parent: Doc): Promise<Doc | null> {
-  const storageId = parent.storageId ? String(parent.storageId) : '';
-  if (!storageId) return null;
-  const cached = hostStorageCache.get(parent);
-  if (cached) return cached;
-  const promise = cloudStorageService.getSummary(storageId);
-  hostStorageCache.set(parent, promise);
-  return promise;
-}
-
 /** 报价降级默认值（价目档以 admin-api pricing.ts 为准）。 */
 const FALLBACK_CREATE_CREDITS = 5;
 const FALLBACK_PER_MINUTE_CREDITS = 1;
@@ -71,6 +57,21 @@ function requireUser(context: AuthContext): string {
     throw new GraphQLError('Not authenticated');
   }
   return context.currentUser.id;
+}
+
+function hostDirectoryId(parent: Doc): string {
+  // CloudHost DTO 的 workspaceId 是资源工作区（不是旧工作目录别名）；只有工作目录字段缺失的历史
+  // 原始文档才回退 legacy workspaceId，null 明确表示无默认工作目录。
+  if (parent.workingDirectoryId !== undefined) {
+    const value = parent.workingDirectoryId;
+    return value ? String(value) : '';
+  }
+  const raw = parent.workspaceId;
+  return raw ? String(raw) : '';
+}
+
+function hostUserId(context: AuthContext | undefined, parent: Doc): string {
+  return context?.currentUser?.id ?? (parent.userId ? String(parent.userId) : '');
 }
 
 export const cloudHostResolvers = {
@@ -142,11 +143,8 @@ export const cloudHostResolvers = {
       // 软删除仍返回（与 Session.cloudHost 留档口径一致）；不存在/非本工作区成员返回 null（成员口径）。
       const doc = await CloudHost.findOne({ _id: args.id, ...actorFilter(userId) }).lean();
       if (!doc) return null;
-      const activeSessionCount = await Session.countDocuments({
-        controllerId: doc.controllerId,
-        ...actorFilter(userId),
-        status: { $ne: 'ended' },
-      });
+      const loaders = getCloudHostLoaders(context, userId);
+      const activeSessionCount = await loaders.activeSessionCount.load(String(doc.controllerId ?? ''));
       return cloudHostService.mapCloudHost(doc as Doc, activeSessionCount);
     },
     cloudHostStopImpact: async (
@@ -424,15 +422,47 @@ export const cloudHostResolvers = {
     },
   },
   CloudHost: {
-    defaultWorkingDirectory: async (parent: Doc) => cloudHostService.defaultWorkingDirectory(parent),
-    defaultWorkspace: async (parent: Doc) => cloudHostService.defaultWorkingDirectory(parent),
-    hasDefaultWorkingDirectory: (parent: Doc) => Boolean(parent.workingDirectoryId),
-    hasDefaultWorkspace: (parent: Doc) => Boolean(parent.workingDirectoryId),
-    // 工作组件版本信息（字段级）：service 内部已对单字段失败降级；此处再兜底，
-    // 保证 agentGearVersion 字段永不拖垮 CloudHost/controllers 查询。
-    agentGearVersion: async (parent: Doc) => {
+    defaultWorkingDirectory: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const directoryId = hostDirectoryId(parent);
+      const userId = hostUserId(context, parent);
+      if (!directoryId || !userId) return config.cloudHostDefaultWorkspace;
+      const loaders = getCloudHostLoaders(context ?? ({} as AuthContext), userId);
+      const directory = await loaders.workingDirectory.load(directoryId);
+      return resolveDefaultWorkingDirectoryPath(
+        parent,
+        directory,
+        userId,
+        Boolean(getWorkspaceContext()),
+      );
+    },
+    defaultWorkspace: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const directoryId = hostDirectoryId(parent);
+      const userId = hostUserId(context, parent);
+      if (!directoryId || !userId) return config.cloudHostDefaultWorkspace;
+      const loaders = getCloudHostLoaders(context ?? ({} as AuthContext), userId);
+      const directory = await loaders.workingDirectory.load(directoryId);
+      return resolveDefaultWorkingDirectoryPath(
+        parent,
+        directory,
+        userId,
+        Boolean(getWorkspaceContext()),
+      );
+    },
+    hasDefaultWorkingDirectory: (parent: Doc) => Boolean(hostDirectoryId(parent)),
+    hasDefaultWorkspace: (parent: Doc) => Boolean(hostDirectoryId(parent)),
+    // 工作组件版本信息（字段级）：loader 取 current + service 组装 latest；单字段失败降级兜底。
+    agentGearVersion: async (parent: Doc, _args: unknown, context: AuthContext) => {
       try {
-        return await cloudHostService.getAgentGearVersionInfo(parent);
+        const userId = context?.currentUser?.id;
+        let currentVersionOverride: string | null | undefined;
+        if (userId) {
+          const loaders = getCloudHostLoaders(context, userId);
+          const containerId = parent.containerId ? String(parent.containerId) : '';
+          currentVersionOverride = containerId
+            ? await loaders.containerAgentGearVersion.load(containerId)
+            : null;
+        }
+        return await cloudHostService.getAgentGearVersionInfo(parent, currentVersionOverride);
       } catch (err) {
         rootLogger.warn(
           { event: 'agent-gear-version-field-failed', err },
@@ -446,7 +476,14 @@ export const cloudHostResolvers = {
         };
       }
     },
-    storage: async (parent: Doc) => loadHostStorage(parent),
+    storage: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const storageId = parent.storageId ? String(parent.storageId) : '';
+      const userId = context?.currentUser?.id;
+      if (!storageId || !userId) return null;
+      const loaders = getCloudHostLoaders(context, userId);
+      const entry = await loaders.hostStorage.load(storageId);
+      return entry?.summary ?? null;
+    },
     spec: async (parent: Doc) => {
       const snapshot = buildCloudHostSpecSnapshot(parent);
       if (!snapshot) return null;
@@ -463,40 +500,37 @@ export const cloudHostResolvers = {
         return { ...snapshot, hourlyCredits: fallbackSpecHourlyCredits(snapshot) };
       }
     },
-    storageRestoring: async (parent: Doc) => {
+    storageRestoring: async (parent: Doc, _args: unknown, context: AuthContext) => {
       if (parent.status !== 'STARTING') return false;
-      const storage = await loadHostStorage(parent);
-      return Boolean(storage && storage.currentArchive);
+      const storageId = parent.storageId ? String(parent.storageId) : '';
+      const userId = context?.currentUser?.id;
+      if (!storageId || !userId) return false;
+      const loaders = getCloudHostLoaders(context, userId);
+      const entry = await loaders.hostStorage.load(storageId);
+      return Boolean(entry?.hasCurrentArchive);
     },
-    workloadInstalling: async (parent: Doc) => {
-      const hostId = String(parent.id ?? '');
-      if (!hostId) return null;
-      const container = await CloudContainer.findOne({
-        hostId,
-        status: 'initializing',
-      })
-        .sort({ createdAt: -1 })
-        .lean();
-      return container?.currentWorkloadName ?? null;
+    workloadInstalling: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      // currentWorkloadName 仅在 STARTING 初始化阶段写入；非 STARTING 直接返回 null，零查询。
+      if (parent.status !== 'STARTING') return null;
+      const hostId = String(parent.id ?? parent._id ?? '');
+      const userId = hostUserId(context, parent);
+      if (!hostId || !userId) return null;
+      const loaders = getCloudHostLoaders(context ?? ({} as AuthContext), userId);
+      return loaders.workloadInstalling.load(hostId);
     },
   },
   Controller: {
     cloudHost: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
       if (!userId || parent.type !== 'cloud') return null;
+      const controllerId = String(parent.id ?? parent._id ?? '');
+      if (!controllerId) return null;
       // 工作区上下文内按工作区可见集查询（团队成员可查看他人创建的云容器）；
       // 无上下文（引擎/内部/迁移）仍回退 userId 归属校验。
-      const host = await CloudHost.findOne({
-        controllerId: String(parent.id),
-        ...actorFilter(userId),
-        deletedAt: null,
-      }).lean();
+      const loaders = getCloudHostLoaders(context, userId);
+      const host = await loaders.controllerCloudHost.load(controllerId);
       if (!host) return null;
-      const activeSessionCount = await Session.countDocuments({
-        controllerId: String(parent.id),
-        ...actorFilter(userId),
-        status: { $ne: 'ended' },
-      });
+      const activeSessionCount = await loaders.activeSessionCount.load(controllerId);
       return cloudHostService.mapCloudHost(host as Doc, activeSessionCount);
     },
   },

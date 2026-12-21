@@ -12,6 +12,7 @@ import {
   LEGACY_WORKING_DIRECTORY_COLLECTION,
   WORKING_DIRECTORY_COLLECTION,
   deleteWorkingDirectoryRows,
+  legacyFindWorkingDirectories,
   mirrorLegacyWorkingDirectoryToCanonical,
   mirrorWorkingDirectoryToLegacy,
   normalizeObjectIdQuery,
@@ -153,7 +154,7 @@ export class WorkingDirectoryService {
       _id: { $in: validIds },
       ...(hasContext ? {} : { userId }),
     }).lean()) as unknown as Record<string, unknown>[];
-    const legacy = await legacyFind(baseQuery);
+    const legacy = await legacyFindWorkingDirectories(baseQuery);
     const merged = this.mergeById(canonical, legacy);
 
     if (!hasContext) {
@@ -170,6 +171,25 @@ export class WorkingDirectoryService {
     const result = new Map<string, Record<string, unknown>>();
     for (const directory of merged) {
       if (!visibleControllers.has(String(directory.controllerId))) continue;
+      const mapped = this.mapWorkingDirectory(directory);
+      result.set(String(mapped.id), mapped);
+    }
+    return result;
+  }
+
+  /**
+   * 请求级 loader 批量读取工作目录视图（canonical 优先、旧集合 `controllerworkspaces` 兼容合并）。
+   * 归属/可见性校验由调用方按 host 上下文执行，与历史 `CloudHost.defaultWorkingDirectory` 口径一致。
+   */
+  async findByIdsForLoader(ids: string[]): Promise<Map<string, Record<string, unknown>>> {
+    const validIds = [...new Set(ids.filter((id) => mongoose.isValidObjectId(id)))];
+    if (validIds.length === 0) return new Map();
+    const objectIds = validIds.map((id) => new mongoose.Types.ObjectId(id));
+    const canonical = (await WorkingDirectory.find({ _id: { $in: objectIds } }).lean()) as unknown as Record<string, unknown>[];
+    const legacy = await legacyFindWorkingDirectories({ _id: { $in: objectIds } });
+    const merged = this.mergeById(canonical, legacy);
+    const result = new Map<string, Record<string, unknown>>();
+    for (const directory of merged) {
       const mapped = this.mapWorkingDirectory(directory);
       result.set(String(mapped.id), mapped);
     }

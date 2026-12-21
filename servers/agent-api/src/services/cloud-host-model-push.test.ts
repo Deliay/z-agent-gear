@@ -56,7 +56,7 @@ function hostsChain(hosts: unknown[]) {
   };
 }
 
-function sessionsChain(sessions: Array<{ modelAccessMode?: string }>) {
+function sessionsChain(sessions: Array<{ controllerId?: string; modelAccessMode?: string }>) {
   return {
     select: vi.fn().mockReturnValue({
       lean: vi.fn().mockResolvedValue(sessions),
@@ -187,7 +187,7 @@ describe('pushModelProvisionForTenant（T-CP1）', () => {
     mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
 
     // 平台关闭（一键止损）→ 即使主机会话全 protocol 也必须全量
-    mocks.sessionFind.mockReturnValue(sessionsChain([{ modelAccessMode: 'protocol' }]));
+    mocks.sessionFind.mockReturnValue(sessionsChain([{ controllerId: 'c1', modelAccessMode: 'protocol' }]));
     await pushModelProvisionForTenant('tenant-1');
     expect(mocks.pushHarnessModels).toHaveBeenLastCalledWith(
       'container-h1',
@@ -208,7 +208,7 @@ describe('pushModelProvisionForTenant（T-CP1）', () => {
     // 任一会话 file-sync/fallback → 全量（D10：服务端重推全量）
     mocks.pushHarnessModels.mockClear();
     mocks.sessionFind.mockReturnValue(
-      sessionsChain([{ modelAccessMode: 'protocol' }, { modelAccessMode: 'file-sync' }]),
+      sessionsChain([{ controllerId: 'c1', modelAccessMode: 'protocol' }, { controllerId: 'c1', modelAccessMode: 'file-sync' }]),
     );
     await pushModelProvisionForTenant('tenant-1');
     expect(mocks.pushHarnessModels).toHaveBeenLastCalledWith(
@@ -330,5 +330,190 @@ describe('applyGlobalModelRefresh（T-CP3）', () => {
 
     expect(mocks.invalidateAllAcpOptions).toHaveBeenCalledTimes(2);
     expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('cloud-host-model-push 单轮复用与批量会话判定（T-CHLP-PUSH1~8）', () => {
+  function sessionRows(rows: Array<{ controllerId: string; modelAccessMode?: string }>) {
+    return rows;
+  }
+
+  it('T-CHLP-PUSH1: 同工作区多台主机只计算一次 ModelProvision，但每台各自收到推送', async () => {
+    mocks.cloudHostFind.mockReturnValue(
+      hostsChain([host('h1', 'ws-1', 'container-h1'), host('h2', 'ws-1', 'container-h2')]),
+    );
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    mocks.findAllModels.mockResolvedValue([
+      { name: 'model-shared', isEnabled: true, scope: 'user', providerId: 'p1', contextLength: 1000 },
+    ]);
+    mocks.findAllProviders.mockResolvedValue([
+      { id: 'p1', name: 'Provider 1', isEnabled: true, createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
+
+    await pushModelProvisionForTenant('tenant-1');
+
+    expect(mocks.systemWorkspaceContext).toHaveBeenCalledTimes(1);
+    expect(mocks.systemWorkspaceContext).toHaveBeenCalledWith('ws-1');
+    expect(mocks.findAllModels).toHaveBeenCalledTimes(1);
+    expect(mocks.findAllProviders).toHaveBeenCalledTimes(1);
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(2);
+    const payloads = mocks.pushHarnessModels.mock.calls.map((call) => call[1]);
+    expect(payloads[0]).toEqual(payloads[1]);
+    expect(payloads[0].providers[1].models).toEqual([{ id: 'model-shared', contextLength: 1000 }]);
+  });
+
+  it('T-CHLP-PUSH2: 不同工作区分别计算各自清单，不互相串用', async () => {
+    mocks.cloudHostFind.mockReturnValue(
+      hostsChain([host('h1', 'ws-1', 'container-h1'), host('h2', 'ws-2', 'container-h2')]),
+    );
+    mocks.systemWorkspaceContext.mockImplementation(async (workspaceId: string) =>
+      contextFor(workspaceId),
+    );
+    mocks.findAllModels.mockImplementation(async () => {
+      const context = getWorkspaceContext();
+      return [
+        { name: `model-${context?.id}`, isEnabled: true, scope: 'user', providerId: 'p1', contextLength: 1000 },
+      ];
+    });
+    mocks.findAllProviders.mockResolvedValue([
+      { id: 'p1', name: 'Provider 1', isEnabled: true, createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
+
+    await pushModelProvisionForTenant('tenant-1');
+
+    expect(mocks.systemWorkspaceContext).toHaveBeenCalledTimes(2);
+    expect(mocks.findAllModels).toHaveBeenCalledTimes(2);
+    const payloads = new Map(mocks.pushHarnessModels.mock.calls.map(([id, provision]) => [id, provision]));
+    expect(payloads.get('container-h1').providers[1].models.map((m: { id: string }) => m.id)).toEqual(['model-ws-1']);
+    expect(payloads.get('container-h2').providers[1].models.map((m: { id: string }) => m.id)).toEqual(['model-ws-2']);
+  });
+
+  it('T-CHLP-PUSH3: 共享工作区 Promise 拒绝被每台主机各自捕获，不影响其他工作区', async () => {
+    mocks.cloudHostFind.mockReturnValue(
+      hostsChain([
+        host('h1', 'ws-1', 'container-h1'),
+        host('h2', 'ws-1', 'container-h2'),
+        host('h3', 'ws-2', 'container-h3'),
+      ]),
+    );
+    mocks.systemWorkspaceContext.mockImplementation(async (workspaceId: string) =>
+      contextFor(workspaceId),
+    );
+    mocks.findAllModels.mockImplementation(async () => {
+      const context = getWorkspaceContext();
+      if (context?.id === 'ws-1') throw new Error('ws-1 failed');
+      return [{ name: 'model-ws2', isEnabled: true, scope: 'user', providerId: 'p1', contextLength: 1000 }];
+    });
+    mocks.findAllProviders.mockResolvedValue([
+      { id: 'p1', name: 'Provider 1', isEnabled: true, createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
+
+    await expect(pushModelProvisionForTenant('tenant-1')).resolves.toBeUndefined();
+    expect(mocks.systemWorkspaceContext).toHaveBeenCalledTimes(2);
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1);
+    expect(mocks.pushHarnessModels).toHaveBeenCalledWith('container-h3', expect.any(Object), false);
+  });
+
+  it('T-CHLP-PUSH4: providersSyncEnabled 打开时活跃会话单次 $in 批量查询并分组判定精简模式', async () => {
+    config.providersSyncEnabled = true;
+    mocks.cloudHostFind.mockReturnValue(
+      hostsChain([
+        host('h1', 'ws-1', 'container-h1', 'ctrl-1'),
+        host('h2', 'ws-1', 'container-h2', 'ctrl-2'),
+        host('h3', 'ws-2', 'container-h3', 'ctrl-3'),
+      ]),
+    );
+    mocks.systemWorkspaceContext.mockImplementation(async (workspaceId: string) => contextFor(workspaceId));
+    const chain = sessionsChain(
+      sessionRows([
+        { controllerId: 'ctrl-1', modelAccessMode: 'protocol' },
+        { controllerId: 'ctrl-1', modelAccessMode: 'protocol' },
+        { controllerId: 'ctrl-2', modelAccessMode: 'protocol' },
+        { controllerId: 'ctrl-2', modelAccessMode: 'file-sync' },
+      ]),
+    );
+    mocks.sessionFind.mockReturnValue(chain);
+
+    await pushModelProvisionForTenant('tenant-1');
+
+    expect(mocks.sessionFind).toHaveBeenCalledTimes(1);
+    expect(mocks.sessionFind).toHaveBeenCalledWith({
+      controllerId: { $in: ['ctrl-1', 'ctrl-2', 'ctrl-3'] },
+      status: { $ne: 'ended' },
+      externalSessionId: { $nin: [null, ''] },
+    });
+    expect(chain.select).toHaveBeenCalledWith('controllerId modelAccessMode');
+    const calls = new Map(mocks.pushHarnessModels.mock.calls.map(([id, , minimal]) => [id, minimal]));
+    expect(calls.get('container-h1')).toBe(true);
+    expect(calls.get('container-h2')).toBe(false);
+    expect(calls.get('container-h3')).toBe(false);
+  });
+
+  it('T-CHLP-PUSH5: 平台开关关闭时零会话查询且全部全量模式', async () => {
+    config.providersSyncEnabled = false;
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1', 'container-h1', 'ctrl-1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+
+    await pushModelProvisionForTenant('tenant-1');
+
+    expect(mocks.sessionFind).not.toHaveBeenCalled();
+    expect(mocks.pushHarnessModels).toHaveBeenCalledWith('container-h1', expect.any(Object), false);
+  });
+
+  it('T-CHLP-PUSH6: 批量活跃会话查询失败时降级全量模式并继续推送', async () => {
+    config.providersSyncEnabled = true;
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1', 'container-h1', 'ctrl-1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    mocks.sessionFind.mockImplementation(() => {
+      throw new Error('session query failed');
+    });
+
+    await expect(pushModelProvisionForTenant('tenant-1')).resolves.toBeUndefined();
+    expect(mocks.pushHarnessModels).toHaveBeenCalledWith('container-h1', expect.any(Object), false);
+  });
+
+  it('T-CHLP-PUSH7: 连续两轮变更各自重新计算最新清单，不复用上一轮结果', async () => {
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1', 'container-h1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    mocks.findAllModels
+      .mockResolvedValueOnce([
+        { name: 'round-1-model', isEnabled: true, scope: 'user', providerId: 'p1', contextLength: 1000 },
+      ])
+      .mockResolvedValueOnce([
+        { name: 'round-2-model', isEnabled: true, scope: 'user', providerId: 'p1', contextLength: 2000 },
+      ]);
+    mocks.findAllProviders.mockResolvedValue([
+      { id: 'p1', name: 'Provider 1', isEnabled: true, createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
+
+    await pushModelProvisionForTenant('tenant-1');
+    await pushModelProvisionForTenant('tenant-1');
+
+    expect(mocks.systemWorkspaceContext).toHaveBeenCalledTimes(2);
+    expect(mocks.findAllModels).toHaveBeenCalledTimes(2);
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(2);
+    expect(mocks.pushHarnessModels.mock.calls[0][1].providers[1].models.map((m: { id: string }) => m.id)).toEqual([
+      'round-1-model',
+    ]);
+    expect(mocks.pushHarnessModels.mock.calls[1][1].providers[1].models.map((m: { id: string }) => m.id)).toEqual([
+      'round-2-model',
+    ]);
+  });
+
+  it('T-CHLP-PUSH8: 缺失 workspaceId/containerId 的存量主机跳过，不影响有效主机', async () => {
+    mocks.cloudHostFind.mockReturnValue(
+      hostsChain([
+        host('h-no-ws', null, 'container-1'),
+        host('h-no-container', 'ws-1', null),
+        host('h-ok', 'ws-1', 'container-ok'),
+      ]),
+    );
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+
+    await pushModelProvisionForTenant('tenant-1');
+
+    expect(mocks.systemWorkspaceContext).toHaveBeenCalledTimes(1);
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1);
+    expect(mocks.pushHarnessModels).toHaveBeenCalledWith('container-ok', expect.any(Object), false);
   });
 });

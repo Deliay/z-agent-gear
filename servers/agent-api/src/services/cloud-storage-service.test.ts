@@ -1524,3 +1524,135 @@ describe('归档优化：手动归档 / 复原 / fork / 停止不归档（T-AR1 
     expect(h.controller.getArchive).not.toHaveBeenCalled();
   });
 });
+
+describe('云存储写后直接映射与批量摘要（T-CHLP-STORE1~4）', () => {
+  const successArchive = {
+    archiveId: 'a-ok-2',
+    status: 'SUCCEEDED',
+    fileName: 'my-data-20261102-100000.tar.gz2',
+    path: `/archive/${WS}/${STORAGE_ID}/my-data-20261102-100000.tar.gz2`,
+    usageBytes: 4096,
+  };
+
+  it('T-CHLP-STORE1: getSummariesByIds 批量读取摘要并隐藏 currentArchive，仅给 hasCurrentArchive', async () => {
+    vi.mocked(CloudStorage.find).mockReturnValue(
+      chain([
+        storageDoc({
+          _id: STORAGE_ID,
+          name: 's1',
+          sizeGi: 10,
+          status: 'ARCHIVED',
+          usageBytes: 123,
+          currentArchive: successArchive,
+        }),
+        storageDoc({
+          _id: HOST_ID,
+          name: 's2',
+          sizeGi: 20,
+          status: 'IDLE',
+          usageBytes: null,
+          currentArchive: null,
+        }),
+      ]) as never,
+    );
+
+    const result = await service.getSummariesByIds([STORAGE_ID, HOST_ID, STORAGE_ID, 'bad']);
+
+    expect(CloudStorage.find).toHaveBeenCalledTimes(1);
+    expect(CloudStorage.find).toHaveBeenCalledWith({
+      _id: { $in: [new mongoose.Types.ObjectId(STORAGE_ID), new mongoose.Types.ObjectId(HOST_ID)] },
+    });
+    expect(result.get(STORAGE_ID)).toEqual({
+      summary: { id: STORAGE_ID, name: 's1', sizeGi: 10, status: 'ARCHIVED', usageBytes: 123 },
+      hasCurrentArchive: true,
+    });
+    expect(result.get(STORAGE_ID)?.summary).not.toHaveProperty('currentArchive');
+    expect(result.get(HOST_ID)?.hasCurrentArchive).toBe(false);
+  });
+
+  it('T-CHLP-STORE2: archive 成功直接映射 findOneAndUpdate 返回文档，不再 findById', async () => {
+    const moved = storageDoc({
+      status: 'ARCHIVING',
+      currentArchive: {
+        archiveId: 'a-new',
+        operationId: 'op-new',
+        status: 'PENDING',
+        fileName: 'f.tar.gz2',
+        path: '/archive/p',
+        startedAt: new Date(),
+      },
+    });
+    vi.mocked(CloudStorage.findOne).mockReturnValue(chain(storageDoc({ status: 'IDLE' })) as never);
+    vi.mocked(CloudStorage.findOneAndUpdate).mockReturnValue(chain(moved) as never);
+    h.controller.archiveStorageOperation.mockResolvedValue({ accepted: true, operationId: 'x' });
+
+    const result = await withWorkspace(adminContext, () => service.archive(STORAGE_ID, USER));
+
+    expect(CloudStorage.findById).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: STORAGE_ID,
+      status: 'ARCHIVING',
+      currentArchive: { id: 'a-new', status: 'PENDING' },
+    });
+  });
+
+  it('T-CHLP-STORE3: restoreToArchive 成功直接映射写后文档，不再 findById', async () => {
+    const moved = storageDoc({
+      status: 'RESTORING',
+      currentRestore: {
+        operationId: 'restore-op',
+        status: 'PENDING',
+        startedAt: new Date(),
+      },
+    });
+    vi.mocked(CloudStorage.findOne).mockReturnValue(
+      chain(storageDoc({ status: 'IDLE', currentArchive: successArchive })) as never,
+    );
+    vi.mocked(CloudStorage.findOneAndUpdate).mockReturnValue(chain(moved) as never);
+    h.controller.restoreStorageOperation.mockResolvedValue({ accepted: true, operationId: 'x' });
+
+    const result = await withWorkspace(adminContext, () =>
+      service.restoreToArchive(STORAGE_ID, USER),
+    );
+
+    expect(CloudStorage.findById).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: STORAGE_ID,
+      status: 'RESTORING',
+      currentRestore: { id: 'restore-op', status: 'PENDING' },
+    });
+  });
+
+  it('T-CHLP-STORE4: fork 成功直接映射 CloudStorage.create 返回文档，不再 findById', async () => {
+    const newId = '507f1f77bcf86cd7994390f1';
+    vi.mocked(CloudStorage.findOne)
+      .mockReturnValueOnce(chain(storageDoc({ status: 'IDLE', currentArchive: successArchive })) as never)
+      .mockReturnValueOnce(chain(null) as never);
+    const createdDoc = storageDoc({
+      _id: newId,
+      name: 'my-data-copy',
+      nameKey: 'my-data-copy',
+      status: 'CREATING',
+      forkedFromStorageId: STORAGE_ID,
+      currentRestore: { operationId: 'fork-op', status: 'PENDING', startedAt: new Date() },
+    });
+    vi.mocked(CloudStorage.create).mockResolvedValue({
+      ...createdDoc,
+      toObject: () => createdDoc,
+    } as never);
+    h.controller.restoreStorageOperation.mockResolvedValue({ accepted: true, operationId: 'x' });
+
+    const result = await withWorkspace(adminContext, () =>
+      service.fork(STORAGE_ID, { name: 'my-data-copy' }, USER),
+    );
+
+    expect(CloudStorage.findById).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: newId,
+      name: 'my-data-copy',
+      status: 'CREATING',
+      forkedFromStorageId: STORAGE_ID,
+      currentRestore: { id: 'fork-op', status: 'PENDING' },
+    });
+  });
+});
