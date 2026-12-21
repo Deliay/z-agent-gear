@@ -903,6 +903,49 @@ describe('WorkflowInstanceService 隔离模式解析（T-WCIP-INST1~INST4）', (
     });
   });
 
+  it('T-ISSUE-ISO1: ISSUE_TRIGGER + CONFIGURED 按配置偏好与能力解析并建 OWNED 根域', async () => {
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'ISSUE_TRIGGER' }) as never,
+    );
+
+    expect(scopeArgs()).toMatchObject({ origin: 'ISSUE_TRIGGER', isolationMode: 'SUB_WORKER' });
+    expect(createdDoc()).toMatchObject({
+      isolationMode: 'SUB_WORKER',
+      resourceScopeId: 'scope-owned',
+      resourceScopeRelation: 'OWNED',
+    });
+    expect(createdDoc()._id).toBeTruthy();
+    expect(isolationLog()).toMatchObject({
+      event: 'workflow.isolation_mode_resolved',
+      isolationMode: 'SUB_WORKER',
+      resolutionSource: 'CONFIGURED_PREFERENCE',
+      controllerId: 'ctrl-1',
+    });
+  });
+
+  it('T-ISSUE-ISO2: ISSUE_TRIGGER + 配置偏好 SHARED 恒 SHARED 不建域', async () => {
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValue(
+      leanQuery(makeConfigured({ preferredIsolationMode: 'SHARED' })),
+    );
+
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ creationOrigin: 'ISSUE_TRIGGER' }) as never,
+    );
+
+    expect(scopeArgs()).toMatchObject({ origin: 'ISSUE_TRIGGER', isolationMode: 'SHARED' });
+    expect(createdDoc()).toMatchObject({
+      isolationMode: 'SHARED',
+      resourceScopeId: null,
+      resourceScopeRelation: null,
+    });
+    expect(isolationLog()).toMatchObject({
+      isolationMode: 'SHARED',
+      resolutionSource: 'CONFIGURED_PREFERENCE',
+    });
+  });
+
   it('T-WCIP-INST1e: AUTOMATION 不调用 resolveRootForCreation，保持 SHARED', async () => {
     await workflowInstanceService.instantiate(
       'user-1',

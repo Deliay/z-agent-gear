@@ -421,10 +421,10 @@ export const workflowTypeDefs = `#graphql
     nodes: [ConfiguredWorkflowNodeInput!]!
     # 是否为工作流创建独立 Worktree（默认 false）
     createWorkflowWorktree: Boolean
-    # 执行模式（仅用户手动实例化生效；显式入参优先级最高）。
-    # 仅 creationOrigin=USER 且 source=CONFIGURED 且缺省/null 时按已配置工作流 preferredIsolationMode
+    # 执行模式（用户手动实例化与 GitHub Issue 标签触发生效；显式入参优先级最高）。
+    # 仅 creationOrigin=USER / ISSUE_TRIGGER 且 source=CONFIGURED 且缺省/null 时按已配置工作流 preferredIsolationMode
     # 与目标控制器 resourceScopeCapabilities.supported === true 解析；TEMPLATE/BLANK 维持既有默认；
-    # SESSION/AUTOMATION 忽略偏好。
+    # SESSION 与其它 AUTOMATION（如 /mcp/control-plane trigger_workflow）忽略偏好。
     isolationMode: ResourceScopeIsolationMode
   }
 
