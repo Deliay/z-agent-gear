@@ -27,6 +27,28 @@ function toPositiveInt(value: string | undefined, fallback: number): number {
 }
 
 /**
+ * 严格正整数解析（新增配置项）：缺省/空白取默认；显式非法（非数字/<=0/小数）fail-fast。
+ */
+function toPositiveIntStrict(value: string | undefined, envName: string, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${envName}: expected a positive integer, got "${value}"`);
+  }
+  return parsed;
+}
+
+/** 严格整数解析（允许 <=0 关闭语义；非数字/小数显式值 fail-fast）。 */
+function toIntegerStrict(value: string | undefined, envName: string, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+    throw new Error(`Invalid ${envName}: expected an integer, got "${value}"`);
+  }
+  return parsed;
+}
+
+/**
  * 非负整数解析（允许 `0`）：用于「0 = 关闭周期刷新」类开关（计划 D12）。
  * 非法值返回 fallback，并由调用方按需 WARN（此处保持纯函数、零日志）。
  */
@@ -144,5 +166,47 @@ export const config = {
   controlPlaneMcpRateLimitPerMin: toPositiveInt(
     process.env.CONTROL_PLANE_MCP_RATE_LIMIT_PER_MIN,
     60,
+  ),
+  // 中间态云容器定期对账（<=0 关闭；周期 60s，陈旧阈值 120s，批次 50）
+  cloudHostReconcileIntervalMs: toIntegerStrict(
+    process.env.CLOUD_HOST_RECONCILE_INTERVAL_MS,
+    'CLOUD_HOST_RECONCILE_INTERVAL_MS',
+    60_000,
+  ),
+  cloudHostReconcileAfterMs: toPositiveIntStrict(
+    process.env.CLOUD_HOST_RECONCILE_AFTER_MS,
+    'CLOUD_HOST_RECONCILE_AFTER_MS',
+    120_000,
+  ),
+  cloudHostReconcileBatchSize: toPositiveIntStrict(
+    process.env.CLOUD_HOST_RECONCILE_BATCH_SIZE,
+    'CLOUD_HOST_RECONCILE_BATCH_SIZE',
+    50,
+  ),
+  // 分布式锁与模型刷新跨副本 single-flight
+  distributedLockTtlMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_TTL_MS,
+    'DISTRIBUTED_LOCK_TTL_MS',
+    30_000,
+  ),
+  distributedLockRenewIntervalMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_RENEW_INTERVAL_MS,
+    'DISTRIBUTED_LOCK_RENEW_INTERVAL_MS',
+    10_000,
+  ),
+  distributedLockWaitMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_WAIT_MS,
+    'DISTRIBUTED_LOCK_WAIT_MS',
+    30_000,
+  ),
+  distributedLockCallbackWaitMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_CALLBACK_WAIT_MS,
+    'DISTRIBUTED_LOCK_CALLBACK_WAIT_MS',
+    4_000,
+  ),
+  modelRefreshPendingTtlMs: toPositiveIntStrict(
+    process.env.MODEL_REFRESH_PENDING_TTL_MS,
+    'MODEL_REFRESH_PENDING_TTL_MS',
+    300_000,
   ),
 };

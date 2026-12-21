@@ -87,6 +87,7 @@ import { usePatNoStore } from './graphql/plugins/pat-no-store.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
 import { scheduleTenantSelfCheck } from './services/tenant-self-check.js';
 import { scheduleCloudStorageReconcile } from './services/cloud-storage-service.js';
+import { startCloudHostReconciler } from './services/cloud-host-reconciler.js';
 import { startAgentGearVersionRefresh } from './services/agent-gear-version.js';
 import { startSessionReviewSweeper } from './services/session-review-sweeper.js';
 import { valutService } from './services/valut-service.js';
@@ -436,6 +437,8 @@ async function start() {
     scheduleTenantSelfCheck();
     // 云存储 ARCHIVING 对账（回调最终丢失兜底；定时器 unref，不阻塞退出）
     scheduleCloudStorageReconcile(config.cloudStorageReconcileMs);
+    // 中间态云容器定期对账（证据驱动收敛；interval<=0 不启动；timer unref）
+    startCloudHostReconciler(config.cloudHostReconcileIntervalMs);
     // agent-gear 最新版本刷新（启动即抓一次 + 周期刷新；interval=0 时仅启动一次）
     startAgentGearVersionRefresh();
     // Review 过期单后台兜底扫描（重启后遗留 PENDING 的权威收敛通道；interval=0 仅启动扫一次）

@@ -119,6 +119,48 @@ describe('cloud-controller config', () => {
     expect(() => assertRuntimeConfig(example)).toThrow(/example\/default/);
   });
 
+  it('parses callback outbox config defaults, overrides and fails fast on invalid values', () => {
+    const defaults = loadConfig({} as NodeJS.ProcessEnv);
+    expect(defaults.callbackPollIntervalMs).toBe(2000);
+    expect(defaults.callbackLeaseMs).toBe(30000);
+    expect(defaults.callbackMaxAttempts).toBe(60);
+    expect(defaults.callbackBackoffMaxMs).toBe(60000);
+
+    const overrides = loadConfig({
+      CLOUD_CALLBACK_POLL_INTERVAL_MS: '1500',
+      CLOUD_CALLBACK_LEASE_MS: '12000',
+      CLOUD_CALLBACK_MAX_ATTEMPTS: '7',
+      CLOUD_CALLBACK_BACKOFF_MAX_MS: '45000',
+    } as NodeJS.ProcessEnv);
+    expect(overrides.callbackPollIntervalMs).toBe(1500);
+    expect(overrides.callbackLeaseMs).toBe(12000);
+    expect(overrides.callbackMaxAttempts).toBe(7);
+    expect(overrides.callbackBackoffMaxMs).toBe(45000);
+
+    const envs = [
+      'CLOUD_CALLBACK_POLL_INTERVAL_MS',
+      'CLOUD_CALLBACK_LEASE_MS',
+      'CLOUD_CALLBACK_MAX_ATTEMPTS',
+      'CLOUD_CALLBACK_BACKOFF_MAX_MS',
+    ];
+    for (const envName of envs) {
+      for (const invalid of ['abc', '0', '-1', '1.5']) {
+        expect(
+          () => loadConfig({ [envName]: invalid } as NodeJS.ProcessEnv),
+          `${envName}=${invalid}`,
+        ).toThrow(new RegExp(envName));
+      }
+      const fieldByEnv: Record<string, keyof ReturnType<typeof loadConfig>> = {
+        CLOUD_CALLBACK_POLL_INTERVAL_MS: 'callbackPollIntervalMs',
+        CLOUD_CALLBACK_LEASE_MS: 'callbackLeaseMs',
+        CLOUD_CALLBACK_MAX_ATTEMPTS: 'callbackMaxAttempts',
+        CLOUD_CALLBACK_BACKOFF_MAX_MS: 'callbackBackoffMaxMs',
+      };
+      const blank = loadConfig({ [envName]: '   ' } as NodeJS.ProcessEnv);
+      expect(blank[fieldByEnv[envName]!]).toBeTruthy();
+    }
+  });
+
   it('assertRuntimeConfig rejects case/whitespace variants of known-example tokens (建议 C)', () => {
     const base = {
       K8S_NAMESPACE: 'zag-cloud',

@@ -42,6 +42,8 @@ const cloudContainerSchema = new mongoose.Schema(
     storageArchiveFailure: { type: String, default: null },
     // 本次销毁显式跳过归档（与 cloud-controller 同步演进；只读镜像）。
     storageArchiveSkipped: { type: Boolean, default: null },
+    // 必须工作负载失败标记（cloud-controller 写方既有字段；对账终态映射只读证据）。
+    mustFailure: { type: Boolean, default: false },
   },
   { collection: 'cloudcontainers', strict: false },
 );

@@ -466,4 +466,26 @@ describe('internal cloud host routes', () => {
       expect(await allowed.json()).toEqual({ mode: 'unset' });
     });
   });
+
+  it('lock wait timeout from handleReady/handleTerminal bubbles to 500 INTERNAL_ERROR', async () => {
+    const { LockAcquireTimeoutError } = await import('../services/distributed-lock.js');
+    vi.mocked(cloudHostService.findRawHost).mockResolvedValue({
+      harnessTypes: ['OPENCODE'],
+    } as never);
+    vi.mocked(cloudHostService.handleReady).mockRejectedValueOnce(
+      new LockAcquireTimeoutError('agent-api:lock:cloud-host:host:h1', 4000),
+    );
+    const ready = await post(`/internal/cloud-hosts/${HOST_ID}/ready`);
+    expect(ready.status).toBe(500);
+    expect(await ready.json()).toEqual({ error: 'INTERNAL_ERROR' });
+
+    vi.mocked(cloudHostService.handleTerminal).mockRejectedValueOnce(
+      new LockAcquireTimeoutError('agent-api:lock:cloud-host:host:h1', 4000),
+    );
+    const terminal = await post(`/internal/cloud-hosts/${HOST_ID}/terminal`, undefined, {
+      status: 'stopped',
+    });
+    expect(terminal.status).toBe(500);
+    expect(await terminal.json()).toEqual({ error: 'INTERNAL_ERROR' });
+  });
 });

@@ -190,3 +190,117 @@ describe('CloudControllerClient', () => {
     ).rejects.toMatchObject({ status: 409, code: 'CONTAINER_NOT_ONLINE' });
   });
 });
+
+describe('CloudControllerClient HTTP core (T-CCRL-HTTP)', () => {
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('network error, timeout and non-JSON 2xx normalize to CloudControllerUnavailableError', async () => {
+    const client = new CloudControllerClient('http://cc', 'token');
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(client.listContainers()).rejects.toBeInstanceOf(CloudControllerUnavailableError);
+
+    // 2xx 非 JSON
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('not json');
+      },
+    });
+    await expect(client.listContainers()).rejects.toBeInstanceOf(CloudControllerUnavailableError);
+
+    // timeout via AbortController (30s default)
+    vi.useFakeTimers();
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    );
+    const timeoutClient = new CloudControllerClient('http://cc', 'token');
+    const pending = timeoutClient.listContainers();
+    const assertion = expect(pending).rejects.toBeInstanceOf(CloudControllerUnavailableError);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await assertion;
+  });
+
+  it('uses unified headers (Bearer + Content-Type) and preserves custom header override order', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] });
+    const client = new CloudControllerClient('http://cc', 'token');
+    await client.listContainers({ hostId: 'h1' });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe('http://cc/internal/containers?hostId=h1');
+    expect((init as RequestInit).headers).toMatchObject({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer token',
+    });
+
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] });
+    const internal = client as unknown as {
+      requestCore: (path: string, init: RequestInit, strategy: string) => Promise<unknown>;
+    };
+    await internal.requestCore('/x', { headers: { 'X-Custom': '1' } }, 'detailed');
+    expect((fetchMock.mock.calls[1]![1] as RequestInit).headers).toMatchObject({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer token',
+      'X-Custom': '1',
+    });
+  });
+
+  it('unavailable strategy maps 4xx and 5xx to Unavailable; detailed strategy preserves status/code/message', async () => {
+    const client = new CloudControllerClient('http://cc', 'token');
+    for (const status of [400, 404, 500]) {
+      fetchMock.mockResolvedValueOnce({ ok: false, status, json: async () => ({ error: 'X' }) });
+      await expect(client.listContainers()).rejects.toBeInstanceOf(CloudControllerUnavailableError);
+    }
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: 'CONTAINER_NOT_ONLINE', message: 'not online' }),
+    });
+    await expect(client.pushHarnessModels('c1', { providers: [] })).rejects.toMatchObject({
+      name: 'CloudControllerRequestError',
+      status: 409,
+      code: 'CONTAINER_NOT_ONLINE',
+      message: 'not online',
+    });
+
+    // 非 JSON body 回退 HTTP_<status>
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('bad gateway html');
+      },
+    });
+    await expect(client.pushHarnessModels('c1', { providers: [] })).rejects.toMatchObject({
+      status: 502,
+      code: 'HTTP_502',
+    });
+
+    // 空 message 保持原样（不回填 code）
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'INVALID_BODY', message: '' }),
+    });
+    await expect(client.pushHarnessModels('c1', { providers: [] })).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_BODY',
+      message: '',
+    });
+  });
+});
