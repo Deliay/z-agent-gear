@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
-import { harnessTerminalStatus, retryHarnessCallback } from './index.js';
+import { describe, it, expect } from 'vitest';
+import { harnessTerminalStatus } from './index.js';
+import { buildEventId } from './services/callback-delivery.js';
 
 describe('harness lifecycle helpers', () => {
   it('maps exited/destroying to stopped and failed to failed', () => {
@@ -17,28 +18,15 @@ describe('harness lifecycle helpers', () => {
     expect(harnessTerminalStatus('failed', false)).toBe('failed');
   });
 
-  it('retries transient callback failures and succeeds', async () => {
-    const task = vi
-      .fn<() => Promise<void>>()
-      .mockRejectedValueOnce(new Error('down'))
-      .mockResolvedValueOnce(undefined);
-    const logger = { warn: vi.fn(), error: vi.fn() };
-
-    await retryHarnessCallback('ready', task, logger, [0, 0]);
-
-    expect(task).toHaveBeenCalledTimes(2);
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.error).not.toHaveBeenCalled();
-  });
-
-  it('logs and throws after all retries are exhausted', async () => {
-    const task = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('down'));
-    const logger = { warn: vi.fn(), error: vi.fn() };
-
-    await expect(retryHarnessCallback('terminal', task, logger, [0, 0, 0])).rejects.toThrow(
-      'down',
+  it('builds lifecycle outbox event ids deterministically', () => {
+    expect(buildEventId('cloud-host.ready', 'host-1', 'container-1')).toBe(
+      'cloud-host.ready:host-1:container-1',
     );
-    expect(task).toHaveBeenCalledTimes(3);
-    expect(logger.error).toHaveBeenCalled();
+    expect(buildEventId('cloud-host.terminal', 'host-1', 'container-1')).toBe(
+      'cloud-host.terminal:host-1:container-1',
+    );
+    expect(buildEventId('billing.revoke-by-host', 'host-1', 'container-1')).toBe(
+      'billing.revoke-by-host:host-1:container-1',
+    );
   });
 });

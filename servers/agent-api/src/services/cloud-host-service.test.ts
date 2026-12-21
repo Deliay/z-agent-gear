@@ -197,6 +197,11 @@ const wdCompatHoisted = vi.hoisted(() => ({
 vi.mock('./working-directory-compat.js', () => wdCompatHoisted);
 
 import { CloudHostService, mapAgentGearUpgradeError, resolveDefaultWorkingDirectoryPath, toCloudHostGraphQLError } from './cloud-host-service.js';
+import { KeyedMutex } from './keyed-mutex.js';
+
+function createTestHostService() {
+  return new CloudHostService({ hostMutex: new KeyedMutex(), userMutex: new KeyedMutex() });
+}
 import { CloudContainer } from '../models/cloud-container.js';
 import { getLatestAgentGearVersion } from './agent-gear-version.js';
 import { CloudControllerRequestError } from './cloud-controller-client.js';
@@ -351,7 +356,7 @@ beforeEach(() => {
 });
 
 describe('CloudHostService', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
 
   describe('capabilities', () => {
     it('returns visible harness options (builtin + custom)', async () => {
@@ -1947,7 +1952,7 @@ describe('CloudHostService', () => {
 });
 
 describe('云电脑工作组件版本与立即升级（T-UPG-S）', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
   const controllerFindOne = Controller.findOne as unknown as {
     mockReturnValue: (value: unknown) => void;
   };
@@ -2069,7 +2074,7 @@ describe('云电脑工作组件版本与立即升级（T-UPG-S）', () => {
 });
 
 describe('mapCloudHost 规格快照透传（P1-12）', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
 
   it('保留 spec* 字段（resolver → buildCloudHostSpecSnapshot 可装配）', () => {
     const mapped = service.mapCloudHost(
@@ -2100,7 +2105,7 @@ describe('mapCloudHost 规格快照透传（P1-12）', () => {
 
 describe('CloudHostService rollback 兼容旧集合镜像（#482）', () => {
   it('rollback 删除 canonical 与 legacy 集合同 _id 行', async () => {
-    const service = new CloudHostService();
+    const service = createTestHostService();
     await (service as any).rollback({
       userId: 'user-1',
       cloudHostId: HOST_ID,
@@ -2115,7 +2120,7 @@ describe('CloudHostService rollback 兼容旧集合镜像（#482）', () => {
 
 
 describe('活动会话数聚合与默认目录 helper（T-CHLP-AGG1~5 / C2 / C4）', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
   const AGG_USER = '507f1f77bcf86cd7994390c1';
   const AGG_TENANT = '507f1f77bcf86cd7994390a1';
   const AGG_WS = '507f1f77bcf86cd7994390b1';

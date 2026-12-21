@@ -9,6 +9,12 @@ import { providerService } from './provider.js';
 import { buildModelProvision, type ModelProvision } from './model-provision.js';
 import { workspaceService } from './workspace-service.js';
 import { runWithWorkspace } from './workspace-context.js';
+import {
+  DistributedLock,
+  LockBackendUnavailableError,
+  type DistributedLockHandle,
+  type AcquireOrMarkPendingOptions,
+} from './distributed-lock.js';
 
 const logger = rootLogger.child({ component: 'cloud-host-model-push' });
 
@@ -215,17 +221,124 @@ async function runWithLimit<T>(
   await Promise.all(runners);
 }
 
-/** 用户侧模型/供应商变更：按租户扇出全部 RUNNING 云容器（D2）。 */
-export async function pushModelProvisionForTenant(tenantId: string): Promise<void> {
-  if (!tenantId) return;
-  const hosts = await listRunningHosts({ tenantId });
-  await runModelPushRound(hosts);
+const modelPushLock = new DistributedLock({ logger });
+
+function lockOptions(): AcquireOrMarkPendingOptions {
+  return {
+    ttlMs: config.distributedLockTtlMs ?? 30_000,
+    pendingTtlMs: config.modelRefreshPendingTtlMs ?? 300_000,
+    renewIntervalMs: config.distributedLockRenewIntervalMs ?? 10_000,
+  };
 }
 
-/** 全局（后台）模型变更：全量扇出全部 RUNNING 云容器。 */
-export async function pushModelProvisionForAllRunning(): Promise<void> {
-  const hosts = await listRunningHosts({});
-  await runModelPushRound(hosts);
+/** 进程内 single-flight 状态（同进程同 tick 合并 + 轮次中触发补跑；Redis 不可用时回退）。 */
+interface LocalFlightState {
+  running: boolean;
+  started: boolean;
+  pending: boolean;
+}
+
+function createFlightState(): LocalFlightState {
+  return { running: false, started: false, pending: false };
+}
+
+const globalFlight = createFlightState();
+const tenantFlights = new Map<string, LocalFlightState>();
+
+async function runDistributedLoop(
+  label: string,
+  state: LocalFlightState,
+  lockKey: string,
+  pendingKey: string,
+  runRound: () => Promise<void>,
+): Promise<boolean> {
+  const options = lockOptions();
+  let lockResult: Awaited<ReturnType<DistributedLock['tryAcquireOrMarkPending']>>;
+  try {
+    lockResult = await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
+  } catch (err) {
+    if (err instanceof LockBackendUnavailableError) {
+      logger.warn(
+        { event: 'backend-unavailable', label, lockKey, err },
+        'model push distributed lock backend unavailable',
+      );
+      logger.warn(
+        { event: 'fallback-local', label, lockKey },
+        'model push falling back to in-process single-flight',
+      );
+      await runFallbackLoop(label, state, runRound);
+      return false;
+    }
+    throw err;
+  }
+  if (lockResult.status === 'MARKED_PENDING') return false;
+
+  const handle: DistributedLockHandle = lockResult.handle;
+  let continueAfterRelease = false;
+  try {
+    let again = true;
+    while (again) {
+      state.pending = false;
+      state.started = false;
+      await Promise.resolve();
+      state.started = true;
+      try {
+        await runRound();
+      } catch (err) {
+        logger.warn({ label, err }, 'model push round failed');
+      }
+      state.started = false;
+      if (state.pending) {
+        state.pending = false;
+        try {
+          await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
+        } catch (err) {
+          if (err instanceof LockBackendUnavailableError) {
+            continueAfterRelease = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+      const release = await modelPushLock.releaseOrContinue(handle, pendingKey);
+      if (release === 'CONTINUE') {
+        again = true;
+        continue;
+      }
+      if (release === 'LOST') {
+        logger.warn({ event: 'lease-lost', label, lockKey }, 'model push lease lost');
+      }
+      again = false;
+    }
+  } finally {
+    handle.stopRenewal();
+  }
+  if (state.pending) {
+    state.pending = false;
+    continueAfterRelease = true;
+  }
+  return continueAfterRelease;
+}
+
+async function runFallbackLoop(
+  label: string,
+  state: LocalFlightState,
+  runRound: () => Promise<void>,
+): Promise<void> {
+  let again = true;
+  while (again) {
+    state.pending = false;
+    state.started = false;
+    await Promise.resolve();
+    state.started = true;
+    try {
+      await runRound();
+    } catch (err) {
+      logger.warn({ label, err }, 'model push fallback round failed');
+    }
+    state.started = false;
+    again = state.pending;
+  }
 }
 
 async function runGlobalRefreshOnce(): Promise<void> {
@@ -237,49 +350,78 @@ async function runGlobalRefreshOnce(): Promise<void> {
     .catch((err) => logger.warn({ err }, 'global providers sync failed'));
 }
 
-/** 进程内 single-flight：进行中合并；结束后若期间有新触发则补跑一轮（D3）。 */
-let globalRefreshRunning = false;
-let globalRefreshPending = false;
-/** 当前轮是否已真正开始执行（同一 tick 内到达的并发触发只合并，不额外补跑）。 */
-let globalRefreshStarted = false;
+/** 用户侧模型/供应商变更：按租户扇出全部 RUNNING 云容器（跨副本 single-flight，D2/D3）。 */
+export async function pushModelProvisionForTenant(tenantId: string): Promise<void> {
+  if (!tenantId) return;
+  let state = tenantFlights.get(tenantId);
+  if (!state) {
+    state = createFlightState();
+    tenantFlights.set(tenantId, state);
+  }
+  if (state.running) {
+    if (state.started) state.pending = true;
+    return;
+  }
+  state.running = true;
+  let retry = false;
+  try {
+    const runTenantRound = async () => {
+      const hosts = await listRunningHosts({ tenantId });
+      await runModelPushRound(hosts);
+    };
+    retry = await runDistributedLoop(
+      `tenant:${tenantId}`,
+      state,
+      `model-refresh:tenant:${tenantId}`,
+      `agent-api:model-refresh:pending:tenant:${tenantId}`,
+      runTenantRound,
+    );
+  } finally {
+    state.running = false;
+    state.started = false;
+    state.pending = false;
+    tenantFlights.delete(tenantId);
+  }
+  if (retry) {
+    void pushModelProvisionForTenant(tenantId).catch((err) => {
+      logger.warn({ err, tenantId }, 'tenant model push retry failed');
+    });
+  }
+}
+
+/** 全局（后台）模型变更：全量扇出全部 RUNNING 云容器。 */
+export async function pushModelProvisionForAllRunning(): Promise<void> {
+  const hosts = await listRunningHosts({});
+  await runModelPushRound(hosts);
+}
 
 /**
  * 全局模型变更入口（admin-api → `POST /internal/model-config/refresh`）：
- * 全量 RUNNING 推送 + 全量 ACP 选项缓存失效，single-flight 防 batch/import 风暴。
+ * 全量 RUNNING 推送 + 全量 ACP 选项缓存失效；跨副本 Redis single-flight 防风暴。
  */
 export async function applyGlobalModelRefresh(): Promise<void> {
-  if (globalRefreshRunning) {
-    // 同一 tick 内的并发触发视为一次；轮次已开始后再到达的触发需在结束后补跑一轮。
-    if (globalRefreshStarted) globalRefreshPending = true;
+  if (globalFlight.running) {
+    if (globalFlight.started) globalFlight.pending = true;
     return;
   }
-  globalRefreshRunning = true;
-  globalRefreshStarted = false;
+  globalFlight.running = true;
+  let retry = false;
   try {
-    let again = true;
-    while (again) {
-      globalRefreshPending = false;
-      globalRefreshStarted = false;
-      // 让出一次微任务：把同一 tick 内的并发触发合并进本轮，避免批量变更产生额外轮次。
-      await Promise.resolve();
-      globalRefreshStarted = true;
-      try {
-        await runGlobalRefreshOnce();
-      } catch (err) {
-        logger.warn({ err }, 'global model refresh failed');
-      }
-      again = globalRefreshPending;
-    }
+    retry = await runDistributedLoop(
+      'global',
+      globalFlight,
+      'model-refresh:global',
+      'agent-api:model-refresh:pending:global',
+      runGlobalRefreshOnce,
+    );
   } finally {
-    globalRefreshRunning = false;
-    globalRefreshStarted = false;
-    // 临界区兜底：循环退出与新触发之间的窗口也必须补跑一轮。
-    const pending = globalRefreshPending;
-    globalRefreshPending = false;
-    if (pending) {
-      void applyGlobalModelRefresh().catch((err) => {
-        logger.warn({ err }, 'global model refresh failed');
-      });
-    }
+    globalFlight.running = false;
+    globalFlight.started = false;
+    globalFlight.pending = false;
+  }
+  if (retry) {
+    void applyGlobalModelRefresh().catch((err) => {
+      logger.warn({ err }, 'global model refresh retry failed');
+    });
   }
 }

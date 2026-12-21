@@ -195,7 +195,18 @@ export class CloudControllerClient {
     private readonly timeoutMs: number = DEFAULT_TIMEOUT_MS,
   ) {}
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  /**
+   * 单一私有 HTTP 核心：URL/Token 未配置检查、超时 AbortController、Bearer/Content-Type、
+   * 网络异常与响应解析统一归一；错误映射由策略参数化：
+   * - `'unavailable'`：任意非 2xx / 网络 / 超时 / 解析失败均抛 `CloudControllerUnavailableError`；
+   * - `'detailed'`：非 2xx 解析 `{error,message}` 抛 `CloudControllerRequestError(status, code?, message?)`
+   *   （非 JSON 回退 `HTTP_<status>`），2xx 解析失败抛 `CloudControllerUnavailableError`。
+   */
+  private async requestCore<T>(
+    path: string,
+    init: RequestInit,
+    strategy: 'unavailable' | 'detailed',
+  ): Promise<T> {
     if (!this.baseUrl || !this.token) {
       throw new CloudControllerUnavailableError();
     }
@@ -218,13 +229,29 @@ export class CloudControllerClient {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      throw new CloudControllerUnavailableError();
+      if (strategy === 'unavailable') {
+        throw new CloudControllerUnavailableError();
+      }
+      let code = `HTTP_${response.status}`;
+      let message: string | undefined;
+      try {
+        const body = (await response.json()) as { error?: unknown; message?: unknown };
+        if (typeof body.error === 'string') code = body.error;
+        if (typeof body.message === 'string') message = body.message;
+      } catch {
+        // 非 JSON 响应保留 HTTP_<status>
+      }
+      throw new CloudControllerRequestError(response.status, code, message);
     }
     try {
       return (await response.json()) as T;
     } catch {
       throw new CloudControllerUnavailableError();
     }
+  }
+
+  private request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.requestCore<T>(path, init, 'unavailable');
   }
 
   async startHarness(input: StartHarnessInput): Promise<CloudContainerSummary> {
@@ -337,45 +364,8 @@ export class CloudControllerClient {
     };
   }
 
-  private async requestWithError<T>(path: string, init: RequestInit = {}): Promise<T> {
-    if (!this.baseUrl || !this.token) {
-      throw new CloudControllerUnavailableError();
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    let response: Response;
-    try {
-      response = await fetch(`${this.baseUrl.replace(/\/+$/, '')}${path}`, {
-        ...init,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.token}`,
-          ...(init.headers ?? {}),
-        },
-        signal: controller.signal,
-      });
-    } catch {
-      throw new CloudControllerUnavailableError();
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!response.ok) {
-      let code = `HTTP_${response.status}`;
-      let message: string | undefined;
-      try {
-        const body = (await response.json()) as { error?: unknown; message?: unknown };
-        if (typeof body.error === 'string') code = body.error;
-        if (typeof body.message === 'string') message = body.message;
-      } catch {
-        // 非 JSON 响应保留状态码
-      }
-      throw new CloudControllerRequestError(response.status, code, message);
-    }
-    try {
-      return (await response.json()) as T;
-    } catch {
-      throw new CloudControllerUnavailableError();
-    }
+  private requestWithError<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.requestCore<T>(path, init, 'detailed');
   }
 
   async startRuntimeWorkload(input: StartRuntimeWorkloadInput): Promise<RuntimeBatchResponse> {

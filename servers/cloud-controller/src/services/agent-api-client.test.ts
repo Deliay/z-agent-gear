@@ -206,6 +206,59 @@ describe('AgentApiClient', () => {
     expect(attempts).toBe(2);
   });
 
+  it('deliverReadyOnce/deliverTerminalOnce classify 2xx/4xx/429/5xx and timeout without throwing', async () => {
+    let status = 200;
+    const { baseUrl, requests } = await startServer((_req, res) => {
+      res.statusCode = status;
+      res.end('{}');
+    });
+    const client = new AgentApiClient({ baseUrl, token: TOKEN, timeoutMs: 50 });
+
+    expect(await client.deliverReadyOnce('host-1')).toEqual({ ok: true });
+    expect(requests[0]!.url).toBe('/internal/cloud-hosts/host-1/ready');
+
+    expect(
+      await client.deliverTerminalOnce('host-1', 'failed', 'boom', {
+        id: 's1',
+        archiveStatus: 'pending',
+        archiveId: 'a1',
+        archiveSkipped: true,
+      }),
+    ).toEqual({ ok: true });
+    expect(JSON.parse(requests[1]!.body)).toEqual({
+      status: 'failed',
+      reason: 'boom',
+      storage: { id: 's1', archiveStatus: 'pending', archiveId: 'a1', archiveSkipped: true },
+    });
+
+    status = 404;
+    const permanent = await client.deliverReadyOnce('host-1');
+    expect(permanent).toMatchObject({ ok: false, retryable: false, status: 404 });
+    expect(permanent.ok === false && permanent.error).toContain('404');
+
+    status = 429;
+    expect(await client.deliverReadyOnce('host-1')).toMatchObject({ ok: false, retryable: true, status: 429 });
+    status = 503;
+    expect(await client.deliverReadyOnce('host-1')).toMatchObject({ ok: false, retryable: true, status: 503 });
+
+    // unconfigured → no request and non-retryable result
+    const unconfigured = new AgentApiClient({ baseUrl: '', token: TOKEN });
+    const before = requests.length;
+    expect(await unconfigured.deliverReadyOnce('host-1')).toMatchObject({ ok: false, retryable: false });
+    expect(requests).toHaveLength(before);
+
+    // timeout → retryable
+    const hanging = await startServer(() => {});
+    const timeoutClient = new AgentApiClient({ baseUrl: hanging.baseUrl, token: TOKEN, timeoutMs: 30 });
+    expect(await timeoutClient.deliverReadyOnce('host-1')).toMatchObject({ ok: false, retryable: true });
+
+    // network error → retryable, message contains no token
+    const badClient = new AgentApiClient({ baseUrl: 'http://127.0.0.1:1', token: 'super-secret-token', timeoutMs: 100 });
+    const network = await badClient.deliverReadyOnce('host-1');
+    expect(network).toMatchObject({ ok: false, retryable: true });
+    expect(network.ok === false && network.error).not.toContain('super-secret-token');
+  });
+
   it('T-SKIP4c: terminal storage 报文按需携带 archiveSkipped（true 携带 / 缺省不携带 / 未挂载 null）', async () => {
     const { baseUrl, requests } = await startServer((_req, res) => {
       res.statusCode = 200;

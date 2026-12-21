@@ -8,6 +8,11 @@ const mocks = vi.hoisted(() => ({
   findAllModels: vi.fn(),
   findAllProviders: vi.fn(),
   invalidateAllAcpOptions: vi.fn(),
+  redisState: { current: null as unknown },
+}));
+
+vi.mock('../middleware/redis.js', () => ({
+  getRedisClient: () => mocks.redisState.current,
 }));
 
 vi.mock('../models/cloud-host.js', () => ({
@@ -40,13 +45,10 @@ vi.mock('./acp-options-cache.js', () => ({
   invalidateAllAcpOptions: mocks.invalidateAllAcpOptions,
 }));
 
-import {
-  applyGlobalModelRefresh,
-  pushModelProvisionForAllRunning,
-  pushModelProvisionForTenant,
-} from './cloud-host-model-push.js';
+import { applyGlobalModelRefresh, pushModelProvisionForAllRunning, pushModelProvisionForTenant } from './cloud-host-model-push.js';
 import { config } from '../config/index.js';
 import { getWorkspaceContext } from './workspace-context.js';
+import { FakeRedis } from './fake-redis.js';
 
 function hostsChain(hosts: unknown[]) {
   return {
@@ -84,8 +86,12 @@ function host(
   return { _id: id, resourceWorkspaceId: workspaceId, containerId, controllerId };
 }
 
+let fakeRedis: FakeRedis;
+
 beforeEach(() => {
   vi.clearAllMocks();
+  fakeRedis = new FakeRedis();
+  mocks.redisState.current = fakeRedis;
   config.providersSyncEnabled = false;
   mocks.cloudHostFind.mockReturnValue(hostsChain([]));
   mocks.sessionFind.mockReturnValue(sessionsChain([]));
@@ -515,5 +521,109 @@ describe('cloud-host-model-push 单轮复用与批量会话判定（T-CHLP-PUSH1
     expect(mocks.systemWorkspaceContext).toHaveBeenCalledTimes(1);
     expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1);
     expect(mocks.pushHarnessModels).toHaveBeenCalledWith('container-ok', expect.any(Object), false);
+  });
+});
+
+describe('cloud-host-model-push 跨副本 single-flight（T-CCRL-PUSH-SF）', () => {
+  it('other replica holding tenant lock: trigger returns without pushing and writes pending with PX <= 300s', async () => {
+    fakeRedis.seed('agent-api:lock:model-refresh:tenant:tenant-1', 'other-replica-token', 30_000);
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1')]));
+
+    await expect(pushModelProvisionForTenant('tenant-1')).resolves.toBeUndefined();
+
+    expect(mocks.cloudHostFind).not.toHaveBeenCalled();
+    expect(mocks.pushHarnessModels).not.toHaveBeenCalled();
+    expect(fakeRedis.get('agent-api:model-refresh:pending:tenant:tenant-1')).toBe('1');
+    const ttl = fakeRedis.pttl('agent-api:model-refresh:pending:tenant:tenant-1');
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(300_000);
+    // 释放锁/pending 清理
+    fakeRedis.del('agent-api:lock:model-refresh:tenant:tenant-1');
+    fakeRedis.del('agent-api:model-refresh:pending:tenant:tenant-1');
+  });
+
+  it('holds tenant lock during round, loops on pending, cleans lock and pending, and recomputes latest config', async () => {
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1', 'container-h1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    let releaseFirst!: () => void;
+    mocks.pushHarnessModels.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = () => resolve({ delivered: true });
+        }),
+    );
+    mocks.pushHarnessModels.mockResolvedValue({ delivered: true });
+
+    const first = pushModelProvisionForTenant('tenant-1');
+    await vi.waitFor(() => expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1));
+    // 轮次进行中：锁键存在并带 TTL
+    expect(fakeRedis.get('agent-api:lock:model-refresh:tenant:tenant-1')).toBeTruthy();
+    expect(fakeRedis.pttl('agent-api:lock:model-refresh:tenant:tenant-1')).toBeGreaterThan(0);
+
+    // 轮次中触发 → 只标记 pending，不阻塞调用方
+    const mid = pushModelProvisionForTenant('tenant-1');
+    await mid;
+
+    releaseFirst();
+    await first;
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(2);
+    expect(mocks.cloudHostFind).toHaveBeenCalledTimes(2);
+    // 结束后锁与 pending 清理
+    expect(fakeRedis.get('agent-api:lock:model-refresh:tenant:tenant-1')).toBeNull();
+    expect(fakeRedis.get('agent-api:model-refresh:pending:tenant:tenant-1')).toBeNull();
+  });
+
+  it('global refresh uses global keys and concurrent triggers in same tick merge into one round', async () => {
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    mocks.pushHarnessModels.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ delivered: true }), 5)),
+    );
+
+    const first = applyGlobalModelRefresh();
+    const second = applyGlobalModelRefresh();
+    const third = applyGlobalModelRefresh();
+    await Promise.all([second, third, first]);
+
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateAllAcpOptions).toHaveBeenCalledTimes(1);
+    expect(fakeRedis.get('agent-api:lock:model-refresh:global')).toBeNull();
+    expect(fakeRedis.get('agent-api:model-refresh:pending:global')).toBeNull();
+  });
+
+  it('falls back to in-process single-flight when Redis is unavailable and logs fallback', async () => {
+    fakeRedis.unavailable = true;
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    let release!: () => void;
+    mocks.pushHarnessModels.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ delivered: true });
+        }),
+    );
+    mocks.pushHarnessModels.mockResolvedValue({ delivered: true });
+
+    const first = pushModelProvisionForTenant('tenant-1');
+    await vi.waitFor(() => expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1));
+    const mid = pushModelProvisionForTenant('tenant-1');
+    await mid;
+    release();
+    await first;
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(2);
+  });
+
+  it('tenant dimensions use independent locks and empty tenantId does not touch lock', async () => {
+    fakeRedis.seed('agent-api:lock:model-refresh:tenant:t1', 'other', 30_000);
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h2', 'ws-1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+    await pushModelProvisionForTenant('t2');
+    expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1);
+    expect(fakeRedis.get('agent-api:model-refresh:pending:tenant:t1')).toBeNull();
+    expect(fakeRedis.get('agent-api:model-refresh:pending:tenant:t2')).toBeNull();
+
+    mocks.cloudHostFind.mockClear();
+    await pushModelProvisionForTenant('');
+    expect(mocks.cloudHostFind).not.toHaveBeenCalled();
   });
 });
