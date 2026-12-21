@@ -90,6 +90,29 @@ describe('resolveWorkflowIsolationMode（T-WCIP-ISO1）', () => {
     ).toEqual({ isolationMode: 'SUB_WORKER', resolutionSource: 'EXPLICIT' });
   });
 
+  it('ISSUE_TRIGGER + CONFIGURED 按已配置工作流偏好与控制器能力解析', () => {
+    expect(
+      resolveWorkflowIsolationMode({
+        ...base,
+        creationOrigin: 'ISSUE_TRIGGER',
+      }),
+    ).toEqual({ isolationMode: 'SUB_WORKER', resolutionSource: 'CONFIGURED_PREFERENCE' });
+    expect(
+      resolveWorkflowIsolationMode({
+        ...base,
+        creationOrigin: 'ISSUE_TRIGGER',
+        configuredPreference: 'SHARED',
+      }),
+    ).toEqual({ isolationMode: 'SHARED', resolutionSource: 'CONFIGURED_PREFERENCE' });
+    expect(
+      resolveWorkflowIsolationMode({
+        ...base,
+        creationOrigin: 'ISSUE_TRIGGER',
+        controllerSupportsResourceScope: false,
+      }),
+    ).toEqual({ isolationMode: 'SHARED', resolutionSource: 'CONFIGURED_CAPABILITY_FALLBACK' });
+  });
+
   it('SESSION / AUTOMATION 忽略偏好与显式入参，返回 null 交由既有继承/共享口径', () => {
     expect(
       resolveWorkflowIsolationMode({

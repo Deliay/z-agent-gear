@@ -10,7 +10,7 @@ export type WorkflowIsolationResolutionSource =
   | 'AUTOMATION';
 
 export interface ResolveWorkflowIsolationInput {
-  creationOrigin: 'USER' | 'SESSION' | 'AUTOMATION';
+  creationOrigin: 'USER' | 'SESSION' | 'AUTOMATION' | 'ISSUE_TRIGGER';
   source: InstantiateSource;
   requestedIsolationMode?: 'SUB_WORKER' | 'SHARED' | null;
   configuredPreference?: WorkflowIsolationPreference | null;
@@ -26,7 +26,7 @@ export interface ResolvedWorkflowIsolation {
  * 实例化隔离模式解析纯函数（提案 §3.1.2）：
  * 1) SESSION / AUTOMATION 忽略偏好与显式入参，返回 null 交由既有继承/共享口径；
  * 2) 显式 requestedIsolationMode 优先级最高；
- * 3) 仅 USER + CONFIGURED 未显式时应用已配置工作流偏好：
+ * 3) 仅 USER / ISSUE_TRIGGER + CONFIGURED 未显式时应用已配置工作流偏好：
  *    SHARED 恒普通共享；SUB_WORKER_PREFERRED 且控制器支持 → SUB_WORKER，
  *    否则直接 SHARED（不建域、不进入 DEGRADED）；
  * 4) USER + TEMPLATE/BLANK 未显式返回 null，交由既有默认规则。

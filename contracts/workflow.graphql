@@ -477,11 +477,12 @@ input InstantiateWorkflowInput {
   nodes: [ConfiguredWorkflowNodeInput!]!
   # 是否为工作流创建独立 Worktree（默认 false）
   createWorkflowWorktree: Boolean
-  # 执行模式（仅用户手动实例化生效；显式入参优先级最高）。
-  # 仅 creationOrigin=USER 且 source=CONFIGURED 且缺省/null 时按已配置工作流 preferredIsolationMode
+  # 执行模式（用户手动实例化与 GitHub Issue 标签触发生效；显式入参优先级最高）。
+  # 仅 creationOrigin=USER / ISSUE_TRIGGER 且 source=CONFIGURED 且缺省/null 时按已配置工作流 preferredIsolationMode
   # 与目标控制器 resourceScopeCapabilities.supported === true 解析：偏好 SHARED 恒 SHARED；
   # 偏好 SUB_WORKER_PREFERRED 且支持 → SUB_WORKER（创建 ResourceScope），不支持/缺失 → 直接 SHARED
-  # （不创建 ResourceScope、不进入 DEGRADED）；TEMPLATE/BLANK 维持既有默认；SESSION/AUTOMATION 忽略偏好。
+  # （不创建 ResourceScope、不进入 DEGRADED）；TEMPLATE/BLANK 维持既有默认；
+  # SESSION 与其它 AUTOMATION（如 /mcp/control-plane trigger_workflow）忽略偏好。
   isolationMode: ResourceScopeIsolationMode
 }
 

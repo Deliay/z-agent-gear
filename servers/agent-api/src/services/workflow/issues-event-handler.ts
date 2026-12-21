@@ -577,7 +577,7 @@ export class IssuesTriggerRunner {
       nodes: ctx.nodes,
       createWorkflowWorktree: true,
       worktreeCommitter,
-      creationOrigin: 'AUTOMATION',
+      creationOrigin: 'ISSUE_TRIGGER',
     });
     const instanceId = String(instance._id);
     const humanNodeId = resolveFirstHumanNode(instance.nodes as never);

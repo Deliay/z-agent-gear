@@ -132,11 +132,11 @@ export interface InstantiateWorkflowInput {
    * 显式 `null` = 不下发（沿用容器级 bot，Issue 触发人无法识别时使用）。
    */
   worktreeCommitter?: ResolvedWorktreeCommitter | null;
-  /** 创建来源（内部参数，不暴露 GraphQL 入参）：仅 USER 可建根进程域；默认 AUTOMATION 安全缺省 */
-  creationOrigin?: 'USER' | 'SESSION' | 'AUTOMATION';
+  /** 创建来源（内部参数，不暴露 GraphQL 入参）：USER / ISSUE_TRIGGER 可建根进程域；默认 AUTOMATION 安全缺省 */
+  creationOrigin?: 'USER' | 'SESSION' | 'AUTOMATION' | 'ISSUE_TRIGGER';
   /** SESSION 派生调用会话 id（用于继承所属进程域） */
   callerSessionId?: string | null;
-  /** 执行模式（仅 USER 生效；缺省由服务端按控制器环境解析） */
+  /** 执行模式（USER / ISSUE_TRIGGER 生效；缺省由服务端按已配置偏好或控制器环境解析） */
   isolationMode?: 'SUB_WORKER' | 'SHARED' | null;
 }
 
@@ -355,10 +355,10 @@ class WorkflowInstanceService {
       const resourceWorkspaceId = inheritedWorkspaceId ?? getWorkspaceContext()?.id ?? null;
       const creationOrigin = input.creationOrigin ?? 'AUTOMATION';
       const requestedIsolationMode = input.isolationMode ?? null;
-      // 仅 USER + CONFIGURED + 未显式指定且偏好非 SHARED 时才需要按 actorFilter 读取目标控制器能力
+      // 仅 USER / ISSUE_TRIGGER + CONFIGURED + 未显式指定且偏好非 SHARED 时才需要按 actorFilter 读取目标控制器能力
       let controllerSupportsResourceScope: boolean | undefined;
       if (
-        creationOrigin === 'USER' &&
+        (creationOrigin === 'USER' || creationOrigin === 'ISSUE_TRIGGER') &&
         input.source === 'CONFIGURED' &&
         requestedIsolationMode == null &&
         configuredWorkflow &&
