@@ -56,6 +56,17 @@ import {
   type Doc,
 } from './shared.js';
 
+export interface ValidatedCreateCloudHostInput {
+  name: string;
+  harnessKeys: string[];
+  legacyHarnessTypes: HarnessType[];
+  workloadIds: string[];
+  createDefaultSession: boolean;
+  githubAccountId: string | null;
+  storageId: string | null;
+  specId: string;
+}
+
 export class LifecycleManager {
   constructor(private readonly rt: CloudHostRuntime) {}
 
@@ -167,9 +178,31 @@ export class LifecycleManager {
     };
   }
 
-  async createLocked(userId: string, input: CreateCloudHostInput): Promise<Doc> {
+  /**
+   * 创建前校验（feature/configured/参数/GitHub 账号归属）：在 span 与用户互斥锁之前执行，
+   * 保持拆分前校验顺序与错误优先级，非法请求不等待锁、不产生 span。
+   */
+  async prepareCreate(
+    userId: string,
+    input: CreateCloudHostInput,
+  ): Promise<ValidatedCreateCloudHostInput> {
     this.assertFeature();
     this.assertConfigured();
+    const validated = this.validateInput(input);
+    if (validated.githubAccountId) {
+      const account = await GitHubAccount.findOne({
+        _id: validated.githubAccountId,
+        ...actorFilter(userId),
+      }).lean();
+      if (!account) throw new Error('Github 账号不存在或不属于当前用户');
+    }
+    return validated;
+  }
+
+  async createLocked(
+    userId: string,
+    prepared: ValidatedCreateCloudHostInput,
+  ): Promise<Doc> {
     const {
       name,
       harnessKeys,
@@ -179,14 +212,7 @@ export class LifecycleManager {
       githubAccountId,
       storageId,
       specId,
-    } = this.validateInput(input);
-    if (githubAccountId) {
-      const account = await GitHubAccount.findOne({
-        _id: githubAccountId,
-        ...actorFilter(userId),
-      }).lean();
-      if (!account) throw new Error('Github 账号不存在或不属于当前用户');
-    }
+    } = prepared;
 
     const workspaceContext = getWorkspaceContext();
     const ownerTenantId = workspaceContext?.tenantId ?? userId;

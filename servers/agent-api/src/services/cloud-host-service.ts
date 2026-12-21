@@ -81,7 +81,8 @@ export class CloudHostService {
     return this.lifecycle.getCapabilities(tenantId);
   }
 
-  create(userId: string, input: CreateCloudHostInput): Promise<Doc> {
+  async create(userId: string, input: CreateCloudHostInput): Promise<Doc> {
+    const prepared = await this.lifecycle.prepareCreate(userId, input);
     const createWc = getWorkspaceContext();
     return withSpan(
       'cloudhost.create',
@@ -94,7 +95,7 @@ export class CloudHostService {
         try {
           return await this.userMutex.runExclusive(
             `cloud-host:user:${userId}`,
-            () => this.lifecycle.createLocked(userId, input),
+            () => this.lifecycle.createLocked(userId, prepared),
             { waitMs: config.distributedLockWaitMs ?? 30_000 },
           );
         } catch (err) {

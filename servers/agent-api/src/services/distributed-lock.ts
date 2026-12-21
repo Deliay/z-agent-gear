@@ -161,9 +161,16 @@ export class DistributedLock {
   } = {}) {
     this.redisOverride = options.redis;
     this.prefix = options.prefix ?? DISTRIBUTED_LOCK_KEY_PREFIX;
-    this.logger =
+    const baseLogger =
       options.logger ??
       (rootLogger.child({ component: 'distributed-lock' }) as unknown as ObservationLogger);
+    const childable = baseLogger as unknown as {
+      child?: (bindings: Record<string, unknown>) => ObservationLogger;
+    };
+    this.logger =
+      typeof childable.child === 'function'
+        ? childable.child({ component: 'distributed-lock' })
+        : baseLogger;
   }
 
   private fullKey(key: string): string {

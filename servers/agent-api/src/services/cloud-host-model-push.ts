@@ -231,15 +231,17 @@ function lockOptions(): AcquireOrMarkPendingOptions {
   };
 }
 
-/** 进程内 single-flight 状态（同进程同 tick 合并 + 轮次中触发补跑；Redis 不可用时回退）。 */
+/** 进程内 single-flight 状态（同进程同 tick 合并 + 轮次/释放中触发补跑；Redis 不可用时回退）。 */
+type FlightPhase = 'idle' | 'merging' | 'running' | 'releasing';
+
 interface LocalFlightState {
   running: boolean;
-  started: boolean;
+  phase: FlightPhase;
   pending: boolean;
 }
 
 function createFlightState(): LocalFlightState {
-  return { running: false, started: false, pending: false };
+  return { running: false, phase: 'idle', pending: false };
 }
 
 const globalFlight = createFlightState();
@@ -253,71 +255,89 @@ async function runDistributedLoop(
   runRound: () => Promise<void>,
 ): Promise<boolean> {
   const options = lockOptions();
-  let lockResult: Awaited<ReturnType<DistributedLock['tryAcquireOrMarkPending']>>;
+  let handle: DistributedLockHandle | null = null;
+  let retryAfterRelease = false;
   try {
-    lockResult = await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
-  } catch (err) {
-    if (err instanceof LockBackendUnavailableError) {
-      logger.warn(
-        { event: 'backend-unavailable', label, lockKey, err },
-        'model push distributed lock backend unavailable',
-      );
-      logger.warn(
-        { event: 'fallback-local', label, lockKey },
-        'model push falling back to in-process single-flight',
-      );
-      await runFallbackLoop(label, state, runRound);
-      return false;
-    }
-    throw err;
-  }
-  if (lockResult.status === 'MARKED_PENDING') return false;
+    for (;;) {
+      if (!handle) {
+        let lockResult: Awaited<ReturnType<DistributedLock['tryAcquireOrMarkPending']>>;
+        try {
+          lockResult = await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
+        } catch (err) {
+          if (err instanceof LockBackendUnavailableError) {
+            logger.warn(
+              { event: 'backend-unavailable', label, lockKey, err },
+              'model push distributed lock backend unavailable',
+            );
+            logger.warn(
+              { event: 'fallback-local', label, lockKey },
+              'model push falling back to in-process single-flight',
+            );
+            await runFallbackLoop(label, state, runRound);
+            return false;
+          }
+          throw err;
+        }
+        if (lockResult.status === 'MARKED_PENDING') return false;
+        handle = lockResult.handle;
+      }
 
-  const handle: DistributedLockHandle = lockResult.handle;
-  let continueAfterRelease = false;
-  try {
-    let again = true;
-    while (again) {
       state.pending = false;
-      state.started = false;
+      state.phase = 'merging';
       await Promise.resolve();
-      state.started = true;
+      state.phase = 'running';
       try {
         await runRound();
       } catch (err) {
         logger.warn({ label, err }, 'model push round failed');
       }
-      state.started = false;
+      state.phase = 'releasing';
+
       if (state.pending) {
         state.pending = false;
+        let markResult: Awaited<ReturnType<DistributedLock['tryAcquireOrMarkPending']>>;
         try {
-          await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
+          markResult = await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
         } catch (err) {
           if (err instanceof LockBackendUnavailableError) {
-            continueAfterRelease = true;
-          } else {
-            throw err;
+            retryAfterRelease = true;
+            break;
           }
+          throw err;
+        }
+        if (markResult.status === 'ACQUIRED') {
+          // 轮次中锁已丢失：Lua 获新锁并已启动续租，必须接管新 handle（绝不丢弃）。
+          const previous = handle;
+          handle = markResult.handle;
+          previous.stopRenewal();
+          continue;
         }
       }
+
       const release = await modelPushLock.releaseOrContinue(handle, pendingKey);
       if (release === 'CONTINUE') {
-        again = true;
         continue;
       }
       if (release === 'LOST') {
         logger.warn({ event: 'lease-lost', label, lockKey }, 'model push lease lost');
       }
-      again = false;
+      handle.stopRenewal();
+      handle = null;
+      if (state.pending) {
+        // 释放 await 期间到达的新触发：重新竞争锁并补跑一轮（不能丢弃）。
+        state.pending = false;
+        state.phase = 'merging';
+        continue;
+      }
+      break;
     }
   } finally {
-    handle.stopRenewal();
+    if (handle) {
+      handle.stopRenewal();
+      await handle.release().catch(() => undefined);
+    }
   }
-  if (state.pending) {
-    state.pending = false;
-    continueAfterRelease = true;
-  }
-  return continueAfterRelease;
+  return retryAfterRelease;
 }
 
 async function runFallbackLoop(
@@ -325,19 +345,22 @@ async function runFallbackLoop(
   state: LocalFlightState,
   runRound: () => Promise<void>,
 ): Promise<void> {
-  let again = true;
-  while (again) {
+  for (;;) {
     state.pending = false;
-    state.started = false;
+    state.phase = 'merging';
     await Promise.resolve();
-    state.started = true;
+    state.phase = 'running';
     try {
       await runRound();
     } catch (err) {
       logger.warn({ label, err }, 'model push fallback round failed');
     }
-    state.started = false;
-    again = state.pending;
+    state.phase = 'releasing';
+    if (state.pending) {
+      state.pending = false;
+      continue;
+    }
+    break;
   }
 }
 
@@ -359,10 +382,12 @@ export async function pushModelProvisionForTenant(tenantId: string): Promise<voi
     tenantFlights.set(tenantId, state);
   }
   if (state.running) {
-    if (state.started) state.pending = true;
+    if (state.phase !== 'merging') state.pending = true;
     return;
   }
   state.running = true;
+  state.phase = 'merging';
+  state.pending = false;
   let retry = false;
   try {
     const runTenantRound = async () => {
@@ -378,8 +403,11 @@ export async function pushModelProvisionForTenant(tenantId: string): Promise<voi
     );
   } finally {
     state.running = false;
-    state.started = false;
-    state.pending = false;
+    state.phase = 'idle';
+    if (state.pending) {
+      state.pending = false;
+      retry = true;
+    }
     tenantFlights.delete(tenantId);
   }
   if (retry) {
@@ -401,10 +429,12 @@ export async function pushModelProvisionForAllRunning(): Promise<void> {
  */
 export async function applyGlobalModelRefresh(): Promise<void> {
   if (globalFlight.running) {
-    if (globalFlight.started) globalFlight.pending = true;
+    if (globalFlight.phase !== 'merging') globalFlight.pending = true;
     return;
   }
   globalFlight.running = true;
+  globalFlight.phase = 'merging';
+  globalFlight.pending = false;
   let retry = false;
   try {
     retry = await runDistributedLoop(
@@ -416,8 +446,11 @@ export async function applyGlobalModelRefresh(): Promise<void> {
     );
   } finally {
     globalFlight.running = false;
-    globalFlight.started = false;
-    globalFlight.pending = false;
+    globalFlight.phase = 'idle';
+    if (globalFlight.pending) {
+      globalFlight.pending = false;
+      retry = true;
+    }
   }
   if (retry) {
     void applyGlobalModelRefresh().catch((err) => {

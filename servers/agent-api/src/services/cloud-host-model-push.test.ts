@@ -49,6 +49,7 @@ import { applyGlobalModelRefresh, pushModelProvisionForAllRunning, pushModelProv
 import { config } from '../config/index.js';
 import { getWorkspaceContext } from './workspace-context.js';
 import { FakeRedis } from './fake-redis.js';
+import { DistributedLock } from './distributed-lock.js';
 
 function hostsChain(hosts: unknown[]) {
   return {

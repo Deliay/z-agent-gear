@@ -2278,3 +2278,37 @@ describe('活动会话数聚合与默认目录 helper（T-CHLP-AGG1~5 / C2 / C4�
     expect(CloudContainer.findOne).not.toHaveBeenCalled();
   });
 });
+
+describe('CloudHostService create 校验顺序（拆分零回归）', () => {
+  it('invalid create input fails before userMutex/span and keeps original error message', async () => {
+    const userMutex = {
+      runExclusive: vi.fn().mockRejectedValue(new Error('should not acquire user mutex')),
+    };
+    const hostMutex = {
+      runExclusive: vi.fn().mockRejectedValue(new Error('should not acquire host mutex')),
+    };
+    const service = new CloudHostService({ userMutex, hostMutex });
+
+    await expect(
+      service.create('user-1', { name: '   ', specId: SPEC_ID }),
+    ).rejects.toThrow('name is required');
+    expect(userMutex.runExclusive).not.toHaveBeenCalled();
+    expect(hostMutex.runExclusive).not.toHaveBeenCalled();
+
+    await expect(
+      service.create('user-1', { name: 'ok', specId: 'not-an-object-id' }),
+    ).rejects.toThrow('spec not found');
+    expect(userMutex.runExclusive).not.toHaveBeenCalled();
+
+    const originalEnabled = h.config.harnessEnabled;
+    h.config.harnessEnabled = false;
+    try {
+      await expect(
+        service.create('user-1', { name: 'ok', specId: SPEC_ID }),
+      ).rejects.toThrow('harness feature is disabled');
+      expect(userMutex.runExclusive).not.toHaveBeenCalled();
+    } finally {
+      h.config.harnessEnabled = originalEnabled;
+    }
+  });
+});

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const h = vi.hoisted(() => ({
   calls: [] as Array<{ key: string; options?: { waitMs?: number; lockKey?: string } }>,
   createLocked: vi.fn(),
+  prepareCreate: vi.fn(),
   stopLocked: vi.fn(),
   deleteLocked: vi.fn(),
   handleReadyLocked: vi.fn(),
@@ -13,6 +14,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock('./lifecycle.js', () => ({
   LifecycleManager: class {
+    prepareCreate(...args: unknown[]) {
+      return h.prepareCreate(...args);
+    }
     createLocked(...args: unknown[]) {
       return h.createLocked(...args);
     }
@@ -70,6 +74,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.calls = [];
   h.timeoutError = null;
+  h.prepareCreate.mockResolvedValue({
+    name: 'h1',
+    harnessKeys: [],
+    legacyHarnessTypes: [],
+    workloadIds: [],
+    createDefaultSession: true,
+    githubAccountId: null,
+    storageId: null,
+    specId: '507f1f77bcf86cd799439011',
+  });
   h.createLocked.mockResolvedValue({ id: 'h1' });
   h.stopLocked.mockResolvedValue({ id: 'h1' });
   h.deleteLocked.mockResolvedValue(true);
@@ -96,10 +110,14 @@ describe('CloudHostService mutex wiring (T-CCRL-LOCK)', () => {
       { key: 'cloud-host:host:host-3', options: { waitMs: 4_000 } },
       { key: 'cloud-host:host:host-4', options: { waitMs: 4_000 } },
     ]);
-    expect(h.createLocked).toHaveBeenCalledWith('user-1', {
+    expect(h.prepareCreate).toHaveBeenCalledWith('user-1', {
       name: 'h1',
       specId: '507f1f77bcf86cd799439011',
     });
+    expect(h.createLocked).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ name: 'h1', specId: '507f1f77bcf86cd799439011' }),
+    );
   });
 
   it('maps user/stop/delete lock wait timeout to control plane unavailable; propagates callback timeout', async () => {
