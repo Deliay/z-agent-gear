@@ -553,7 +553,7 @@ export async function readBillingBalance(
 ): Promise<number> {
   const account = await db.collection('billingaccounts').findOne({
     ownerType: 'tenant',
-    ownerId: oid(userId),
+    ownerId: String(userId),
   });
   return Number(account?.cashBalance ?? 0);
 }
@@ -566,7 +566,7 @@ export async function chargeHost(
   await fundFrontUser(userId, userId);
   const account = await db.collection('billingaccounts').findOne({
     ownerType: 'tenant',
-    ownerId: oid(userId),
+    ownerId: String(userId),
   });
   if (!account) throw new Error('billing account not found');
   const accountId = String(account._id);
