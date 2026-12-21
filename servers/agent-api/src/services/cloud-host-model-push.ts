@@ -231,8 +231,8 @@ function lockOptions(): AcquireOrMarkPendingOptions {
   };
 }
 
-/** 进程内 single-flight 状态（同进程同 tick 合并 + 轮次/释放中触发补跑；Redis 不可用时回退）。 */
-type FlightPhase = 'idle' | 'merging' | 'running' | 'releasing';
+/** 进程内 single-flight 状态（同 tick 合并 + 轮次/释放中触发补跑；Redis 不可用时回退）。 */
+type FlightPhase = 'idle' | 'acquiring' | 'merging' | 'running' | 'releasing';
 
 interface LocalFlightState {
   running: boolean;
@@ -261,6 +261,7 @@ async function runDistributedLoop(
     for (;;) {
       if (!handle) {
         let lockResult: Awaited<ReturnType<DistributedLock['tryAcquireOrMarkPending']>>;
+        state.phase = 'acquiring';
         try {
           lockResult = await modelPushLock.tryAcquireOrMarkPending(lockKey, pendingKey, options);
         } catch (err) {
@@ -278,7 +279,10 @@ async function runDistributedLoop(
           }
           throw err;
         }
-        if (lockResult.status === 'MARKED_PENDING') return false;
+        if (lockResult.status === 'MARKED_PENDING') {
+          // 获取 await 期间到达的触发必须转为外层重试（由其再次竞争/标记 pending），绝不静默丢弃。
+          return state.pending;
+        }
         handle = lockResult.handle;
       }
 
@@ -326,7 +330,7 @@ async function runDistributedLoop(
       if (state.pending) {
         // 释放 await 期间到达的新触发：重新竞争锁并补跑一轮（不能丢弃）。
         state.pending = false;
-        state.phase = 'merging';
+        state.phase = 'acquiring';
         continue;
       }
       break;
@@ -386,7 +390,7 @@ export async function pushModelProvisionForTenant(tenantId: string): Promise<voi
     return;
   }
   state.running = true;
-  state.phase = 'merging';
+  state.phase = 'acquiring';
   state.pending = false;
   let retry = false;
   try {
@@ -433,7 +437,7 @@ export async function applyGlobalModelRefresh(): Promise<void> {
     return;
   }
   globalFlight.running = true;
-  globalFlight.phase = 'merging';
+  globalFlight.phase = 'acquiring';
   globalFlight.pending = false;
   let retry = false;
   try {
