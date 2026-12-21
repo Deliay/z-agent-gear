@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import mongoose from 'mongoose';
 
 const h = vi.hoisted(() => ({
   config: {
@@ -53,7 +54,7 @@ vi.mock('../models/github-account.js', () => ({
 }));
 
 vi.mock('../models/session.js', () => ({
-  Session: { countDocuments: vi.fn(), find: vi.fn() },
+  Session: { countDocuments: vi.fn(), find: vi.fn(), aggregate: vi.fn() },
 }));
 
 vi.mock('./billing-client.js', () => ({
@@ -195,7 +196,7 @@ const wdCompatHoisted = vi.hoisted(() => ({
 }));
 vi.mock('./working-directory-compat.js', () => wdCompatHoisted);
 
-import { CloudHostService, mapAgentGearUpgradeError, toCloudHostGraphQLError } from './cloud-host-service.js';
+import { CloudHostService, mapAgentGearUpgradeError, resolveDefaultWorkingDirectoryPath, toCloudHostGraphQLError } from './cloud-host-service.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { getLatestAgentGearVersion } from './agent-gear-version.js';
 import { CloudControllerRequestError } from './cloud-controller-client.js';
@@ -1066,22 +1067,25 @@ describe('CloudHostService', () => {
   });
 
   describe('list and stop impact', () => {
-    it('maps hosts with active session counts and excludes soft-deleted hosts', async () => {
+    it('maps hosts with active session counts via single aggregate and excludes soft-deleted hosts', async () => {
+      const listUser = '507f1f77bcf86cd7994390c1';
       vi.mocked(CloudHost.find).mockReturnValue({
         sort: vi.fn().mockReturnValue({
           lean: vi.fn().mockResolvedValue([
             hostDoc({ status: 'RUNNING' }),
-            hostDoc({ _id: oid('507f1f77bcf86cd799439099'), status: 'STOPPED' }),
+            hostDoc({ _id: oid('507f1f77bcf86cd799439099'), status: 'STOPPED', controllerId: oid('507f1f77bcf86cd799439022') }),
           ]),
         }),
       } as never);
-      vi.mocked(Session.countDocuments)
-        .mockResolvedValueOnce(2 as never)
-        .mockResolvedValueOnce(0 as never);
+      vi.mocked(Session.aggregate).mockResolvedValue([
+        { _id: CONTROLLER_ID, count: 2 },
+      ] as never);
 
-      const result = await service.list('user-1');
+      const result = await service.list(listUser);
 
-      expect(CloudHost.find).toHaveBeenCalledWith({ userId: 'user-1', deletedAt: null });
+      expect(CloudHost.find).toHaveBeenCalledWith({ userId: listUser, deletedAt: null });
+      expect(Session.aggregate).toHaveBeenCalledTimes(1);
+      expect(Session.countDocuments).not.toHaveBeenCalled();
       expect(result).toHaveLength(2);
       expect(result[0]).toMatchObject({ status: 'RUNNING', activeSessionCount: 2 });
       expect(result[1]).toMatchObject({ status: 'STOPPED', activeSessionCount: 0 });
@@ -2106,5 +2110,166 @@ describe('CloudHostService rollback 兼容旧集合镜像（#482）', () => {
     });
     expect(WorkingDirectory.deleteOne).toHaveBeenCalledWith({ _id: 'ws-rollback' });
     expect(wdCompatHoisted.deleteWorkingDirectoryRows).toHaveBeenCalledWith('ws-rollback');
+  });
+});
+
+
+describe('活动会话数聚合与默认目录 helper（T-CHLP-AGG1~5 / C2 / C4）', () => {
+  const service = new CloudHostService();
+  const AGG_USER = '507f1f77bcf86cd7994390c1';
+  const AGG_TENANT = '507f1f77bcf86cd7994390a1';
+  const AGG_WS = '507f1f77bcf86cd7994390b1';
+  const AGG_CTRL1 = '507f1f77bcf86cd799439012';
+  const AGG_CTRL2 = '507f1f77bcf86cd799439013';
+
+  it('T-CHLP-AGG1: 无上下文时 $match 显式 ObjectId 并带 userId+tenantId=userId 与 status!=ended', async () => {
+    vi.mocked(Session.aggregate).mockResolvedValue([
+      { _id: AGG_CTRL1, count: 3 },
+    ] as never);
+    const result = await service.countActiveSessionsByControllerIds(
+      [AGG_CTRL1, AGG_CTRL2, 'bad-id'],
+      AGG_USER,
+    );
+    expect(Session.aggregate).toHaveBeenCalledTimes(1);
+    const pipeline = vi.mocked(Session.aggregate).mock.calls[0][0] as unknown as Array<Record<string, unknown>>;
+    expect(pipeline[0]).toEqual({
+      $match: {
+        controllerId: {
+          $in: [new mongoose.Types.ObjectId(AGG_CTRL1), new mongoose.Types.ObjectId(AGG_CTRL2)],
+        },
+        status: { $ne: 'ended' },
+        userId: new mongoose.Types.ObjectId(AGG_USER),
+        tenantId: new mongoose.Types.ObjectId(AGG_USER),
+      },
+    });
+    expect(pipeline[1]).toEqual({ $group: { _id: '$controllerId', count: { $sum: 1 } } });
+    expect(result.get(AGG_CTRL1)).toBe(3);
+    expect(result.get(AGG_CTRL2)).toBe(0);
+    expect(result.size).toBe(2);
+  });
+
+  it('T-CHLP-AGG2: 有工作区上下文时显式 tenantId+workspaceId 作用域且不注入 userId', async () => {
+    vi.mocked(Session.aggregate).mockResolvedValue([] as never);
+    await runWithWorkspace(
+      {
+        id: AGG_WS,
+        tenantId: AGG_TENANT,
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: '507f1f77bcf86cd7994390b2',
+      },
+      () => service.countActiveSessionsByControllerIds([AGG_CTRL1], AGG_USER),
+    );
+    const pipeline = vi.mocked(Session.aggregate).mock.calls[0][0] as unknown as Array<Record<string, unknown>>;
+    expect(pipeline[0]).toEqual({
+      $match: {
+        controllerId: { $in: [new mongoose.Types.ObjectId(AGG_CTRL1)] },
+        status: { $ne: 'ended' },
+        tenantId: new mongoose.Types.ObjectId(AGG_TENANT),
+        workspaceId: new mongoose.Types.ObjectId(AGG_WS),
+      },
+    });
+  });
+
+  it('T-CHLP-AGG3: 非法用户/上下文 id 防护直接返回空 Map，不抛 BSONError', async () => {
+    await expect(
+      service.countActiveSessionsByControllerIds([AGG_CTRL1], 'user-1'),
+    ).resolves.toEqual(new Map());
+    await expect(
+      service.countActiveSessionsByControllerIds(['bad-controller'], AGG_USER),
+    ).resolves.toEqual(new Map());
+    await runWithWorkspace(
+      {
+        id: 'bad-ws',
+        tenantId: 'bad-tenant',
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: 'bad-global',
+      },
+      async () => {
+        await expect(
+          service.countActiveSessionsByControllerIds([AGG_CTRL1], AGG_USER),
+        ).resolves.toEqual(new Map());
+      },
+    );
+    expect(Session.aggregate).not.toHaveBeenCalled();
+  });
+
+  it('T-CHLP-AGG4: list N=50 仅一次 aggregate，不再逐台 countDocuments', async () => {
+    const hosts = Array.from({ length: 50 }, (_, index) => {
+      const controllerId = index.toString(16).padStart(24, '0');
+      return hostDoc({
+        _id: oid(index.toString(16).padStart(24, '1')),
+        controllerId: oid(controllerId),
+        status: 'RUNNING',
+      });
+    });
+    vi.mocked(CloudHost.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(hosts) }),
+    } as never);
+    vi.mocked(Session.aggregate).mockResolvedValue([
+      { _id: hosts[0].controllerId, count: 2 },
+    ] as never);
+
+    const result = await service.list(AGG_USER);
+
+    expect(result).toHaveLength(50);
+    expect(result[0]).toMatchObject({ activeSessionCount: 2 });
+    expect(result[1]).toMatchObject({ activeSessionCount: 0 });
+    expect(Session.aggregate).toHaveBeenCalledTimes(1);
+    expect(Session.countDocuments).not.toHaveBeenCalled();
+  });
+
+  it('T-CHLP-AGG5: 空列表不触发聚合；默认目录 helper 归属/回退规则不变', async () => {
+    vi.mocked(CloudHost.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+    } as never);
+    await expect(service.list(AGG_USER)).resolves.toEqual([]);
+    expect(Session.aggregate).not.toHaveBeenCalled();
+
+    const host = { controllerId: AGG_CTRL1, userId: '507f1f77bcf86cd7994390c2' };
+    const directory = {
+      controllerId: AGG_CTRL1,
+      userId: '507f1f77bcf86cd7994390c3',
+      path: '/work/a',
+    };
+    expect(resolveDefaultWorkingDirectoryPath(host, directory, AGG_USER, true)).toBe('/work/a');
+    expect(
+      resolveDefaultWorkingDirectoryPath(
+        host,
+        { ...directory, controllerId: AGG_CTRL2 },
+        AGG_USER,
+        true,
+      ),
+    ).toBe('/home/worker/workspace');
+    expect(resolveDefaultWorkingDirectoryPath(host, directory, AGG_USER, false)).toBe(
+      '/home/worker/workspace',
+    );
+    expect(
+      resolveDefaultWorkingDirectoryPath(host, { ...directory, userId: host.userId }, AGG_USER, false),
+    ).toBe('/work/a');
+    expect(resolveDefaultWorkingDirectoryPath(host, null, AGG_USER, true)).toBe(
+      '/home/worker/workspace',
+    );
+  });
+
+  it('T-CHLP-AGG6: getAgentGearVersionInfo 可接受已加载 currentVersion 覆盖（不再查容器）', async () => {
+    vi.mocked(CloudContainer.findOne).mockClear();
+    vi.mocked(getLatestAgentGearVersion).mockResolvedValue('2.20.0');
+    await expect(
+      service.getAgentGearVersionInfo({ containerId: '507f1f77bcf86cd799439021' }, '2.19.0'),
+    ).resolves.toEqual({
+      currentVersion: '2.19.0',
+      latestVersion: '2.20.0',
+      upgradeAvailable: true,
+      autoUpdateIntervalMinutes: 10,
+    });
+    expect(CloudContainer.findOne).not.toHaveBeenCalled();
+    await expect(
+      service.getAgentGearVersionInfo({ containerId: '507f1f77bcf86cd799439021' }, null),
+    ).resolves.toMatchObject({ currentVersion: null, upgradeAvailable: false });
+    expect(CloudContainer.findOne).not.toHaveBeenCalled();
   });
 });

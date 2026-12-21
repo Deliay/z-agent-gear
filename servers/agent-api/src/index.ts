@@ -12,6 +12,7 @@ import { httpContext } from './observability/http-context.js';
 import { typeDefs } from './graphql/schemas/index.js';
 import { resolvers } from './graphql/resolvers/index.js';
 import { createWorkflowInstanceLoaders } from './graphql/loaders/workflow-instance-loaders.js';
+import { createCloudHostLoaders } from './graphql/loaders/cloud-host-loaders.js';
 import { authenticateUser, resolveWorkspaceAccess } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
 import { getRedisClient } from './middleware/redis.js';
@@ -75,6 +76,7 @@ import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-clou
 import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
 import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044-session-review-status-created-at-index.js';
 import * as migration045ResourceScopeIndexes from './migrations/045-resource-scope-indexes.js';
+import * as migration049CloudHostCloudStorageQueryIndexes from './migrations/049-cloud-host-cloud-storage-query-indexes.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -151,6 +153,9 @@ const yoga = createYoga({
         loaders: requestAuth.user?.id
           ? createWorkflowInstanceLoaders({ userId: requestAuth.user.id })
           : undefined,
+        cloudHostLoaders: requestAuth.user?.id
+          ? createCloudHostLoaders({ userId: requestAuth.user.id })
+          : undefined,
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
@@ -167,6 +172,7 @@ const yoga = createYoga({
       workspaceAccess: workspace ?? null,
       userAgent: request.headers.get('user-agent'),
       loaders: createWorkflowInstanceLoaders({ userId: currentUser.id }),
+      cloudHostLoaders: createCloudHostLoaders({ userId: currentUser.id }),
     };
   },
   graphiql: true,
@@ -298,6 +304,7 @@ async function start() {
       migration043WorkgroupWorktreeModes,
       migration044SessionReviewStatusCreatedAtIndex,
       migration045ResourceScopeIndexes,
+      migration049CloudHostCloudStorageQueryIndexes,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

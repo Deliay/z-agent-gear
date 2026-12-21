@@ -149,6 +149,26 @@ function iso(value: unknown): string | null {
 }
 
 /**
+ * 工作目录路径归属解析（defaultWorkingDirectory 字段与请求级 loader 共用）：
+ * 有工作区上下文时要求目录属于该云容器的控制器；无上下文时要求目录 userId 归属一致。
+ * 不满足/缺失/无 path 时回退配置默认工作目录。
+ */
+export function resolveDefaultWorkingDirectoryPath(
+  host: Doc,
+  directory: Doc | null,
+  requestUserId: string,
+  hasWorkspaceContext = Boolean(getWorkspaceContext()),
+): string {
+  if (!directory) return config.cloudHostDefaultWorkspace;
+  const path = directory.path ? String(directory.path) : '';
+  if (!path) return config.cloudHostDefaultWorkspace;
+  const owned = hasWorkspaceContext
+    ? String(directory.controllerId ?? '') === String(host.controllerId ?? '')
+    : String(directory.userId ?? '') === String(host.userId ?? requestUserId);
+  return owned ? path : config.cloudHostDefaultWorkspace;
+}
+
+/**
  * 归一历史 `harnessTypes`（uppercase HarnessType）：允许 0 个；非法类型报
  * `unsupported harness type: …`；去重保序。
  */
@@ -742,16 +762,62 @@ export class CloudHostService {
       .sort({ createdAt: -1 })
       .lean();
     if (hosts.length === 0) return [];
-    const counts = await Promise.all(
-      hosts.map((host) =>
-        Session.countDocuments({
-          controllerId: host.controllerId,
-          ...actorFilter(userId),
-          status: { $ne: 'ended' },
-        }),
-      ),
+    const controllerIds = hosts.map((host) => String(host.controllerId ?? ''));
+    const counts = await this.countActiveSessionsByControllerIds(controllerIds, userId);
+    return hosts.map((host) =>
+      this.mapCloudHost(host as Doc, counts.get(String(host.controllerId ?? '')) ?? 0),
     );
-    return hosts.map((host, index) => this.mapCloudHost(host, counts[index] ?? 0));
+  }
+
+  /**
+   * 批量统计控制器下的活动会话数（`status != ended`）。
+   * `Session.aggregate` 绕过 Mongoose 租户/工作区插件与字符串→ObjectId 自动转换，
+   * 因此 `$match` 显式使用 ObjectId 并补齐与 Query 路径等价的归属/可见性条件。
+   */
+  async countActiveSessionsByControllerIds(
+    controllerIds: string[],
+    userId: string,
+  ): Promise<Map<string, number>> {
+    const ids = [
+      ...new Set(
+        controllerIds.filter(
+          (id) => typeof id === 'string' && mongoose.isValidObjectId(id),
+        ),
+      ),
+    ];
+    if (ids.length === 0) return new Map();
+
+    const context = getWorkspaceContext();
+    const scope: Record<string, unknown> = {};
+    if (context) {
+      if (!mongoose.isValidObjectId(context.tenantId) || !mongoose.isValidObjectId(context.id)) {
+        return new Map();
+      }
+      scope.tenantId = new mongoose.Types.ObjectId(context.tenantId);
+      scope.workspaceId = new mongoose.Types.ObjectId(context.id);
+    } else {
+      if (!mongoose.isValidObjectId(userId)) return new Map();
+      const ownerId = new mongoose.Types.ObjectId(userId);
+      scope.userId = ownerId;
+      scope.tenantId = ownerId;
+    }
+
+    const result = new Map<string, number>(ids.map((id) => [id, 0]));
+    const rows = (await Session.aggregate([
+      {
+        $match: {
+          controllerId: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) },
+          status: { $ne: 'ended' },
+          ...scope,
+        },
+      },
+      { $group: { _id: '$controllerId', count: { $sum: 1 } } },
+    ])) as Array<{ _id?: unknown; count?: number }>;
+    for (const row of rows) {
+      const key = String(row._id ?? '');
+      if (key) result.set(key, Number(row.count ?? 0));
+    }
+    return result;
   }
 
   async stopImpact(id: string, userId: string): Promise<CloudHostStopImpact> {
@@ -1195,7 +1261,7 @@ export class CloudHostService {
       ? { _id: directoryId, controllerId: host.controllerId }
       : { _id: directoryId, userId: host.userId };
     const workspace = (((await WorkingDirectory.findOne(filter as never).lean()) ??
-      (await legacyFindOneWorkingDirectory(filter as Record<string, unknown>))) as { path?: string } | null);
+      (await legacyFindOneWorkingDirectory(filter as Record<string, unknown>))) as Doc | null);
     return workspace?.path ? String(workspace.path) : config.cloudHostDefaultWorkspace;
   }
 
@@ -1227,24 +1293,32 @@ export class CloudHostService {
    * - latest：agent-api 最新版本服务（Redis 缓存 + single-flight，失败 → null 降级）；
    * - upgradeAvailable：两者非空且不一致；
    * - autoUpdateIntervalMinutes：config 展示值（默认 10）。
+   * 传入 `currentVersionOverride`（包括 null）时不再查容器集合，供请求级 loader 路径复用。
    */
-  async getAgentGearVersionInfo(host: Doc): Promise<CloudHostAgentGearVersionInfo> {
+  async getAgentGearVersionInfo(
+    host: Doc,
+    currentVersionOverride?: string | null,
+  ): Promise<CloudHostAgentGearVersionInfo> {
     let currentVersion: string | null = null;
-    const containerId = host.containerId ? String(host.containerId) : '';
-    if (containerId && mongoose.isValidObjectId(containerId)) {
-      try {
-        const container = await CloudContainer.findOne({ _id: containerId })
-          .select({ agentGearVersion: 1 })
-          .lean();
-        currentVersion =
-          typeof container?.agentGearVersion === 'string' && container.agentGearVersion
-            ? container.agentGearVersion
-            : null;
-      } catch (err) {
-        logger.warn(
-          { event: 'agent-gear-version-read-failed', containerId, err },
-          'read agentGearVersion failed; degrading to null',
-        );
+    if (currentVersionOverride !== undefined) {
+      currentVersion = currentVersionOverride;
+    } else {
+      const containerId = host.containerId ? String(host.containerId) : '';
+      if (containerId && mongoose.isValidObjectId(containerId)) {
+        try {
+          const container = await CloudContainer.findOne({ _id: containerId })
+            .select({ agentGearVersion: 1 })
+            .lean();
+          currentVersion =
+            typeof container?.agentGearVersion === 'string' && container.agentGearVersion
+              ? container.agentGearVersion
+              : null;
+        } catch (err) {
+          logger.warn(
+            { event: 'agent-gear-version-read-failed', containerId, err },
+            'read agentGearVersion failed; degrading to null',
+          );
+        }
       }
     }
     const latestVersion = await getLatestAgentGearVersion().catch(() => null);

@@ -22,6 +22,22 @@ interface PushTargetHost {
   controllerId?: unknown;
 }
 
+interface PushRound {
+  /** 本轮内按 resourceWorkspaceId 复用 ModelProvision 计算（不跨轮次）。 */
+  workspaceMemo: Map<string, Promise<ModelProvision | null>>;
+  /** 本轮 providersSyncEnabled 时批量查询并按 controllerId 分组的活跃会话。 */
+  sessionsByController: Map<string, Array<{ modelAccessMode?: string }>>;
+  sessionQueryFailed: boolean;
+}
+
+function createPushRound(): PushRound {
+  return {
+    workspaceMemo: new Map(),
+    sessionsByController: new Map(),
+    sessionQueryFailed: false,
+  };
+}
+
 /**
  * 候选主机查询。**必须在无 ALS 工作区上下文的调用点执行**（显式清空）：
  * `applyWorkspaceScope` 在请求上下文内会把云容器收敛到当前工作区，与「按租户 / 全量扇出」冲突（D2）。
@@ -41,32 +57,52 @@ async function listRunningHosts(extraFilter: Record<string, unknown>): Promise<P
 }
 
 /**
- * 逐台重算载荷（D2）：
+ * 单轮扇出内按工作区复用载荷计算（D2）：
  * `resourceWorkspaceId` → `systemWorkspaceContext` → `runWithWorkspace` 内 findAll。
  * 上下文缺失/非法 → null（调用方跳过并告警），绝不裸跑 `findAll`。
+ * Memo 仅在当前 `PushRound` 生命周期内有效，不跨轮次复用。
  */
-async function resolveProvisionForHost(host: PushTargetHost): Promise<ModelProvision | null> {
+async function resolveProvisionForWorkspace(
+  round: PushRound,
+  workspaceId: string,
+  cloudHostId: string,
+): Promise<ModelProvision | null> {
+  const existing = round.workspaceMemo.get(workspaceId);
+  if (existing) return existing;
+  const pending = (async () => {
+    const context = await workspaceService.systemWorkspaceContext(workspaceId);
+    if (!context) {
+      logger.warn(
+        { cloudHostId, workspaceId },
+        'skip model provision push: workspace context not resolved',
+      );
+      return null;
+    }
+    return runWithWorkspace(context, async () => {
+      const [models, providers] = await Promise.all([
+        modelService.findAll(),
+        providerService.findAll(),
+      ]);
+      return buildModelProvision(models, providers);
+    });
+  })();
+  // 防止首个等待者尚未挂载 await 前短暂窗口出现未处理拒绝；等待方仍各自捕获。
+  pending.catch(() => undefined);
+  round.workspaceMemo.set(workspaceId, pending);
+  return pending;
+}
+
+async function resolveProvisionForHost(
+  host: PushTargetHost,
+  round: PushRound,
+): Promise<ModelProvision | null> {
   const cloudHostId = host._id ? String(host._id) : '';
   const workspaceId = host.resourceWorkspaceId ? String(host.resourceWorkspaceId) : '';
   if (!workspaceId) {
     logger.warn({ cloudHostId }, 'skip model provision push: missing resource workspace');
     return null;
   }
-  const context = await workspaceService.systemWorkspaceContext(workspaceId);
-  if (!context) {
-    logger.warn(
-      { cloudHostId, workspaceId },
-      'skip model provision push: workspace context not resolved',
-    );
-    return null;
-  }
-  return runWithWorkspace(context, async () => {
-    const [models, providers] = await Promise.all([
-      modelService.findAll(),
-      providerService.findAll(),
-    ]);
-    return buildModelProvision(models, providers);
-  });
+  return resolveProvisionForWorkspace(round, workspaceId, cloudHostId);
 }
 
 /**
@@ -77,26 +113,60 @@ async function resolveProvisionForHost(host: PushTargetHost): Promise<ModelProvi
  * - 该主机存在活跃会话，且**全部**会话都已走 `providers/*` 协议注入 → 精简（仅维护 zag）；
  * - 任一会话回退/不支持（file-sync/fallback）或尚无活跃会话 → 全量（安全优先）。
  *
- * `Session` 同样挂 `applyWorkspaceScope`，必须在无工作区上下文下按 controller 查询。
+ * `Session` 同样挂 `applyWorkspaceScope`，必须在无工作区上下文下按 controller 批量查询。
  */
-async function resolveMinimalForHost(host: PushTargetHost): Promise<boolean> {
+async function preloadSessionsForRound(
+  hosts: PushTargetHost[],
+  round: PushRound,
+): Promise<void> {
+  if (config.providersSyncEnabled !== true) return;
+  const controllerIds = [
+    ...new Set(
+      hosts
+        .map((host) => (host.controllerId ? String(host.controllerId) : ''))
+        .filter(Boolean),
+    ),
+  ];
+  if (controllerIds.length === 0) return;
+  try {
+    const sessions = await runWithWorkspace(undefined, async () => {
+      return (await Session.find({
+        controllerId: { $in: controllerIds },
+        status: { $ne: 'ended' },
+        externalSessionId: { $nin: [null, ''] },
+      } as unknown as Parameters<typeof Session.find>[0])
+        .select('controllerId modelAccessMode')
+        .lean()) as unknown as Array<{
+        controllerId?: unknown;
+        modelAccessMode?: string;
+      }>;
+    });
+    for (const session of sessions) {
+      const controllerId = session.controllerId ? String(session.controllerId) : '';
+      if (!controllerId) continue;
+      const entries = round.sessionsByController.get(controllerId) ?? [];
+      entries.push({ modelAccessMode: session.modelAccessMode });
+      round.sessionsByController.set(controllerId, entries);
+    }
+  } catch (err) {
+    // 批量判定失败按全量模式（minimal=false）继续推送，避免模型变更整体丢失。
+    round.sessionsByController.clear();
+    round.sessionQueryFailed = true;
+    logger.warn({ err }, 'load active sessions for model push failed');
+  }
+}
+
+function resolveMinimalForHost(host: PushTargetHost, round: PushRound): boolean {
   if (config.providersSyncEnabled !== true) return false;
+  if (round.sessionQueryFailed) return false;
   const controllerId = host.controllerId ? String(host.controllerId) : '';
   if (!controllerId) return false;
-  const sessions = await runWithWorkspace(undefined, async () => {
-    return (await Session.find({
-      controllerId,
-      status: { $ne: 'ended' },
-      externalSessionId: { $nin: [null, ''] },
-    } as unknown as Parameters<typeof Session.find>[0])
-      .select('modelAccessMode')
-      .lean()) as unknown as Array<{ modelAccessMode?: string }>;
-  });
+  const sessions = round.sessionsByController.get(controllerId) ?? [];
   if (sessions.length === 0) return false;
   return sessions.every((session) => session.modelAccessMode === 'protocol');
 }
 
-async function pushToHost(host: PushTargetHost): Promise<void> {
+async function pushToHost(host: PushTargetHost, round: PushRound): Promise<void> {
   const cloudHostId = host._id ? String(host._id) : '';
   const containerId = host.containerId ? String(host.containerId) : '';
   if (!containerId) {
@@ -104,9 +174,9 @@ async function pushToHost(host: PushTargetHost): Promise<void> {
     return;
   }
   try {
-    const provision = await resolveProvisionForHost(host);
+    const provision = await resolveProvisionForHost(host, round);
     if (!provision) return;
-    const minimal = await resolveMinimalForHost(host);
+    const minimal = resolveMinimalForHost(host, round);
     const result = await cloudControllerClient.pushHarnessModels(containerId, provision, minimal);
     if (!result.delivered) {
       logger.warn(
@@ -115,9 +185,16 @@ async function pushToHost(host: PushTargetHost): Promise<void> {
       );
     }
   } catch (err) {
-    // 单台失败只告警：不影响保存与其他云容器（D11）
+    // 单台失败只告警：不影响保存与其他云容器（D11）；共享 Promise 拒绝逐台捕获。
     logger.warn({ cloudHostId, containerId, err }, 'push model provision failed');
   }
+}
+
+async function runModelPushRound(hosts: PushTargetHost[]): Promise<void> {
+  if (hosts.length === 0) return;
+  const round = createPushRound();
+  await preloadSessionsForRound(hosts, round);
+  await runWithLimit(hosts, MODEL_PUSH_CONCURRENCY, (host) => pushToHost(host, round));
 }
 
 /** 简单并发闸门（保持原顺序，逐台隔离失败）。 */
@@ -142,13 +219,13 @@ async function runWithLimit<T>(
 export async function pushModelProvisionForTenant(tenantId: string): Promise<void> {
   if (!tenantId) return;
   const hosts = await listRunningHosts({ tenantId });
-  await runWithLimit(hosts, MODEL_PUSH_CONCURRENCY, pushToHost);
+  await runModelPushRound(hosts);
 }
 
 /** 全局（后台）模型变更：全量扇出全部 RUNNING 云容器。 */
 export async function pushModelProvisionForAllRunning(): Promise<void> {
   const hosts = await listRunningHosts({});
-  await runWithLimit(hosts, MODEL_PUSH_CONCURRENCY, pushToHost);
+  await runModelPushRound(hosts);
 }
 
 async function runGlobalRefreshOnce(): Promise<void> {

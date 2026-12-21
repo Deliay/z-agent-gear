@@ -119,7 +119,11 @@ cloudHostSchema.pre('validate', function preValidate(this: {
 });
 
 cloudHostSchema.index({ userId: 1, status: 1 });
-cloudHostSchema.index({ controllerId: 1 });
+cloudHostSchema.index(
+  { resourceWorkspaceId: 1, deletedAt: 1, createdAt: -1 },
+  { name: 'cloud_host_workspace_deleted_created' },
+);
+cloudHostSchema.index({ status: 1, deletedAt: 1 }, { name: 'cloud_host_status_deleted' });
 // A-5（PRD v1.0）：数量无限制；活跃唯一索引 uniq_active_cloud_host_per_user
 // 已由迁移 011 下线（迁移 005 只读不回改），此处不得再声明。
 

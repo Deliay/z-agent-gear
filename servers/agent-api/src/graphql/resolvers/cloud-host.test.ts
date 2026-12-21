@@ -8,9 +8,22 @@ vi.mock('../../services/cloud-host-service.js', () => ({
     create: vi.fn(),
     stop: vi.fn(),
     delete: vi.fn(),
-    mapCloudHost: vi.fn((host: Record<string, unknown>) => ({ id: String(host._id), ...host })),
+    mapCloudHost: vi.fn((host: Record<string, unknown>, activeSessionCount = 0) => ({ id: String(host._id), ...host, activeSessionCount })),
     getAgentGearVersionInfo: vi.fn(),
     upgradeCloudHostAgentGear: vi.fn(),
+  },
+  resolveDefaultWorkingDirectoryPath: (
+    host: Record<string, unknown>,
+    directory: Record<string, unknown> | null,
+    requestUserId: string,
+    hasWorkspaceContext = false,
+  ) => {
+    const fallback = process.env.CLOUD_HOST_DEFAULT_WORKSPACE || '/home/worker/workspace';
+    if (!directory || !directory.path) return fallback;
+    const owned = hasWorkspaceContext
+      ? String(directory.controllerId ?? '') === String(host.controllerId ?? '')
+      : String(directory.userId ?? '') === String(host.userId ?? requestUserId);
+    return owned ? String(directory.path) : fallback;
   },
   toCloudHostGraphQLError: (err: unknown): never => {
     const message = err instanceof Error ? err.message : String(err);
@@ -45,9 +58,30 @@ import { Session } from '../../models/session.js';
 import { billingClient } from '../../services/billing-client.js';
 import { runWithWorkspace } from '../../services/workspace-context.js';
 import { logger as rootLogger } from '../../observability/logger.js';
+import { cloudHostSpecService } from '../../services/cloud-host-spec-service.js';
+import { config } from '../../config/index.js';
 
 const context = { currentUser: null } as never;
 const authContext = { currentUser: { id: 'user-1', username: 'u' } } as never;
+
+function loadersContext(loaders: Record<string, unknown>) {
+  return {
+    currentUser: { id: '507f1f77bcf86cd7994390c1', username: 'u' },
+    cloudHostLoaders: loaders,
+  } as never;
+}
+
+function loaderMap(overrides: Record<string, unknown> = {}) {
+  return {
+    hostStorage: { load: vi.fn().mockResolvedValue(null) },
+    containerAgentGearVersion: { load: vi.fn().mockResolvedValue(null) },
+    workloadInstalling: { load: vi.fn().mockResolvedValue(null) },
+    workingDirectory: { load: vi.fn().mockResolvedValue(null) },
+    controllerCloudHost: { load: vi.fn().mockResolvedValue(null) },
+    activeSessionCount: { load: vi.fn().mockResolvedValue(0) },
+    ...overrides,
+  };
+}
 
 const HOST_ID = '507f1f77bcf86cd799439011';
 
@@ -120,22 +154,26 @@ describe('cloudHostResolvers.Query.cloudHost', () => {
         _id: HOST_ID,
         userId: 'user-1',
         name: 'host',
-        controllerId: 'ctrl-1',
+        controllerId: '507f1f77bcf86cd799439012',
         status: 'RUNNING',
         deletedAt: new Date(),
       }) as never,
     );
-    vi.mocked(Session.countDocuments).mockResolvedValue(2 as never);
+    const loaders = loaderMap({
+      activeSessionCount: { load: vi.fn().mockResolvedValue(2) },
+    });
+    const contextWithLoaders = loadersContext(loaders);
 
     const result = await cloudHostResolvers.Query.cloudHost(
       {},
       { id: HOST_ID },
-      authContext,
+      contextWithLoaders,
     );
 
     // C-27：契约承诺「软删除仍返回」——显式断言 deletedAt 透传，而非仅断言对象存在
-    expect(CloudHost.findOne).toHaveBeenCalledWith({ _id: HOST_ID, userId: 'user-1' });
-    expect(result).toMatchObject({ id: HOST_ID, name: 'host' });
+    expect(CloudHost.findOne).toHaveBeenCalledWith({ _id: HOST_ID, userId: '507f1f77bcf86cd7994390c1' });
+    expect(loaders.activeSessionCount.load).toHaveBeenCalledWith('507f1f77bcf86cd799439012');
+    expect(result).toMatchObject({ id: HOST_ID, name: 'host', activeSessionCount: 2 });
     expect(result).toMatchObject({ deletedAt: expect.anything() });
   });
 
@@ -197,22 +235,25 @@ describe('cloudHostResolvers.Controller.cloudHost', () => {
     vi.clearAllMocks();
   });
 
-  it('T-CH-TEAM1: 工作区上下文内不按 userId 过滤（成员可见他人创建的云电脑）', async () => {
-    vi.mocked(CloudHost.findOne).mockReturnValue(
-      chain({
-        _id: HOST_ID,
-        userId: 'user-2',
-        controllerId: 'ctrl-1',
-        status: 'RUNNING',
-        deletedAt: null,
-      }) as never,
-    );
-    vi.mocked(Session.countDocuments).mockResolvedValue(3 as never);
+  it('T-CH-TEAM1: Controller.cloudHost 经请求级 loader 批量读取云容器与活动会话数', async () => {
+    const loaders = loaderMap({
+      controllerCloudHost: {
+        load: vi.fn().mockResolvedValue({
+          _id: HOST_ID,
+          userId: 'user-2',
+          controllerId: '507f1f77bcf86cd799439012',
+          status: 'RUNNING',
+          deletedAt: null,
+        }),
+      },
+      activeSessionCount: { load: vi.fn().mockResolvedValue(3) },
+    });
+    const contextWithLoaders = loadersContext(loaders);
 
     const result = await runWithWorkspace(
       {
         id: 'ws-team',
-        tenantId: 'tenant-team',
+        tenantId: '507f1f77bcf86cd7994390e1',
         type: 'normal',
         role: 'developer',
         readOnly: false,
@@ -220,34 +261,40 @@ describe('cloudHostResolvers.Controller.cloudHost', () => {
       },
       () =>
         cloudHostResolvers.Controller.cloudHost(
-          { id: 'ctrl-1', type: 'cloud' },
+          { id: '507f1f77bcf86cd799439012', type: 'cloud' },
           {},
-          authContext,
+          contextWithLoaders,
         ),
     );
 
-    expect(CloudHost.findOne).toHaveBeenCalledWith({ controllerId: 'ctrl-1', deletedAt: null });
-    expect(Session.countDocuments).toHaveBeenCalledWith({
-      controllerId: 'ctrl-1',
-      status: { $ne: 'ended' },
-    });
-    expect(result).toMatchObject({ id: HOST_ID, userId: 'user-2' });
+    expect(CloudHost.findOne).not.toHaveBeenCalled();
+    expect(loaders.controllerCloudHost.load).toHaveBeenCalledWith('507f1f77bcf86cd799439012');
+    expect(loaders.activeSessionCount.load).toHaveBeenCalledWith('507f1f77bcf86cd799439012');
+    expect(result).toMatchObject({ id: HOST_ID, userId: 'user-2', activeSessionCount: 3 });
   });
 
-  it('T-CH-TEAM2: 无工作区上下文（引擎/内部链路）仍保留 userId 归属校验', async () => {
-    vi.mocked(CloudHost.findOne).mockReturnValue(chain(null) as never);
-
-    await cloudHostResolvers.Controller.cloudHost(
-      { id: 'ctrl-1', type: 'cloud' },
-      {},
-      authContext,
-    );
-
-    expect(CloudHost.findOne).toHaveBeenCalledWith({
-      controllerId: 'ctrl-1',
-      userId: 'user-1',
-      deletedAt: null,
+  it('T-CH-TEAM2: Controller.cloudHost 无宿主返回 null；local 控制器不触发 loader', async () => {
+    const loaders = loaderMap({
+      controllerCloudHost: { load: vi.fn().mockResolvedValue(null) },
     });
+    const contextWithLoaders = loadersContext(loaders);
+    await expect(
+      cloudHostResolvers.Controller.cloudHost(
+        { id: '507f1f77bcf86cd799439012', type: 'cloud' },
+        {},
+        contextWithLoaders,
+      ),
+    ).resolves.toBeNull();
+    expect(loaders.activeSessionCount.load).not.toHaveBeenCalled();
+
+    await expect(
+      cloudHostResolvers.Controller.cloudHost(
+        { id: '507f1f77bcf86cd799439012', type: 'local' },
+        {},
+        contextWithLoaders,
+      ),
+    ).resolves.toBeNull();
+    expect(loaders.controllerCloudHost.load).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -316,14 +363,14 @@ describe('云电脑工作组件版本与立即升级 resolver（T-UPG-R）', () 
     };
     vi.mocked(cloudHostService.getAgentGearVersionInfo).mockResolvedValueOnce(info as never);
     await expect(
-      cloudHostResolvers.CloudHost.agentGearVersion({ id: HOST_ID } as never),
+      cloudHostResolvers.CloudHost.agentGearVersion({ id: HOST_ID } as never, {}, authContext),
     ).resolves.toEqual(info);
 
     vi.mocked(cloudHostService.getAgentGearVersionInfo).mockRejectedValueOnce(
       new Error('boom'),
     );
     await expect(
-      cloudHostResolvers.CloudHost.agentGearVersion({ id: HOST_ID } as never),
+      cloudHostResolvers.CloudHost.agentGearVersion({ id: HOST_ID } as never, {}, authContext),
     ).resolves.toMatchObject({
       currentVersion: null,
       latestVersion: null,
@@ -384,5 +431,205 @@ describe('云电脑工作组件版本与立即升级 resolver（T-UPG-R）', () 
       '507f1f77bcf86cd799439012',
       'user-1',
     );
+  });
+});
+
+
+describe('云容器字段请求级 loader / 短路（T-CHLP-RES1~6）', () => {
+  const STORAGE_ID = '507f1f77bcf86cd7994390a9';
+  const DIRECTORY_ID = '507f1f77bcf86cd7994390c9';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-CHLP-RES1: myCloudHosts 委托 cloudHostService.list(userId)', async () => {
+    vi.mocked(cloudHostService.list).mockResolvedValue([{ id: HOST_ID }] as never);
+    const result = await cloudHostResolvers.Query.myCloudHosts({}, {}, authContext);
+    expect(cloudHostService.list).toHaveBeenCalledWith('user-1');
+    expect(result).toEqual([{ id: HOST_ID }]);
+  });
+
+  it('T-CHLP-RES2: workloadInstalling 非 STARTING 直接 null 且零 loader 调用；STARTING 走 loader', async () => {
+    const loaders = loaderMap({
+      workloadInstalling: { load: vi.fn().mockResolvedValue('installing-workload') },
+    });
+    const ctx = loadersContext(loaders);
+
+    await expect(
+      cloudHostResolvers.CloudHost.workloadInstalling(
+        { id: HOST_ID, status: 'RUNNING' },
+        {},
+        ctx,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      cloudHostResolvers.CloudHost.workloadInstalling(
+        { id: HOST_ID, status: 'STOPPED' },
+        {},
+        ctx,
+      ),
+    ).resolves.toBeNull();
+    expect(loaders.workloadInstalling.load).not.toHaveBeenCalled();
+
+    await expect(
+      cloudHostResolvers.CloudHost.workloadInstalling(
+        { id: HOST_ID, status: 'STARTING' },
+        {},
+        ctx,
+      ),
+    ).resolves.toBe('installing-workload');
+    expect(loaders.workloadInstalling.load).toHaveBeenCalledWith(HOST_ID);
+  });
+
+  it('T-CHLP-RES3: storage/storageRestoring 走 hostStorage loader 且不暴露 currentArchive；非 STARTING 短路', async () => {
+    const hostStorageEntry = {
+      summary: { id: STORAGE_ID, name: 's', sizeGi: 10, status: 'ARCHIVED', usageBytes: 100 },
+      hasCurrentArchive: true,
+    };
+    const loaders = loaderMap({
+      hostStorage: { load: vi.fn().mockResolvedValue(hostStorageEntry) },
+    });
+    const ctx = loadersContext(loaders);
+    const parent = { id: HOST_ID, status: 'STARTING', storageId: STORAGE_ID };
+
+    const summary = await cloudHostResolvers.CloudHost.storage(parent, {}, ctx);
+    expect(summary).toEqual(hostStorageEntry.summary);
+    expect(summary).not.toHaveProperty('currentArchive');
+    await expect(
+      cloudHostResolvers.CloudHost.storageRestoring(parent, {}, ctx),
+    ).resolves.toBe(true);
+    expect(loaders.hostStorage.load).toHaveBeenCalledTimes(2);
+    expect(loaders.hostStorage.load).toHaveBeenCalledWith(STORAGE_ID);
+
+    const callsBefore = (loaders.hostStorage.load as ReturnType<typeof vi.fn>).mock.calls.length;
+    await expect(
+      cloudHostResolvers.CloudHost.storageRestoring(
+        { id: HOST_ID, status: 'RUNNING', storageId: STORAGE_ID },
+        {},
+        ctx,
+      ),
+    ).resolves.toBe(false);
+    expect((loaders.hostStorage.load as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBefore);
+  });
+
+  it('T-CHLP-RES4: defaultWorkingDirectory 经 loader 并按上下文控制器/用户归属校验后回退', async () => {
+    const directory = {
+      id: DIRECTORY_ID,
+      path: '/work/repo',
+      controllerId: '507f1f77bcf86cd799439012',
+      userId: '507f1f77bcf86cd7994390c1',
+    };
+    const loaders = loaderMap({
+      workingDirectory: { load: vi.fn().mockResolvedValue(directory) },
+    });
+    const ctx = loadersContext(loaders);
+    const parent = {
+      id: HOST_ID,
+      controllerId: '507f1f77bcf86cd799439012',
+      workingDirectoryId: DIRECTORY_ID,
+    };
+
+    const withContext = await runWithWorkspace(
+      {
+        id: 'ws-team',
+        tenantId: '507f1f77bcf86cd7994390e1',
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: 'ws-global',
+      },
+      () => cloudHostResolvers.CloudHost.defaultWorkingDirectory(parent, {}, ctx),
+    );
+    expect(withContext).toBe('/work/repo');
+    expect(loaders.workingDirectory.load).toHaveBeenCalledWith(DIRECTORY_ID);
+
+    const wrongController = await runWithWorkspace(
+      {
+        id: 'ws-team',
+        tenantId: '507f1f77bcf86cd7994390e1',
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: 'ws-global',
+      },
+      () =>
+        cloudHostResolvers.CloudHost.defaultWorkingDirectory(
+          { ...parent, controllerId: '507f1f77bcf86cd799439099' },
+          {},
+          ctx,
+        ),
+    );
+    expect(wrongController).toBe(config.cloudHostDefaultWorkspace);
+
+    const withoutContext = await cloudHostResolvers.CloudHost.defaultWorkspace(parent, {}, ctx);
+    expect(withoutContext).toBe('/work/repo');
+    const wrongUser = await cloudHostResolvers.CloudHost.defaultWorkspace(
+      { ...parent, userId: '507f1f77bcf86cd7994390ff' },
+      {},
+      ctx,
+    );
+    expect(wrongUser).toBe(config.cloudHostDefaultWorkspace);
+
+    vi.mocked(loaders.workingDirectory.load).mockResolvedValueOnce(null);
+    await expect(
+      cloudHostResolvers.CloudHost.defaultWorkingDirectory(parent, {}, ctx),
+    ).resolves.toBe(config.cloudHostDefaultWorkspace);
+  });
+
+  it('T-CHLP-RES5: agentGearVersion 经 loader 取当前版本后装配；loader 异常整字段降级', async () => {
+    const loaders = loaderMap({
+      containerAgentGearVersion: { load: vi.fn().mockResolvedValue('2.19.0') },
+    });
+    const ctx = loadersContext(loaders);
+    const info = {
+      currentVersion: '2.19.0',
+      latestVersion: '2.20.0',
+      upgradeAvailable: true,
+      autoUpdateIntervalMinutes: 10,
+    };
+    vi.mocked(cloudHostService.getAgentGearVersionInfo).mockResolvedValueOnce(info as never);
+    const parent = { id: HOST_ID, containerId: '507f1f77bcf86cd799439021' };
+    await expect(
+      cloudHostResolvers.CloudHost.agentGearVersion(parent, {}, ctx),
+    ).resolves.toEqual(info);
+    expect(loaders.containerAgentGearVersion.load).toHaveBeenCalledWith(
+      '507f1f77bcf86cd799439021',
+    );
+    expect(cloudHostService.getAgentGearVersionInfo).toHaveBeenCalledWith(parent, '2.19.0');
+
+    vi.mocked(loaders.containerAgentGearVersion.load).mockRejectedValueOnce(new Error('boom'));
+    await expect(
+      cloudHostResolvers.CloudHost.agentGearVersion(parent, {}, ctx),
+    ).resolves.toEqual({
+      currentVersion: null,
+      latestVersion: null,
+      upgradeAvailable: false,
+      autoUpdateIntervalMinutes: config.agentGearAutoUpdateIntervalMinutes,
+    });
+  });
+
+  it('T-CHLP-RES6: CloudHost.spec 复用缓存报价入口并在失败时回退本地价目', async () => {
+    const parent = {
+      specId: 'spec-1',
+      specName: '8C 16G 20G',
+      specCpu: 8,
+      specMemoryGi: 16,
+      specEphemeralStorageGi: 20,
+    };
+    const spy = vi
+      .spyOn(cloudHostSpecService, 'quoteHourlyCredits')
+      .mockResolvedValueOnce(555);
+    await expect(cloudHostResolvers.CloudHost.spec(parent)).resolves.toMatchObject({
+      id: 'spec-1',
+      hourlyCredits: 555,
+    });
+    expect(spy).toHaveBeenCalledWith({ cpu: 8, memoryGi: 16, ephemeralStorageGi: 20 });
+
+    spy.mockRejectedValueOnce(new Error('billing down'));
+    await expect(cloudHostResolvers.CloudHost.spec(parent)).resolves.toMatchObject({
+      hourlyCredits: 820,
+    });
+    spy.mockRestore();
   });
 });

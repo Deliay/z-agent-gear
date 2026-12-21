@@ -24,6 +24,7 @@ import {
 } from '../../services/external-login.js';
 import { ProvisioningError } from '../../services/provisioning.js';
 import type { WorkflowInstanceLoaders } from '../loaders/workflow-instance-loaders.js';
+import type { CloudHostLoaders } from '../loaders/cloud-host-loaders.js';
 
 export interface WorkspaceAccess {
   id: string;
@@ -53,6 +54,8 @@ export interface AuthContext {
   modelLibraryPromise?: Promise<Array<{ name: string; scope: 'user' | 'global' }>>;
   /** 请求级工作流实例关联字段批量加载器（每请求新建；未登录时不创建） */
   loaders?: WorkflowInstanceLoaders;
+  /** 请求级云容器字段批量加载器（每请求新建；未登录时不创建） */
+  cloudHostLoaders?: CloudHostLoaders;
 }
 
 export function requireTenantId(context: AuthContext): string {
