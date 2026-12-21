@@ -212,7 +212,7 @@ Outbox 投递器复用上述既有端点，不新增内部接口。客户端基�
 投递语义：
 
 - **At-least-once**：同一事项可能因租约过期或目标端超时重试而被重复处理；目标端既有 `handleReady` / `handleTerminal` / `revokeByHost` 幂等处理是该语义成立的前提，不新增去重表。
-- **按云容器顺序屏障**：同一 `hostId` 的事项按 `createdAt` 升序投递；若同主机存在更早的未投递事项，则本轮不投递后续事项，避免终态先于就绪产生非预期副作用（即使乱序，目标端也已幂等安全，顺序屏障用于保持副作用可预期）。
+- **按 `(target, hostId)` 顺序屏障**：顺序屏障只作用于同一目标服务、同一 `hostId` 的事项：对 `target='agent-api'` 的生命周期回调按 `ready → terminal` 顺序投递；对 `target='admin-api'` 的 `billing.revoke-by-host` 独立投递、不设顺序屏障，绝不被 `agent-api` 侧的重试阻塞，满足 PRD「凭据撤销与终态状态回执独立投递、互不阻塞」要求。同一 `(target, hostId)` 内的确定性顺序为 `(createdAt 升序, 事件优先级 ready 先于 terminal, _id 升序)`，覆盖同毫秒连续入队场景（即便乱序，目标端也已幂等安全，顺序屏障用于保持副作用可预期）。
 - **快照语义**：`terminal` 的 `status` / `reason` / `storage` 在钩子执行时按现有逻辑组装后写入 Outbox `payload`，补投时直接使用快照，不重新读取可能已变化的容器字段。
 - **鉴权与多租户边界**：内部端点仍以 `INTERNAL_API_TOKEN` 认证；Outbox 只由 `cloud-controller` 写入，目标服务按 `hostId` 处理，不新增用户可访问路径，不涉及任何用户 token；对账巡检为平台系统任务，跨租户查询时显式清空工作区 ALS 上下文（与模型下发一致），但只通过既有内部处理函数（`findRawHost` 无 actorFilter）操作，不向用户暴露跨租户数据。
 - **错误码**：无新增公开错误码。分布式互斥等待超时映射到各调用方既有错误路径（用户操作沿用现有 GraphQL 错误文案，回调端点由 Outbox 重试）；Redis 不可用降级只影响协调精度，不新增对外错误。
@@ -250,7 +250,7 @@ Outbox 投递器复用上述既有端点，不新增内部接口。客户端基�
 | `claimedAt` | Date | 默认 `null` | 原子认领租约开始时间；多副本下仅认领成功者投递 |
 | `claimedBy` | String | 默认 `null` | 认领者标识（实例 ID） |
 | `failed` | Boolean | 默认 `false` | 死信隔离标记（不可重试 4xx 或达到最大尝试次数） |
-| `createdAt` | Date | 默认 `Date.now` | 入队时间，决定同主机投递顺序 |
+| `createdAt` | Date | 默认 `Date.now` | 入队时间；与 `eventType` 事件优先级（`ready` 先于 `terminal`）、`_id` 共同决定同 `(target, hostId)` 确定性投递顺序 |
 
 `eventId` 规则（同一容器同一事件只入队一次）：
 
@@ -262,7 +262,7 @@ Outbox 投递器复用上述既有端点，不新增内部接口。客户端基�
 
 - `uniq_cloud_callback_event`：`{eventId: 1}`，unique；入队依赖唯一索引去重（重复入队忽略 11000），启动时 `syncIndexes` 失败 fail-fast（与 `BillingOutbox` 同口径）。
 - `cloud_callback_claim`：`{delivered: 1, failed: 1, nextAttemptAt: 1, createdAt: 1}`，支撑认领到期且未投递/未隔离的记录。
-- `cloud_callback_host_order`：`{hostId: 1, delivered: 1, createdAt: 1}`，支撑同主机未投递前序检查。
+- `cloud_callback_target_host_order`：`{target: 1, hostId: 1, delivered: 1, failed: 1, createdAt: 1}`，支撑同 `(target, hostId)` 未投递且未隔离前序检查（`admin-api` 目标不参与 `agent-api` 顺序屏障）。
 - `cloud_callback_delivered_ttl`：`{deliveredAt: 1}`，TTL 保留 30 天（仅用于清理已投递留存；`deliveredAt` 为 `null` 的文档不会被清理，待投递/死信记录持续保留供排查）。
 
 不变量：
@@ -281,9 +281,9 @@ Outbox 投递器复用上述既有端点，不新增内部接口。客户端基�
 |---|---|---|---|---|
 | `agent-api:lock:cloud-host:host:<hostId>` | 同一云容器生命周期串行（stop/delete/handleReady/handleTerminal/对账） | 等待获取（有界） | TTL 30s，持有期间每 10s 续租 | 等待超时：用户操作走既有错误；回调返回失败由 Outbox 重试；对账跳过该主机 |
 | `agent-api:lock:cloud-host:user:<userId>` | 同一用户创建云容器串行 | 等待获取（有界） | TTL 30s，持有期间续租 | 等待超时按既有创建失败路径返回 |
-| `agent-api:lock:model-refresh:global` | 全局模型配置刷新 single-flight | 非阻塞尝试 | TTL 30s，持有期间续租 | 竞争失败：写待补跑标记后返回，不重复扇出 |
-| `agent-api:lock:model-refresh:tenant:<tenantId>` | 租户模型配置刷新 single-flight | 非阻塞尝试 | TTL 30s，持有期间续租 | 同上，按租户维度合并 |
-| `agent-api:model-refresh:pending:global` / `...:pending:tenant:<tenantId>` | 轮次进行中到达的新触发待补跑标记 | 写入（`SET EX`，如 5 分钟） | 轮次结束时由持有者原子检查清理 | 与锁释放同脚本判定，保证「检查→释放」无丢唤醒窗口 |
+| `agent-api:lock:model-refresh:global` | 全局模型配置刷新 single-flight | 非阻塞原子 Lua `tryAcquireOrMarkPending` | TTL 30s，持有期间续租 | 锁存在时同脚本写 pending 返回 `MARKED_PENDING`，不重复扇出 |
+| `agent-api:lock:model-refresh:tenant:<tenantId>` | 租户模型配置刷新 single-flight | 非阻塞原子 Lua `tryAcquireOrMarkPending` | TTL 30s，持有期间续租 | 同上，按租户维度合并 |
+| `agent-api:model-refresh:pending:global` / `...:pending:tenant:<tenantId>` | 轮次进行中到达的新触发待补跑标记 | 由锁获取 Lua 在同一脚本内 `SET EX`（默认 300s）；新获锁时清旧标记 | 轮次结束时由持有者用释放 Lua 原子检查清理 | `releaseOrContinue` 同一脚本判定，保证获取/释放两侧均无丢唤醒窗口 |
 | `agent-api:lock:cloud-storage-reconcile` | 云存储超时巡检单轮独占 | 非阻塞尝试 | TTL 60s，执行期间每 20s 续租 | 已有副本执行：跳过本轮（debug 日志）；Redis 不可用：跳过本轮并 `warn`，下轮重试 |
 | `agent-api:lock:cloud-host-reconcile` | 云容器中间态对账单轮独占 | 非阻塞尝试 | TTL 60s，执行期间每 20s 续租 | 已有副本执行：跳过本轮；Redis 不可用：跳过本轮并 `warn` |
 
@@ -314,11 +314,14 @@ sequenceDiagram
     R-->>B: nil（等待/跳过，不会覆盖 A 的锁）
 ```
 
-- **获取**：`SET key token NX PX ttlMs`；本地 `KeyedMutex` 先按 key 排队（同进程先串行、保留原有 `AsyncLocalStorage` 非可重入报错语义），再争用 Redis 跨副本锁，降低同进程对 Redis 的无效轮询。
+- **获取**：`SET key token NX PX ttlMs`；本地 `KeyedMutex` 先按 key 排队（同进程先串行、保留原有 `AsyncLocalStorage` 非可重入报错语义），再争用 Redis 跨副本锁，降低同进程对 Redis 的无效轮询。模型刷新单飞键不使用两步 `SET NX` + 写 pending，而使用下文专用原子脚本 `tryAcquireOrMarkPending`。
 - **安全释放**：Lua 比较 `GET key == token` 才 `DEL`，绝不删除其他副本持有的锁。
 - **续租**：持有期间按 TTL/3 心跳执行 Lua compare-and-`PEXPIRE`；续租失败记录 `lease-renew-failed`，若租约已丢失记录 `lease-lost`。业务写入仍以 Mongo CAS/幂等为正确性边界，不因丢锁做破坏性回滚。
 - **等待有界**：等待截止时间 + 退避抖动；超时抛内部 `LockAcquireTimeoutError`，由调用方映射既有错误语义，不无限挂起。
-- **释放/检查待补跑原子化**：模型刷新轮次结束时通过 Lua 在锁值仍属于本持有者时检查 pending 键：存在则删除 pending 并返回「继续持有」进入补跑轮；不存在则删除锁并返回「已释放」，消除「刚检查完无 pending，新触发到达后写 pending 但锁已释放」的丢唤醒窗口。
+- **模型刷新获取/释放双侧原子脚本**：
+  - 获取侧单条原子 Lua `tryAcquireOrMarkPending`：若 `lockKey` 不存在则 `SET lockKey token PX ttl` 并清理旧 `pendingKey` 返回 `ACQUIRED`；若 `lockKey` 已存在则在**同一脚本内** `SET pendingKey 1 EX 300` 返回 `MARKED_PENDING`，调用方据此立即返回不扇出。
+  - 释放侧单条原子 Lua `releaseOrContinue`：在锁值仍属于本持有者时检查 `pendingKey`：存在则删除 pending 并**保持锁**返回 `CONTINUE` 进入补跑轮；不存在则删除锁返回 `RELEASED`。
+  - 获取侧与释放侧共同闭合两类丢唤醒竞态：「获取 `SET NX` 失败后、写 pending 前持有者已释放」（由获取单脚本消除）与「持有者检查无 pending 后、新触发写 pending 前锁已删除」（由释放单脚本消除）。
 - **降级策略**：
   - 云容器/用户互斥与模型下发：Redis 连接/命令失败时回退到进程内 `KeyedMutex` / 进程内 single-flight，记录 `backend-unavailable` + `fallback-local` 告警与计数；保证用户操作与推送可用，Mongo CAS 与幂等兜底正确性。
   - 后台巡检（云存储对账、中间态对账）：Redis 不可用时跳过本轮并记录 `warn`，避免多副本同时重复巡检；Redis 恢复后下一周期继续。
@@ -346,7 +349,7 @@ sequenceDiagram
     loop 投递轮询（默认 2s，每副本运行，租约互斥）
         D->>OB: 原子认领到期且未投递/未隔离记录（按 createdAt）
         OB-->>D: 租约记录（claimedAt/claimedBy）
-        D->>D: 同 hostId 前序未投递检查与顺序屏障
+        D->>D: 同 (target, hostId) 前序未投递检查与顺序屏障<br/>admin-api 独立投递不阻塞
         alt ready / terminal
             D->>AG: POST /internal/cloud-hosts/:hostId/ready|terminal
             AG-->>D: 2xx / 4xx / 5xx / timeout
@@ -366,9 +369,9 @@ sequenceDiagram
 
 设计要点：
 
-1. **钩子改造保持解耦**：`onReady` / `onDestroyed` 中计费入队、`ready` / `terminal` 回调入队、`revokeByHost` 入队分别独立 `try/catch`，各自失败只影响自身并由现有钩子重试与日志告警；计费入队语义与失败抛出规则保持现状。
+1. **钩子改造保持解耦**：`onReady` / `onDestroyed` 中计费入队、`ready` / `terminal` 回调入队、`revokeByHost` 入队分别独立 `try/catch`，各自失败只影响自身并由现有钩子重试与日志告警；计费入队语义与失败抛出规则保持现状。目标客户端未配置（`AGENT_API_URL` / `ADMIN_API_URL` 为空）时沿用现状 no-op 语义：对应事项不入队（避免本地/测试环境持续堆积或产生死信告警），启动告警日志保持不变。
 2. **单次请求替代嵌套短重试**：生命周期回调不再使用 `retryHarnessCallback` 的进程内多次重试；客户端对 Outbox 投递只发送单次请求并返回可分类结果（状态码/超时/网络错误），把重试与退避收敛到 Outbox 一处，避免「外层钩子重试 × 内层退避」放大调用次数。
-3. **顺序屏障**：认领与投递前查询同 `hostId` 是否存在更早的未投递且未隔离记录（`createdAt < 当前` 且 `delivered=false, failed=false`），存在则释放当前认领并跳过，下一轮按顺序优先处理前序。多副本下不同副本可能同时认领同主机相邻记录，屏障检查 + 目标端幂等共同保证结果正确。
+3. **按 `(target, hostId)` 顺序屏障**：仅对 `target='agent-api'` 的生命周期回调施加顺序屏障；`target='admin-api'` 的 `billing.revoke-by-host` 独立投递，不受 `agent-api` 侧重试或退避阻塞。屏障判定：同 `(target, hostId)` 下存在更早的未投递且未隔离记录（`delivered=false, failed=false`），排序比较 `(createdAt, 事件优先级 ready<terminal, _id)`，覆盖同毫秒入队。命中屏障时释放当前认领并将当前记录 `nextAttemptAt` 对齐到前序记录的 `nextAttemptAt`（不早于当前时刻），避免前序处于长退避（如 30s）时后序每轮 2s 重复被认领/释放并占满每轮 `limit=50` 配额导致其他主机饥饿。多副本下不同副本可能同时认领同目标同主机相邻记录，屏障检查 + 目标端幂等共同保证结果正确。
 4. **退避与死信**：默认可重试退避 `base=1s`、指数增长、上限 `60s`、附加 ±20% 抖动；默认最大尝试 `60` 次；达到上限或不可重试 4xx 置 `failed=true` 并输出 `error` 日志。死信不阻塞其他记录；可观测指标包含待投递数、最老待投递年龄、死信数。
 5. **启动恢复与停机排空**：`cloud-controller` 启动完成 DB 连接与迁移后执行 `CloudCallbackOutbox.syncIndexes()`（失败 fail-fast，保证 `eventId` 唯一索引可用），再启动投递器；停机时停止定时器并等待在途投递完成（有超时上界），未完成记录保持租约到期后可被后续实例认领。存量历史中间态主机由 `agent-api` 对账兜底，无需数据迁移。
 6. **观测告警**：按轮聚合日志（待投递数量、最老年龄、成功/失败数），单条失败 `warn`、死信 `error`；不逐条对高频成功投递打 `info`。告警建议：待投递最老年龄超过阈值（如 2 分钟）或死信数 > 0。
@@ -385,9 +388,9 @@ flowchart TD
     E --> F[逐台受控并发处理, 单台失败隔离]
     F --> G{云容器当前状态}
     G -->|STARTING 且实例 online| H[调用 handleReady 收敛 RUNNING]
-    G -->|STARTING 且实例终态| I[按实例终态映射 stopped/failed<br/>组装存储快照后调用 handleTerminal]
-    G -->|STOPPING 且实例终态| I
-    G -->|实例仍在启动/运行或证据不足| J[跳过并记录 debug/warn]
+    G -->|STARTING 且实例已收口终态 exited/failed| I[exited→stopped, failed/mustFailure→failed<br/>组装存储快照后调用 handleTerminal]
+    G -->|STOPPING 且实例已收口终态 exited/failed| I
+    G -->|实例仍在启动/运行/销毁进行中 destroying 或证据不足| J[跳过并记录 debug/warn]
     H --> K[获取该云容器分布式互斥后执行幂等处理]
     I --> K
     K --> L[统计收敛结果, 释放对账锁]
@@ -397,9 +400,13 @@ flowchart TD
 
 设计要点：
 
-1. **证据驱动，不猜状态**：仅当 `cloudcontainers` 只读镜像给出明确事实时才调用状态处理：`online` → 就绪；`exited` / `destroying` → `stopped`；`failed` 或 `mustFailure=true` → `failed`（与 `harnessTerminalStatus` 口径一致）。实例仍在 `creating` / `connecting` / `initializing` 或记录缺失时不改状态，只记录告警（`skipped-no-evidence`）。
+1. **证据驱动，不猜状态**：仅当 `cloudcontainers` 只读镜像给出明确事实时才调用状态处理：
+   - 就绪证据：`status='online'` → `handleReady`（仅 `STARTING` 云容器）。
+   - 终态收敛证据严格限定为**已收口终态 `exited` 与 `failed`**：`exited` 且非 `mustFailure` → `stopped`；`failed` 或 `mustFailure=true` → `failed`（与 `harnessTerminalStatus` 口径一致）。
+   - **`destroying` 不是对账可收口终态**：它是「销毁进行中」瞬态（可能处于优雅停机期、K8s Job 删除中或等待 `reclaimResidualJob` 回收），此时旧 Pod 可能仍在读写源卷、归档尚未开始（`storageArchiveStatus=null`、`onDestroyed` 未触发）。若据此调用 `handleTerminal` 会因 `archiveStatus=null` 提前 `releaseStorage` 解除存储占用，带来并发挂载/数据损坏风险；因此对账本轮跳过 `destroying`（若长时间停留可打 `warn` 便于观测），等待 `cloud-controller` 的 `destroy` / `reclaimResidualJob` 完成 `destroying → exited` 后由 Outbox 或下一轮对账以 `exited` 证据收敛。
+   - 实例仍在 `creating` / `connecting` / `initializing`、`online`（对 `STOPPING` 云容器仍在运行）或容器镜像记录缺失时不改状态，只记录告警（`skipped-no-evidence`）。
 2. **复用既有处理**：对账不直接写 `cloudhosts`；调用 `CloudHostService.handleReady` / `handleTerminal`，沿用其分布式互斥、CAS、默认会话、退款、存储联动、会话结束与 Key 撤销逻辑；终态 `storage` 快照由镜像的 `storageId` / `storageArchiveStatus` / `storageArchiveId` / `storageArchiveSkipped` 经 `buildTerminalStorageState` 同口径组装。
-3. **候选过滤与批次**：`status ∈ {STARTING, STOPPING}`、`deletedAt: null`、`containerId != null`、`updatedAt <= now - CLOUD_HOST_RECONCILE_AFTER_MS`（默认 120s，覆盖正常回调与 Outbox 首轮投递窗口），按更新时间升序 `limit 50`，单台受控并发（与模型下发相同的并发上限思路，如 ≤5），单台失败继续其他主机。
+3. **候选过滤与批次**：`status ∈ {STARTING, STOPPING}`、`deletedAt: null`、`containerId != null`、`updatedAt <= now - CLOUD_HOST_RECONCILE_AFTER_MS`（默认 120s，覆盖正常回调与 Outbox 首轮投递窗口），按更新时间升序 `limit 50`，单台受控并发（与模型下发相同的并发上限思路，如 ≤5），单台失败继续其他主机。**`containerId: null` 窗口边界**：候选仅覆盖 `containerId` 已回写的云容器；若 `create()` 在 `startHarness` 成功之后、CAS 回写 `containerId` 之前进程崩溃，该行不会被对账扫到，此窗口仍由 `cloud-controller` Outbox 按 `hostId` 回调（容器记录携带 `hostId`）与既有创建回滚路径兜底。
 4. **跨租户系统查询**：候选与镜像查询显式在 `runWithWorkspace(undefined)` 下执行，避免被请求级工作区上下文收窄；处理时仍只走内部回调语义，不暴露任何用户侧查询。
 5. **周期与锁**：`CLOUD_HOST_RECONCILE_INTERVAL_MS` 默认 60000（`<=0` 可关闭，便于测试/运维止损），每个副本各自定时但通过 `agent-api:lock:cloud-host-reconcile` 保证每轮仅一个副本实际扫描；执行期间续租，单轮超过 TTL 时续租失败记录告警。Redis 不可用时跳过本轮。
 6. **与 Outbox 关系**：两者互不依赖、可同时工作；Outbox 正常可达时对账不做任何写入（无证据或状态已收敛），极端遗漏时由对账兜底。`revokeByHost` 的兜底由 `handleTerminal` 既有 `billingClient.revokeApiKeysByHost` 与 `stop/delete` 路径共同覆盖。
@@ -413,19 +420,18 @@ sequenceDiagram
     participant Redis as Redis
     participant H as 运行中云容器
 
-    R1->>Redis: SET model-refresh:global tokenA NX PX ttl
-    Redis-->>R1: OK（获得执行权）
-    R2->>Redis: SET model-refresh:global tokenB NX PX ttl
-    Redis-->>R2: nil（已有副本执行）
-    R2->>Redis: SET model-refresh:pending:global 1 EX 300s
-    R2-->>R2: 记录待补跑并立即返回（不扇出）
+    R1->>Redis: Lua tryAcquireOrMarkPending(global, tokenA, ttl, pendingKey)
+    Redis-->>R1: ACQUIRED（锁不存在则建锁并清旧 pending）
+    R2->>Redis: Lua tryAcquireOrMarkPending(global, tokenB, ttl, pendingKey)
+    Redis-->>R2: MARKED_PENDING（锁已存在则同一脚本内写 pending 标记）
+    R2-->>R2: 立即返回（不扇出，不阻塞 HTTP 请求）
     R1->>R1: 启动续租，按最新配置执行全量扇出（并发 ≤5，同工作区 Memo 等既有优化不变）
-    R1->>R1: 本轮结束，Lua 原子检查 pending 与归属
+    R1->>R1: 本轮结束，Lua releaseOrContinue(tokenA, lockKey, pendingKey)
     alt pending 存在
-        R1->>Redis: 删除 pending 并保持锁（返回 CONTINUE）
+        R1->>Redis: delete pending 并保持锁（返回 CONTINUE）
         R1->>R1: 进入下一轮，按最新配置再次扇出
     else 无 pending
-        R1->>Redis: 删除锁（返回 RELEASED）
+        R1->>Redis: delete lock（返回 RELEASED）
     end
     R1->>H: 每台运行中云容器仍各自收到最新清单
 ```
@@ -433,7 +439,7 @@ sequenceDiagram
 设计要点：
 
 1. **覆盖范围**：`applyGlobalModelRefresh` 使用 `model-refresh:global`；`pushModelProvisionForTenant` 使用 `model-refresh:tenant:<tenantId>`。同一轮扇出内既有优化（按 `resourceWorkspaceId` 复用 `ModelProvision`、活跃会话批量查询、并发上限 5、单台失败隔离、逐台送达）保持不变。
-2. **合并与补跑语义**：保留原进程内 single-flight 的「同 tick 合并、轮次中新触发结束后补跑」语义并扩展到跨副本。非持有者在锁被占用时写 pending 标记后立即返回（不阻塞 HTTP 请求）；持有者续租并在轮次结束用 Lua 原子判定 pending→继续或释放，避免丢触发。持有者若中途丢锁，记录 `lease-lost`，当前轮可完成既有推送，后续触发重新竞争锁，不重复创建锁。
+2. **合并与补跑语义**：保留原进程内 single-flight 的「同 tick 合并、轮次中新触发结束后补跑」语义并扩展到跨副本。获取侧使用**单条原子 Lua `tryAcquireOrMarkPending`**（锁不存在则建锁并清旧 pending 返回 `ACQUIRED`；锁存在则同一脚本内写 pending 返回 `MARKED_PENDING`），释放侧使用**单条原子 Lua `releaseOrContinue`**（token 匹配且 pending 存在则删 pending 并继续持有锁，否则删锁释放），双侧共同闭合「获取失败→写 pending」与「检查→释放」的丢唤醒竞态，不丢失最终配置。非持有者不阻塞 HTTP 请求直接返回；持有者续租并在轮次结束补跑或释放。持有者若中途丢锁，记录 `lease-lost`，当前轮可完成既有推送，后续触发重新竞争锁，不重复创建锁。
 3. **降级**：Redis 不可用时回退到既有进程内 single-flight 并将触发队列收敛，记录 `warn` 与降级计数；推送为 best-effort，不回滚配置保存。
 4. **取消/等待**：保持现有 `POST /internal/model-config/refresh` 202 与后台异步执行口径，不新增同步等待接口。
 
@@ -498,12 +504,13 @@ flowchart LR
 | 容器状态 CAS 后、Outbox 入队前进程崩溃 | 回执缺失 | 对账巡检以容器镜像真实状态兜底；入队失败保留既有钩子重试 |
 | Outbox 重复投递或租约过期被重复认领 | 目标端重复处理 | 目标端 `handleReady` / `handleTerminal` / `revokeByHost` 幂等 + CAS；`eventId` 唯一防重复入队 |
 | 死信隔离导致回调不再自动投递 | 云容器可能停留中间态 | 对账兜底收敛 agent-api 侧状态；终态凭据撤销由 agent-api 终态处理路径同步撤销；死信告警可观测 |
-| 同主机就绪/终态并发乱序 | 终态先到后不建默认会话（正确）或副作用顺序异常 | 同主机顺序屏障 + 目标端幂等状态判断 |
-| 对账误判正常启动/停止 | 云容器被错误推进 | 仅依据 `cloudcontainers` 明确状态（online/终态）行动；中间态/证据缺失跳过并告警；陈旧阈值覆盖正常回调窗口 |
+| 同主机就绪/终态并发乱序 | 终态先到后不建默认会话（正确）或副作用顺序异常 | 按 `(target, hostId)` 的顺序屏障（同毫秒按事件优先级与 `_id`）+ 目标端幂等状态判断；`admin-api` 撤销不被阻塞 |
+| 对账误判正常启动/停止/销毁中 | 云容器被错误推进，甚至提前释放存储 | 仅依据 `cloudcontainers` 明确已收口状态（`online` / `exited` / `failed`）行动；`destroying` 视为销毁进行中跳过并告警；中间态/证据缺失跳过；陈旧阈值覆盖正常回调窗口 |
+| 目标地址未配置导致 Outbox 堆积 | 本地/测试环境持续入队或死信告警 | 客户端 `!configured` 时对应回调不入队（保持现状 no-op 语义）；启动告警保留 |
 | 对账跨租户查询绕过工作区插件 | 数据越权风险 | 系统任务显式清空 ALS，仅调用内部处理函数；不向用户暴露结果，不修改可见性口径 |
 | 分布式锁租约过期被其他副本进入 | 并发处理同一云容器 | 续租心跳；等待/执行有界；Mongo CAS 与幂等收尾保证最终一致；丢锁记录告警 |
 | Redis 不可用 | 用户操作失败或后台任务停摆 | 用户互斥/模型下发降级进程内协调；后台巡检跳过本轮恢复后续跑；记录降级指标 |
-| 模型刷新 pending 标记与锁释放竞态 | 最终配置漏推 | Lua 原子检查 pending 并在存在时继续持有锁进入补跑 |
+| 模型刷新获取/释放竞态丢唤醒 | 最终配置漏推 | 获取侧 `tryAcquireOrMarkPending` 与释放侧 `releaseOrContinue` 均为单条原子 Lua 脚本，双侧闭合竞态窗口 |
 | 拆分引入隐式行为变化或循环依赖 | 回归缺陷 | 门面保持导出面与调用契约；依赖单向；既有测试全量回归 + 模块化测试增量 |
 | `CloudControllerClient` 统一错误映射导致错误类型变化 | 上层错误文案/分支回归 | 显式保留两种错误映射策略并按方法沿用；单测覆盖两套语义 |
 
@@ -520,7 +527,9 @@ flowchart LR
 | 中间态对账触发依据 | 超时即强制流转 | 仅依据 `cloudcontainers` 真实状态证据 | 证据驱动 | 避免误杀正常慢启动/停止流程；与现有状态机口径一致 |
 | 去重/互斥协调实现 | 新增 Redlock/第三方库 | 现有 Redis 单实例 `SET NX PX` + Lua 安全释放/续租 | 现有 Redis 自研轻量原语 | 无新基础设施/依赖；满足单云容器串行、后台单飞需求；Mongo CAS 兜底正确性 |
 | 锁不可用降级 | 所有路径 fail-closed | 用户操作/模型下降低级进程内；后台巡检 fail-closed 跳过 | 分层降级 | 用户操作不因协调设施短暂故障整体不可用；后台巡检优先避免多副本重复 |
-| 模型刷新并发合并 | 仅跳过后续触发 | 分布式 single-flight + pending 补跑 | 带补跑的 single-flight | 保留既有「轮次中变更结束后生效」语义，避免丢最终配置 |
+| 模型刷新并发合并 | 仅跳过后续触发 | 分布式 single-flight + pending 补跑（获取/释放双侧原子 Lua） | 带补跑的 single-flight | 保留既有「轮次中变更结束后生效」语义，避免丢最终配置与丢唤醒竞态 |
+| 顺序屏障作用域 | 仅按 `hostId`（阻塞跨目标投递） | 按 `(target, hostId)` 且仅约束 agent-api 生命周期回调 | `(target, hostId)` | 保证 `billing.revoke-by-host` 独立投递不被 `agent-api` 重试阻塞；同毫秒按事件优先级与 `_id` 确定顺序 |
+| 对账终态证据 | 含 `destroying`（直接收敛） | 仅 `exited` / `failed` 已收口终态 | `exited` / `failed` | `destroying` 归档未开始且旧 Pod 可能仍写盘，提前终态会过早释放存储；等待实际收口 |
 | 超大 Service 拆分方式 | 直接拆散调用方/改导出 | 保留原门面与导出、内部按职责模块化 | 保留门面 | 控制重构风险，调用方与既有测试零感知，行为零回归 |
 | `CloudControllerClient` 错误映射 | 统一为一种错误类型 | 统一底层传输 + 按方法保留两种错误映射 | 保留双策略 | 满足去重同时不改合同与上层错误分支语义 |
 
@@ -538,6 +547,25 @@ flowchart LR
 | 约束 | 观测规范 | pino 原生签名、错误进 `err`、禁止 `console`（含 migrations），不记录凭据/请求头/敏感 payload |
 | 约束 | 配置校验 | 新增正整数配置项缺省走默认、非法显式值 fail-fast（沿用现有配置解析口径） |
 | 约束 | 零数据迁移 | 不新增存量回填；历史中间态云容器由对账自动收敛 |
+
+#### 6.2.1 新增环境变量配置汇总
+
+| 变量 | 所属服务 | 默认值 | 说明 |
+|---|---|---|---|
+| `CLOUD_CALLBACK_POLL_INTERVAL_MS` | cloud-controller | 2000 | 生命周期回调 Outbox 投递轮询间隔（正整数） |
+| `CLOUD_CALLBACK_LEASE_MS` | cloud-controller | 30000 | Outbox 租约时长（正整数；到期可被其他副本重新认领） |
+| `CLOUD_CALLBACK_MAX_ATTEMPTS` | cloud-controller | 60 | 可重试失败的最大尝试次数，达到后置 `failed=true` 隔离 |
+| `CLOUD_CALLBACK_BACKOFF_MAX_MS` | cloud-controller | 60000 | 指数退避上限（附 ±20% 抖动） |
+| `CLOUD_HOST_RECONCILE_INTERVAL_MS` | agent-api | 60000 | 中间态云容器对账周期（`<=0` 关闭，便于测试/运维止损） |
+| `CLOUD_HOST_RECONCILE_AFTER_MS` | agent-api | 120000 | 中间态陈旧阈值，仅处理超过该时长的 `STARTING` / `STOPPING` 云容器 |
+| `CLOUD_HOST_RECONCILE_BATCH_SIZE` | agent-api | 50 | 单轮对账扫描批次上限（正整数） |
+| `DISTRIBUTED_LOCK_TTL_MS` | agent-api | 30000 | 分布式锁默认租约 TTL（正整数；各键可按需覆盖） |
+| `DISTRIBUTED_LOCK_RENEW_INTERVAL_MS` | agent-api | 10000 | 持有期间续租心跳间隔（默认 TTL/3；正整数） |
+| `DISTRIBUTED_LOCK_WAIT_MS` | agent-api | 30000 | 用户操作类 keyed 互斥等待超时（正整数） |
+| `DISTRIBUTED_LOCK_CALLBACK_WAIT_MS` | agent-api | 4000 | 回调处理类 keyed 互斥等待超时（正整数，小于回调客户端 5s 超时） |
+| `MODEL_REFRESH_PENDING_TTL_MS` | agent-api | 300000 | 模型刷新待补跑标记有效期（正整数） |
+
+> 既有 `CLOUD_STORAGE_RECONCILE_MS`（agent-api，默认 300000、最短 60000）口径保持不变，仅接入分布式巡检锁。
 
 ## 7. 项目结构
 
@@ -568,9 +596,9 @@ docs/knowledges/domain/
 
 本节点只定义验证维度，测试矩阵、用例清单与执行编排由下游「实现方案」节点展开：
 
-- **Outbox 契约与投递层**：入队幂等（重复 eventId 忽略）、`ready` / `terminal` / `revokeByHost` 载荷快照、租约认领互斥、同主机顺序屏障、可重试/不可重试错误分类、退避与最大尝试死信、进程重启后续投、启动索引同步 fail-fast、停机排空。
-- **状态对账层**：`STARTING` + `online` → `handleReady`；`STARTING/STOPPING` + 终态（含 `mustFailure`）→ `handleTerminal` 且存储快照映射一致；中间态/证据缺失不改状态；陈旧阈值与批次过滤；单台失败隔离；与实时回调并发时串行幂等；跨租户查询不越权。
-- **分布式锁与多副本协同层**：`SET NX PX` 互斥、安全释放只删自身 token、续租与丢锁告警、等待超时；模型刷新并发只执行一轮、轮次中触发补跑、pending 与释放原子性；云存储巡检每轮只一个副本执行、长执行续租、Redis 不可用降级/跳过；云容器 `host`/`user` 互斥跨实例串行、Redis 不可用回退进程内。
+- **Outbox 契约与投递层**：入队幂等（重复 eventId 忽略）、`ready` / `terminal` / `revokeByHost` 载荷快照、租约认领互斥、按 `(target, hostId)` 顺序屏障（`agent-api` 故障不阻塞 `admin-api` 撤销、同毫秒 `ready` 先于 `terminal`/`_id` 兜底、屏障命中释放对齐 `nextAttemptAt`）、目标客户端未配置不入队、可重试/不可重试错误分类、退避与最大尝试死信、进程重启后续投、启动索引同步 fail-fast、停机排空。
+- **状态对账层**：`STARTING` + `online` → `handleReady`；仅 `STARTING/STOPPING` + 已收口终态 `exited`/`failed`（含 `mustFailure`）→ `handleTerminal` 且存储快照映射一致；`destroying` 视为销毁进行中跳过不提前释放存储；中间态/证据缺失不改状态；`containerId: null` 窗口边界说明；陈旧阈值与批次过滤；单台失败隔离；与实时回调并发时串行幂等；跨租户查询不越权。
+- **分布式锁与多副本协同层**：`SET NX PX` 互斥、安全释放只删自身 token、续租与丢锁告警、等待超时；模型刷新 `tryAcquireOrMarkPending` / `releaseOrContinue` 原子脚本覆盖获取/释放竞态、并发只执行一轮、轮次中触发补跑；云存储巡检每轮只一个副本执行、长执行续租、Redis 不可用降级/跳过；云容器 `host`/`user` 互斥跨实例串行、Redis 不可用回退进程内。
 - **重构等价层**：拆分后的三个 Service 门面在既有单测与关键副作用断言（含无返回值写操作、CAS 条件、错误文案、导出工具）下与拆分前行为一致；`CloudControllerClient` 两种错误映射策略与超时/网络/非 JSON 响应语义不回归。
 - **集成/API 层**：Internal 回调端点幂等与状态码语义回归；模型刷新 202 与异步执行不变；多副本模拟下无重复巡检/推送；服务重启窗口内回调最终收敛。
 
@@ -604,11 +632,11 @@ docs/knowledges/domain/
 
 ## 10. 验收标准
 
-- [ ] 新增 `cloudcallbackoutbox` 集合与 `CallbackOutboxDispatcher`：`ready` / `terminal` / `revokeByHost` 入队幂等、租约认领、同主机顺序、指数退避与死信隔离、重启续投与停机排空；启动索引同步 fail-fast。
+- [ ] 新增 `cloudcallbackoutbox` 集合与 `CallbackOutboxDispatcher`：`ready` / `terminal` / `revokeByHost` 入队幂等（目标未配置不入队）、租约认领、按 `(target, hostId)` 顺序屏障（`admin-api` 撤销独立不阻塞、同毫秒确定性排序、屏障命中对齐 `nextAttemptAt`）、指数退避与死信隔离、重启续投与停机排空；启动索引同步 fail-fast。
 - [ ] `cloud-controller` 生命周期钩子不再依赖进程内短重试投递回调，目标服务短暂不可达超过原窗口后恢复可自动收敛；计费 Outbox 行为不变。
-- [ ] `agent-api` 新增 `STARTING` / `STOPPING` 中间态云容器定期对账，证据驱动复用 `handleReady` / `handleTerminal`，含存储快照组装、批次与失败隔离、与回调并发串行幂等。
+- [ ] `agent-api` 新增 `STARTING` / `STOPPING` 中间态云容器定期对账，仅依据已收口证据（`online` 或 `exited` / `failed`，`destroying` 视为销毁进行中跳过）复用 `handleReady` / `handleTerminal`，含存储快照组装、批次与失败隔离、与回调并发串行幂等；`containerId: null` 窗口由 Outbox 与创建回滚兜底。
 - [ ] 新增 Redis 分布式锁原语（`SET NX PX` + 安全释放 + 续租 + 有界等待），`CloudHostService` 的 `hostMutex` / `userMutex` 已迁移并保留既有错误路径与降级策略。
-- [ ] 模型下发实现跨副本 single-flight：全局与租户维度并发触发合并、轮次中触发补跑、Redis 不可用降级；每台运行中云容器仍各自收到推送且既有并发/失败隔离语义不变。
+- [ ] 模型下发实现跨副本 single-flight：全局与租户维度获取侧 `tryAcquireOrMarkPending` 与释放侧 `releaseOrContinue` 均为原子 Lua，获取/释放竞态不丢唤醒；并发触发合并、轮次中触发补跑、Redis 不可用降级；每台运行中云容器仍各自收到推送且既有并发/失败隔离语义不变。
 - [ ] 云存储对账调度每轮仅一个副本执行，执行期间续租，Redis 不可用跳过本轮并恢复后续跑。
 - [ ] `cloud-storage-service.ts`、`cloud-host-service.ts`、`cloud-controller/storage-service.ts` 按 §2.3 职责拆分并保留原门面/导出/行为，既有单测与契约行为零回归。
 - [ ] `CloudControllerClient` 重复底层请求实现统一，保留两种既有错误映射策略与全部公共方法语义。
