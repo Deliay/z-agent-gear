@@ -48,8 +48,13 @@ export default function WorkloadLogsDialog({
   containerStatus,
 }: WorkloadLogsDialogProps) {
   const hidden = useDocumentHidden();
-  // 用上一次查询结果派生轮询条件：首查先以 pollInterval=0 执行，数据返回后再决定是否开启 5s 轮询
-  const [hasUnsettledLogs, setHasUnsettledLogs] = useState(false);
+  // 用上一次查询结果派生轮询条件：首查先以 pollInterval=0 执行，数据返回后再决定是否开启 5s 轮询；
+  // 快照按 containerId 隔离，切换容器重开时不会残留上一个容器的 5000ms 轮询。
+  const [pollSnapshot, setPollSnapshot] = useState<{
+    containerId: string;
+    logs: CloudWorkloadLogData[];
+  }>({ containerId: '', logs: [] });
+  const pollLogs = pollSnapshot.containerId === containerId ? pollSnapshot.logs : [];
 
   // 独立查询：轮询刷新容器列表不打断本对话框（frontend-rules：对话框状态独立于列表）。
   // 仅在「标签页可见 && 容器非终态 && 存在未收敛记录」时以 5s 轮询自动推进。
@@ -61,7 +66,7 @@ export default function WorkloadLogsDialog({
       pollInterval: deriveWorkloadLogsPollInterval({
         hidden,
         containerStatus,
-        logs: hasUnsettledLogs ? [{ status: 'RUNNING' }] : [],
+        logs: pollLogs,
       }),
     },
   );
@@ -73,11 +78,16 @@ export default function WorkloadLogsDialog({
   }, [open]);
 
   const logs = useMemo(() => data?.adminCloudContainerWorkloadLogs ?? [], [data]);
+  const logsUnsettled = useMemo(() => hasUnsettledWorkloadLogs(logs), [logs]);
 
   useEffect(() => {
-    const next = hasUnsettledWorkloadLogs(logs);
-    setHasUnsettledLogs((prev) => (prev === next ? prev : next));
-  }, [logs]);
+    setPollSnapshot((prev) => {
+      const prevUnsettled =
+        prev.containerId === containerId && hasUnsettledWorkloadLogs(prev.logs);
+      if (prev.containerId === containerId && prevUnsettled === logsUnsettled) return prev;
+      return { containerId, logs };
+    });
+  }, [containerId, logs, logsUnsettled]);
   // 保留用户选中的记录：轮询刷新后仍按 id 定位，仅在记录消失时回退首条（不重置选择）
   const selected: CloudWorkloadLogData | null =
     logs.find((item) => item.id === selectedId) ?? logs[0] ?? null;

@@ -272,4 +272,59 @@ describe('WorkloadLogsDialog (T-FP9)', () => {
     expect(mocks.refetch).toHaveBeenCalled();
   });
 
+
+  it('T-CCT-LOGS7: switching container after close starts the new query with pollInterval 0 (no stale polling)', () => {
+    mocks.useQuery.mockImplementation((_doc: unknown, options?: { variables?: { containerId?: string } }) => {
+      if (options?.variables?.containerId === 'c1') {
+        return {
+          data: { adminCloudContainerWorkloadLogs: [log({ status: 'RUNNING' })] },
+          loading: false,
+          error: undefined,
+          refetch: mocks.refetch,
+        };
+      }
+      return { data: undefined, loading: true, error: undefined, refetch: mocks.refetch };
+    });
+
+    const { rerender } = render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker-1"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 5000, skip: false });
+
+    rerender(
+      <WorkloadLogsDialog
+        open={false}
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker-1"
+        containerStatus="ONLINE"
+      />,
+    );
+    mocks.useQuery.mockClear();
+
+    rerender(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c2"
+        containerName="zag-worker-2"
+        containerStatus="ONLINE"
+      />,
+    );
+
+    const c2Calls = mocks.useQuery.mock.calls.filter(
+      (call) => (call[1] as { variables?: { containerId?: string } })?.variables?.containerId === 'c2',
+    );
+    expect(c2Calls.length).toBeGreaterThan(0);
+    for (const call of c2Calls) {
+      expect(call[1]).toMatchObject({ pollInterval: 0, skip: false });
+    }
+  });
+
 });

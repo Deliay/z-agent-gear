@@ -5,13 +5,18 @@ import {
   ADMIN_CLOUD_WORKLOADS,
   ADMIN_CLOUD_WORKLOAD_LOGS,
 } from '@/graphql/queries';
+import type {
+  CloudContainerData,
+  CloudWorkloadData,
+  CloudWorkloadLogData,
+} from '@/graphql/types';
 import {
   expectNoHorizontalOverflow,
   renderWithProviders,
   setViewport,
 } from '@/test/browser';
 
-function container(overrides: Record<string, unknown> = {}) {
+function container(overrides: Partial<CloudContainerData> = {}): CloudContainerData {
   return {
     id: 'c1',
     name: 'zag-worker-abc123',
@@ -28,28 +33,50 @@ function container(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const WORKLOAD = {
-  id: 'w1',
-  name: 'node-env',
-  initScript: 'echo init',
-  postScript: null,
-  paramSchema: [
-    { key: 'version', label: '版本', type: 'TEXT', options: [], defaultValue: '22' },
-  ],
-  dependsOnWorkloadIds: [],
-  isPreset: false,
-  workloadKind: 'STANDARD',
-  harnessType: null,
-  harnessKey: null,
-  displayName: null,
-  acpCommand: null,
-  acpArgs: null,
-  probeCommand: null,
-  visibility: 'GLOBAL',
-  visibleTenantIds: [],
-  createdAt: '2026-10-01T00:00:00Z',
-  updatedAt: '2026-10-01T00:00:00Z',
-};
+function workload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData {
+  return {
+    id: 'w1',
+    name: 'node-env',
+    initScript: 'echo init',
+    postScript: null,
+    paramSchema: [
+      { key: 'version', label: '版本', type: 'TEXT', options: [], defaultValue: '22' },
+    ],
+    dependsOnWorkloadIds: [],
+    isPreset: false,
+    workloadKind: 'STANDARD',
+    harnessType: null,
+    harnessKey: null,
+    displayName: 'node-env',
+    acpCommand: null,
+    acpArgs: [],
+    probeCommand: null,
+    visibility: 'PUBLIC',
+    visibleTenantIds: [],
+    createdAt: '2026-10-01T00:00:00Z',
+    updatedAt: '2026-10-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function workloadLog(overrides: Partial<CloudWorkloadLogData> = {}): CloudWorkloadLogData {
+  return {
+    id: 'l1',
+    containerId: 'c-ex',
+    workloadId: 'w1',
+    workloadName: 'setup-node',
+    phase: 'INIT',
+    status: 'SUCCESS',
+    script: 'echo "hello"',
+    params: {},
+    required: false,
+    exitCode: 0,
+    log: 'hello\n',
+    startedAt: '2026-10-14T10:00:35Z',
+    finishedAt: '2026-10-14T10:00:40Z',
+    ...overrides,
+  };
+}
 
 describe('CloudContainersPage（browser）', () => {
   it('T-CCT-B1: keeps the open start dialog and focused param input across a polling refresh', async () => {
@@ -67,14 +94,14 @@ describe('CloudContainersPage（browser）', () => {
         },
         {
           request: { query: ADMIN_CLOUD_WORKLOADS },
-          result: { data: { adminCloudWorkloads: [WORKLOAD] } },
+          result: { data: { adminCloudWorkloads: [workload()] } },
         },
         {
           request: { query: ADMIN_CLOUD_CONTAINERS },
           delay: 400,
           result: {
             data: {
-              adminCloudContainers: [container()],
+              adminCloudContainers: [container({ name: 'zag-worker-refreshed' })],
               adminCloudContainerControlPlane: { online: true, message: null },
             },
           },
@@ -93,25 +120,32 @@ describe('CloudContainersPage（browser）', () => {
     expect(inputEl.value).toBe('20');
     expect(document.activeElement).toBe(inputEl);
 
-    // 模拟标签页切到后台再切回：恢复可见会立即补拉一次（延迟 400ms，期间 loading=true 且保留旧 data）
+    // 模拟标签页切到后台：等待一帧确认 hidden=true 已提交，再切回可见触发补拉
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
     document.dispatchEvent(new Event('visibilitychange'));
     // 等待补拉进入 loading=true（仍保留旧 data）阶段
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // 刷新期间不卸载页面/弹窗、不丢失输入与焦点
+    // 补拉延迟期间不卸载页面/弹窗、不丢失旧数据/输入与焦点
     await expect.element(screen.getByText('启动容器运行时实例')).toBeVisible();
+    await expect.element(screen.getByText('zag-worker-abc123')).toBeVisible();
     const inputAfterRefresh = screen.getByLabelText('版本').element() as HTMLInputElement;
     expect(inputAfterRefresh.value).toBe('20');
     expect(document.activeElement).toBe(inputAfterRefresh);
-    expect(screen.getByText('zag-worker-abc123').element()).toBeTruthy();
 
-    // 等待补拉完成仍保持输入
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // 等待补拉完成：新数据到达（证明 refetch 确实发生）且输入/焦点仍保持
+    await expect.element(screen.getByText('zag-worker-refreshed')).toBeVisible();
     await expect.element(screen.getByText('启动容器运行时实例')).toBeVisible();
-    expect((screen.getByLabelText('版本').element() as HTMLInputElement).value).toBe('20');
+    const inputAfterReload = screen.getByLabelText('版本').element() as HTMLInputElement;
+    expect(inputAfterReload.value).toBe('20');
+    expect(document.activeElement).toBe(inputAfterReload);
+    expect(document.body.textContent).not.toContain('zag-worker-abc123');
+
+    delete (document as unknown as { hidden?: boolean }).hidden;
   });
 
   it('T-CCT-B2: disables force destroy on terminal rows, keeps logs usable and has no horizontal overflow', async () => {
@@ -142,23 +176,7 @@ describe('CloudContainersPage（browser）', () => {
           },
           result: {
             data: {
-              adminCloudContainerWorkloadLogs: [
-                {
-                  id: 'l1',
-                  containerId: 'c-ex',
-                  workloadId: 'w1',
-                  workloadName: 'setup-node',
-                  phase: 'INIT',
-                  status: 'SUCCESS',
-                  script: 'echo "hello"',
-                  params: {},
-                  required: false,
-                  exitCode: 0,
-                  log: 'hello\n',
-                  startedAt: '2026-10-14T10:00:35Z',
-                  finishedAt: '2026-10-14T10:00:40Z',
-                },
-              ],
+              adminCloudContainerWorkloadLogs: [workloadLog()],
             },
           },
         },
