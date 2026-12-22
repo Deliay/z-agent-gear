@@ -281,7 +281,7 @@ export default function CloudStorageSection() {
         <div className="min-w-0">
           <h3 className="text-lg font-medium text-foreground">云存储</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            云存储归属当前工作区，创建成功即开始按小时计费；销毁云容器时自动归档。
+            云存储归属当前工作区，创建成功即开始按小时计费；停止云容器时可选归档（归档后按半价计费）。
           </p>
         </div>
         <Button type="button" onClick={() => setCreateOpen(true)}>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { toast } from 'sonner';
 import { Cloud } from 'lucide-react';
@@ -19,6 +19,12 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { QueryError } from '@/components/ui/query-error';
 import { LoadingSkeleton } from '@/components/ui/skeleton';
 import { formatDateTime, formatOnlineDuration } from '@/lib/format';
+import { useDocumentHidden } from '@/hooks/useDocumentHidden';
+import {
+  deriveContainersPollInterval,
+  getRefreshErrorMessage,
+  isTerminalContainerStatus,
+} from '@/lib/cloud-container-polling';
 import ContainerStatusBadge from '@/components/cloud-containers/ContainerStatusBadge';
 import StartContainerDialog from '@/components/cloud-containers/StartContainerDialog';
 import DestroyConfirmDialog from '@/components/cloud-containers/DestroyConfirmDialog';
@@ -27,9 +33,11 @@ import { CONTAINER_PURPOSE_LABELS } from '@/components/cloud-containers/labels';
 import * as T from '@/lib/table-styles'
 
 export default function CloudContainersPage() {
-  // 10s 轮询（Apollo v4：加载分支必须 `loading && !data`，否则每次轮询卸载整页）
+  const hidden = useDocumentHidden();
+  const prevHiddenRef = useRef(hidden);
+  // 10s 轮询，标签页隐藏时暂停（Apollo v4：加载分支必须 `loading && !data`，否则每次轮询卸载整页）
   const { data, loading, error, refetch } = useQuery<GetAdminCloudContainersQuery>(ADMIN_CLOUD_CONTAINERS, {
-    pollInterval: 10000,
+    pollInterval: deriveContainersPollInterval(hidden),
   });
   // 启动对话框可选的工作负载；独立查询，不影响容器轮询
   const {
@@ -45,11 +53,46 @@ export default function CloudContainersPage() {
   const [destroying, setDestroying] = useState<CloudContainerData | null>(null);
   const [destroyBusy, setDestroyBusy] = useState(false);
   const [logsFor, setLogsFor] = useState<CloudContainerData | null>(null);
+  const lastRefreshErrorRef = useRef<string | null>(null);
 
-  const containers = data?.adminCloudContainers ?? [];
+  const containers = useMemo(() => data?.adminCloudContainers ?? [], [data]);
   const workloads = workloadsData?.adminCloudWorkloads ?? [];
   // 降级提示由契约字段承载（控制面在线标记），而非依赖 Apollo error
   const controlPlaneOffline = data?.adminCloudContainerControlPlane?.online === false;
+
+  // 从隐藏切回可见时立即补拉一次最新数据（不引入第二个轮询源）
+  useEffect(() => {
+    if (prevHiddenRef.current && !hidden) {
+      void refetch();
+    }
+    prevHiddenRef.current = hidden;
+  }, [hidden, refetch]);
+
+  // 初始加载失败走整页错误态；已有数据后的刷新失败保留列表并 toast 提示（同一错误不重复刷屏）
+  useEffect(() => {
+    if (error && data) {
+      const message = getRefreshErrorMessage(error);
+      if (lastRefreshErrorRef.current !== message) {
+        lastRefreshErrorRef.current = message;
+        toast.error(message);
+      }
+    } else if (!error) {
+      lastRefreshErrorRef.current = null;
+    }
+  }, [error, data]);
+
+  // 确认框打开期间容器若经轮询进入终态，关闭确认框避免误提交
+  useEffect(() => {
+    if (!destroying) return;
+    const latest = containers.find((item) => item.id === destroying.id) ?? destroying;
+    if (isTerminalContainerStatus(latest.status)) {
+      setDestroying(null);
+    }
+  }, [containers, destroying]);
+
+  const liveLogsFor = logsFor
+    ? containers.find((item) => item.id === logsFor.id) ?? logsFor
+    : null;
 
   const handleStart = async (
     purpose: CloudContainerPurpose,
@@ -63,6 +106,11 @@ export default function CloudContainersPage() {
 
   const handleDestroyConfirm = async () => {
     if (!destroying) return;
+    const latest = containers.find((item) => item.id === destroying.id) ?? destroying;
+    if (isTerminalContainerStatus(latest.status)) {
+      setDestroying(null);
+      return;
+    }
     setDestroyBusy(true);
     try {
       await destroyContainer({
@@ -184,7 +232,11 @@ export default function CloudContainersPage() {
                         variant="ghost-danger"
                         size="sm"
                         aria-label={`强制销毁 ${container.name}`}
-                        onClick={() => setDestroying(container)}
+                        disabled={isTerminalContainerStatus(container.status)}
+                        onClick={() => {
+                          if (isTerminalContainerStatus(container.status)) return;
+                          setDestroying(container);
+                        }}
                       >
                         强制销毁
                       </Button>
@@ -224,6 +276,7 @@ export default function CloudContainersPage() {
         }}
         containerId={logsFor?.id ?? ''}
         containerName={logsFor?.name ?? ''}
+        containerStatus={liveLogsFor?.status}
       />
     </div>
   );

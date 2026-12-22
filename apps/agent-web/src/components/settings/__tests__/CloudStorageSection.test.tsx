@@ -348,4 +348,15 @@ describe('CloudStorageSection', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认复原' }))
     expect(await screen.findByText('没有复原该云存储的权限')).toBeInTheDocument()
   })
+
+  it('T-CCT-STORAGE1 云存储说明明确停止云容器时可选归档', () => {
+    mockStorages([makeStorage()])
+    render(<CloudStorageSection />)
+
+    expect(
+      screen.getByText('云存储归属当前工作区，创建成功即开始按小时计费；停止云容器时可选归档（归档后按半价计费）。'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/销毁云容器时自动归档/)).not.toBeInTheDocument()
+  })
+
 })
