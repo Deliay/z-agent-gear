@@ -307,4 +307,29 @@ describe('StartContainerDialog (T-FP5/T-FP6/T-FP7)', () => {
       ]),
     );
   });
+
+  it('T-CCT-DIALOG1: renders 运行环境（standard） and Harness（harness） groups without the old title', () => {
+    const standard = workload({ id: 's1', name: 'Docker', workloadKind: 'STANDARD' });
+    const harness = workload({ id: 'h1', name: 'OpenCode', workloadKind: 'HARNESS' });
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={() => {}}
+        workloads={[standard, harness]}
+        onStart={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByText('运行环境（standard）')).toBeDefined();
+    expect(screen.getByText('Harness（harness）')).toBeDefined();
+    expect(screen.queryByText('容器运行时实例（harness）')).toBeNull();
+  });
+
+  it('T-CCT-DIALOG1: does not render the Harness heading when only standard workloads exist', () => {
+    renderDialog();
+    expect(screen.getByText('运行环境（standard）')).toBeDefined();
+    expect(screen.queryByText('Harness（harness）')).toBeNull();
+    expect(screen.queryByText('容器运行时实例（harness）')).toBeNull();
+  });
+
 });

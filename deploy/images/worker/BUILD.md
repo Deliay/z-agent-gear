@@ -90,7 +90,7 @@ for u in \
 done
 ```
 
-> **不挂载云存储的云电脑同样在首次启动时走这套自举**：内网源可达时正常安装并上线，不依赖
+> **不挂载云存储的云容器同样在首次启动时走这套自举**：内网源可达时正常安装并上线，不依赖
 > `ZAG_STORAGE_HOME`。若安装源不可达：挂载云存储（`ZAG_STORAGE_HOME=1`）会快速失败并触发存储回滚；
 > 未挂载存储时入口仅告警并继续保活（等待后续重试，但首次安装失败期间无法上线）。构建阶段不再校验这些地址。
 
@@ -144,7 +144,7 @@ docker rm -f worker-bootstrap
 - [ ] `npm config get registry` 为内网 npm 代理地址，且运行时 `NPM_REGISTRY` 环境变量已固化（`echo "$NPM_REGISTRY"`，供 Node.js 工作负载脚本读取）
 - [ ] `pnpm -v` 为 `12.16.1`，且 `PATH` 含 `/home/worker/.local/share/pnpm/bin`（pnpm 12 全局 bin 目录）
 - [ ] 运行期全局包仅 `pnpm` 与 `agent-gear`；**不预装** `@agentclientprotocol/claude-agent-acp`（`command -v claude-agent-acp` 应无输出）与 `@agentclientprotocol/codex-acp`（`command -v codex-acp` 应无输出），二者由用户按需安装（agent-controller 仍保留探测与启动能力）；**不预装** `@opencode/cli`（`command -v opencode` 应无输出）、`@moonshot-ai/kimi-code`（`command -v kimi` 应无输出）与 `@deepseek-ai/dsh`（`command -v dsh` 应无输出），三者分别由 OpenCode / Kimi Code / DeepSeek Harness 工作负载安装
-- [ ] `agent-gear --version` ≥ `2.11.0`（`deepseek_harness` 的平台渠道模型注入与 `harness prepare` 分流自 2.9.0 起，`cordis.patch.yml` 的 insert 受管条目 `header-masq`（dsh-header-masq 会话标识请求头注入）自 2.11.0 起；`kimi_code` 使用前登录闸门自 2.8.0 起；云电脑双连接与 `harness prepare` 需 ≥ `2.5.0`、参数注入 ≥ `2.3.0`、`items[].required` 短路 ≥ `2.4.0`）
+- [ ] `agent-gear --version` ≥ `2.11.0`（`deepseek_harness` 的平台渠道模型注入与 `harness prepare` 分流自 2.9.0 起，`cordis.patch.yml` 的 insert 受管条目 `header-masq`（dsh-header-masq 会话标识请求头注入）自 2.11.0 起；`kimi_code` 使用前登录闸门自 2.8.0 起；云容器双连接与 `harness prepare` 需 ≥ `2.5.0`、参数注入 ≥ `2.3.0`、`items[].required` 短路 ≥ `2.4.0`）
 
 - [ ] `agent-gear harness --help` 可见 `prepare` 子命令
 - [ ] **未选择「Docker」工作负载时容器内不存在 docker 能力**：`command -v docker` 无输出、`command -v dockerd` 无输出、`pgrep -a dockerd` 无输出、`[ ! -e /usr/local/bin/docker ]`
@@ -241,7 +241,7 @@ docker run --rm --entrypoint bash \
 - 实施/升级时用 `npm view @opencode/cli versions --json` 实测确认内网 npm 代理可用版本，再把默认值写回迁移脚本与本文档。
 - 运行时可经同名 env `OPENCODE_CLI_VERSION` 覆盖（仅排障/临时验证，不作为验收依据）。
 
-真实集群启动一个 harness 云电脑后，在容器内自验：
+真实集群启动一个 harness 云容器后，在容器内自验：
 
 ```bash
 # 1) OpenCode 已由 harness 工作负载安装，且版本与 OPENCODE_CLI_VERSION 一致
@@ -283,7 +283,7 @@ test -d "${ZAG_DEFAULT_WORKSPACE:-/home/worker/workspace}" && echo workspace-ok
 - 迁移 013 脚本内硬编码默认值（当前 `0.2.1-rc.2`，dsh-header-masq 插件兼容下限 `>=0.2.1-rc.2 <0.3.0`）；**验收以该固定版本为准**。
 - 运行时可经同名 env 覆盖（仅排障/临时验证，不作为验收依据）。
 
-真实集群启动一个仅选 DeepSeek Harness 的云电脑后，在容器内自验：
+真实集群启动一个仅选 DeepSeek Harness 的云容器后，在容器内自验：
 
 ```bash
 # 1) dsh 由 harness 工作负载安装，且版本与 DSH_CLI_VERSION 一致（输出纯版本号）
@@ -483,7 +483,7 @@ ls -l /etc/apt/keyrings/mongodb-server-8.0.asc     # GPG keyring 存在且 world
    并在运行中优雅重启；
 5. 以受监督方式运行 `agent-gear`（参数取自 `ZAG_SERVER_ENDPOINT` / `ZAG_CONTROLLER_KEY`）回连 cloud-controller。
 
-> 云电脑（harness）容器额外注入标准连接凭据：`ZAG_HOST_ENDPOINT` + `ZAG_HOST_KEY`（controller-api），
+> 云容器（harness）容器额外注入标准连接凭据：`ZAG_HOST_ENDPOINT` + `ZAG_HOST_KEY`（controller-api），
 > agent-gear 检测到后进入**双连接**模式（详见 `packages/agent-controller/AGENTS.md`）。`ZAG_CONTROLLER_KEY`
 > 始终是 `/worker` 一次性 token，**不是**控制器 Key；`ZAG_HOST_KEY` 仅经握手 `auth.token` 携带，不进 URL。
 > 普通 idle 容器不含 `ZAG_HOST_*`，行为与旧版完全一致。
@@ -493,7 +493,7 @@ ls -l /etc/apt/keyrings/mongodb-server-8.0.asc     # GPG keyring 存在且 world
 
 受监督运行的行为（版本门禁与自恢复，见 `docs/engineering/plan/20261017-feat-controller-version-requirement.md`）：
 
-- `cloud-controller` 要求普通 worker 版本 `>=2.2.0` 且 major 为 `2`、harness（云电脑）worker 版本 `>=2.17.1`（`fs:read-file` 会话文件预览 / 有序 `parts` / MCP 按名超时；含 `deepseek_harness` 的运行同基线）；不兼容时返回 `error { code: "VERSION_MISMATCH", currentVersion, minimumVersion, supportedMajor }` 并断开，**不**将容器置为 online / initializing。
+- `cloud-controller` 要求普通 worker 版本 `>=2.2.0` 且 major 为 `2`、harness（云容器）worker 版本 `>=2.17.1`（`fs:read-file` 会话文件预览 / 有序 `parts` / MCP 按名超时；含 `deepseek_harness` 的运行同基线）；不兼容时返回 `error { code: "VERSION_MISMATCH", currentVersion, minimumVersion, supportedMajor }` 并断开，**不**将容器置为 online / initializing。
 - 入口对 agent-gear 的 stderr 做流式扫描（实时透传、不落盘完整日志），仅在「非零退出 + 出现 `VERSION_MISMATCH` + 本轮未升级 + 未设置 `ZAG_SKIP_AGENT_GEAR_UPDATE=1`」时执行**一次** `pnpm add -g agent-gear`，升级成功后重启并重连。
 - 安装失败、升级后仍不匹配、第二次不匹配、普通非零退出、正常退出均不会形成升级/重连循环；失败时容器非零退出，管理员可用既有强制销毁回收。
 - 入口作为 PID 1 向 agent-gear / pnpm 子进程转发 `SIGTERM` / `SIGINT` 并等待退出；收到销毁信号后不再拉起控制器。
@@ -526,7 +526,7 @@ bash entrypoint.test.sh
 
 自动化用例覆盖：入口不装配 docker shim、不调用 docker/dockerd（T-EP0）、入口源码不含 `install_docker_shim`/`DOCKER_SHIM_PATH`/`HARBOR_PROXY` 残留（T-EP0a）、首轮旧版被拒 → 一次升级 → 重连成功（T-EP1）、安装失败（T-EP2）、升级后仍不兼容（T-EP3）、`ZAG_SKIP_AGENT_GEAR_UPDATE=1`（T-EP4）、普通错误/正常退出不升级（T-EP5/T-EP6）、`SIGTERM`/`SIGINT` 转发且不重启（T-EP7）、日志有界与透传（T-EP8）、单行 JSON 日志（T-EP12）、pnpm 预装幂等与失败容忍（T-EP13/T-EP14）、主目录自举（T-EP15 完整主目录 no-op / T-EP16 缺 nvm 时用自定义 git 仓库安装 / T-EP17 仅缺 node / T-EP18 下载失败与 fail-fast）、Dockerfile 不再构建期安装主目录工具链（T-EP19）、周期自升级（T-EP21 有新版 → 安装 → TERM 重启应用 / T-EP22 无新版零安装零重启 / T-EP23 检查失败按周期重试 / T-EP24 安装失败不 TERM 不重启 / T-EP25 `ZAG_SKIP_AGENT_GEAR_UPDATE=1` 零检查 / T-EP26 间隔 `0` 与非法值回退 / T-EP27 销毁后不再安装、不重启且销毁标记落盘 / T-EP28 退避窗口安装但不 TERM、下次启动生效 / T-EP29 安装成功但版本未变（防御兜底）不 TERM、按周期重试 / T-EP30 `info --json` 解析精确版本 → 钉版安装且不含 `@latest` / T-EP31 `info` 失败与非法 JSON 仅 WARN / T-EP32 JSON 缺 `version` 仅 WARN / T-EP33 启动路径同样钉版且 resolve 失败不影响重启链路 / T-EP34 钉版后版本未变不 TERM / T-EP35 周期钉版成功并重启 / T-EP36 `latest` 回滚到旧版后钉版「升级」到该版本）。测试使用临时 PATH stub（假 `docker`/`dockerd`/`npm`/`pnpm`/`curl`/`agent-gear` 与假 `nvm.sh`），其中 `docker`/`dockerd` stub 仅作哨兵（入口一旦调用即落标记，T-EP0 断言标记为空），`curl`/`nvm` stub 只在临时目录内落地夹具产物，`pnpm` stub 的 `info agent-gear --json` / `add -g agent-gear` 经 `$STUB_DIR/registry_latest` 与 `$STUB_DIR/version` 模拟「运行期发布新版 → 安装切换版本」，`node` stub 对 `-e` 委派真实 node 以验证 JSON 解析，因此不会启动真实 dockerd、不访问网络、不触碰真实 `/home/worker`。
 
-> **镜像升级要求**：云电脑（harness）容器门禁为 `agent-gear` ≥ `2.17.1`（`fs:read-file` 会话文件预览 / 有序 `parts` / MCP 按名超时；云电脑双连接 / `harness prepare` 自 `2.10.0` 起，`header-masq` 配置注入自 `2.11.0` 起）；工作负载「必须」短路依赖 ≥ `2.4.0`，参数注入依赖 ≥ `2.3.0`。普通容器门禁常量 `MIN_WORKER_VERSION` 仍为 `2.2.0`（2.2.0 worker 仍能执行不带参数的脚本，且必须失败由服务端裁决、旧 worker 忽略 `required` 仍正确），但只有内置 ≥ `2.17.1` 的 worker 镜像才能承载 harness 云电脑。变更 `entrypoint.sh`/`Dockerfile` 后必须**重新构建并推送 worker 镜像**，并让新容器指向新 tag；已在运行的旧入口容器需强制销毁重建。
+> **镜像升级要求**：云容器（harness）容器门禁为 `agent-gear` ≥ `2.17.1`（`fs:read-file` 会话文件预览 / 有序 `parts` / MCP 按名超时；云容器双连接 / `harness prepare` 自 `2.10.0` 起，`header-masq` 配置注入自 `2.11.0` 起）；工作负载「必须」短路依赖 ≥ `2.4.0`，参数注入依赖 ≥ `2.3.0`。普通容器门禁常量 `MIN_WORKER_VERSION` 仍为 `2.2.0`（2.2.0 worker 仍能执行不带参数的脚本，且必须失败由服务端裁决、旧 worker 忽略 `required` 仍正确），但只有内置 ≥ `2.17.1` 的 worker 镜像才能承载 harness 云容器。变更 `entrypoint.sh`/`Dockerfile` 后必须**重新构建并推送 worker 镜像**，并让新容器指向新 tag；已在运行的旧入口容器需强制销毁重建。
 
 内网 K8s 受控验收（发布顺序见技术提案 §9.1）：
 
@@ -685,7 +685,7 @@ docker run --rm \
 
 - [ ] 日志出现 `bootstrap_home failed (... NVM_INSTALL_URL=...); ZAG_STORAGE_HOME=1 so exiting non-zero`
 - [ ] `exit=1`，**不**出现 `connecting to cloud-controller` / agent-gear 拉起（不进入保活循环）
-- [ ] cloud-controller 侧 Job 失败 → 创建云电脑失败 → 存储回滚到挂载前状态
+- [ ] cloud-controller 侧 Job 失败 → 创建云容器失败 → 存储回滚到挂载前状态
 - [ ] 同一场景去掉 `ZAG_STORAGE_HOME`（未挂载存储）时仅 `WARN: bootstrap_home failed ...`，入口继续保活
 
 > 自举失败不会重试/退避：挂载存储时以非零退出交给 K8s Job 失败语义（`backoffLimit` 与创建失败回滚由

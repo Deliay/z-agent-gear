@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { RefreshCw } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { LoadingSkeleton } from '@/components/ui/skeleton';
 import { ADMIN_CLOUD_WORKLOAD_LOGS } from '@/graphql/queries';
 import type {
+  CloudContainerStatus,
   CloudWorkloadLogData,
   GetAdminCloudContainerWorkloadLogsQuery,
 } from '@/graphql/types';
@@ -21,31 +22,47 @@ import { formatDateTime } from '@/lib/format';
 import { formatParams } from '@/lib/workload-params';
 import { statusBadgeProps } from '@/lib/status-labels';
 import { REQUIRED_LABEL, WORKLOAD_LOG_PHASE_LABELS } from './labels';
+import { useDocumentHidden } from '@/hooks/useDocumentHidden';
+import {
+  deriveWorkloadLogsPollInterval,
+  hasUnsettledWorkloadLogs,
+  WORKLOAD_LOGS_POLL_INTERVAL_MS,
+} from '@/lib/cloud-container-polling';
+
+export { WORKLOAD_LOGS_POLL_INTERVAL_MS };
 
 interface WorkloadLogsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   containerId: string;
   containerName: string;
+  /** 当前容器最新状态（父级列表实时透传）；缺省时仅按日志收敛判断。 */
+  containerStatus?: CloudContainerStatus;
 }
-
-/** 执行记录轮询间隔：PRD 功能点 5 要求「执行中的记录实时可刷新」（5s，与容器列表同源节奏）。 */
-export const WORKLOAD_LOGS_POLL_INTERVAL_MS = 5000;
 
 export default function WorkloadLogsDialog({
   open,
   onOpenChange,
   containerId,
   containerName,
+  containerStatus,
 }: WorkloadLogsDialogProps) {
+  const hidden = useDocumentHidden();
+  // 用上一次查询结果派生轮询条件：首查先以 pollInterval=0 执行，数据返回后再决定是否开启 5s 轮询
+  const [hasUnsettledLogs, setHasUnsettledLogs] = useState(false);
+
   // 独立查询：轮询刷新容器列表不打断本对话框（frontend-rules：对话框状态独立于列表）。
-  // pollInterval 让「执行中」的记录在对话框打开期间自动推进到成功/失败/超时（PRD 功能点 5）。
+  // 仅在「标签页可见 && 容器非终态 && 存在未收敛记录」时以 5s 轮询自动推进。
   const { data, loading, error, refetch } = useQuery<GetAdminCloudContainerWorkloadLogsQuery>(
     ADMIN_CLOUD_WORKLOAD_LOGS,
     {
       variables: { containerId },
       skip: !open || !containerId,
-      pollInterval: WORKLOAD_LOGS_POLL_INTERVAL_MS,
+      pollInterval: deriveWorkloadLogsPollInterval({
+        hidden,
+        containerStatus,
+        logs: hasUnsettledLogs ? [{ status: 'RUNNING' }] : [],
+      }),
     },
   );
 
@@ -55,7 +72,12 @@ export default function WorkloadLogsDialog({
     if (!open) setSelectedId(null);
   }, [open]);
 
-  const logs = data?.adminCloudContainerWorkloadLogs ?? [];
+  const logs = useMemo(() => data?.adminCloudContainerWorkloadLogs ?? [], [data]);
+
+  useEffect(() => {
+    const next = hasUnsettledWorkloadLogs(logs);
+    setHasUnsettledLogs((prev) => (prev === next ? prev : next));
+  }, [logs]);
   // 保留用户选中的记录：轮询刷新后仍按 id 定位，仅在记录消失时回退首条（不重置选择）
   const selected: CloudWorkloadLogData | null =
     logs.find((item) => item.id === selectedId) ?? logs[0] ?? null;

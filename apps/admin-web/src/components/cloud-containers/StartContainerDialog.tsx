@@ -101,7 +101,7 @@ export default function StartContainerDialog({
     },
     {
       key: 'HARNESS',
-      title: '容器运行时实例（harness）',
+      title: 'Harness（harness）',
       items: workloads.filter((workload) => workload.workloadKind === 'HARNESS'),
     },
   ].filter((group) => group.items.length > 0);
