@@ -117,7 +117,7 @@ graph TD
 |------|---------|------|
 | 管理后台前端 | React 19、TypeScript（strict）、Apollo Client v4、Tailwind CSS v4、sonner toast | 沿用；新增文档可见性订阅与派生轮询条件 |
 | 前台前端 | React 19、TypeScript（strict） | 仅设置中心云存储说明文案调整 |
-| 测试 | Vitest + React Testing Library（jsdom） | 既有权重；同步前端单测断言 |
+| 测试 | Vitest + React Testing Library（jsdom） | 既有框架/套件；同步前端单测断言 |
 | 后端 API | Node.js + Express + GraphQL Yoga | 无变更 |
 | 数据库 / 缓存 | MongoDB / Redis | 无 Schema、索引、缓存键变更 |
 | 部署资料 | Bash 注释、K8s YAML 注释、Markdown | 仅术语清理，不改运行行为与配置值 |
