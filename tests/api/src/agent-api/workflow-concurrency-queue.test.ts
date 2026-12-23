@@ -15,7 +15,9 @@ import {
   gqlError,
   gqlRaw,
   HAS_MONGO,
+  homeWorkflowInstances,
   listAdminTools,
+  listWorkflowInstances,
   queryControllerConcurrency,
   queryWorkflowInstance,
   queryWorkflowNode,
@@ -106,7 +108,9 @@ describe('Workflow controller concurrency & queue API suite', () => {
       await db.collection('controllers').updateOne({ _id: oid(fake.controllerId) }, { $unset: { maxConcurrentWorkflows: 1 } });
       const legacy = await queryControllerConcurrency(user.token, fake.controllerId);
       expect(legacy.maxConcurrentWorkflows).toBe(2);
+      expect(legacy.workflowConcurrency.maxConcurrentWorkflows).toBe(2);
     }
+    const docBeforeInvalid = HAS_MONGO ? await readControllerDoc(fake.controllerId) : null;
     for (const invalid of [0, -1, 101]) {
       const err = await gqlError(
         `mutation($c: ID!,$m: Int!){ setControllerMaxConcurrentWorkflows(controllerId:$c,maxConcurrentWorkflows:$m){ id } }`,
@@ -114,8 +118,24 @@ describe('Workflow controller concurrency & queue API suite', () => {
         user.token,
       );
       expect(err.message).toBe('maxConcurrentWorkflows must be an integer between 1 and 100');
-      const doc = HAS_MONGO ? await readControllerDoc(fake.controllerId) : null;
-      if (doc) expect(doc.maxConcurrentWorkflows).not.toBe(invalid);
+      if (HAS_MONGO) {
+        expect(JSON.stringify(await readControllerDoc(fake.controllerId))).toBe(
+          JSON.stringify(docBeforeInvalid),
+        );
+      }
+    }
+    for (const invalid of [1.5, 'abc']) {
+      const err = await gqlError(
+        `mutation($c: ID!,$m: Int!){ setControllerMaxConcurrentWorkflows(controllerId:$c,maxConcurrentWorkflows:$m){ id } }`,
+        { c: fake.controllerId, m: invalid },
+        user.token,
+      );
+      expect(err.errors.length).toBeGreaterThan(0);
+      if (HAS_MONGO) {
+        expect(JSON.stringify(await readControllerDoc(fake.controllerId))).toBe(
+          JSON.stringify(docBeforeInvalid),
+        );
+      }
     }
     const updated = await setControllerMaxConcurrentWorkflows(user.token, fake.controllerId, 4);
     expect(updated.maxConcurrentWorkflows).toBe(4);
@@ -242,13 +262,13 @@ describe('Workflow controller concurrency & queue API suite', () => {
     ];
     const w1 = await createWorkflowWithNodes(user.token, fake, workspaceId, nodes, 'wcq4-w1');
     activeInstanceIds.push(w1.id);
-    const w2 = await startToAi(user, fake, workspaceId, 'b', 'wcq4-w2');
     const h = w1.nodes.find((n: any) => n.nodeKey === 'h');
     await completeHumanNode(user.token, w1.id, h.id, 'go');
     const ai1 = w1.nodes.find((n: any) => n.nodeKey === 'ai1');
     const ai2 = w1.nodes.find((n: any) => n.nodeKey === 'ai2');
-    const ai2Queued = w2.inst.nodes.find((n: any) => n.nodeKey === 'bai');
     const ai1Node = await waitWorkflowNodeStatus(user.token, w1.id, ai1.id, ['RUNNING']);
+    const w2 = await startToAi(user, fake, workspaceId, 'b', 'wcq4-w2');
+    const ai2Queued = w2.inst.nodes.find((n: any) => n.nodeKey === 'bai');
     await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2Queued.id, ['QUEUED']);
     const sessionId = String(ai1Node.sessionId);
     await callWorkflowTool(fake, fake.sessionToken(sessionId), sessionId, 'completeCurrentNode', { artifacts: [{ title: '结果', value: 'ok' }] });
@@ -269,15 +289,26 @@ describe('Workflow controller concurrency & queue API suite', () => {
 
   it('API-WCQ5 release to HUMAN wakes FIFO head and advances position', async () => {
     const { user, fake, workspaceId } = await setup('wcq5', 1);
-    const w1 = await startToAi(user, fake, workspaceId, 'a', 'wcq5-w1');
+    const w1Nodes = [
+      { nodeKey: 'ah', type: 'HUMAN', name: 'H1', stage: 'S', dependsOn: [], requiresWorktree: false },
+      { nodeKey: 'aai', type: 'AI', name: 'AI1', stage: 'S', prompts: ['执行'], artifactTitles: ['结果'], dependsOn: ['ah'], requiresWorktree: false, agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false } },
+      { nodeKey: 'ah2', type: 'HUMAN', name: 'H2', stage: 'S', dependsOn: ['aai'], requiresWorktree: false },
+    ];
+    const w1Inst = await createWorkflowWithNodes(user.token, fake, workspaceId, w1Nodes, 'wcq5-w1');
+    activeInstanceIds.push(w1Inst.id);
+    const w1h = w1Inst.nodes.find((n: any) => n.nodeKey === 'ah');
+    await completeHumanNode(user.token, w1Inst.id, w1h.id, 'go');
+    const w1 = { inst: w1Inst };
     const w2 = await startToAi(user, fake, workspaceId, 'b', 'wcq5-w2');
     const w3 = await startToAi(user, fake, workspaceId, 'c', 'wcq5-w3');
     const ai1 = w1.inst.nodes.find((n: any) => n.nodeKey === 'aai');
+    const h2 = w1.inst.nodes.find((n: any) => n.nodeKey === 'ah2');
     const ai2 = w2.inst.nodes.find((n: any) => n.nodeKey === 'bai');
     const ai3 = w3.inst.nodes.find((n: any) => n.nodeKey === 'cai');
     const ai1Node = await waitWorkflowNodeStatus(user.token, w1.inst.id, ai1.id, ['RUNNING']);
     await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2.id, ['QUEUED']);
-    await waitWorkflowNodeStatus(user.token, w3.inst.id, ai3.id, ['QUEUED']);
+    const w3Queued = await waitWorkflowNodeStatus(user.token, w3.inst.id, ai3.id, ['QUEUED']);
+    expect(w3Queued.queuePosition).toBe(2);
     const view = await queryControllerConcurrency(user.token, fake.controllerId);
     expect(view.workflowConcurrency.queue.map((q: any) => q.workflowInstanceId)).toEqual([w2.inst.id, w3.inst.id]);
     const sid = String(ai1Node.sessionId);
@@ -289,6 +320,23 @@ describe('Workflow controller concurrency & queue API suite', () => {
       return node?.queuePosition === 1 ? node : undefined;
     }, 20_000, 'wcq5 w3 position advance');
     expect(w3Node.queuePosition).toBeGreaterThanOrEqual(1);
+    expect((await queryWorkflowNode(user.token, w1.inst.id, ai1.id))?.status).toBe('DONE');
+    const h2Node = await waitWorkflowNodeStatus(user.token, w1.inst.id, h2.id, ['READY', 'RUNNING']);
+    expect(['READY', 'RUNNING']).toContain(h2Node.status);
+    const w1SlotReleased = HAS_MONGO ? await readWorkflowDoc(w1.inst.id) : null;
+    if (w1SlotReleased) {
+      expect(w1SlotReleased.concurrencySlotHeld).toBe(false);
+      expect(w1SlotReleased.concurrencySlotAcquiredAt).toBeNull();
+    }
+    const w2Doc = HAS_MONGO ? await readWorkflowDoc(w2.inst.id) : null;
+    if (w2Doc) {
+      expect(w2Doc.concurrencySlotHeld).toBe(true);
+      expect(w2Doc.queueSeq).toBeNull();
+      expect(w2Doc.queueClaimedAt).toBeNull();
+    }
+    const finalView = await queryControllerConcurrency(user.token, fake.controllerId);
+    expect(finalView.workflowConcurrency.queue[0].workflowInstanceId).toBe(w3.inst.id);
+    expect(finalView.workflowConcurrency.activeWorkflowCount).toBe(1);
   });
 
   it('API-WCQ6 parallel fan-out shares one slot and partial failure keeps slot', async () => {
@@ -373,14 +421,60 @@ describe('Workflow controller concurrency & queue API suite', () => {
     await waitWorkflowNodeStatus(user.token, w0.inst.id, ai0.id, ['RUNNING']);
     const w1 = await startToAi(user, fake, workspaceId, 'b', 'wcq8-w1');
     const ai1 = w1.inst.nodes.find((n: any) => n.nodeKey === 'bai');
-    await waitWorkflowNodeStatus(user.token, w1.inst.id, ai1.id, ['QUEUED']);
-    expect((await queryWorkflowNode(user.token, w1.inst.id, ai1.id))?.queuePosition).toBe(1);
+    const queuedNode = await waitWorkflowNodeStatus(user.token, w1.inst.id, ai1.id, ['QUEUED']);
+    expect(queuedNode.queuePosition).toBe(1);
+    expect(queuedNode.queuedAt).toBeTruthy();
+    expect(queuedNode.sessionId ?? null).toBeNull();
+    expect(queuedNode.startedAt ?? null).toBeNull();
+    expect(queuedNode.nextRetryAt ?? null).toBeNull();
+    // QUEUED 操作门：编辑/人工失败/打回/人工完成/重启均拒绝且不改变状态
+    const updateErr = await gqlError(
+      `mutation($i: ID!,$n: ID!){ updateWorkflowNode(instanceId:$i,nodeId:$n,input:{description:"改"}){ id } }`,
+      { i: w1.inst.id, n: ai1.id },
+      user.token,
+    );
+    expect(updateErr.message).toBe('节点「AIb」排队中，不可修改（仅从未开始过的节点可编辑）');
+    const failErr = await gqlError(
+      `mutation($i: ID!,$n: ID!){ failNode(instanceId:$i,nodeId:$n,reason:"x"){ id } }`,
+      { i: w1.inst.id, n: ai1.id },
+      user.token,
+    );
+    expect(failErr.message).toContain('QUEUED');
+    await expect(rejectNode(user.token, w1.inst.id, ai1.id, 'x')).rejects.toThrow();
+    await expect(completeHumanNode(user.token, w1.inst.id, ai1.id, 'x')).rejects.toThrow();
+    await expect(
+      restartNode(user.token, w1.inst.id, ai1.id, {
+        acpServerType: 'opencode',
+        modeId: null,
+        modelId: null,
+        initNewWorktree: false,
+      }),
+    ).rejects.toThrow();
+    expect((await queryWorkflowNode(user.token, w1.inst.id, ai1.id))?.status).toBe('QUEUED');
+    if (HAS_MONGO) {
+      const doc = await readWorkflowDoc(w1.inst.id);
+      const node = doc.nodes.find((n: any) => n.nodeId === ai1.id);
+      expect(node.queueIntent).toBe('START');
+      expect(node.queueTargetStatus).toBe('RUNNING');
+      expect(node.retryPhase ?? null).toBeNull();
+      expect(node.retryDeadlineAt ?? null).toBeNull();
+      const sessionCount = await (await getDb()).collection('sessions').countDocuments({
+        workflowInstanceId: w1.inst.id,
+      });
+      expect(sessionCount).toBe(0);
+    }
+    // 删除排队实例后队列不残留、不占槽
     await deleteWorkflowInstance(user.token, w1.inst.id);
+    // 释放占槽实例，让 W2 运行后人工失败，再以新的占槽实例使 restart 进入排队
+    await deleteWorkflowInstance(user.token, w0.inst.id);
     const w2 = await startToAi(user, fake, workspaceId, 'c', 'wcq8-w2');
     const ai2 = w2.inst.nodes.find((n: any) => n.nodeKey === 'cai');
     const running = await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2.id, ['RUNNING']);
     await failNode(user.token, w2.inst.id, ai2.id, '失败');
     await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2.id, ['FAILED']);
+    const w0b = await startToAi(user, fake, workspaceId, 'd', 'wcq8-w0b');
+    const ai0b = w0b.inst.nodes.find((n: any) => n.nodeKey === 'dai');
+    await waitWorkflowNodeStatus(user.token, w0b.inst.id, ai0b.id, ['RUNNING']);
     const restarted = await restartNode(user.token, w2.inst.id, ai2.id, {
       acpServerType: 'opencode',
       modeId: null,
@@ -593,6 +687,42 @@ describe('Workflow controller concurrency & queue API suite', () => {
     await callWorkflowTool(fake, fake.sessionToken(sid2), sid2, 'failCurrentNode', { reason: 'llm' });
     await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2.id, ['FAILED']);
     expect(n1.sessionId).toBeTruthy();
+    // 打回上游人类节点：会话 token 调 rejectCurrentNode 释放槽位并唤醒排队实例
+    const w3 = await startToAi(user, fake, workspaceId, 'c', 'wcq13-w3');
+    const ai3 = w3.inst.nodes.find((n: any) => n.nodeKey === 'cai');
+    const h3 = w3.inst.nodes.find((n: any) => n.nodeKey === 'ch');
+    const n3 = await waitWorkflowNodeStatus(user.token, w3.inst.id, ai3.id, ['RUNNING']);
+    const w4 = await startToAi(user, fake, workspaceId, 'd', 'wcq13-w4');
+    const ai4 = w4.inst.nodes.find((n: any) => n.nodeKey === 'dai');
+    const queued4 = await waitWorkflowNodeStatus(user.token, w4.inst.id, ai4.id, ['QUEUED']);
+    expect(queued4.nextRetryAt ?? null).toBeNull();
+    if (HAS_MONGO) {
+      const doc4 = await readWorkflowDoc(w4.inst.id);
+      const q4 = doc4.nodes.find((n: any) => n.nodeId === ai4.id);
+      expect(q4.nextRetryAt ?? null).toBeNull();
+      expect(q4.retryPhase ?? null).toBeNull();
+      expect(q4.retryDeadlineAt ?? null).toBeNull();
+    }
+    const sid3 = String(n3.sessionId);
+    const rej = await callWorkflowTool(fake, fake.sessionToken(sid3), sid3, 'rejectCurrentNode', { reason: '打回上游' });
+    expect(rej.isError).toBe(false);
+    const rejected = await waitWorkflowNodeStatus(user.token, w3.inst.id, ai3.id, ['REJECT']);
+    const upstream = await waitWorkflowNodeStatus(user.token, w3.inst.id, h3.id, ['REWORK']);
+    expect(rejected.status).toBe('REJECT');
+    expect(upstream.status).toBe('REWORK');
+    if (HAS_MONGO) {
+      const doc3 = await readWorkflowDoc(w3.inst.id);
+      expect(doc3.concurrencySlotHeld).toBe(false);
+      expect(doc3.concurrencySlotAcquiredAt).toBeNull();
+    }
+    await waitWorkflowNodeStatus(user.token, w4.inst.id, ai4.id, ['RUNNING']);
+    const view = await waitControllerConcurrency(
+      user.token,
+      fake.controllerId,
+      (v) => v.workflowConcurrency.activeWorkflowCount === 1 && v.workflowConcurrency.queuedWorkflowCount === 0,
+      'wcq13 final active=1 queued=0',
+    );
+    expect(view.workflowConcurrency.queue).toEqual([]);
   });
 
   it('API-WCQ14 periodic reconcile recovers expired claims, keeps fresh claims', async () => {
@@ -638,7 +768,7 @@ describe('Workflow controller concurrency & queue API suite', () => {
       const doc = await readWorkflowDoc(w3.inst.id);
       return doc?.queueClaimedAt === null && doc?.queueClaimToken === null ? doc : undefined;
     }, 30_000, 'wcq14 fresh claim expired and recovered', 500);
-  });
+  }, 60_000);
 
   it('API-WCQ15 HOL failed activation continues next; resumeFailed soft overlimit sibling drain', async () => {
     const { user, fake, workspaceId } = await setup('wcq15', 1);
@@ -705,20 +835,66 @@ describe('Workflow controller concurrency & queue API suite', () => {
     activeFakes.push(fb);
     activeControllerIds.push(fb.controllerId);
     const wb = await createWorkspace(user.token, fb.controllerId);
-    await startToAi(user, fake, workspaceId, 'a', 'wcq16-w1');
+    activeWorkspaceIds.push(wb);
+    const w1 = await startToAi(user, fake, workspaceId, 'a', 'wcq16-w1');
     const w2 = await startToAi(user, fake, workspaceId, 'b', 'wcq16-w2');
-    await startToAi(user, fb, wb, 'c', 'wcq16-w3');
-    await startToAi(user, fb, wb, 'd', 'wcq16-w4');
+    const w3 = await startToAi(user, fb, wb, 'c', 'wcq16-w3');
+    const w4 = await startToAi(user, fb, wb, 'd', 'wcq16-w4');
+    const ai1 = w1.inst.nodes.find((n: any) => n.nodeKey === 'aai');
+    const ai2 = w2.inst.nodes.find((n: any) => n.nodeKey === 'bai');
+    const ai3 = w3.inst.nodes.find((n: any) => n.nodeKey === 'cai');
+    const ai4 = w4.inst.nodes.find((n: any) => n.nodeKey === 'dai');
+    await waitWorkflowNodeStatus(user.token, w1.inst.id, ai1.id, ['RUNNING']);
+    await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2.id, ['QUEUED']);
+    await waitWorkflowNodeStatus(user.token, w3.inst.id, ai3.id, ['RUNNING']);
+    await waitWorkflowNodeStatus(user.token, w4.inst.id, ai4.id, ['RUNNING']);
+    const viewA1 = await queryControllerConcurrency(user.token, fake.controllerId);
+    expect(viewA1.workflowConcurrency.activeWorkflowCount).toBe(1);
+    expect(viewA1.workflowConcurrency.queuedWorkflowCount).toBe(1);
+    expect(viewA1.workflowConcurrency.slotsAvailable).toBe(0);
+    expect(viewA1.workflowConcurrency.queue[0].workflowInstanceId).toBe(w2.inst.id);
+    const viewB1 = await queryControllerConcurrency(user.token, fb.controllerId);
+    expect(viewB1.workflowConcurrency.maxConcurrentWorkflows).toBe(2);
+    expect(viewB1.workflowConcurrency.activeWorkflowCount).toBe(2);
+    expect(viewB1.workflowConcurrency.queuedWorkflowCount).toBe(0);
+    expect(viewB1.workflowConcurrency.slotsAvailable).toBe(0);
+    expect(viewB1.workflowConcurrency.queue).toEqual([]);
+    // 调大 F1 上限只唤醒 F1 队列，不影响 F2 配置与概览
     await setControllerMaxConcurrentWorkflows(user.token, fake.controllerId, 2);
-    const viewA = await queryControllerConcurrency(user.token, fake.controllerId);
-    const viewB = await queryControllerConcurrency(user.token, fb.controllerId);
-    expect(viewA.workflowConcurrency.maxConcurrentWorkflows).toBe(2);
-    expect(viewB.workflowConcurrency.maxConcurrentWorkflows).toBe(2);
-    expect(viewB.workflowConcurrency.activeWorkflowCount).toBeGreaterThanOrEqual(2);
+    await waitWorkflowNodeStatus(user.token, w2.inst.id, ai2.id, ['RUNNING']);
+    const viewA2 = await queryControllerConcurrency(user.token, fake.controllerId);
+    const viewB2 = await queryControllerConcurrency(user.token, fb.controllerId);
+    expect(viewA2.workflowConcurrency.activeWorkflowCount).toBe(2);
+    expect(viewA2.workflowConcurrency.queuedWorkflowCount).toBe(0);
+    expect(viewB2.workflowConcurrency.maxConcurrentWorkflows).toBe(2);
+    expect(viewB2.workflowConcurrency.activeWorkflowCount).toBe(2);
+    expect(viewB2.workflowConcurrency.queue).toEqual([]);
+    // 调小 F1 上限不中断在途实例，新任务进入 F1 自己的队列
     await setControllerMaxConcurrentWorkflows(user.token, fake.controllerId, 1);
+    expect((await queryWorkflowNode(user.token, w1.inst.id, ai1.id))?.status).toBe('RUNNING');
+    expect((await queryWorkflowNode(user.token, w2.inst.id, ai2.id))?.status).toBe('RUNNING');
+    const w5 = await startToAi(user, fake, workspaceId, 'e', 'wcq16-w5');
+    const ai5 = w5.inst.nodes.find((n: any) => n.nodeKey === 'eai');
+    const q5 = await waitWorkflowNodeStatus(user.token, w5.inst.id, ai5.id, ['QUEUED']);
+    expect(q5.queuePosition).toBe(1);
+    if (HAS_MONGO) {
+      const doc5 = await readWorkflowDoc(w5.inst.id);
+      expect(doc5.queueControllerId.toString()).toBe(fake.controllerId);
+    }
+    const w6 = await startToAi(user, fb, wb, 'f', 'wcq16-w6');
+    const ai6 = w6.inst.nodes.find((n: any) => n.nodeKey === 'fai');
+    const q6 = await waitWorkflowNodeStatus(user.token, w6.inst.id, ai6.id, ['QUEUED']);
+    expect(q6.queuePosition).toBe(1);
+    if (HAS_MONGO) {
+      const doc6 = await readWorkflowDoc(w6.inst.id);
+      expect(doc6.queueControllerId.toString()).toBe(fb.controllerId);
+    }
+    const viewA3 = await queryControllerConcurrency(user.token, fake.controllerId);
+    expect(viewA3.workflowConcurrency.queue.map((q: any) => q.workflowInstanceId)).toEqual([w5.inst.id]);
+    const viewB3 = await queryControllerConcurrency(user.token, fb.controllerId);
+    expect(viewB3.workflowConcurrency.queue.map((q: any) => q.workflowInstanceId)).toEqual([w6.inst.id]);
     const docB = HAS_MONGO ? await readControllerDoc(fb.controllerId) : null;
-    if (docB) expect(docB.maxConcurrentWorkflows).toBe(2);
-    expect(w2.inst.id).toBeTruthy();
+    if (docB) expect(docB.maxConcurrentWorkflows ?? 2).toBe(2);
   });
 
   it('API-WCQ17 in-flight claim deducts slotsAvailable and clamps non-negative', async () => {
@@ -757,6 +933,10 @@ describe('Workflow controller concurrency & queue API suite', () => {
     const detail = await queryWorkflowInstance(user.token, w2.inst.id);
     expect(detail.currentNodeNames).toEqual([]);
     expect(detail.nodes.find((n: any) => n.id === ai2.id).status).toBe('QUEUED');
+    const queuedNode = await queryWorkflowNode(user.token, w2.inst.id, ai2.id);
+    expect(queuedNode.status).toBe('QUEUED');
+    expect(queuedNode.queuedAt).toBeTruthy();
+    expect(queuedNode.queuePosition).toBe(1);
     const list = await listWorkflowInstances(user.token, { first: 50 });
     expect(list.items.some((item: any) => item.id === w2.inst.id)).toBe(true);
     const home = await homeWorkflowInstances(user.token);
@@ -764,6 +944,11 @@ describe('Workflow controller concurrency & queue API suite', () => {
     await archiveWorkflowInstance(user.token, w2.inst.id, true);
     const archived = await listWorkflowInstances(user.token, { archived: true, first: 50 });
     expect(archived.items.some((item: any) => item.id === w2.inst.id)).toBe(true);
+    expect((await queryWorkflowNode(user.token, w2.inst.id, ai2.id))?.status).toBe('QUEUED');
+    await deleteWorkflowInstance(user.token, w2.inst.id);
+    const afterDelete = await listWorkflowInstances(user.token, { first: 50 });
+    expect(afterDelete.items.some((item: any) => item.id === w2.inst.id)).toBe(false);
+    expect(await queryWorkflowInstance(user.token, w2.inst.id)).toBeNull();
   });
 
   it('API-WCQ19 child workflow independent queue + concurrencyNotice + tool descriptions', async () => {
@@ -794,6 +979,33 @@ describe('Workflow controller concurrency & queue API suite', () => {
     });
     expect(schema.data.inputSchema.description).toContain('不得同步等待');
     activeInstanceIds.push(res.data.id);
+    // 子工作流独立计槽：父仍占满 max=1 时子 AI 必须排队，不共享父槽
+    const childInstance = await waitFor(async () => {
+      const inst = await queryWorkflowInstance(user.token, res.data.id);
+      return inst ? inst : undefined;
+    }, 10_000, 'wcq19 child instance visible');
+    const childH = childInstance.nodes.find((n: any) => n.nodeKey === 'h');
+    const childAi = childInstance.nodes.find((n: any) => n.nodeKey === 'ai');
+    await completeHumanNode(user.token, res.data.id, childH.id, 'go');
+    const childQueued = await waitWorkflowNodeStatus(user.token, res.data.id, childAi.id, ['QUEUED']);
+    expect(childQueued.queuePosition).toBe(1);
+    expect((await queryWorkflowNode(user.token, parent.instanceId, parent.aiNodeId))?.status).toBe('RUNNING');
+    if (HAS_MONGO) {
+      const childDoc = await readWorkflowDoc(res.data.id);
+      expect(childDoc.queueControllerId.toString()).toBe(fake.controllerId);
+      expect(typeof childDoc.queueSeq).toBe('number');
+      expect(childDoc.concurrencySlotHeld).toBe(false);
+    }
+    // 父完成并释放槽位后子自动出队执行（父子无互等）
+    const parentDone = await callWorkflowTool(
+      fake,
+      parent.aiSessionToken,
+      parent.aiSessionId,
+      'completeCurrentNode',
+      { artifacts: [{ title: '结果', value: 'parent done' }] },
+    );
+    expect(parentDone.isError).toBe(false);
+    await waitWorkflowNodeStatus(user.token, res.data.id, childAi.id, ['RUNNING'], 30_000);
   });
 
   it('API-WCQ20 team tenant system workspace restore on dequeue', async () => {
