@@ -140,7 +140,7 @@ describe('ControllerWorkflowConcurrencySection 真实浏览器布局（T-WFQ-BRO
       refetch: vi.fn(),
     })
     const screen = await renderWithProviders(
-      <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />,
+      <ControllerWorkflowConcurrencySection controllerId="ctrl-1" controllerStatus="online" />,
       { withToaster: false },
     )
 

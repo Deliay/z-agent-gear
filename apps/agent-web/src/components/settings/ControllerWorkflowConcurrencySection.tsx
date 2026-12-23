@@ -50,6 +50,19 @@ function errorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
+function controllerStatusLabel(status: string): string {
+  switch (status) {
+    case 'offline':
+      return '离线'
+    case 'registering':
+      return '注册中'
+    case 'unbound':
+      return '未绑定'
+    default:
+      return status
+  }
+}
+
 interface ControllerWorkflowConcurrencySectionProps {
   controllerId: string
   /** 来自控制器列表的连接态；与单控制器查询的 status 共同决定离线提示 */
@@ -89,7 +102,10 @@ export default function ControllerWorkflowConcurrencySection({
   )
 
   const controller = data?.controller ?? null
-  const effectiveStatus = controllerStatus ?? controller?.status ?? null
+  // 单控制器轮询结果优先（5s 刷新连接态）；父级列表状态仅作首次加载/无查询结果时兜底
+  const effectiveStatus = controller?.status ?? controllerStatus ?? null
+  const controllerOnline = effectiveStatus === 'online'
+  const controllerNonOnline = effectiveStatus != null && !controllerOnline
   const controllerOffline = effectiveStatus === 'offline'
   const concurrency: ControllerWorkflowConcurrencyData | null =
     controller?.workflowConcurrency ?? null
@@ -170,16 +186,19 @@ export default function ControllerWorkflowConcurrencySection({
     </div>
   )
 
-  const offlineNotice = controllerOffline ? (
+  const offlineNotice = controllerNonOnline ? (
     <div
       role="status"
       aria-live="polite"
       data-testid="workflow-concurrency-offline-notice"
+      data-controller-status={effectiveStatus ?? undefined}
       className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-warning-text"
     >
       <Info className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 wrap-anywhere">
-        控制器离线，排队项暂停调度，恢复在线后自动唤醒；配置与概览保留最近展示。
+        {controllerOffline
+          ? '控制器离线，排队项暂停调度，恢复在线后自动唤醒；配置与概览保留最近展示。'
+          : `控制器当前非在线（${controllerStatusLabel(effectiveStatus ?? '')}），排队项暂停调度，恢复在线后自动唤醒；配置与概览保留最近展示。`}
       </span>
     </div>
   ) : null
@@ -217,6 +236,30 @@ export default function ControllerWorkflowConcurrencySection({
           <p className="wrap-anywhere font-medium">并发配置加载失败</p>
           <p className="wrap-anywhere text-xs text-muted-foreground">
             {errorMessage(error, '请检查网络或服务状态后重试')}
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={handleRetry}>
+            <RefreshCw className="size-3.5" />
+            重试
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  if (data && !controller) {
+    return (
+      <div className="min-w-0 space-y-4" data-testid="controller-workflow-concurrency-section">
+        {heading}
+        <div
+          role="alert"
+          data-testid="workflow-concurrency-controller-not-found"
+          className="min-w-0 space-y-2 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive-text"
+        >
+          <p className="wrap-anywhere font-medium">
+            控制器不存在或不可见（Controller not found）
+          </p>
+          <p className="wrap-anywhere text-xs text-muted-foreground">
+            无法读取或修改工作流并发配置；请返回控制器列表确认该控制器是否存在或已被删除。
           </p>
           <Button type="button" size="sm" variant="outline" onClick={handleRetry}>
             <RefreshCw className="size-3.5" />

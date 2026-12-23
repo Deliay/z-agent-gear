@@ -182,11 +182,19 @@ describe('ControllerWorkflowConcurrencySection 数据加载与默认值', () => 
     )
   })
 
-  it('controller=null 时安全默认，不崩溃', () => {
+  it('controller=null 时展示控制器不存在错误态，不展示默认 2 的可编辑表单', () => {
     h.useQuery.mockReturnValue(mockQueryResult({ data: { controller: null } }))
     renderSection()
-    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
-    expect(screen.getByTestId('workflow-concurrency-queue-empty')).toBeInTheDocument()
+
+    const error = screen.getByTestId('workflow-concurrency-controller-not-found')
+    expect(error).toHaveAttribute('role', 'alert')
+    expect(error).toHaveTextContent('Controller not found')
+    expect(error).toHaveTextContent('控制器不存在或不可见')
+    expect(screen.queryByTestId('workflow-concurrency-input')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('workflow-concurrency-save')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('workflow-concurrency-max')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    expect(h.refetch).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -428,5 +436,95 @@ describe('ControllerWorkflowConcurrencySection 轮询、错误与重试', () => 
     })
     expect(lastOptions().pollInterval).toBe(5000)
     unmount()
+  })
+})
+
+describe('ControllerWorkflowConcurrencySection 查询状态优先与非在线口径', () => {
+  function dataWithStatus(status: string | null | undefined) {
+    const base = concurrencyData()
+    return mockQueryResult({
+      data: {
+        controller: {
+          ...base.controller,
+          status,
+        },
+      },
+    })
+  }
+
+  it('controllerStatus=online 但查询返回 status=offline 时展示离线提示（轮询结果优先）', () => {
+    h.useQuery.mockReturnValue(dataWithStatus('offline'))
+    renderSection({ controllerStatus: 'online' })
+
+    const notice = screen.getByTestId('workflow-concurrency-offline-notice')
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice).toHaveAttribute('data-controller-status', 'offline')
+    expect(notice).toHaveTextContent('控制器离线')
+  })
+
+  it('controllerStatus=offline 但查询返回 status=online 时隐藏离线提示', () => {
+    h.useQuery.mockReturnValue(dataWithStatus('online'))
+    renderSection({ controllerStatus: 'offline' })
+
+    expect(screen.queryByTestId('workflow-concurrency-offline-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
+  })
+
+  it('查询 status 缺失时回退父级 controllerStatus 兜底', () => {
+    h.useQuery.mockReturnValue(dataWithStatus(undefined))
+    renderSection({ controllerStatus: 'offline' })
+    expect(screen.getByTestId('workflow-concurrency-offline-notice')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['offline', '控制器离线'],
+    ['registering', '控制器当前非在线（注册中）'],
+    ['unbound', '控制器当前非在线（未绑定）'],
+    ['suspended', '控制器当前非在线（suspended）'],
+  ])('非 online 状态 %s 展示暂停调度/恢复唤醒一致提示', (status, expectedText) => {
+    h.useQuery.mockReturnValue(dataWithStatus(status))
+    renderSection()
+
+    const notice = screen.getByTestId('workflow-concurrency-offline-notice')
+    expect(notice).toHaveTextContent(expectedText)
+    expect(notice).toHaveTextContent('排队项暂停调度')
+    expect(notice).toHaveTextContent('恢复在线后自动唤醒')
+  })
+
+  it('online 状态不展示非在线提示', () => {
+    h.useQuery.mockReturnValue(dataWithStatus('online'))
+    renderSection()
+    expect(screen.queryByTestId('workflow-concurrency-offline-notice')).not.toBeInTheDocument()
+  })
+
+  it('online↔offline 轮询切换提示时保持表单挂载、输入草稿与焦点不丢失', () => {
+    h.useQuery.mockReturnValue(dataWithStatus('online'))
+    const view = renderSection()
+    const input = screen.getByTestId('workflow-concurrency-input')
+    fireEvent.change(input, { target: { value: '5' } })
+    input.focus()
+    expect(screen.queryByTestId('workflow-concurrency-offline-notice')).not.toBeInTheDocument()
+
+    h.useQuery.mockReturnValue({ ...dataWithStatus('offline'), loading: true })
+    view.rerender(
+      <MemoryRouter>
+        <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('workflow-concurrency-offline-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('workflow-concurrency-input')).toBe(input)
+    expect(input).toHaveValue(5)
+    expect(document.activeElement).toBe(input)
+
+    h.useQuery.mockReturnValue({ ...dataWithStatus('online'), loading: true })
+    view.rerender(
+      <MemoryRouter>
+        <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByTestId('workflow-concurrency-offline-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('workflow-concurrency-input')).toBe(input)
+    expect(input).toHaveValue(5)
+    expect(document.activeElement).toBe(input)
   })
 })
