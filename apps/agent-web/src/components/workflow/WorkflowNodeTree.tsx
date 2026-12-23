@@ -14,11 +14,12 @@ import { artifactsOf } from '@/lib/artifact-owners'
 import { harnessLabel } from '@/lib/harness-labels'
 import {
   NODE_TYPE_LABELS,
-  nodeStatusLabel,
+  formatQueuedAt,
   nodeStatusVisual,
   retryProgressText,
+  workflowNodeQueueText,
 } from './WorkflowNodeTreeConstants'
-import { ChevronDown, ChevronRight, MessageSquare, RotateCcw, Pencil, RefreshCw, PanelRight, AlertCircle } from 'lucide-react'
+import { ChevronDown, ChevronRight, Clock, MessageSquare, RotateCcw, Pencil, RefreshCw, PanelRight, AlertCircle } from 'lucide-react'
 
 interface WorkflowNodeTreeProps {
   instance: WorkflowInstanceData
@@ -67,6 +68,7 @@ function NodeCard({
   const nodeLinks = pullRequestLinks.filter((link) => link.nodeId === node.id)
   const retryProgress = retryProgressText(node)
   const visual = nodeStatusVisual(node.status, node.type)
+  const queuedAtText = node.status === 'QUEUED' ? formatQueuedAt(node.queuedAt) : null
 
   // 头部行折叠/展开均展示（类型、标题、状态 badge、返工次数、会话按钮）；折叠仅隐藏内容区
   return (
@@ -110,8 +112,18 @@ function NodeCard({
         <span
           className={`rounded-full px-2 py-0.5 text-xs font-medium ${visual.badge}`}
         >
-          {nodeStatusLabel(node.status, node.type)}
+          {workflowNodeQueueText(node)}
         </span>
+        {queuedAtText && (
+          <span
+            data-testid={`node-queued-at-${node.id}`}
+            className="flex items-center gap-1 text-xs tabular-nums text-muted-foreground"
+            title={node.queuedAt ?? undefined}
+          >
+            <Clock className="size-3" />
+            进入排队 {queuedAtText}
+          </span>
+        )}
         {nodeLinks.map((link) =>
           link.prUrl ? (
             <a

@@ -416,10 +416,11 @@ export function resourceScopeStatusVisual(status?: ResourceScopeStatus | string 
 }
 
 /**
- * 工作流节点 8 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
+ * 工作流节点 9 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
  * - `REJECT` 并入 warning（静态琥珀，与 REWORK 的脉冲区分）
  * - `RETRY_FAILED` 并入 destructive
  * - `INITIALIZING` 并入 muted-foreground（等待中）
+ * - `QUEUED` 使用 info 色相但静态/虚线/浅色脊，与 RUNNING 脉冲+实底明确区分
  * - `READY`（主语义词）：人类节点待办 = Signal Amber「待审批」；
  *   非人类节点复用 READY 表示「等待上游」时，经 `workflowNodeStatusVisual(status, type)`
  *   降级为中性「待开始」（不误报待人工审批）。
@@ -437,6 +438,13 @@ export const WORKFLOW_NODE_STATUS_MATRIX: Record<WorkflowNodeStatus, WorkflowNod
     badge: 'bg-warning/15 text-warning-text',
     label: '待审批',
     spine: 'bg-warning',
+    tint: 'bg-card',
+  },
+  QUEUED: {
+    dot: 'bg-info',
+    badge: 'bg-card text-info-text border border-dashed border-info/60',
+    label: '排队中',
+    spine: 'bg-info/40',
     tint: 'bg-card',
   },
   RUNNING: {
@@ -568,6 +576,7 @@ export function workflowNodeStatusLabel(
 export const WORKFLOW_NODE_COLOR_VAR: Record<WorkflowNodeStatus, string> = {
   INITIALIZING: 'var(--color-muted-foreground)',
   READY: 'var(--color-warning)',
+  QUEUED: 'var(--color-queued)',
   RUNNING: 'var(--color-info)',
   DONE: 'var(--color-success)',
   REJECT: 'var(--color-warning)',

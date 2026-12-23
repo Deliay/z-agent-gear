@@ -256,7 +256,12 @@ export default function WorkflowsIndexPage() {
                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span className="min-w-0 truncate">
                         {wf.controller?.name || '未知控制器'} ·{' '}
-                        {wf.currentNodeNames[0] ?? wf.lastNodeName ?? '未开始'}
+                        {wf.currentNodeNames[0] ??
+                          (wf.lastNodeName
+                            ? wf.lastNodeStatus === 'QUEUED'
+                              ? `${wf.lastNodeName} · 排队中`
+                              : wf.lastNodeName
+                            : '未开始')}
                       </span>
                       {relativeUpdatedAt && (
                         <span

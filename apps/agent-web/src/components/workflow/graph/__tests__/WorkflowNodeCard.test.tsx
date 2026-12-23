@@ -56,6 +56,8 @@ function data(overrides: Partial<WorkflowGraphNodeData> = {}): WorkflowGraphNode
     model: 'gpt-4o',
     sessionId: 's1',
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     reworkCount: 0,
     prLinks: [],
     hasCheckRun: false,
@@ -158,6 +160,31 @@ describe('三段式信息架构（T-GC-C01 / C02 / C03）', () => {
     const badge = screen.getByTitle('返工 2 次')
     expect(badge.className).toContain('tabular-nums')
     expect(badge).toHaveTextContent('2')
+  })
+
+  it('QUEUED 节点展示静态排队中/排位/进入时间，不建连且无活动行', () => {
+    const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+    const { container } = renderCard({
+      status: 'QUEUED',
+      sessionId: 's-stale',
+      queuedAt,
+      queuePosition: 2,
+      approvalPending: false,
+      hasPendingInteraction: false,
+    })
+    const root = container.querySelector('[data-testid="workflow-node-card-n1"]') as HTMLElement
+    expect(root).toHaveAttribute('data-status', 'QUEUED')
+    const badge = screen.getByTestId('node-status-badge-n1')
+    expect(badge).toHaveTextContent('排队中')
+    expect(badge.className).toContain('border-dashed')
+    expect(badge.className).not.toContain('animate-pulse')
+    expect(screen.getByTestId('node-status-spine').className).toContain('bg-info/40')
+    expect(screen.getByTestId('node-status-spine').className).not.toContain('animate-pulse')
+    expect(screen.getByTestId('node-queue-text-n1')).toHaveTextContent('排队中 · 第 2 位')
+    expect(screen.getByTestId('node-queue-at-n1')).toHaveTextContent('进入排队 12-23 08:30')
+    expect(screen.queryByTestId('node-live-activity-n1')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('node-pending-interaction-n1')).not.toBeInTheDocument()
+    expect(mockActivity.args.at(-1)).toEqual({ sessionId: 's-stale', active: false })
   })
 
   it('状态徽标与状态色脊仍按七态渲染', () => {

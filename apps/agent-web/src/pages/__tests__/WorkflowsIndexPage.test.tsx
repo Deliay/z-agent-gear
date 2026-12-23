@@ -367,3 +367,38 @@ describe('WorkflowsIndexPage 资源未释放标识（T-WFRS-WEB8）', () => {
     expect(h.useQuery).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('WorkflowsIndexPage 排队中实例（QUEUED）', () => {
+  const queued = makeInstance({
+    id: 'wf-queued',
+    name: '排队实例',
+    nodes: [{ id: 'n1', name: '实现', type: 'AI', status: 'QUEUED' }],
+    lastNodeName: '实现',
+    lastNodeStatus: 'QUEUED',
+  })
+
+  beforeEach(() => {
+    setupHome({
+      workflowInstances: [queued],
+      controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
+    })
+  })
+
+  it('卡片展示排队中徽标与摘要，归入执行中筛选且不进入异常/其他', () => {
+    render(<WorkflowsIndexPage />)
+    const badge = screen.getByTestId('workflow-index-status')
+    expect(badge).toHaveAttribute('data-status', 'QUEUED')
+    expect(badge).toHaveTextContent('排队中')
+    expect(badge.className).toContain('border-dashed')
+    expect(screen.getByText(/实现 · 排队中/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: /存在执行中或返工中的节点/ }))
+    expect(screen.getByText('排队实例')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: /控制器不可用或存在失败/ }))
+    expect(screen.queryByText('排队实例')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: /其他（未开始、已完成等）/ }))
+    expect(screen.queryByText('排队实例')).not.toBeInTheDocument()
+  })
+})

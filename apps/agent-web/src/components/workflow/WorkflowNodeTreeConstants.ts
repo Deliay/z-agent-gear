@@ -1,4 +1,5 @@
 import type { WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
+import { formatShortDateTime } from '@/lib/format'
 import {
   WORKFLOW_NODE_COLOR_VAR,
   WORKFLOW_NODE_STATUS_MATRIX,
@@ -82,11 +83,36 @@ export function nodeStatusVisual(
   return workflowNodeStatusVisual(status, type)
 }
 
+/**
+ * 排队状态文案唯一派生（节点树/抽屉/卡片/画布共用）：
+ * - `QUEUED` 且有正整数 `queuePosition` → `排队中 · 第 N 位`
+ * - `QUEUED` 无有效排位 → `排队中`
+ * - 非 `QUEUED` → 回退既有类型感知状态文案
+ */
+export function workflowNodeQueueText(node: {
+  status: WorkflowNodeStatus | string
+  type?: WorkflowNodeType | null
+  queuePosition?: number | null
+}): string {
+  if (node.status !== 'QUEUED') return nodeStatusLabel(node.status, node.type)
+  const position = node.queuePosition
+  if (typeof position === 'number' && Number.isFinite(position) && position > 0) {
+    return `排队中 · 第 ${position} 位`
+  }
+  return '排队中'
+}
+
+/** 排队进入时间统一格式化（本地 `MM-DD HH:mm`）；缺失/非法值返回 null */
+export function formatQueuedAt(iso: string | null | undefined): string | null {
+  return formatShortDateTime(iso)
+}
+
 /** 首页聚合/实例摘要可提供的轻量节点信息（用于类型感知状态语义） */
 export interface InstanceStatusNode {
   name: string
   type: WorkflowNodeType
   status: WorkflowNodeStatus
+  queuePosition?: number | null
 }
 
 /**
@@ -118,7 +144,16 @@ export function instanceStatusText(instance: {
   }
   if (instance.lastNodeName && instance.lastNodeStatus) {
     const type = resolveLastNodeSemanticType(instance)
-    return `${instance.lastNodeName} · ${nodeStatusLabel(instance.lastNodeStatus, type)}`
+    const lastNode = instance.nodes?.find(
+      (node) => node.name === instance.lastNodeName && node.status === instance.lastNodeStatus,
+    )
+    const queuePosition = instance.lastNodeStatus === 'QUEUED' ? lastNode?.queuePosition : null
+    const label = workflowNodeQueueText({
+      status: instance.lastNodeStatus,
+      type,
+      queuePosition,
+    })
+    return `${instance.lastNodeName} · ${label}`
   }
   return '暂无执行中的节点'
 }

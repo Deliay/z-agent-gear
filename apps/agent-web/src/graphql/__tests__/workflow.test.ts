@@ -9,7 +9,16 @@ import {
   SET_WORKFLOW_ADDITIONAL_PROMPT,
   REMOVE_WORKFLOW_ADDITIONAL_PROMPT,
   UPDATE_CONFIGURED_WORKFLOW,
+  FAIL_WORKFLOW_NODE,
+  RESTART_NODE,
+  UPDATE_WORKFLOW_NODE,
 } from '../workflow'
+import {
+  GET_CONTROLLERS,
+  GET_CONTROLLER_WORKFLOW_CONCURRENCY,
+} from '../queries'
+import { SET_CONTROLLER_MAX_CONCURRENT_WORKFLOWS } from '../mutations'
+import { HOME_OVERVIEW } from '../home'
 
 describe('工作流 PR 联动 GraphQL 文档', () => {
   it('GET_WORKFLOW_INSTANCE 选择 additionalPrompts 与 pullRequestLinks', () => {
@@ -71,6 +80,46 @@ describe('工作流 PR 联动 GraphQL 文档', () => {
       UPDATE_CONFIGURED_WORKFLOW,
     ]) {
       expect(print(document)).toContain('preferredIsolationMode')
+    }
+  })
+
+  it('GET_WORKFLOW_INSTANCE 与节点 mutation 选择 queuedAt/queuePosition', () => {
+    const instanceDoc = print(GET_WORKFLOW_INSTANCE)
+    expect(instanceDoc).toContain('queuedAt')
+    expect(instanceDoc).toContain('queuePosition')
+    for (const doc of [UPDATE_WORKFLOW_NODE, FAIL_WORKFLOW_NODE, RESTART_NODE]) {
+      expect(print(doc)).toContain('queuedAt')
+      expect(print(doc)).toContain('queuePosition')
+    }
+  })
+
+  it('控制器并发 query/mutation 选择最小字段集且不注入共享列表查询', () => {
+    const queryDoc = print(GET_CONTROLLER_WORKFLOW_CONCURRENCY)
+    expect(queryDoc).toContain('controller(id: $controllerId)')
+    for (const field of [
+      'status',
+      'maxConcurrentWorkflows',
+      'workflowConcurrency',
+      'activeWorkflowCount',
+      'queuedWorkflowCount',
+      'slotsAvailable',
+      'workflowInstanceId',
+      'workflowInstanceName',
+      'queuedAt',
+      'position',
+    ]) {
+      expect(queryDoc).toContain(field)
+    }
+    const mutationDoc = print(SET_CONTROLLER_MAX_CONCURRENT_WORKFLOWS)
+    expect(mutationDoc).toContain('setControllerMaxConcurrentWorkflows(')
+    expect(mutationDoc).toContain('controllerId: $controllerId')
+    expect(mutationDoc).toContain('maxConcurrentWorkflows: $maxConcurrentWorkflows')
+    expect(mutationDoc).toContain('maxConcurrentWorkflows')
+    expect(mutationDoc).toContain('workflowConcurrency')
+
+    for (const sharedDoc of [print(GET_CONTROLLERS), print(HOME_OVERVIEW)]) {
+      expect(sharedDoc).not.toContain('maxConcurrentWorkflows')
+      expect(sharedDoc).not.toContain('workflowConcurrency')
     }
   })
 })

@@ -8,6 +8,7 @@ import {
   GRAPH_RANK_SEP,
   MAX_NODE_RESOURCES,
   buildGraphViewModel,
+  buildResourceOwnership,
   estimateNodeHeight,
   layoutGraphNodes,
   layoutSignature,
@@ -43,6 +44,8 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string }): WorkflowNo
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -253,6 +256,34 @@ describe('卡片视图模型（T-GC-U16）', () => {
     expect(view.nodes.find((item) => item.id === 'a1')!.data.approvalPending).toBe(false)
   })
 
+  it('QUEUED 节点透传 queuedAt/queuePosition 且不误判待审批/运行中', () => {
+    const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+    const view = buildGraphViewModel(
+      instance([
+        node({
+          id: 'q1',
+          type: 'AI',
+          status: 'QUEUED',
+          queuedAt,
+          queuePosition: 2,
+        }),
+      ]),
+    )
+    const data = view.nodes.find((item) => item.id === 'q1')!.data
+    expect(data.queuedAt).toBe(queuedAt)
+    expect(data.queuePosition).toBe(2)
+    expect(data.approvalPending).toBe(false)
+    // 排队中节点不进入实例资源归属的「执行中节点」集合
+    const ownership = buildResourceOwnership({
+      ...instance([
+        node({ id: 'q1', type: 'AI', status: 'QUEUED', queuedAt, queuePosition: 2 }),
+      ]),
+      additionalPrompts: [{ key: 'p1', value: '提示词' }],
+    })
+    expect(ownership.byNode.get('q1')).toEqual([])
+    expect(ownership.instanceResources.some((item) => item.kind === 'prompt')).toBe(true)
+  })
+
   it('PR 与资源单源：prLinks 唯一，resources 不含 PR', () => {
     const view = buildGraphViewModel(instance([node({ id: 'a' })]))
     // 节点级 PR 不进入 resources 由 graph-layout.resources 覆盖；此处断言 VM 不含运行时时序字段
@@ -398,5 +429,57 @@ describe('pickFocusWindow（执行中节点前后各 2 卡片窗口，T-GC-U17�
     expect(pickFocusWindow(sameLayer, ['c'], 0, 0)).toEqual(['c'])
     expect(pickFocusWindow(sameLayer, ['c'], 1, 0)).toEqual(['b', 'c'])
     expect(pickFocusWindow(sameLayer, ['a'], 0, 1)).toEqual(['a', 'd'])
+  })
+})
+
+describe('排队中节点轮询刷新（T-WFQ-GRAPH-UPDATE）', () => {
+  it('仅 queuePosition 或 queuedAt 变化时，buildGraphViewModel(previousNodes) 与 mergeGraphNodes 均替换该节点 data，未变化兄弟复用', () => {
+    const t1 = new Date(2026, 11, 23, 8, 30).toISOString()
+    const t2 = new Date(2026, 11, 23, 8, 45).toISOString()
+    const build = (
+      queuePosition: number,
+      queuedAt: string,
+      previousNodes?: ReturnType<typeof buildGraphViewModel>['nodes'],
+    ) =>
+      buildGraphViewModel(
+        instance([
+          node({ id: 'q1', type: 'AI', status: 'QUEUED', queuedAt, queuePosition }),
+          node({ id: 'q2', type: 'AI', status: 'QUEUED', queuedAt: t1, queuePosition: 4 }),
+        ]),
+        { previousNodes },
+      )
+
+    const before = build(3, t1)
+    expect(before.nodes[0].data.queuePosition).toBe(3)
+    expect(before.nodes[0].data.queuedAt).toBe(t1)
+
+    // 仅排位前移 3 → 2：q1 data 引用必须替换，q2 复用
+    const afterPosition = build(2, t1, before.nodes)
+    expect(afterPosition.nodes[0].data).not.toBe(before.nodes[0].data)
+    expect(afterPosition.nodes[0].data.queuePosition).toBe(2)
+    expect(afterPosition.nodes[0].data.queuedAt).toBe(t1)
+    expect(afterPosition.nodes[1].data).toBe(before.nodes[1].data)
+
+    // 仅进入排队时间刷新 t1 → t2：q1 data 引用必须替换，q2 继续复用
+    const afterTime = build(2, t2, afterPosition.nodes)
+    expect(afterTime.nodes[0].data).not.toBe(afterPosition.nodes[0].data)
+    expect(afterTime.nodes[0].data.queuedAt).toBe(t2)
+    expect(afterTime.nodes[0].data.queuePosition).toBe(2)
+    expect(afterTime.nodes[1].data).toBe(afterPosition.nodes[1].data)
+
+    // mergeGraphNodes 同样感知排队字段变化：替换变化节点并保留 measured，未变化节点原对象复用
+    const measuredQ1 = {
+      ...afterPosition.nodes[0],
+      measured: { width: 320, height: 140 },
+    }
+    const merged = mergeGraphNodes(
+      [measuredQ1, afterPosition.nodes[1]],
+      [afterTime.nodes[0], afterTime.nodes[1]],
+    )
+    expect(merged[0].data).toBe(afterTime.nodes[0].data)
+    expect(merged[0].data.queuePosition).toBe(2)
+    expect(merged[0].data.queuedAt).toBe(t2)
+    expect(merged[0].measured).toEqual({ width: 320, height: 140 })
+    expect(merged[1]).toBe(afterPosition.nodes[1])
   })
 })

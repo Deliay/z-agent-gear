@@ -894,6 +894,7 @@ export type WorkflowNodeStatus =
   | 'DONE'
   | 'FAILED'
   | 'INITIALIZING'
+  | 'QUEUED'
   | 'READY'
   | 'REJECT'
   | 'RETRY_FAILED'
@@ -2110,6 +2111,14 @@ export type TestWebhookEndpointMutationVariables = Exact<{
 
 export type TestWebhookEndpointMutation = { testWebhookEndpoint: { success: boolean, statusCode: number | null, error: string | null, durationMs: number } };
 
+export type SetControllerMaxConcurrentWorkflowsMutationVariables = Exact<{
+  controllerId: string | number;
+  maxConcurrentWorkflows: number;
+}>;
+
+
+export type SetControllerMaxConcurrentWorkflowsMutation = { setControllerMaxConcurrentWorkflows: { id: string, status: ControllerStatus, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } } };
+
 export type PersonalAccessTokenFieldsFragment = { id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string };
 
 export type CreatePersonalAccessTokenMutationVariables = Exact<{
@@ -2658,6 +2667,15 @@ export type NotificationSettingsQueryVariables = Exact<{ [key: string]: never; }
 
 export type NotificationSettingsQuery = { notificationSettings: { preferences: { categories: Array<{ category: NotificationCategory, enabled: boolean }>, quietHours: { enabled: boolean, startTime: string, endTime: string, timezone: string }, webActiveSuppression: { mode: SuppressionMode, delaySeconds: number } }, push: { enabled: boolean, vapidPublicKey: string | null, subscriptions: Array<{ id: string, userAgent: string | null, createdAt: string, lastUsedAt: string | null }> }, webhooks: Array<{ id: string, scope: WebhookScope, name: string, url: string, eventCategories: Array<NotificationCategory>, enabled: boolean, createdAt: string, lastDeliveryAt: string | null, lastDeliveryStatus: WebhookDeliveryStatus | null, secretSet: boolean }> } };
 
+export type ControllerWorkflowConcurrencyFieldsFragment = { id: string, status: ControllerStatus, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } };
+
+export type GetControllerWorkflowConcurrencyQueryVariables = Exact<{
+  controllerId: string | number;
+}>;
+
+
+export type GetControllerWorkflowConcurrencyQuery = { controller: { id: string, status: ControllerStatus, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } } | null };
+
 export type ResourceScopeFieldsFragment = { id: string, rootKind: ResourceScopeRootKind, rootId: string, rootName: string, controllerId: string, isolationMode: ResourceScopeIsolationMode, status: ResourceScopeStatus, degradeReason: string | null, releaseError: string | null, activeSessionCount: number, canRelease: boolean, canRetryRelease: boolean, resourceUnreleased: boolean, releasedAt: string | null, createdAt: string, updatedAt: string, children: Array<{ kind: ResourceScopeRootKind, id: string, name: string }>, gateways: Array<{ id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string, resourceScopeId: string | null }>, staleBindings: Array<{ controllerId: string, controllerName: string | null, status: ResourceScopeStaleBindingStatus, error: string | null, recordedAt: string }>, runtime: { cgroupV2: boolean, dockerProxy: boolean } | null };
 
 export type ReleaseResourceScopeMutationVariables = Exact<{
@@ -2717,7 +2735,7 @@ export type GetWorkflowInstanceQueryVariables = Exact<{
 }>;
 
 
-export type GetWorkflowInstanceQuery = { workflowInstance: { id: string, configuredWorkflowId: string | null, controllerId: string, workingDirectoryId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, resourceScopeRelation: ResourceScopeRelation | null, isolationMode: ResourceScopeIsolationMode | null, resourceUnreleased: boolean, workflowWorktreePath: string | null, workflowWorktreeBranch: string | null, pendingInteractionSessionIds: Array<string>, createdAt: string, updatedAt: string, resourceScope: { id: string, rootKind: ResourceScopeRootKind, rootId: string, rootName: string, controllerId: string, isolationMode: ResourceScopeIsolationMode, status: ResourceScopeStatus, degradeReason: string | null, releaseError: string | null, activeSessionCount: number, canRelease: boolean, canRetryRelease: boolean, resourceUnreleased: boolean, releasedAt: string | null, createdAt: string, updatedAt: string, children: Array<{ kind: ResourceScopeRootKind, id: string, name: string }>, gateways: Array<{ id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string, resourceScopeId: string | null }>, staleBindings: Array<{ controllerId: string, controllerName: string | null, status: ResourceScopeStaleBindingStatus, error: string | null, recordedAt: string }>, runtime: { cgroupV2: boolean, dockerProxy: boolean } | null } | null, workingDirectory: { id: string, name: string } | null, controller: { id: string, name: string } | null, nodes: Array<{ id: string, nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, status: WorkflowNodeStatus, stage: string, sessionId: string | null, prompts: Array<string> | null, artifactTitles: Array<string> | null, requiresWorktree: boolean | null, sortOrder: number | null, dependsOn: Array<string> | null, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, createdAt: string, startedAt: string | null, reworkedAt: string | null, reworkCount: number, retryCount: number, nextRetryAt: string | null, tokenUsage: number | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null, initNewWorktree: boolean } | null, rejectInfo: { reason: string, fromNodeId: string | null, at: string } | null, failInfo: { reason: string, source: string, at: string } | null }>, blackboard: Array<{ key: string, value: string, updatedAt: string }>, blackboardTrash: Array<{ key: string, value: string, updatedAt: string }>, additionalPrompts: Array<{ key: string, value: string }>, continuationHistory: Array<{ fromControllerId: string, fromWorkingDirectoryId: string, toControllerId: string, toWorkingDirectoryId: string, at: string }>, pullRequestLinks: Array<{ pullRequestId: string, prUrl: string | null, nodeId: string, nodeName: string | null, registeredAt: string, checkRunUrl: string | null, lastSyncedCommitSha: string | null, lastSyncAt: string | null, lastSyncError: string | null }> } | null };
+export type GetWorkflowInstanceQuery = { workflowInstance: { id: string, configuredWorkflowId: string | null, controllerId: string, workingDirectoryId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, resourceScopeRelation: ResourceScopeRelation | null, isolationMode: ResourceScopeIsolationMode | null, resourceUnreleased: boolean, workflowWorktreePath: string | null, workflowWorktreeBranch: string | null, pendingInteractionSessionIds: Array<string>, createdAt: string, updatedAt: string, resourceScope: { id: string, rootKind: ResourceScopeRootKind, rootId: string, rootName: string, controllerId: string, isolationMode: ResourceScopeIsolationMode, status: ResourceScopeStatus, degradeReason: string | null, releaseError: string | null, activeSessionCount: number, canRelease: boolean, canRetryRelease: boolean, resourceUnreleased: boolean, releasedAt: string | null, createdAt: string, updatedAt: string, children: Array<{ kind: ResourceScopeRootKind, id: string, name: string }>, gateways: Array<{ id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string, resourceScopeId: string | null }>, staleBindings: Array<{ controllerId: string, controllerName: string | null, status: ResourceScopeStaleBindingStatus, error: string | null, recordedAt: string }>, runtime: { cgroupV2: boolean, dockerProxy: boolean } | null } | null, workingDirectory: { id: string, name: string } | null, controller: { id: string, name: string } | null, nodes: Array<{ id: string, nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, status: WorkflowNodeStatus, stage: string, sessionId: string | null, prompts: Array<string> | null, artifactTitles: Array<string> | null, requiresWorktree: boolean | null, sortOrder: number | null, dependsOn: Array<string> | null, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, createdAt: string, startedAt: string | null, reworkedAt: string | null, reworkCount: number, retryCount: number, nextRetryAt: string | null, tokenUsage: number | null, queuedAt: string | null, queuePosition: number | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null, initNewWorktree: boolean } | null, rejectInfo: { reason: string, fromNodeId: string | null, at: string } | null, failInfo: { reason: string, source: string, at: string } | null }>, blackboard: Array<{ key: string, value: string, updatedAt: string }>, blackboardTrash: Array<{ key: string, value: string, updatedAt: string }>, additionalPrompts: Array<{ key: string, value: string }>, continuationHistory: Array<{ fromControllerId: string, fromWorkingDirectoryId: string, toControllerId: string, toWorkingDirectoryId: string, at: string }>, pullRequestLinks: Array<{ pullRequestId: string, prUrl: string | null, nodeId: string, nodeName: string | null, registeredAt: string, checkRunUrl: string | null, lastSyncedCommitSha: string | null, lastSyncAt: string | null, lastSyncError: string | null }> } | null };
 
 export type CreateWorkflowTemplateMutationVariables = Exact<{
   input: WorkflowTemplateInput;
@@ -2816,7 +2834,7 @@ export type UpdateWorkflowNodeMutationVariables = Exact<{
 }>;
 
 
-export type UpdateWorkflowNodeMutation = { updateWorkflowNode: { id: string, status: WorkflowNodeStatus } };
+export type UpdateWorkflowNodeMutation = { updateWorkflowNode: { id: string, status: WorkflowNodeStatus, queuedAt: string | null, queuePosition: number | null } };
 
 export type CompleteHumanNodeMutationVariables = Exact<{
   instanceId: string | number;
@@ -2825,7 +2843,7 @@ export type CompleteHumanNodeMutationVariables = Exact<{
 }>;
 
 
-export type CompleteHumanNodeMutation = { completeHumanNode: { id: string, status: WorkflowNodeStatus } };
+export type CompleteHumanNodeMutation = { completeHumanNode: { id: string, status: WorkflowNodeStatus, queuedAt: string | null, queuePosition: number | null } };
 
 export type RejectNodeMutationVariables = Exact<{
   instanceId: string | number;
@@ -2834,7 +2852,7 @@ export type RejectNodeMutationVariables = Exact<{
 }>;
 
 
-export type RejectNodeMutation = { rejectNode: { id: string, status: WorkflowNodeStatus } };
+export type RejectNodeMutation = { rejectNode: { id: string, status: WorkflowNodeStatus, queuedAt: string | null, queuePosition: number | null } };
 
 export type FailWorkflowNodeMutationVariables = Exact<{
   instanceId: string | number;
@@ -2843,7 +2861,7 @@ export type FailWorkflowNodeMutationVariables = Exact<{
 }>;
 
 
-export type FailWorkflowNodeMutation = { failNode: { id: string, status: WorkflowNodeStatus, failInfo: { reason: string, source: string, at: string } | null } };
+export type FailWorkflowNodeMutation = { failNode: { id: string, status: WorkflowNodeStatus, queuedAt: string | null, queuePosition: number | null, failInfo: { reason: string, source: string, at: string } | null } };
 
 export type RestartNodeMutationVariables = Exact<{
   instanceId: string | number;
@@ -2852,7 +2870,7 @@ export type RestartNodeMutationVariables = Exact<{
 }>;
 
 
-export type RestartNodeMutation = { restartNode: { id: string, status: WorkflowNodeStatus } };
+export type RestartNodeMutation = { restartNode: { id: string, status: WorkflowNodeStatus, queuedAt: string | null, queuePosition: number | null } };
 
 export type SetWorkflowAdditionalPromptMutationVariables = Exact<{
   instanceId: string | number;
