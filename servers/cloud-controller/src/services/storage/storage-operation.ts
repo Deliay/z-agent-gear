@@ -76,12 +76,7 @@ export class StorageOperationManager implements OperationModuleLike {
   }
 
   private async hasActiveContainer(storageId: string): Promise<boolean> {
-    const records = await this.rt.deps.repo.findAll();
-    return records.some(
-      (record) =>
-        record.storageId === storageId &&
-        !(record.status === 'exited' || record.status === 'failed'),
-    );
+    return (await this.rt.deps.repo.findActiveByStorageId(storageId)).length > 0;
   }
 
   async getOperation(

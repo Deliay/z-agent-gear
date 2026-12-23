@@ -50,6 +50,7 @@ import * as migration001CloudcontainersTenantId from './migrations/001-cloudcont
 import * as migration002CloudcontainersWorkspaceId from './migrations/002-cloudcontainers-workspace-id.js';
 import * as migration003CloudStorageOperations from './migrations/003-cloud-storage-operations.js';
 import * as migration004HarnessSecrets from './migrations/004-harness-secrets.js';
+import * as migration005CloudcontainersInspectionIndexes from './migrations/005-cloudcontainers-inspection-indexes.js';
 
 export interface CloudControllerApp {
   app: express.Express;
@@ -442,6 +443,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
         migration002CloudcontainersWorkspaceId,
         migration003CloudStorageOperations,
         migration004HarnessSecrets,
+        migration005CloudcontainersInspectionIndexes,
       ]);
     } catch (err) {
       logger.warn({ err }, 'runMigrations failed (non-fatal)');

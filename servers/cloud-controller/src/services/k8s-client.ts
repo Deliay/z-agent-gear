@@ -594,11 +594,17 @@ export class RealK8sClient implements K8sClient {
 
   async deleteJob(name: string, options?: DeleteJobOptions): Promise<void> {
     await this.ensureInitialized();
-    await this.batchApi.deleteNamespacedJob({
-      name,
-      namespace: this.namespace,
-      propagationPolicy: options?.propagationPolicy ?? 'Foreground',
-    });
+    try {
+      await this.batchApi.deleteNamespacedJob({
+        name,
+        namespace: this.namespace,
+        propagationPolicy: options?.propagationPolicy ?? 'Foreground',
+      });
+    } catch (err: any) {
+      // 与 deletePersistentVolumeClaim 对齐：目标不存在（404）按幂等成功处理。
+      if (this.isNotFound(err)) return;
+      throw err;
+    }
   }
 
   async watchJobs(

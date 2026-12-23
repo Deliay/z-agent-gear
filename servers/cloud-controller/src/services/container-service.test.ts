@@ -1154,3 +1154,115 @@ describe('T-CC-MP1 updateModelProvision（运行期模型清单持久化）', ()
     ).toBe(true);
   });
 });
+
+describe('ContainerService list() single listJobs (T-CSS-LIST1~7)', () => {
+  function baseInput(overrides: Record<string, unknown> = {}) {
+    return {
+      name: `zag-worker-${Math.random().toString(36).slice(2, 8)}`,
+      namespace: 'zag-workers',
+      purpose: 'idle' as const,
+      image: 'zero-tools/zag-worker:latest',
+      ...overrides,
+    };
+  }
+
+  it('T-CSS-LIST1: N non-terminal records trigger exactly one listJobs and zero getJob', async () => {
+    const { repo, jobManager, service } = setup();
+    const creating = await repo.create(baseInput({ status: 'creating' }));
+    const connecting = await repo.create(baseInput({ status: 'connecting' }));
+    const online = await repo.create(baseInput({ status: 'online' }));
+    const initializing = await repo.create(baseInput({ status: 'initializing' }));
+
+    const listJobsSpy = vi.spyOn(jobManager, 'listJobs');
+    const getJobSpy = vi.spyOn(jobManager, 'getJob');
+
+    const result = await service.list();
+    const byId = new Map(result.map((row) => [row.id, row]));
+
+    expect(listJobsSpy).toHaveBeenCalledTimes(1);
+    expect(getJobSpy).not.toHaveBeenCalled();
+
+    expect(byId.get(creating.id)?.status).toBe('creating');
+    expect(byId.get(creating.id)?.exitReason).toBeNull();
+    for (const id of [connecting.id, online.id, initializing.id]) {
+      expect(byId.get(id)?.status).toBe('failed');
+      expect(byId.get(id)?.exitReason).toBe('Job 已回收');
+    }
+    expect(byId.get(connecting.id)?.storageArchiveCallbackDeliveredAt).toBeNull();
+  });
+
+  it('T-CSS-LIST2: empty and all-terminal lists do not call listJobs', async () => {
+    const emptySetup = setup();
+    const emptySpy = vi.spyOn(emptySetup.jobManager, 'listJobs');
+    expect(await emptySetup.service.list()).toEqual([]);
+    expect(emptySpy).not.toHaveBeenCalled();
+
+    const terminalSetup = setup();
+    const exited = await terminalSetup.repo.create(
+      baseInput({ status: 'exited', exitReason: 'done' }),
+    );
+    const terminalSpy = vi.spyOn(terminalSetup.jobManager, 'listJobs');
+    const result = await terminalSetup.service.list();
+    expect(terminalSpy).not.toHaveBeenCalled();
+    expect(result.find((row) => row.id === exited.id)?.status).toBe('exited');
+    expect(result.find((row) => row.id === exited.id)?.exitReason).toBe('done');
+  });
+
+  it('T-CSS-LIST3: writes back Job failed/succeeded by name and containerId index', async () => {
+    const { repo, client, jobManager, service } = setup();
+    const succeeded = await service.start('idle');
+    const failed = await service.start('idle');
+    const byIdRecord = await repo.create(baseInput({ status: 'online' }));
+
+    client.setPhase(succeeded.name, 'succeeded');
+    client.setPhase(failed.name, 'failed', 'OOMKilled');
+    const manifest = jobManager.buildManifest({
+      jobName: 'zag-worker-renamed-job',
+      containerId: byIdRecord.id,
+      token: 'by-id.secret',
+    });
+    await client.createJob(manifest);
+    client.setPhase('zag-worker-renamed-job', 'succeeded');
+
+    const listJobsSpy = vi.spyOn(jobManager, 'listJobs');
+    const getJobSpy = vi.spyOn(jobManager, 'getJob');
+    const result = await service.list();
+    const byId = new Map(result.map((row) => [row.id, row]));
+
+    expect(listJobsSpy).toHaveBeenCalledTimes(1);
+    expect(getJobSpy).not.toHaveBeenCalled();
+    expect(byId.get(succeeded.id)?.status).toBe('exited');
+    expect(byId.get(succeeded.id)?.exitReason).toBe('容器正常退出');
+    expect(byId.get(failed.id)?.status).toBe('failed');
+    expect(byId.get(failed.id)?.exitReason).toBe('OOMKilled');
+    expect(byId.get(byIdRecord.id)?.status).toBe('exited');
+  });
+
+  it('T-CSS-LIST4: terminal records are not rewritten even if a Job exists', async () => {
+    const { repo, client, jobManager, service } = setup();
+    const exited = await repo.create(
+      baseInput({ status: 'exited', exitReason: 'done', updatedAt: new Date(0) }),
+    );
+    const manifest = jobManager.buildManifest({
+      jobName: 'zag-worker-terminal-still-active',
+      containerId: exited.id,
+      token: 'stale.secret',
+    });
+    await client.createJob(manifest);
+
+    const result = await service.list();
+
+    const stored = await repo.findById(exited.id);
+    expect(result.find((row) => row.id === exited.id)?.exitReason).toBe('done');
+    expect(stored?.exitReason).toBe('done');
+    expect(stored?.updatedAt).toEqual(new Date(0));
+  });
+
+  it('T-CSS-LIST5: listJobs failure propagates', async () => {
+    const { repo, jobManager, service } = setup();
+    await repo.create(baseInput({ status: 'online' }));
+    vi.spyOn(jobManager, 'listJobs').mockRejectedValue(new Error('k8s unavailable'));
+
+    await expect(service.list()).rejects.toThrow('k8s unavailable');
+  });
+});

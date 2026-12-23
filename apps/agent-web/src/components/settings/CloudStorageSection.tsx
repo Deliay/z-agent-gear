@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { toast } from 'sonner'
 import { CLOUD_STORAGES } from '@/graphql/queries'
 import { useSettingsOverview } from '@/stores/settingsOverview'
+import { useWorkspaceAccess } from '@/stores/workspace'
 import {
   ARCHIVE_CLOUD_STORAGE,
   DESTROY_CLOUD_STORAGE,
@@ -17,6 +18,7 @@ import type {
 } from '@/graphql/types'
 import {
   ARCHIVE_FAILED_DESTROY_WARNING,
+  CLOUD_STORAGE_POLL_INTERVAL_MS,
   RESTORE_DESTRUCTIVE_WARNING,
   RESTORE_FAILED_DESTROY_WARNING,
   canArchiveStorage,
@@ -30,6 +32,7 @@ import {
   hasFailedArchive,
   hasFailedRestore,
   isDestroyedStorageStatus,
+  isTransientCloudStorage,
 } from '@/lib/cloud-storage'
 import { formatDateTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
@@ -186,6 +189,15 @@ export default function CloudStorageSection() {
   const [forkTarget, setForkTarget] = useState<CloudStorageData | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [convergedStorages, setConvergedStorages] = useState<CloudStorageData[] | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
+
+  const { workspace } = useWorkspaceAccess()
+  const workspaceId = workspace?.id ?? null
+  const convergenceTokenRef = useRef(0)
+  const contextHasTransientRef = useRef(false)
+  const previousQueryTransientRef = useRef(false)
+  const pendingClearOverrideRef = useRef(false)
 
   const {
     data: settingsData,
@@ -193,12 +205,26 @@ export default function CloudStorageSection() {
     error: settingsError,
     refetch: refetchSettings,
   } = useSettingsOverview()
+  const contextStorages = settingsData?.cloudStorages ?? []
   const mainQuery = {
     data: settingsData ? { cloudStorages: settingsData.cloudStorages } : undefined,
     loading: settingsLoading,
     error: settingsError,
     refetch: refetchSettings,
   }
+
+  // 仅已挂载且当前聚合快照存在瞬态云存储时激活轻量条件查询；无瞬态/移动端折叠卸载时 skip
+  const contextHasTransient = contextStorages.some(isTransientCloudStorage)
+  useEffect(() => {
+    contextHasTransientRef.current = contextHasTransient
+  }, [contextHasTransient])
+  const shouldPollStorages = !convergedStorages && contextHasTransient
+  const storagesQuery = useQuery<GetCloudStoragesQuery>(CLOUD_STORAGES, {
+    variables: { onlyAttachable: false, includeDestroyed: false },
+    skip: !shouldPollStorages,
+    pollInterval: CLOUD_STORAGE_POLL_INTERVAL_MS,
+    fetchPolicy: 'cache-and-network',
+  })
   const destroyedQuery = useQuery<GetCloudStoragesQuery>(CLOUD_STORAGES, {
     variables: { onlyAttachable: false, includeDestroyed: true },
     skip: !showDestroyed,
@@ -210,7 +236,12 @@ export default function CloudStorageSection() {
     RESTORE_CLOUD_STORAGE_TO_ARCHIVE,
   )
 
-  const storages = mainQuery.data?.cloudStorages ?? []
+  // 展示优先级：收敛本地覆盖 > 条件查询最新结果 > 设置聚合上下文
+  const queryStorages =
+    shouldPollStorages || convergedStorages
+      ? storagesQuery.data?.cloudStorages
+      : undefined
+  const storages = convergedStorages ?? queryStorages ?? contextStorages
   const destroyedStorages = (destroyedQuery.data?.cloudStorages ?? []).filter((storage) =>
     isDestroyedStorageStatus(storage.status),
   )
@@ -219,6 +250,98 @@ export default function CloudStorageSection() {
   const refetchAll = async () => {
     await mainQuery.refetch()
     if (showDestroyed) await destroyedQuery.refetch()
+  }
+
+  const clearConvergedOverride = () => {
+    convergenceTokenRef.current += 1
+    pendingClearOverrideRef.current = false
+    previousQueryTransientRef.current = false
+    setConvergedStorages(null)
+    setSyncError(null)
+  }
+
+  /** 显式操作/刷新后清理收敛覆盖并刷新设置聚合（与已销毁折叠区） */
+  const refreshAfterExplicitAction = async () => {
+    clearConvergedOverride()
+    await refetchAll()
+  }
+
+  const syncConvergedStorages = async (token: number, includeDestroyed: boolean) => {
+    setSyncError(null)
+    try {
+      if (includeDestroyed) {
+        await refetchAll()
+      } else {
+        await refetchSettings()
+      }
+    } catch (err) {
+      if (convergenceTokenRef.current !== token) return
+      setSyncError(cloudStorageErrorMessage(err, '同步云存储状态失败，请稍后重试'))
+      return
+    }
+    if (convergenceTokenRef.current !== token) return
+    if (!contextHasTransientRef.current) {
+      pendingClearOverrideRef.current = false
+      setConvergedStorages(null)
+    } else {
+      // Context 尚未更新时保留收敛结果，等待设置聚合上下文同步完成后再清除覆盖
+      pendingClearOverrideRef.current = true
+    }
+  }
+
+  // 条件查询返回稳定列表（无瞬态）时收敛：保留最新结果、停止轮询并单次同步设置聚合
+  useEffect(() => {
+    const list = storagesQuery.data?.cloudStorages
+    if (!list || convergedStorages) return
+    if (storagesQuery.loading || storagesQuery.error) return
+    const listHasTransient = list.some(isTransientCloudStorage)
+    if (!contextHasTransient) {
+      // Context 已由显式操作同步为稳定态：无需再建立收敛覆盖
+      previousQueryTransientRef.current = listHasTransient
+      return
+    }
+    const previousHadTransient =
+      previousQueryTransientRef.current || contextHasTransient
+    previousQueryTransientRef.current = listHasTransient
+    if (listHasTransient || !previousHadTransient) return
+    const token = convergenceTokenRef.current + 1
+    convergenceTokenRef.current = token
+    pendingClearOverrideRef.current = false
+    setConvergedStorages(list)
+    setSyncError(null)
+    void syncConvergedStorages(token, showDestroyed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    storagesQuery.data,
+    storagesQuery.loading,
+    storagesQuery.error,
+    convergedStorages,
+    contextHasTransient,
+    showDestroyed,
+  ])
+
+  // 设置聚合上下文已收敛后清除本地覆盖（避免陈旧快照重新激活轮询/回退旧状态）
+  useEffect(() => {
+    if (!pendingClearOverrideRef.current) return
+    if (contextHasTransient) return
+    pendingClearOverrideRef.current = false
+    setConvergedStorages(null)
+  }, [contextHasTransient])
+
+  // 工作区切换：清理本地覆盖与同步错误，避免旧工作区收敛结果滞留
+  useEffect(() => {
+    convergenceTokenRef.current += 1
+    pendingClearOverrideRef.current = false
+    previousQueryTransientRef.current = false
+    setConvergedStorages(null)
+    setSyncError(null)
+  }, [workspaceId])
+
+  const handleRetrySync = () => {
+    if (!convergedStorages) return
+    const token = convergenceTokenRef.current + 1
+    convergenceTokenRef.current = token
+    void syncConvergedStorages(token, showDestroyed)
   }
 
   const handleDestroy = async () => {
@@ -230,7 +353,7 @@ export default function CloudStorageSection() {
       await destroyStorage({ variables: { id: target.id } })
       setDestroyTarget(null)
       toast.success('云存储已销毁')
-      await refetchAll()
+      await refreshAfterExplicitAction()
     } catch (err) {
       setDestroyError(cloudStorageErrorMessage(err))
     } finally {
@@ -250,7 +373,7 @@ export default function CloudStorageSection() {
       await archiveStorage({ variables: { id: target.id } })
       setArchiveTarget(null)
       toast.success('已发起归档，完成后将按半价计费')
-      await refetchAll()
+      await refreshAfterExplicitAction()
     } catch (err) {
       setActionError(cloudStorageErrorMessage(err))
     } finally {
@@ -267,7 +390,7 @@ export default function CloudStorageSection() {
       await restoreStorage({ variables: { id: target.id } })
       setRestoreTarget(null)
       toast.success('已发起复原，完成后回到待挂载')
-      await refetchAll()
+      await refreshAfterExplicitAction()
     } catch (err) {
       setActionError(cloudStorageErrorMessage(err))
     } finally {
@@ -281,7 +404,7 @@ export default function CloudStorageSection() {
         <div className="min-w-0">
           <h3 className="text-lg font-medium text-foreground">云存储</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            云存储归属当前工作区，创建成功即开始按小时计费；销毁云容器时自动归档。
+            云存储归属当前工作区，创建成功即开始按小时计费；停止云容器时可选归档（归档后按半价计费）。
           </p>
         </div>
         <Button type="button" onClick={() => setCreateOpen(true)}>
@@ -369,6 +492,39 @@ export default function CloudStorageSection() {
         )}
       </div>
 
+      {syncError && (
+        <div
+          role="alert"
+          className="space-y-2 rounded-md border border-destructive/40 p-3"
+          data-testid="cloud-storage-sync-error"
+        >
+          <p className="break-words text-sm text-destructive-text">
+            云存储状态同步失败：{syncError}
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={handleRetrySync}>
+            重试同步
+          </Button>
+        </div>
+      )}
+
+      {storagesQuery.error && !loading && storages.length > 0 && (
+        <div role="alert" className="space-y-2" data-testid="cloud-storage-refresh-error">
+          <p className="break-words text-sm text-destructive-text">
+            云存储状态刷新失败：{cloudStorageErrorMessage(storagesQuery.error)}
+          </p>
+          {typeof storagesQuery.refetch === 'function' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => { void storagesQuery.refetch() }}
+            >
+              重试刷新
+            </Button>
+          )}
+        </div>
+      )}
+
       {destroyError && (
         <p role="alert" className="break-words text-sm text-destructive-text">
           {destroyError}
@@ -385,7 +541,7 @@ export default function CloudStorageSection() {
         onClose={() => setCreateOpen(false)}
         onCreated={() => {
           setCreateOpen(false)
-          void refetchAll()
+          void refreshAfterExplicitAction()
         }}
       />
 
@@ -393,7 +549,7 @@ export default function CloudStorageSection() {
         open={detailId !== null}
         storageId={detailId}
         onClose={() => setDetailId(null)}
-        onChanged={() => { void refetchAll() }}
+        onChanged={() => { void refreshAfterExplicitAction() }}
       />
 
       <ConfirmDialog
@@ -436,7 +592,7 @@ export default function CloudStorageSection() {
         open={forkTarget !== null}
         source={forkTarget}
         onClose={() => setForkTarget(null)}
-        onForked={() => { void refetchAll() }}
+        onForked={() => { void refreshAfterExplicitAction() }}
       />
     </section>
   )

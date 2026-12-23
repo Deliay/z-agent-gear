@@ -148,7 +148,12 @@ export default function NewCloudHostDialog({
   })
 
   // 当前租户可见规格：服务端已按 cpu/内存/临时存储降序返回
-  const { data: specsData, loading: specsLoading } = useQuery<CloudHostSpecsQuery>(
+  const {
+    data: specsData,
+    loading: specsLoading,
+    error: specsError,
+    refetch: refetchSpecs,
+  } = useQuery<CloudHostSpecsQuery>(
     CLOUD_HOST_SPECS,
     { skip: !open, fetchPolicy: 'cache-and-network' },
   )
@@ -157,8 +162,8 @@ export default function NewCloudHostDialog({
     [specsData],
   )
   const selectedSpec = specs.find((spec) => spec.id === selectedSpecId) ?? null
-  // 无可用规格（加载完成后列表为空/查询失败）时明确提示并禁止创建
-  const specsUnavailable = !specsLoading && specs.length === 0
+  // 加载中（无数据）/加载失败（无数据）/空列表均无法创建；有数据优先展示
+  const specsUnavailable = specs.length === 0
 
   const {
     data: quoteData,
@@ -239,7 +244,9 @@ export default function NewCloudHostDialog({
       setNewStorageOpen(false)
       setSubmitting(false)
       setError(null)
+      setSetupError(null)
       setupStartedRef.current = false
+      runningHostRef.current = null
       provisioning.reset()
     }
     // 仅在打开/关闭时重置，避免编排状态变化导致表单被清空
@@ -440,6 +447,7 @@ export default function NewCloudHostDialog({
         onStartupFailed={() => {
           setupStartedRef.current = false
           setSetupError(null)
+          runningHostRef.current = null
           provisioning.reset()
         }}
         onClose={() => {
@@ -479,11 +487,7 @@ export default function NewCloudHostDialog({
 
           <div className="min-w-0">
             <span className="mb-1 block text-sm font-medium"><StepBadge step={1} />规格</span>
-            {specsLoading && specs.length === 0 ? (
-              <p className="text-sm text-muted-foreground">正在加载规格...</p>
-            ) : specs.length === 0 ? (
-              <p className="text-sm text-destructive-text">暂无可用规格，请联系管理员</p>
-            ) : (
+            {specs.length > 0 ? (
               <div
                 role="radiogroup"
                 aria-label="规格"
@@ -536,6 +540,24 @@ export default function NewCloudHostDialog({
                   )
                 })}
               </div>
+            ) : specsLoading ? (
+              <p className="text-sm text-muted-foreground">正在加载规格...</p>
+            ) : specsError ? (
+              <div className="space-y-2">
+                <p role="alert" className="break-words text-sm text-destructive-text">
+                  规格加载失败：{getErrorMessage(specsError)}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => { void refetchSpecs() }}
+                >
+                  重试
+                </Button>
+              </div>
+            ) : (
+              <p className="text-sm text-destructive-text">暂无可用规格，请联系管理员</p>
             )}
           </div>
 

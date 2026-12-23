@@ -33,17 +33,56 @@ vi.mock('../GithubSetupProgressDialog', () => ({
     open,
     hostId,
     operationId,
+    setupError,
+    onStartupFailed,
+    onRetrySetup,
+    onHostRunning,
+    onClose,
   }: {
     open: boolean;
     hostId?: string;
     operationId: string | null;
+    setupError?: string | null;
+    onStartupFailed?: () => void;
+    onRetrySetup?: () => void;
+    onHostRunning?: (host: Record<string, unknown>) => void;
+    onClose?: () => void;
   }) =>
     open ? (
       <div
         data-testid="cloud-host-progress-dialog"
         data-host-id={hostId ?? ''}
         data-operation-id={operationId ?? ''}
-      />
+      >
+        <button type="button" onClick={() => onStartupFailed?.()}>
+          mock-startup-failed
+        </button>
+        <button type="button" onClick={() => onRetrySetup?.()}>
+          mock-retry-setup
+        </button>
+        <button type="button" onClick={() => onClose?.()}>
+          mock-close-progress
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onHostRunning?.({
+              id: hostId ?? 'cloud-1',
+              name: '云容器 A',
+              controllerId: 'ctrl-cloud',
+              status: 'RUNNING',
+              harnessTypes: ['OPENCODE'],
+              defaultSessionId: null,
+              activeSessionCount: 0,
+              failureReason: null,
+              deletedAt: null,
+            })
+          }
+        >
+          mock-host-running
+        </button>
+        {setupError ? <span data-testid="mock-setup-error">{setupError}</span> : null}
+      </div>
     ) : null,
 }));
 
@@ -195,6 +234,8 @@ function specQuoteFor(specId: string) {
 interface QueryOverrides {
   /** null = 查询失败 */
   specs?: CloudHostSpecData[] | null;
+  specsLoading?: boolean;
+  onSpecsRefetch?: () => void;
   workloadCatalog?: unknown[];
   storages?: CloudStorageData[];
   storageEnabled?: boolean;
@@ -209,15 +250,21 @@ interface QueryOverrides {
 
 /** 按查询文档分派 Apollo mock，覆盖对话框全部 useQuery */
 function installQueryMocks(overrides: QueryOverrides = {}) {
-  const specs = overrides.specs === undefined ? defaultSpecs : overrides.specs;
   const catalog = overrides.workloadCatalog ?? defaultCatalog;
   mockUseQuery.mockImplementation(
     (query: unknown, options?: { variables?: Record<string, unknown> }) => {
       if (query === CLOUD_HOST_SPECS) {
-        if (specs === null) {
-          return { data: null, loading: false, error: new Error('specs down') };
+        const refetch = vi.fn().mockImplementation(async () => {
+          overrides.onSpecsRefetch?.();
+        });
+        if (overrides.specsLoading) {
+          return { data: null, loading: true, error: null, refetch };
         }
-        return { data: { cloudHostSpecs: specs }, loading: false, error: null };
+        const specs = overrides.specs === undefined ? defaultSpecs : overrides.specs;
+        if (specs === null) {
+          return { data: null, loading: false, error: new Error('specs down'), refetch };
+        }
+        return { data: { cloudHostSpecs: specs }, loading: false, error: null, refetch };
       }
       if (query === CLOUD_HOST_SPEC_BILLING_QUOTE) {
         const specId = String(options?.variables?.specId ?? '');
@@ -676,11 +723,43 @@ describe('NewCloudHostDialog 规格选择与总价', () => {
     expect(submitButton()).toBeDisabled();
   });
 
-  it('T-SPEC5: 规格列表查询失败时同样提示并禁用创建', () => {
+  it('T-SPEC5: 规格列表查询失败时展示加载失败与重试并禁用创建（不误报暂无可用规格）', () => {
     installQueryMocks({ specs: null });
     render(<NewCloudHostDialog {...defaultProps} />);
 
-    expect(screen.getByText('暂无可用规格，请联系管理员')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('规格加载失败');
+    expect(screen.queryByText('暂无可用规格，请联系管理员')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
+    expect(submitButton()).toBeDisabled();
+  });
+
+  it('T-UIR-NEW2 点击规格重试调用 refetch，恢复后展示规格并允许创建', async () => {
+    const onSpecsRefetch = vi.fn();
+    const overrides: QueryOverrides = { specs: null };
+    overrides.onSpecsRefetch = () => {
+      onSpecsRefetch();
+      overrides.specs = defaultSpecs;
+    };
+    installQueryMocks(overrides);
+    const { rerender } = render(<NewCloudHostDialog {...defaultProps} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(onSpecsRefetch).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    rerender(<NewCloudHostDialog {...defaultProps} />);
+    expect(screen.getByRole('radio', { name: '8C 16G 20G' })).toBeChecked();
+    expect(screen.queryByText(/规格加载失败/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
+    expect(submitButton()).toBeEnabled();
+  });
+
+  it('T-UIR-NEW3 规格加载中（无数据）展示加载中且禁用创建', () => {
+    installQueryMocks({ specsLoading: true });
+    render(<NewCloudHostDialog {...defaultProps} />);
+
+    expect(screen.getByText('正在加载规格...')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
     expect(submitButton()).toBeDisabled();
   });
@@ -779,6 +858,81 @@ describe('NewCloudHostDialog Github 项目编排', () => {
     const progress = await screen.findByTestId('cloud-host-progress-dialog');
     expect(progress).toHaveAttribute('data-host-id', 'cloud-1');
     expect(progress).toHaveAttribute('data-operation-id', '');
+  });
+
+  it('T-UIR-NEW5 启动失败返回新建保留表单且不关闭外层弹窗，重新提交进入新进度', async () => {
+    const onClose = vi.fn();
+    mockCreateCloudHost.mockReset();
+    mockCreateCloudHost
+      .mockResolvedValueOnce({
+        data: {
+          createCloudHost: { id: 'cloud-1', status: 'STARTING', controllerId: 'ctrl-cloud' },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          createCloudHost: { id: 'cloud-2', status: 'STARTING', controllerId: 'ctrl-cloud' },
+        },
+      });
+    render(<NewCloudHostDialog {...defaultProps} onClose={onClose} />);
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
+    fireEvent.click(screen.getByLabelText('OpenCode'));
+    fireEvent.click(screen.getByLabelText('配置 Github 项目'));
+    await waitFor(() => expect(screen.getByLabelText('Github 账号')).toHaveValue('acc-1'));
+    fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'alice/repo-a' } });
+    fireEvent.click(submitButton());
+    const progress = await screen.findByTestId('cloud-host-progress-dialog');
+    expect(progress).toHaveAttribute('data-host-id', 'cloud-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'mock-startup-failed' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('cloud-host-progress-dialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('名称')).toHaveValue('云容器 A');
+    expect(screen.getByLabelText('OpenCode')).toBeChecked();
+    expect(screen.getByLabelText('配置 Github 项目')).toBeChecked();
+    expect(screen.getByLabelText('Github 账号')).toHaveValue('acc-1');
+    expect(screen.getByLabelText('仓库')).toHaveValue('alice/repo-a');
+
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(mockCreateCloudHost).toHaveBeenCalledTimes(2));
+    const nextProgress = await screen.findByTestId('cloud-host-progress-dialog');
+    expect(nextProgress).toHaveAttribute('data-host-id', 'cloud-2');
+  });
+
+  it('T-UIR-NEW4 关闭重开清空 setupError 与运行引用，表单恢复初始状态', async () => {
+    mockSetupGithubProject.mockRejectedValueOnce(new Error('setup failed'));
+    const { rerender } = render(<NewCloudHostDialog {...defaultProps} />);
+
+    const fillGithubForm = async () => {
+      fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云容器 A' } });
+      fireEvent.click(screen.getByLabelText('OpenCode'));
+      fireEvent.click(screen.getByLabelText('配置 Github 项目'));
+      await waitFor(() => expect(screen.getByLabelText('Github 账号')).toHaveValue('acc-1'));
+      fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'alice/repo-a' } });
+    };
+
+    await fillGithubForm();
+    fireEvent.click(submitButton());
+    await screen.findByTestId('cloud-host-progress-dialog');
+    fireEvent.click(screen.getByRole('button', { name: 'mock-host-running' }));
+    expect(await screen.findByTestId('mock-setup-error')).toHaveTextContent('setup failed');
+
+    fireEvent.click(screen.getByRole('button', { name: 'mock-close-progress' }));
+    rerender(<NewCloudHostDialog {...defaultProps} open={false} />);
+    rerender(<NewCloudHostDialog {...defaultProps} open />);
+    expect(screen.getByLabelText('名称')).toHaveValue('');
+    expect(screen.getByLabelText('OpenCode')).not.toBeChecked();
+    expect(screen.getByLabelText('配置 Github 项目')).not.toBeChecked();
+
+    // 新一轮提交后、主机尚未 RUNNING 前，重试设置不得复用旧运行引用
+    mockSetupGithubProject.mockClear();
+    await fillGithubForm();
+    fireEvent.click(submitButton());
+    await screen.findByTestId('cloud-host-progress-dialog');
+    fireEvent.click(screen.getByRole('button', { name: 'mock-retry-setup' }));
+    expect(mockSetupGithubProject).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('mock-setup-error')).not.toBeInTheDocument();
   });
 
   it('项目已选但仓库为空时禁用提交', async () => {

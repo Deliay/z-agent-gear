@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CLOUD_STORAGE_POLL_INTERVAL_MS,
   RESTORE_DESTRUCTIVE_WARNING,
   canArchiveStorage,
   canDestroyCloudStorage,
@@ -8,6 +9,7 @@ import {
   cloudStorageErrorMessage,
   cloudStorageStatusLabel,
   hasFailedRestore,
+  isTransientCloudStorage,
 } from '../cloud-storage'
 import type { CloudStorageData } from '../../graphql/types'
 
@@ -113,5 +115,59 @@ describe('cloud storage status helpers (T-WEB2/T-WEB4)', () => {
     }
     expect(cloudStorageErrorMessage(new Error('unknown'), 'fallback')).toBe('unknown')
     expect(cloudStorageErrorMessage(null, 'fallback')).toBe('fallback')
+  })
+
+  it('T-UIR-LIB1 瞬态判定覆盖全部状态与失败子状态', () => {
+    expect(isTransientCloudStorage(null)).toBe(false)
+    expect(isTransientCloudStorage(undefined)).toBe(false)
+
+    for (const status of ['CREATING', 'ATTACHING', 'DESTROYING'] as const) {
+      expect(isTransientCloudStorage(storage({ status }))).toBe(true)
+    }
+    for (const status of ['IDLE', 'ATTACHED', 'ARCHIVED', 'DESTROYED', 'CREATE_FAILED'] as const) {
+      expect(isTransientCloudStorage(storage({ status }))).toBe(false)
+    }
+
+    // ARCHIVING：未失败为进行中，FAILED 等待用户处理
+    expect(isTransientCloudStorage(storage({ status: 'ARCHIVING' }))).toBe(true)
+    expect(
+      isTransientCloudStorage(
+        storage({ status: 'ARCHIVING', currentArchive: { id: 'a1', fileName: 'x', status: 'SUCCEEDED' } }),
+      ),
+    ).toBe(true)
+    expect(
+      isTransientCloudStorage(
+        storage({ status: 'ARCHIVING', currentArchive: { id: 'a1', fileName: 'x', status: 'PENDING' } }),
+      ),
+    ).toBe(true)
+    expect(
+      isTransientCloudStorage(
+        storage({ status: 'ARCHIVING', currentArchive: { id: 'a1', fileName: 'x', status: 'FAILED' } }),
+      ),
+    ).toBe(false)
+
+    // RESTORING：未失败为进行中，FAILED 等待用户处理
+    expect(isTransientCloudStorage(storage({ status: 'RESTORING' }))).toBe(true)
+    expect(
+      isTransientCloudStorage(
+        storage({ status: 'RESTORING', currentRestore: { id: 'r1', status: 'RUNNING' } }),
+      ),
+    ).toBe(true)
+    expect(
+      isTransientCloudStorage(
+        storage({ status: 'RESTORING', currentRestore: { id: 'r1', status: 'PENDING' } }),
+      ),
+    ).toBe(true)
+    expect(
+      isTransientCloudStorage(
+        storage({ status: 'RESTORING', currentRestore: { id: 'r1', status: 'FAILED' } }),
+      ),
+    ).toBe(false)
+  })
+
+  it('T-UIR-LIB2 轮询间隔常量为 4 秒且在 3–5 秒区间', () => {
+    expect(CLOUD_STORAGE_POLL_INTERVAL_MS).toBe(4000)
+    expect(CLOUD_STORAGE_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(3000)
+    expect(CLOUD_STORAGE_POLL_INTERVAL_MS).toBeLessThanOrEqual(5000)
   })
 })

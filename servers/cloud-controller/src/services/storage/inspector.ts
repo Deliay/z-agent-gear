@@ -1,5 +1,5 @@
 import type { CloudContainerEntity, StorageRuntime } from './shared.js';
-import { isArchivableStatus } from './shared.js';
+import { ARCHIVE_RECONCILE_BATCH_SIZE } from './shared.js';
 
 export class StorageInspector {
   constructor(private readonly rt: StorageRuntime) {}
@@ -45,54 +45,51 @@ export class StorageInspector {
   async reconcileArchives(
     now: number = Date.now(),
   ): Promise<{ retried: number; failed: number; recalled: number }> {
-    const records = await this.rt.deps.repo.findAll();
     let retried = 0;
     let failed = 0;
     let recalled = 0;
 
-    for (const record of records) {
-      if (!record.storageId) continue;
-
-      if (isArchivableStatus(record.status) && record.storageArchiveStatus === null) {
-        const result = await this.rt.archive.maybeStartArchive(record.id);
-        if (result.started) retried += 1;
+    // (a) 进行中归档：超时收口或重启续跑（独立批次配额）。
+    for (const record of await this.rt.deps.repo.findInflightArchives(
+      ARCHIVE_RECONCILE_BATCH_SIZE,
+    )) {
+      const startedAt = record.storageArchiveStartedAt?.getTime() ?? record.updatedAt.getTime();
+      if (now - startedAt >= this.rt.deps.config.archiveTimeoutMs) {
+        if (await this.timeoutArchive(record)) failed += 1;
         continue;
       }
-
-      const status = record.storageArchiveStatus;
-      if (status === 'pending' || status === 'running') {
-        const startedAt =
-          record.storageArchiveStartedAt?.getTime() ?? record.updatedAt.getTime();
-        if (now - startedAt >= this.rt.deps.config.archiveTimeoutMs) {
-          if (await this.timeoutArchive(record)) failed += 1;
-          continue;
-        }
-        if (!this.rt.state.runningArchiveContainers.has(record.id)) {
-          this.rt.state.runningArchiveContainers.add(record.id);
-          this.rt.spawn('archive', async () => {
-            try {
-              await this.rt.state.archiveMutex.runExclusive(
-                record.storageWorkspaceId ?? 'unknown',
-                () => this.resumeArchive(record.id),
-              );
-            } finally {
-              this.rt.state.runningArchiveContainers.delete(record.id);
-            }
-          });
-          retried += 1;
-        }
-        continue;
+      if (!this.rt.state.runningArchiveContainers.has(record.id)) {
+        this.rt.state.runningArchiveContainers.add(record.id);
+        this.rt.spawn('archive', async () => {
+          try {
+            await this.rt.state.archiveMutex.runExclusive(
+              record.storageWorkspaceId ?? 'unknown',
+              () => this.resumeArchive(record.id),
+            );
+          } finally {
+            this.rt.state.runningArchiveContainers.delete(record.id);
+          }
+        });
+        retried += 1;
       }
+    }
 
-      if (
-        (status === 'succeeded' || status === 'failed') &&
-        !this.rt.state.callbackDelivered.has(record.id)
-      ) {
-        const delivered = await this.repostArchiveCallback(record);
-        if (delivered) {
-          this.rt.state.callbackDelivered.add(record.id);
-          recalled += 1;
-        }
+    // (b) 待启动归档候选：查询条件已与 maybeStartArchive 入口对齐（独立批次配额）。
+    for (const record of await this.rt.deps.repo.findArchiveStartCandidates(
+      ARCHIVE_RECONCILE_BATCH_SIZE,
+    )) {
+      const result = await this.rt.archive.maybeStartArchive(record.id);
+      if (result.started) retried += 1;
+    }
+
+    // (c) 未送达终态回调补发：送达后持久化 CAS 写入送达时间（独立批次配额）。
+    for (const record of await this.rt.deps.repo.findUndeliveredArchiveCallbacks(
+      ARCHIVE_RECONCILE_BATCH_SIZE,
+    )) {
+      const delivered = await this.repostArchiveCallback(record);
+      if (delivered) {
+        await this.rt.markArchiveCallbackDelivered(record.id, record.storageArchiveId);
+        recalled += 1;
       }
     }
 
@@ -153,7 +150,9 @@ export class StorageInspector {
       finishedAt: finishedAt.toISOString(),
       failureReason,
     });
-    if (delivered) this.rt.state.callbackDelivered.add(updated.id);
+    if (delivered) {
+      await this.rt.markArchiveCallbackDelivered(updated.id, updated.storageArchiveId);
+    }
     this.rt.deps.logger.error(
       {
         component: 'cloud-storage',

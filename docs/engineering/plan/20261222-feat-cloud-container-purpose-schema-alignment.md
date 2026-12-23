@@ -15,7 +15,7 @@ tags: [云容器, GraphQL 枚举, 只读镜像, 内部鉴权, 错误白名单, �
 **作者**：ZeroAsh Agent
 **feat-branch**：`feature/20261222-cloud-container-purpose-schema-alignment`
 **主 PR**：[Deliay/z-agent-gear#868](https://github.com/Deliay/z-agent-gear/pull/868)（base: `main`；本实现方案、独立 API spec 与领域模型小修随本 PR 追加提交）
-**领域模型影响**：上游提案已同步 `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md` 与 `40-云资源与Harness/01-聚合与实体.md`（不变量 #16、对外契约表、口径陷阱 #3、只读镜像消费口径）。本计划按审核待确认 5 补列 `docs/knowledges/domain/02-上下文地图.md`「同库共享集合」中 `admin-api` 只读 `cloudcontainers` 事实；**不新增限界上下文、聚合字段、状态机、领域事件、权限或计费口径**。
+**领域模型影响**：上游提案已同步 `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md` 与 `40-云资源与Harness/01-聚合与实体.md`（不变量 #17、对外契约表、口径陷阱 #3、只读镜像消费口径）。本计划按审核待确认 5 补列 `docs/knowledges/domain/02-上下文地图.md`「同库共享集合」中 `admin-api` 只读 `cloudcontainers` 事实；**不新增限界上下文、聚合字段、状态机、领域事件、权限或计费口径**。
 
 > 本计划是已评审 [[../proposals/20261222-feat-cloud-container-purpose-schema-alignment.md]]（技术提案 v1.0）与 [[../../product/draft/20261222-cloud-container-purpose-schema-alignment.md]]（PRD v1.0）到可执行任务的**拆解**，不重复撰写技术方案本身（架构、契约、数据模型口径以提案 §2~§6 为准并引用其路径）。本计划只做：目标与范围、实现顺序与依赖、子项目任务（contract / backend / frontend / infra / qa）、精确文件改动、TDD 与 DDD 落点、测试矩阵、数据模型与迁移执行顺序、上线单、代码事实核对与计划期裁决、验收 checklist。
 >
@@ -182,7 +182,7 @@ pnpm --dir apps/admin-web run test:unit
 | `packages/observability/**` 与各运行时 `src/observability/**` | 零改动 | 不新增日志字段/脱敏/指标；不手改 vendor 副本；现有 pino `logger` 继续使用。 |
 | 数据库与迁移 | 零改动 | 不新增/修改集合字段、索引与迁移脚本（不修改 `admin-api`/`agent-api`/`cloud-controller` `migrations/`）；`cloudcontainers` 结构与索引由 `cloud-controller` 唯一维护。 |
 | `docs/knowledges/domain/02-上下文地图.md` | 修改（小） | §「同库共享集合」示例行补列 `admin-api 只读 cloudhosts/cloudstorages/cloudcontainers`（审核待确认 5，与当前代码事实及本需求一致）；不新增上下文或聚合。 |
-| `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`01-聚合与实体.md` | 零改动（上游已同步） | 上游 commit `365ea898` 已补不变量 #16、对外契约表、口径陷阱 #3 与只读镜像消费口径；实现如发现代码事实偏差再按 Domain Model Sync 回写。 |
+| `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`01-聚合与实体.md` | 零改动（上游已同步） | 上游 commit `365ea898` 已补不变量 #17、对外契约表、口径陷阱 #3 与只读镜像消费口径；实现如发现代码事实偏差再按 Domain Model Sync 回写。 |
 
 ### 3.5 qa
 
@@ -332,7 +332,7 @@ flowchart LR
 | F7 | `servers/agent-api/src/services/cloud-host/presenter.ts`：`CLOUD_HOST_PUBLIC_ERRORS` 同时含 `Cloud host not found` 与 `cloud host not found`；`Working directory already exists` 特判分支存在但该文案不在集合/前缀中，永远不可达；`Working directory not found` 在集合中并带 `WORKING_DIRECTORY_NOT_FOUND` 映射；`working-directory-alias.ts` 独立映射 `WORKING_DIRECTORY_ALREADY_EXISTS`。 | Phase 4 大小写不敏感规范键匹配并保留原始 message，移除不可达分支，保留 `Working directory not found` code 映射；补 presenter 测试与工作目录回归。 |
 | F8 | 现有测试基线：`admin-api/src/services/cloud-controller-client.test.ts` 有 `mapCloudContainer` 未知回落/ADMIN_TASK 用例；`resolvers/cloud-container.test.ts` 有 WORKFLOW/SESSION 拒绝用例；`agent-api` 路由测试覆盖 401/双鉴权/400/404；`tests/api` 有 `admin-api/cloud-container.test.ts`、`cloud-controller/internal-api.test.ts`、`agent-api/cloud-host-callback.test.ts`、`working-directory-cloud-container.test.ts`、`github.test.ts`、`github-project-token.test.ts`。`admin-api/src/models/cloud-container.test.ts` 当前不存在。 | 按矩阵更新/新增对应单测；新增 `admin-api` 模型测试与 `presenter` 测试；API 集成新增独立 spec 文件。 |
 | F9 | `servers/cloud-controller/src/models/cloud-container.ts` 为写方事实基准：`CONTAINER_PURPOSES` 含 `harness`、`name` unique、`timestamps:true`、`status/hostId/tenantId/workspaceId/storageId` 等字段索引、`workloadIds: [ObjectId]`、`workloadPlan.workloadId: ObjectId`、`mustFailure` 默认 false。 | `cloud-controller` 零改动；只读模型逐字段/类型对齐，不在只读侧声明索引。 |
-| F10 | `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md` 与 `01-聚合与实体.md` 已在 `365ea898` 同步 Issue #848 不变量 #16、契约表、口径陷阱 #3 与只读镜像消费口径；`02-上下文地图.md` 第 446 行仍只列 `admin-api 只读 cloudhosts/cloudstorages`。 | 本计划同步补列 `02-上下文地图.md`（审核待确认 5）；40 目录两文档零新增事实。 |
+| F10 | `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md` 与 `01-聚合与实体.md` 已在 `365ea898` 同步 Issue #848 不变量 #17、契约表、口径陷阱 #3 与只读镜像消费口径；`02-上下文地图.md` 第 446 行仍只列 `admin-api 只读 cloudhosts/cloudstorages`。 | 本计划同步补列 `02-上下文地图.md`（审核待确认 5）；40 目录两文档零新增事实。 |
 | F11 | `apps/admin-web` 同时维护手写 `src/graphql/types.ts` 与 codegen 生成的 `src/graphql/generated/{schema,operations}.ts`；`StartContainerDialog.tsx` 的 `PURPOSE_OPTIONS` 固定为 `['IDLE']`；`CloudContainersPage.tsx` 直接使用 `CONTAINER_PURPOSE_LABELS[container.purpose]`。 | Phase 5 生成物必须通过 `graphql:codegen` 再生成，手写类型与 labels 同步；启动选项保持零改动并补测试。 |
 
 ### 8.2 计划期裁决（含上游审核 5 项待确认事项）

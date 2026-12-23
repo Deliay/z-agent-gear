@@ -1040,7 +1040,7 @@ export class WorkloadDispatcher {
    * initializing 停留 > items × initTimeoutMs + 120s → 剩余记录全部 TIMEOUT 并收口。
    */
   async onWatchdog(now: number = this.now()): Promise<void> {
-    const records = await this.deps.containerRepository.findAll();
+    const records = await this.deps.containerRepository.findByStatuses(['initializing']);
     for (const record of records) {
       if (record.status !== 'initializing') continue;
       const reason = await this.mutex.runExclusive(record.id, () =>
