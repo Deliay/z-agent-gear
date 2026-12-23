@@ -66,30 +66,40 @@ export function useCloudHostProvisioning() {
   const start = useCallback(
     async (input: StartCloudHostProvisioningInput): Promise<CloudHostData> => {
       setState({ hostId: null, operationId: null, submitting: true, error: null })
-      const { data } = await createCloudHost({
-        variables: {
-          input: {
-            name: input.name,
-            harnessKeys: input.harnessKeys,
-            specId: input.specId,
-            ...(input.workloadIds && input.workloadIds.length > 0
-              ? { workloadIds: input.workloadIds }
-              : {}),
-            ...(input.githubAccountId ? { githubAccountId: input.githubAccountId } : {}),
-            ...(input.storageId ? { storageId: input.storageId } : {}),
-            createDefaultSession: false,
+      try {
+        const { data } = await createCloudHost({
+          variables: {
+            input: {
+              name: input.name,
+              harnessKeys: input.harnessKeys,
+              specId: input.specId,
+              ...(input.workloadIds && input.workloadIds.length > 0
+                ? { workloadIds: input.workloadIds }
+                : {}),
+              ...(input.githubAccountId ? { githubAccountId: input.githubAccountId } : {}),
+              ...(input.storageId ? { storageId: input.storageId } : {}),
+              createDefaultSession: false,
+            },
           },
-        },
-      })
-      const created = data?.createCloudHost
-      if (!created) throw new Error('创建云容器失败，请稍后重试')
-      setState({
-        hostId: created.id,
-        operationId: null,
-        submitting: false,
-        error: null,
-      })
-      return created
+        })
+        const created = data?.createCloudHost
+        if (!created) throw new Error('创建云容器失败，请稍后重试')
+        setState({
+          hostId: created.id,
+          operationId: null,
+          submitting: false,
+          error: null,
+        })
+        return created
+      } catch (err) {
+        setState({
+          hostId: null,
+          operationId: null,
+          submitting: false,
+          error: err instanceof Error && err.message ? err.message : '创建云容器失败，请稍后重试',
+        })
+        throw err
+      }
     },
     [createCloudHost],
   )
