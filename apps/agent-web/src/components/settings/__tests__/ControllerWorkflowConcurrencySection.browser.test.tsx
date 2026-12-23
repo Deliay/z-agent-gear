@@ -125,4 +125,34 @@ describe('ControllerWorkflowConcurrencySection 真实浏览器布局（T-WFQ-BRO
       .toBeVisible()
     expectNoHorizontalOverflow(document.documentElement)
   })
+
+  it('375px 控制器离线：顶部 role=status 离线提示无溢出，保留输入可聚焦', async () => {
+    await setViewport({ width: 375, height: 812 })
+    h.useQuery.mockReturnValue({
+      data: {
+        controller: {
+          ...dataWithLongQueue().controller,
+          status: 'offline',
+        },
+      },
+      loading: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+    const screen = await renderWithProviders(
+      <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />,
+      { withToaster: false },
+    )
+
+    const notice = screen.getByTestId('workflow-concurrency-offline-notice')
+    await expect.element(notice).toBeVisible()
+    await expect.element(notice).toHaveTextContent('控制器离线')
+    await expect.element(screen.getByTestId('workflow-concurrency-queue')).toBeVisible()
+    expectNoHorizontalOverflow(document.documentElement)
+
+    const input = screen.getByTestId('workflow-concurrency-input')
+    await input.click()
+    expect(document.activeElement).toBe(input.element())
+    expectNoHorizontalOverflow(document.documentElement)
+  })
 })

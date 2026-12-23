@@ -568,6 +568,8 @@ export interface ControllerWorkflowConcurrencyData {
 /** 控制器并发页签单控制器查询/设置 mutation 的最小返回集 */
 export interface ControllerWorkflowSettingsData {
   id: string
+  /** 控制器连接态（online/offline）；离线时仅展示提示，不改变并发配置读写语义 */
+  status?: string | null
   maxConcurrentWorkflows?: number | null
   workflowConcurrency?: ControllerWorkflowConcurrencyData | null
 }

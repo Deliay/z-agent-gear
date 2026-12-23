@@ -52,6 +52,8 @@ function errorMessage(error: unknown, fallback: string): string {
 
 interface ControllerWorkflowConcurrencySectionProps {
   controllerId: string
+  /** 来自控制器列表的连接态；与单控制器查询的 status 共同决定离线提示 */
+  controllerStatus?: string | null
 }
 
 /**
@@ -63,6 +65,7 @@ interface ControllerWorkflowConcurrencySectionProps {
  */
 export default function ControllerWorkflowConcurrencySection({
   controllerId,
+  controllerStatus,
 }: ControllerWorkflowConcurrencySectionProps) {
   const [pageVisible, setPageVisible] = useState(() =>
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
@@ -86,6 +89,8 @@ export default function ControllerWorkflowConcurrencySection({
   )
 
   const controller = data?.controller ?? null
+  const effectiveStatus = controllerStatus ?? controller?.status ?? null
+  const controllerOffline = effectiveStatus === 'offline'
   const concurrency: ControllerWorkflowConcurrencyData | null =
     controller?.workflowConcurrency ?? null
   const serverMax = normalizeMaxConcurrentWorkflows(
@@ -165,10 +170,27 @@ export default function ControllerWorkflowConcurrencySection({
     </div>
   )
 
+  const offlineNotice = controllerOffline ? (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="workflow-concurrency-offline-notice"
+      className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-warning-text"
+    >
+      <Info className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 wrap-anywhere">
+        控制器离线，排队项暂停调度，恢复在线后自动唤醒；配置与概览保留最近展示。
+      </span>
+    </div>
+  ) : null
+
+  const errorText = validationError ?? serverError
+
   if (loading && !data) {
     return (
       <div className="min-w-0 space-y-4" data-testid="controller-workflow-concurrency-section">
         {heading}
+        {offlineNotice}
         <div
           className="flex items-center gap-2 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground"
           role="status"
@@ -186,6 +208,7 @@ export default function ControllerWorkflowConcurrencySection({
     return (
       <div className="min-w-0 space-y-4" data-testid="controller-workflow-concurrency-section">
         {heading}
+        {offlineNotice}
         <div
           role="alert"
           data-testid="workflow-concurrency-error"
@@ -207,6 +230,7 @@ export default function ControllerWorkflowConcurrencySection({
   return (
     <div className="min-w-0 space-y-4" data-testid="controller-workflow-concurrency-section">
       {heading}
+      {offlineNotice}
 
       {error && (
         <div
@@ -244,8 +268,12 @@ export default function ControllerWorkflowConcurrencySection({
               type="number" min={1} max={100} step={1}
               inputMode="numeric"
               value={input}
-              aria-invalid={validationError != null || serverError != null}
-              aria-describedby="workflow-concurrency-range-hint"
+              aria-invalid={validationError != null}
+              aria-describedby={
+                validationError
+                  ? 'workflow-concurrency-range-hint workflow-concurrency-error-message'
+                  : 'workflow-concurrency-range-hint'
+              }
               disabled={saving}
               onChange={(event) => {
                 dirtyRef.current = true
@@ -273,15 +301,16 @@ export default function ControllerWorkflowConcurrencySection({
         <p id="workflow-concurrency-range-hint" className="text-xs text-muted-foreground">
           取值范围 1~100；未配置过的存量控制器默认按 2 展示与生效。
         </p>
-        {(validationError ?? serverError) && (
+        {errorText && (
           <p
+            id="workflow-concurrency-error-message"
             role="alert"
             data-testid={
               validationError ? 'workflow-concurrency-validation-error' : 'workflow-concurrency-save-error'
             }
             className="wrap-anywhere text-xs text-destructive-text"
           >
-            {validationError ?? serverError}
+            {errorText}
           </p>
         )}
       </section>

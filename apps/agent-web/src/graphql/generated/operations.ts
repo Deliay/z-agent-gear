@@ -2117,7 +2117,7 @@ export type SetControllerMaxConcurrentWorkflowsMutationVariables = Exact<{
 }>;
 
 
-export type SetControllerMaxConcurrentWorkflowsMutation = { setControllerMaxConcurrentWorkflows: { id: string, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } } };
+export type SetControllerMaxConcurrentWorkflowsMutation = { setControllerMaxConcurrentWorkflows: { id: string, status: ControllerStatus, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } } };
 
 export type PersonalAccessTokenFieldsFragment = { id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string };
 
@@ -2667,14 +2667,14 @@ export type NotificationSettingsQueryVariables = Exact<{ [key: string]: never; }
 
 export type NotificationSettingsQuery = { notificationSettings: { preferences: { categories: Array<{ category: NotificationCategory, enabled: boolean }>, quietHours: { enabled: boolean, startTime: string, endTime: string, timezone: string }, webActiveSuppression: { mode: SuppressionMode, delaySeconds: number } }, push: { enabled: boolean, vapidPublicKey: string | null, subscriptions: Array<{ id: string, userAgent: string | null, createdAt: string, lastUsedAt: string | null }> }, webhooks: Array<{ id: string, scope: WebhookScope, name: string, url: string, eventCategories: Array<NotificationCategory>, enabled: boolean, createdAt: string, lastDeliveryAt: string | null, lastDeliveryStatus: WebhookDeliveryStatus | null, secretSet: boolean }> } };
 
-export type ControllerWorkflowConcurrencyFieldsFragment = { id: string, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } };
+export type ControllerWorkflowConcurrencyFieldsFragment = { id: string, status: ControllerStatus, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } };
 
 export type GetControllerWorkflowConcurrencyQueryVariables = Exact<{
   controllerId: string | number;
 }>;
 
 
-export type GetControllerWorkflowConcurrencyQuery = { controller: { id: string, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } } | null };
+export type GetControllerWorkflowConcurrencyQuery = { controller: { id: string, status: ControllerStatus, maxConcurrentWorkflows: number, workflowConcurrency: { maxConcurrentWorkflows: number, activeWorkflowCount: number, queuedWorkflowCount: number, slotsAvailable: number, queue: Array<{ workflowInstanceId: string, workflowInstanceName: string, queuedAt: string, position: number }> } } | null };
 
 export type ResourceScopeFieldsFragment = { id: string, rootKind: ResourceScopeRootKind, rootId: string, rootName: string, controllerId: string, isolationMode: ResourceScopeIsolationMode, status: ResourceScopeStatus, degradeReason: string | null, releaseError: string | null, activeSessionCount: number, canRelease: boolean, canRetryRelease: boolean, resourceUnreleased: boolean, releasedAt: string | null, createdAt: string, updatedAt: string, children: Array<{ kind: ResourceScopeRootKind, id: string, name: string }>, gateways: Array<{ id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string, resourceScopeId: string | null }>, staleBindings: Array<{ controllerId: string, controllerName: string | null, status: ResourceScopeStaleBindingStatus, error: string | null, recordedAt: string }>, runtime: { cgroupV2: boolean, dockerProxy: boolean } | null };
 

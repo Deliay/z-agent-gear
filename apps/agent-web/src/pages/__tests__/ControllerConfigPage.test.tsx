@@ -94,8 +94,12 @@ vi.mock('@/components/settings/McpDefaultSection', () => ({
 }));
 
 vi.mock('@/components/settings/ControllerWorkflowConcurrencySection', () => ({
-  default: ({ controllerId }: { controllerId: string }) => (
-    <div data-testid="controller-workflow-concurrency-section" data-controller-id={controllerId} />
+  default: ({ controllerId, controllerStatus }: { controllerId: string; controllerStatus?: string | null }) => (
+    <div
+      data-testid="controller-workflow-concurrency-section"
+      data-controller-id={controllerId}
+      data-controller-status={controllerStatus ?? ''}
+    />
   ),
 }));
 
@@ -1344,6 +1348,7 @@ describe('ControllerConfigPage 工作流并发页签（T-WFQ-CONFIG）', () => {
     fireEvent.click(tab);
     const section = screen.getByTestId('controller-workflow-concurrency-section');
     expect(section).toHaveAttribute('data-controller-id', 'ctrl-1');
+    expect(section).toHaveAttribute('data-controller-status', 'online');
   });
 
   it('云容器展示「工作流并发」页签并挂载并发组件', () => {
@@ -1358,10 +1363,9 @@ describe('ControllerConfigPage 工作流并发页签（T-WFQ-CONFIG）', () => {
     render(<ControllerConfigPage controllerId="ctrl-cloud" onBack={vi.fn()} />);
 
     fireEvent.click(screen.getByTestId('config-tab-concurrency'));
-    expect(screen.getByTestId('controller-workflow-concurrency-section')).toHaveAttribute(
-      'data-controller-id',
-      'ctrl-cloud',
-    );
+    const section = screen.getByTestId('controller-workflow-concurrency-section');
+    expect(section).toHaveAttribute('data-controller-id', 'ctrl-cloud');
+    expect(section).toHaveAttribute('data-controller-status', 'online');
   });
 
   it('其它控制器类型不展示「工作流并发」页签', () => {
@@ -1370,5 +1374,25 @@ describe('ControllerConfigPage 工作流并发页签（T-WFQ-CONFIG）', () => {
     render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
 
     expect(screen.queryByTestId('config-tab-concurrency')).not.toBeInTheDocument();
+  });
+});
+
+describe('ControllerConfigPage 并发页签透传控制器离线状态', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsMobile.mockReturnValue(false);
+  });
+
+  it('控制器离线时向并发设置组件传递 controllerStatus=offline', () => {
+    mockControllers([
+      makeController({ id: 'ctrl-1', type: 'local', status: 'offline' }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('config-tab-concurrency'));
+
+    const section = screen.getByTestId('controller-workflow-concurrency-section');
+    expect(section).toHaveAttribute('data-controller-id', 'ctrl-1');
+    expect(section).toHaveAttribute('data-controller-status', 'offline');
   });
 });

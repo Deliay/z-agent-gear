@@ -83,10 +83,10 @@ function mockQueryResult(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function renderSection() {
+function renderSection(props: { controllerStatus?: string | null } = {}) {
   return render(
     <MemoryRouter>
-      <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+      <ControllerWorkflowConcurrencySection controllerId="ctrl-1" {...props} />
     </MemoryRouter>,
   )
 }
@@ -201,8 +201,14 @@ describe('ControllerWorkflowConcurrencySection 校验与保存', () => {
       fireEvent.click(screen.getByTestId('workflow-concurrency-save'))
 
       expect(h.mutate).not.toHaveBeenCalled()
-      expect(screen.getByTestId('workflow-concurrency-validation-error')).toHaveTextContent(
-        '请输入 1~100 的整数',
+      const error = screen.getByTestId('workflow-concurrency-validation-error')
+      expect(error).toHaveTextContent('请输入 1~100 的整数')
+      expect(error).toHaveAttribute('id', 'workflow-concurrency-error-message')
+      expect(error).toHaveAttribute('role', 'alert')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input).toHaveAttribute(
+        'aria-describedby',
+        'workflow-concurrency-range-hint workflow-concurrency-error-message',
       )
       if (value === '') expect(input).toHaveValue(null)
       else if (value !== 'abc') expect(input).toHaveValue(Number(value))
@@ -252,7 +258,12 @@ describe('ControllerWorkflowConcurrencySection 校验与保存', () => {
     fireEvent.change(input, { target: { value: '3' } })
     fireEvent.click(screen.getByTestId('workflow-concurrency-save'))
 
-    expect(await screen.findByTestId('workflow-concurrency-save-error')).toHaveTextContent(message)
+    const error = await screen.findByTestId('workflow-concurrency-save-error')
+    expect(error).toHaveTextContent(message)
+    expect(error).toHaveAttribute('id', 'workflow-concurrency-error-message')
+    expect(error).toHaveAttribute('role', 'alert')
+    expect(input).toHaveAttribute('aria-invalid', 'false')
+    expect(input).toHaveAttribute('aria-describedby', 'workflow-concurrency-range-hint')
     expect(h.toastError).toHaveBeenCalledWith(message)
     expect(input).toHaveValue(3)
     expect(h.refetch).not.toHaveBeenCalled()
@@ -265,6 +276,67 @@ describe('ControllerWorkflowConcurrencySection 校验与保存', () => {
     expect(button).toBeDisabled()
     expect(button).toHaveTextContent('保存中')
     expect(screen.getByTestId('workflow-concurrency-input')).toBeDisabled()
+  })
+})
+
+describe('ControllerWorkflowConcurrencySection 控制器离线提示', () => {
+  it('传入 controllerStatus=offline 时顶部展示 role=status 可读提示并保留概览', () => {
+    renderSection({ controllerStatus: 'offline' })
+
+    const notice = screen.getByTestId('workflow-concurrency-offline-notice')
+    expect(notice).toHaveAttribute('role', 'status')
+    expect(notice).toHaveTextContent('控制器离线')
+    expect(notice).toHaveTextContent('排队项暂停调度')
+    expect(notice).toHaveTextContent('恢复在线后自动唤醒')
+    expect(screen.getByTestId('workflow-concurrency-max')).toHaveTextContent('2')
+    expect(screen.getByTestId('workflow-concurrency-queue')).toBeInTheDocument()
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
+  })
+
+  it('未传 props 时从单控制器查询 status=offline 推导离线提示（兜底兼容）', () => {
+    h.useQuery.mockReturnValue(
+      mockQueryResult({
+        data: {
+          controller: {
+            ...concurrencyData().controller,
+            status: 'offline',
+          },
+        },
+      }),
+    )
+    renderSection()
+
+    expect(screen.getByTestId('workflow-concurrency-offline-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('workflow-concurrency-active')).toHaveTextContent('1')
+  })
+
+  it('在线/缺失状态不展示离线提示', () => {
+    const { unmount } = renderSection({ controllerStatus: 'online' })
+    expect(screen.queryByTestId('workflow-concurrency-offline-notice')).not.toBeInTheDocument()
+    unmount()
+    renderSection()
+    expect(screen.queryByTestId('workflow-concurrency-offline-notice')).not.toBeInTheDocument()
+  })
+
+  it('离线 + 轮询刷新/已编辑草稿时保留离线提示、输入值、焦点不卸载', () => {
+    const { rerender } = renderSection({ controllerStatus: 'offline' })
+    const input = screen.getByTestId('workflow-concurrency-input')
+    fireEvent.change(input, { target: { value: '5' } })
+    input.focus()
+
+    h.useQuery.mockReturnValue(mockQueryResult({ loading: true }))
+    rerender(
+      <MemoryRouter>
+        <ControllerWorkflowConcurrencySection controllerId="ctrl-1" controllerStatus="offline" />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('workflow-concurrency-offline-notice')).toBeInTheDocument()
+    const sameInput = screen.getByTestId('workflow-concurrency-input')
+    expect(sameInput).toBe(input)
+    expect(sameInput).toHaveValue(5)
+    expect(document.activeElement).toBe(input)
+    expect(screen.queryByTestId('workflow-concurrency-loading')).not.toBeInTheDocument()
   })
 })
 

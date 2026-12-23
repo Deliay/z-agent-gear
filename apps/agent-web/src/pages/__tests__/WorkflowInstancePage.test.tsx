@@ -87,30 +87,59 @@ vi.mock('@/components/workflow/SessionSidePanel', () => ({
 }));
 
 vi.mock('@/components/workflow/WorkflowGraphView', () => ({
-  default: ({ onOpenDetail }: { onOpenDetail?: (target: { type: 'node'; nodeId: string }) => void }) => (
-    <div data-testid="workflow-graph-view">
-      <button type="button" onClick={() => onOpenDetail?.({ type: 'node', nodeId: 'n1' })}>
-        图表节点
-      </button>
-    </div>
-  ),
+  default: ({
+    instance,
+    onOpenDetail,
+  }: {
+    instance?: WorkflowInstanceData
+    onOpenDetail?: (target: { type: 'node'; nodeId: string }) => void
+  }) => {
+    const queued = instance?.nodes.find((node) => node.status === 'QUEUED')
+    return (
+      <div data-testid="workflow-graph-view" data-queued-node-id={queued?.id ?? ''}>
+        {queued && (
+          <span data-testid="graph-queued-summary">
+            {queued.name} · 排队中
+            {typeof queued.queuePosition === 'number' ? ` · 第 ${queued.queuePosition} 位` : ''}
+            {queued.queuedAt ? ` · ${queued.queuedAt}` : ''}
+          </span>
+        )}
+        <button type="button" onClick={() => onOpenDetail?.({ type: 'node', nodeId: 'n1' })}>
+          图表节点
+        </button>
+      </div>
+    )
+  },
 }));
 
 vi.mock('@/components/workflow/NodeDetailDrawer', () => ({
   default: ({
     open,
     target,
+    instance,
     onRestartNode,
     onEditNode,
   }: {
     open: boolean
-    target: unknown
+    target: { type?: string; nodeId?: string } | null
+    instance?: WorkflowInstanceData
     onRestartNode?: (node: { id: string; name: string; type: string; status: string }) => void
     onEditNode?: (node: { id: string; name: string; type: string; status: string }) => void
-  }) =>
-    open ? (
+  }) => {
+    const targetNode =
+      target?.type === 'node' && target.nodeId && instance
+        ? instance.nodes.find((node) => node.id === target.nodeId)
+        : null
+    return open ? (
       <div data-testid="node-detail-drawer">
         {JSON.stringify(target)}
+        {targetNode?.status === 'QUEUED' && (
+          <span data-testid="drawer-queued-summary">
+            {targetNode.name} · 排队中
+            {typeof targetNode.queuePosition === 'number' ? ` · 第 ${targetNode.queuePosition} 位` : ''}
+            {targetNode.queuedAt ? ` · ${targetNode.queuedAt}` : ''}
+          </span>
+        )}
         <button
           type="button"
           onClick={() =>
@@ -128,7 +157,8 @@ vi.mock('@/components/workflow/NodeDetailDrawer', () => ({
           抽屉编辑
         </button>
       </div>
-    ) : null,
+    ) : null
+  },
 }));
 
 vi.mock('@/components/workflow/EditInstanceNodeDialog', () => ({
@@ -1155,5 +1185,81 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     });
     view.rerender(<WorkflowInstancePage />);
     await waitFor(() => expect(getInstancePollIntervals().at(-1)).toBe(5000));
+  });
+});
+
+describe('WorkflowInstancePage 排队中节点联动（T-WFQ-PAGE）', () => {
+  const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString();
+
+  function makeQueuedInstance(): WorkflowInstanceData {
+    const instance = makeInstance();
+    instance.currentNodeNames = [];
+    instance.lastNodeName = '代码实现';
+    instance.lastNodeStatus = 'QUEUED';
+    instance.nodes = [
+      {
+        ...(instance.nodes[0] as WorkflowNodeData),
+        id: 'n1',
+        nodeKey: 'implement',
+        type: 'AI',
+        name: '代码实现',
+        status: 'QUEUED',
+        queuedAt,
+        queuePosition: 2,
+        sessionId: null,
+        startedAt: null,
+        agentConfig: {
+          acpServerType: 'opencode',
+          modeId: null,
+          modelId: 'gpt-4o',
+          initNewWorktree: false,
+        },
+      } as WorkflowNodeData,
+    ];
+    return instance;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it('列表视图：节点树展示排队中排位/进入时间，隐藏编辑/重启入口并联动抽屉', () => {
+    localStorage.setItem('workflow-view-mode', 'list');
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeQueuedInstance() }, loading: false });
+
+    render(<WorkflowInstancePage />);
+
+    const card = screen.getByTestId('workflow-list-node-n1');
+    expect(card).toHaveAttribute('data-status', 'QUEUED');
+    expect(card).toHaveTextContent('排队中 · 第 2 位');
+    expect(screen.getByTestId('node-queued-at-n1')).toHaveTextContent('进入排队 12-23 08:30');
+    expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重启' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '代码实现 详情' }));
+    expect(screen.getByTestId('drawer-queued-summary')).toHaveTextContent(
+      '代码实现 · 排队中 · 第 2 位',
+    );
+    expect(screen.getByTestId('drawer-queued-summary')).toHaveTextContent(queuedAt);
+  });
+
+  it('画布视图：排队节点信息透传画布并点击打开抽屉展示排位/时间', () => {
+    localStorage.setItem('workflow-view-mode', 'graph');
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeQueuedInstance() }, loading: false });
+
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('workflow-graph-view')).toHaveAttribute('data-queued-node-id', 'n1');
+    expect(screen.getByTestId('graph-queued-summary')).toHaveTextContent(
+      `代码实现 · 排队中 · 第 2 位 · ${queuedAt}`,
+    );
+
+    fireEvent.click(screen.getByText('图表节点'));
+    expect(screen.getByTestId('node-detail-drawer')).toHaveTextContent('"nodeId":"n1"');
+    expect(screen.getByTestId('drawer-queued-summary')).toHaveTextContent(
+      '代码实现 · 排队中 · 第 2 位',
+    );
+    expect(screen.getByTestId('drawer-queued-summary')).toHaveTextContent(queuedAt);
   });
 });

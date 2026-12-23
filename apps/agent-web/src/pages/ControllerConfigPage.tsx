@@ -627,7 +627,10 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       {activeSection === 'github' && githubSection}
       {activeSection === 'workflow' && workflowSection}
       {activeSection === 'concurrency' && supportsRepoFeatures && (
-        <ControllerWorkflowConcurrencySection controllerId={controllerId} />
+        <ControllerWorkflowConcurrencySection
+          controllerId={controllerId}
+          controllerStatus={controller?.status}
+        />
       )}
     </>
   );

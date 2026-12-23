@@ -97,6 +97,7 @@ describe('工作流 PR 联动 GraphQL 文档', () => {
     const queryDoc = print(GET_CONTROLLER_WORKFLOW_CONCURRENCY)
     expect(queryDoc).toContain('controller(id: $controllerId)')
     for (const field of [
+      'status',
       'maxConcurrentWorkflows',
       'workflowConcurrency',
       'activeWorkflowCount',

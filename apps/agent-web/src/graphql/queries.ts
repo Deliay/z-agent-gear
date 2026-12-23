@@ -1707,6 +1707,7 @@ export const NOTIFICATION_SETTINGS = gql`
 export const CONTROLLER_WORKFLOW_CONCURRENCY_FIELDS = gql`
   fragment ControllerWorkflowConcurrencyFields on Controller {
     id
+    status
     maxConcurrentWorkflows
     workflowConcurrency {
       maxConcurrentWorkflows
