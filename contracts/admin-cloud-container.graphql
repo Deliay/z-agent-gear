@@ -60,6 +60,7 @@ enum CloudContainerStatus {
 
 enum CloudContainerPurpose {
   IDLE
+  HARNESS
   ADMIN_TASK
   WORKFLOW
   SESSION

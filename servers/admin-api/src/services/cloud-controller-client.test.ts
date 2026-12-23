@@ -4,6 +4,7 @@ import {
   ControlPlaneUnavailableError,
   CONTROL_PLANE_UNAVAILABLE,
   mapCloudContainer,
+  toInternalPurpose,
 } from './cloud-controller-client';
 
 const OPTS = { baseUrl: 'http://cloud-controller:4003', token: 'internal-secret', timeoutMs: 5000 };
@@ -84,6 +85,32 @@ describe('CloudControllerClient', () => {
           installedWorkloads: [],
         },
       ]);
+    });
+
+    it('maps harness to HARNESS instead of falling back to IDLE (list path)', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse([
+          {
+            id: 'ch1',
+            name: 'zag-worker-harness',
+            status: 'online',
+            purpose: 'harness',
+            refId: null,
+            createdAt: '2026-10-14T00:00:00.000Z',
+            connectedAt: '2026-10-14T00:01:00.000Z',
+            exitedAt: null,
+            exitReason: null,
+            workloadIds: [],
+            currentWorkloadName: null,
+          },
+        ]),
+      );
+
+      const client = new CloudControllerClient(OPTS);
+      const [mapped] = await client.list();
+
+      expect(mapped?.purpose).toBe('HARNESS');
+      expect(mapped?.status).toBe('ONLINE');
     });
 
     it('throws CONTROL_PLANE_UNAVAILABLE when cloud-controller is unreachable', async () => {
@@ -174,6 +201,25 @@ describe('CloudControllerClient', () => {
       await client.start('ADMIN_TASK');
       const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
       expect(JSON.parse(init.body as string)).toEqual({ purpose: 'admin-task', workloadIds: [] });
+    });
+
+    it('maps HARNESS to harness when starting / converting purposes', async () => {
+      expect(toInternalPurpose('HARNESS')).toBe('harness');
+      fetchMock.mockResolvedValue(
+        jsonResponse(
+          { id: 'c6', name: 'n', status: 'creating', purpose: 'harness', createdAt: 'x' },
+          201,
+          'Created',
+        ),
+      );
+      const client = new CloudControllerClient(OPTS);
+      const created = await client.start('HARNESS');
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(init.body as string)).toEqual({
+        purpose: 'harness',
+        workloadIds: [],
+      });
+      expect(created.purpose).toBe('HARNESS');
     });
 
     it('propagates the internal error message on a non-2xx response', async () => {
@@ -332,6 +378,31 @@ describe('CloudControllerClient', () => {
 
       expect(mapped.workloadIds).toEqual([]);
       expect(mapped.currentWorkloadName).toBeNull();
+    });
+
+    it('maps stored Mongo harness document to HARNESS with Date timestamps', () => {
+      const mapped = mapCloudContainer({
+        _id: { toString: () => 'c-harness' },
+        name: 'zag-worker-harness',
+        status: 'online',
+        purpose: 'harness',
+        refId: null,
+        createdAt: new Date('2026-10-13T00:00:00.000Z'),
+        connectedAt: new Date('2026-10-13T00:01:00.000Z'),
+        exitedAt: null,
+        exitReason: null,
+        workloadIds: [],
+        currentWorkloadName: null,
+        installedWorkloads: [],
+      });
+
+      expect(mapped).toMatchObject({
+        id: 'c-harness',
+        purpose: 'HARNESS',
+        status: 'ONLINE',
+        createdAt: '2026-10-13T00:00:00.000Z',
+        connectedAt: '2026-10-13T00:01:00.000Z',
+      });
     });
 
     it('falls back unknown status/purpose to safe enums instead of crashing the query (问题 23)', () => {

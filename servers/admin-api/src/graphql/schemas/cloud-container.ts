@@ -47,6 +47,7 @@ export const cloudContainerTypeDefs = `#graphql
 
   enum CloudContainerPurpose {
     IDLE
+    HARNESS
     ADMIN_TASK
     WORKFLOW
     SESSION

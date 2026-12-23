@@ -55,12 +55,24 @@ describe('internal cloud storage routes', () => {
     });
   }
 
-  it('rejects missing/invalid internal token', async () => {
-    expect(
-      (await post(`/internal/cloud-storages/${STORAGE_ID}/usage`, { usageBytes: 1 }, 'wrong'))
-        .status,
-    ).toBe(401);
+  it('rejects missing/invalid/empty internal token with 401 UNAUTHORIZED before handlers', async () => {
+    for (const path of ['archives', 'usage', 'restores']) {
+      const body = path === 'archives' ? { archiveId: 'a1', status: 'RUNNING' } : path === 'usage' ? { usageBytes: 1 } : { operationId: 'op-1', status: 'RUNNING' };
+      const missing = await fetch(`${baseUrl}/internal/cloud-storages/${STORAGE_ID}/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(missing.status, path).toBe(401);
+      expect(await missing.json(), path).toEqual({ error: 'UNAUTHORIZED' });
+
+      const wrong = await post(`/internal/cloud-storages/${STORAGE_ID}/${path}`, body, 'wrong');
+      expect(wrong.status, path).toBe(401);
+      expect(await wrong.json(), path).toEqual({ error: 'UNAUTHORIZED' });
+    }
+    expect(cloudStorageService.handleArchiveCallback).not.toHaveBeenCalled();
     expect(cloudStorageService.handleUsageCallback).not.toHaveBeenCalled();
+    expect(cloudStorageService.handleRestoreCallback).not.toHaveBeenCalled();
   });
 
   it('accepts archive callback and forwards payload (按 archiveId 幂等由 service 保证)', async () => {
