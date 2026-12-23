@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import CloudContainersPage from '@/pages/CloudContainersPage';
 
 const mocks = vi.hoisted(() => ({
@@ -829,6 +829,47 @@ describe('CloudContainersPage', () => {
     rerender(<CloudContainersPage />);
     expect(screen.queryByText('强制销毁容器运行时实例')).toBeNull();
     expect(mocks.destroy).not.toHaveBeenCalled();
+  });
+
+  it('T-CPSA-WEB1: HARNESS 用途展示为 Harness，其余用途文案保持现状', () => {
+    setupContainers([
+      container({ id: 'c-harness', name: 'zag-worker-harness', purpose: 'HARNESS' }),
+      container({ id: 'c-idle', name: 'zag-worker-idle', purpose: 'IDLE' }),
+      container({ id: 'c-admin', name: 'zag-worker-admin', purpose: 'ADMIN_TASK' }),
+      container({ id: 'c-workflow', name: 'zag-worker-workflow', purpose: 'WORKFLOW' }),
+      container({ id: 'c-session', name: 'zag-worker-session', purpose: 'SESSION' }),
+    ]);
+    render(<CloudContainersPage />);
+
+    const harnessRow = screen.getByText('zag-worker-harness').closest('tr') as HTMLElement;
+    expect(within(harnessRow).getByText('Harness')).toBeDefined();
+    expect(within(harnessRow).queryByText('idle')).toBeNull();
+
+    expect(
+      within(screen.getByText('zag-worker-idle').closest('tr') as HTMLElement).getByText('idle'),
+    ).toBeDefined();
+    expect(
+      within(screen.getByText('zag-worker-admin').closest('tr') as HTMLElement).getByText('后台任务'),
+    ).toBeDefined();
+    expect(
+      within(screen.getByText('zag-worker-workflow').closest('tr') as HTMLElement).getByText('工作流'),
+    ).toBeDefined();
+    expect(
+      within(screen.getByText('zag-worker-session').closest('tr') as HTMLElement).getByText('独立会话'),
+    ).toBeDefined();
+  });
+
+  it('T-CPSA-WEB2: 控制面离线降级视图仍将 HARNESS 展示为 Harness 并保留离线提示', () => {
+    setupContainers(
+      [container({ id: 'c-harness', name: 'zag-worker-harness', purpose: 'HARNESS' })],
+      { online: false, message: '控制面离线' },
+    );
+    render(<CloudContainersPage />);
+
+    expect(screen.getByText(/控制面离线/)).toBeDefined();
+    const harnessRow = screen.getByText('zag-worker-harness').closest('tr') as HTMLElement;
+    expect(within(harnessRow).getByText('Harness')).toBeDefined();
+    expect(within(harnessRow).queryByText('idle')).toBeNull();
   });
 
 });

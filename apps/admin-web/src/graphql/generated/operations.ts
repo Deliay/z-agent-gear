@@ -45,6 +45,7 @@ export type BillingRollupGranularity =
 
 export type CloudContainerPurpose =
   | 'ADMIN_TASK'
+  | 'HARNESS'
   | 'IDLE'
   | 'SESSION'
   | 'WORKFLOW';
