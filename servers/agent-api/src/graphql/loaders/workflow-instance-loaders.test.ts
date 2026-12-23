@@ -20,7 +20,23 @@ vi.mock('../../services/workflow/token-usage.js', () => ({
   tokenUsageService: { latestUsageBySessionIds: vi.fn() },
 }));
 
+vi.mock('../../services/workflow/workflow-concurrency-query.js', () => ({
+  loadWorkflowConcurrencyForControllers: vi.fn(),
+  loadQueuePositionsByInstance: vi.fn(),
+  emptyWorkflowConcurrency: (max = 2) => ({
+    maxConcurrentWorkflows: max,
+    activeWorkflowCount: 0,
+    queuedWorkflowCount: 0,
+    slotsAvailable: max,
+    queue: [],
+  }),
+}));
+
 import { controllerService } from '../../services/controller.js';
+import {
+  loadQueuePositionsByInstance,
+  loadWorkflowConcurrencyForControllers,
+} from '../../services/workflow/workflow-concurrency-query.js';
 import { workingDirectoryService } from '../../services/working-directory.js';
 import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
@@ -166,5 +182,67 @@ describe('createWorkflowInstanceLoaders 关联字段（T-WCLP-LOAD4~6）', () =>
     ]);
     expect(first).toBe(1234);
     expect(second).toBeNull();
+  });
+});
+
+
+describe('并发概览与排位 Loader（T-WCQ-LOAD1~4）', () => {
+  it('controllerWorkflowConcurrency 批量复用一次 findByIds 与一次查询，按 key 对齐', async () => {
+    vi.mocked(controllerService.findByIds).mockResolvedValue(
+      new Map([
+        ['ctrl-1', { id: 'ctrl-1', maxConcurrentWorkflows: 3 }],
+        ['ctrl-2', { id: 'ctrl-2', maxConcurrentWorkflows: 5 }],
+      ]) as never,
+    );
+    vi.mocked(loadWorkflowConcurrencyForControllers).mockResolvedValue(
+      new Map([
+        ['ctrl-1', { maxConcurrentWorkflows: 3, activeWorkflowCount: 1, queuedWorkflowCount: 0, slotsAvailable: 2, queue: [] }],
+        ['ctrl-2', { maxConcurrentWorkflows: 5, activeWorkflowCount: 0, queuedWorkflowCount: 0, slotsAvailable: 5, queue: [] }],
+      ]) as never,
+    );
+    const loaders = createWorkflowInstanceLoaders({ userId: 'user-1' });
+    const [a, b] = await Promise.all([
+      loaders.controllerWorkflowConcurrency.load('ctrl-1'),
+      loaders.controllerWorkflowConcurrency.load('ctrl-2'),
+    ]);
+    expect(controllerService.findByIds).toHaveBeenCalledTimes(1);
+    expect(controllerService.findByIds).toHaveBeenCalledWith(['ctrl-1', 'ctrl-2'], 'user-1');
+    expect(loadWorkflowConcurrencyForControllers).toHaveBeenCalledTimes(1);
+    expect(a.maxConcurrentWorkflows).toBe(3);
+    expect(b.slotsAvailable).toBe(5);
+  });
+
+  it('controllerWorkflowConcurrency 失败降级安全空概览 maxConcurrentWorkflows=2 且不阻断', async () => {
+    vi.mocked(controllerService.findByIds).mockRejectedValue(new Error('db down'));
+    const loaders = createWorkflowInstanceLoaders({ userId: 'user-1' });
+    const result = await loaders.controllerWorkflowConcurrency.load('ctrl-1');
+    expect(result).toEqual({
+      maxConcurrentWorkflows: 2,
+      activeWorkflowCount: 0,
+      queuedWorkflowCount: 0,
+      slotsAvailable: 2,
+      queue: [],
+    });
+  });
+
+  it('queuePositionByInstance 批量解析 `${controllerId}:${instanceId}` 且失败降级 null', async () => {
+    vi.mocked(loadQueuePositionsByInstance).mockResolvedValue(
+      new Map([
+        ['ctrl-1:inst-1', 1],
+        ['inst-1', 1],
+      ]),
+    );
+    const loaders = createWorkflowInstanceLoaders({ userId: 'user-1' });
+    const [first, second] = await Promise.all([
+      loaders.queuePositionByInstance.load('ctrl-1:inst-1'),
+      loaders.queuePositionByInstance.load('ctrl-1:inst-2'),
+    ]);
+    expect(first).toBe(1);
+    expect(second).toBeNull();
+    expect(loadQueuePositionsByInstance).toHaveBeenCalledTimes(1);
+
+    vi.mocked(loadQueuePositionsByInstance).mockRejectedValue(new Error('db down'));
+    const failing = createWorkflowInstanceLoaders({ userId: 'user-1' });
+    await expect(failing.queuePositionByInstance.load('ctrl-1:inst-3')).resolves.toBeNull();
   });
 });

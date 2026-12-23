@@ -10,6 +10,7 @@ import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-defau
 import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-worktree.js';
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine, type LockedTransitionContext } from './engine.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import { resolveInstanceUnavailableReason, loadControllerStatus } from './unavailable.js';
 import type { ResolvedWorktreeCommitter } from '../commit-settings-service.js';
 
@@ -298,12 +299,23 @@ async function continueWorkflowInstanceLocked(
   }
 
   // 8. 字段级 CAS 换绑（controllerId 旧值防并发重复接续）
+  const oldControllerId = instance.controllerId ? String(instance.controllerId) : null;
+  const oldQueueControllerId = instance.queueControllerId ? String(instance.queueControllerId) : null;
   const set: Record<string, unknown> = {
     controllerId: input.controllerId,
     workingDirectoryId,
     workspaceId: workingDirectoryId,
     workflowWorktreePath: created?.path ?? null,
     workflowWorktreeBranch: created?.branch ?? null,
+    // 清理旧控制器槽位/队列/预约租约（换绑后按目标控制器重新调度）
+    concurrencySlotHeld: false,
+    concurrencySlotAcquiredAt: null,
+    queueControllerId: null,
+    queueSeq: null,
+    queueQueuedAt: null,
+    queueClaimedAt: null,
+    queueClaimExpiresAt: null,
+    queueClaimToken: null,
     // 未完成节点会话随原控制器不可达：清空 sessionId（DONE 节点保留供只读回看）
     'nodes.$[u].sessionId': null,
     // 同时清空中断重试调度字段：换绑后旧排期不再成立，避免接续后残留 RECONNECTING 悬挂
@@ -363,6 +375,12 @@ async function continueWorkflowInstanceLocked(
     'workflow continuation harness config resolved',
   );
 
+  // 8.1 唤醒旧控制器释放原队列位/补位（异步不阻塞换绑）
+  workflowConcurrencyScheduler.wake(oldControllerId);
+  if (oldQueueControllerId && oldQueueControllerId !== oldControllerId) {
+    workflowConcurrencyScheduler.wake(oldQueueControllerId);
+  }
+
   // 9. RUNNING/REWORK 的 AI 节点会话已随原控制器死亡：经引擎收敛为 FAILED（单节点失败仅告警）
   for (const node of instance.nodes) {
     if (node.type !== 'AI') continue;
@@ -402,6 +420,19 @@ async function continueWorkflowInstanceLocked(
       logger.warn(
         { event: 'continuation-scope-release-failed', instanceId, err },
         'resource scope continuation handling failed',
+      );
+    }
+  }
+
+  // 9.2 剩余 QUEUED 节点在目标控制器按规则重新挂队列尾部（保留意图与返工上下文，不重复计数）
+  const hasQueuedNodes = (instance.nodes ?? []).some((node) => node.status === 'QUEUED');
+  if (hasQueuedNodes) {
+    try {
+      await workflowConcurrencyScheduler.rehangQueuedInstance(instanceId, input.controllerId);
+    } catch (err) {
+      logger.warn(
+        { event: 'continuation-requeue-failed', instanceId, targetControllerId: input.controllerId, err },
+        'rehang queued nodes on target controller failed',
       );
     }
   }

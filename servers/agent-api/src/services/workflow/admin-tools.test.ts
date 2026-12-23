@@ -4,6 +4,20 @@ vi.mock('../../models/controller.js', () => ({
   Controller: {
     find: vi.fn(),
   },
+  normalizeMaxConcurrentWorkflows: (raw: unknown) =>
+    typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 100 ? raw : 2,
+}));
+
+vi.mock('../../models/workflow-instance.js', () => ({
+  WorkflowInstance: {
+    findOne: vi.fn(),
+  },
+}));
+
+vi.mock('./workflow-concurrency-scheduler.js', () => ({
+  workflowConcurrencyScheduler: {
+    getCapacitySnapshot: vi.fn(),
+  },
 }));
 
 vi.mock('../../models/mcp-server.js', () => ({
@@ -60,6 +74,8 @@ import { workflowTemplateService } from './template.js';
 import { configuredWorkflowService } from './configured.js';
 import { workflowInstanceService } from './instance.js';
 import { Controller } from '../../models/controller.js';
+import { WorkflowInstance } from '../../models/workflow-instance.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import {
   ADMIN_PROMPT_RESOURCES,
   ADMIN_PROMPT_RESOURCE_URI_PREFIX,
@@ -432,5 +448,72 @@ describe('admin-tools 工作目录 canonical/legacy 入参（#482）', () => {
       ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     }
     expect(workflowInstanceService.instantiate).toHaveBeenCalledTimes(before);
+  });
+});
+
+
+describe('派生工作流并发说明与 concurrencyNotice（T-WCQ-ADMIN）', () => {
+  const baseArgs = {
+    controllerId: 'c1',
+    workingDirectoryId: 'w1',
+    name: 'child',
+    nodes: validNodes(),
+  };
+
+  it('三条实例化工具 description 在 definitions 与 inputSchema 两处均提示独立排队/不得同步等待', async () => {
+    for (const name of [
+      'instantiateWorkflowFromTemplate',
+      'instantiateWorkflowFromConfigured',
+      'instantiateWorkflowFromContent',
+    ]) {
+      const def = getAdminToolDefinitions().find((d) => d.name === name);
+      expect(def?.description).toContain('独立排队');
+      expect(def?.description).toContain('不得同步等待');
+      const out = await callAdminTool(caller, 'getWorkflowToolInputSchema', { toolName: name });
+      const schema = (out as { inputSchema: { description?: string } }).inputSchema;
+      expect(schema.description).toContain('独立排队');
+      expect(schema.description).toContain('不得同步等待');
+    }
+  });
+
+  it('同控制器已满或上限为 1 返回 concurrencyNotice，不同控制器/空闲不返回', async () => {
+    vi.mocked(workflowInstanceService.instantiate).mockResolvedValue({
+      _id: oid('inst-1'),
+      name: 'child',
+      nodes: [],
+    } as never);
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({ controllerId: 'c1' }),
+    } as never);
+    vi.mocked(workflowConcurrencyScheduler.getCapacitySnapshot).mockResolvedValue({
+      maxConcurrentWorkflows: 1,
+      activeWorkflowCount: 1,
+      claimCount: 0,
+      slotsAvailable: 0,
+    });
+    const full = await callAdminTool(caller, 'instantiateWorkflowFromContent', baseArgs as never);
+    expect((full as { concurrencyNotice?: string }).concurrencyNotice).toContain('独立排队');
+    expect((full as { concurrencyNotice?: string }).concurrencyNotice).toContain('不得同步等待');
+
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({ controllerId: 'other-controller' }),
+    } as never);
+    const other = await callAdminTool(caller, 'instantiateWorkflowFromContent', baseArgs as never);
+    expect((other as { concurrencyNotice?: string }).concurrencyNotice).toBeUndefined();
+
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({ controllerId: 'c1' }),
+    } as never);
+    vi.mocked(workflowConcurrencyScheduler.getCapacitySnapshot).mockResolvedValue({
+      maxConcurrentWorkflows: 3,
+      activeWorkflowCount: 1,
+      claimCount: 0,
+      slotsAvailable: 2,
+    });
+    const idle = await callAdminTool(caller, 'instantiateWorkflowFromContent', baseArgs as never);
+    expect((idle as { concurrencyNotice?: string }).concurrencyNotice).toBeUndefined();
   });
 });

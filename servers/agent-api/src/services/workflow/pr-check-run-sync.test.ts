@@ -173,6 +173,7 @@ describe('mapNodeStatusToCheckRun', () => {
   it.each([
     ['INITIALIZING', 'queued', undefined, '排队中'],
     ['READY', 'queued', undefined, '排队中'],
+    ['QUEUED', 'queued', undefined, '排队中'],
     ['RUNNING', 'in_progress', undefined, '执行中'],
     ['REWORK', 'in_progress', undefined, '返工中'],
     ['DONE', 'completed', 'success', '已完成'],
@@ -181,6 +182,13 @@ describe('mapNodeStatusToCheckRun', () => {
     ['RETRY_FAILED', 'completed', 'action_required', '重试失败，待人工处理'],
   ])('%s → %s/%s（%s）', (nodeStatus, status, conclusion, label) => {
     expect(mapNodeStatusToCheckRun(nodeStatus)).toEqual({ status, conclusion, label });
+  });
+
+  it('QUEUED 显式投影 queued/排队中，不误报 failure/action_required', () => {
+    const projection = mapNodeStatusToCheckRun('QUEUED');
+    expect(projection).toEqual({ status: 'queued', label: '排队中' });
+    expect(projection.conclusion).toBeUndefined();
+    expect(projection.status).not.toBe('completed');
   });
 });
 

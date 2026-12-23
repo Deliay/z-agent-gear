@@ -1,6 +1,16 @@
 import mongoose from 'mongoose';
-import { Controller } from '../models/controller.js';
-import { actorFilter } from './workspace-context.js';
+import {
+  Controller,
+  normalizeMaxConcurrentWorkflows,
+  MIN_MAX_CONCURRENT_WORKFLOWS,
+  MAX_MAX_CONCURRENT_WORKFLOWS,
+} from '../models/controller.js';
+import {
+  actorFilter,
+  assertWorkspaceWritable,
+  getWorkspaceContext,
+} from './workspace-context.js';
+import { workflowConcurrencyScheduler } from './workflow/workflow-concurrency-scheduler.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { CloudHost } from '../models/cloud-host.js';
@@ -22,6 +32,9 @@ export const CLOUD_CONTROLLER_RENAME_REJECTED = 'cloud controller cannot be rena
 export const CLOUD_CONTROLLER_UNBIND_REJECTED = 'cloud controller cannot be unbound';
 
 const log = rootLogger.child({ component: 'controller-service' });
+
+export const MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE =
+  'maxConcurrentWorkflows must be an integer between 1 and 100';
 
 export class ControllerService {
   async findAllByUser(userId: string): Promise<Record<string, unknown>[]> {
@@ -180,6 +193,44 @@ export class ControllerService {
     }
   }
 
+  /**
+   * 设置控制器最大同时执行工作流数（Issue #882）。
+   * 顺序：只读工作区断言（零副作用）→ 整数范围校验 → 归属可见性查询 → 保存 → 异步 wake。
+   */
+  async setMaxConcurrentWorkflows(
+    userId: string,
+    controllerId: string,
+    value: number,
+  ): Promise<Record<string, unknown> | null> {
+    assertWorkspaceWritable(getWorkspaceContext());
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < MIN_MAX_CONCURRENT_WORKFLOWS ||
+      value > MAX_MAX_CONCURRENT_WORKFLOWS
+    ) {
+      throw new Error(MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE);
+    }
+    if (!mongoose.isValidObjectId(controllerId)) {
+      return null;
+    }
+    const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) });
+    if (!controller) return null;
+    controller.set('maxConcurrentWorkflows', value);
+    await controller.save();
+    workflowConcurrencyScheduler.wake(controllerId);
+    log.info(
+      {
+        event: 'controller.settings.updated',
+        controllerId,
+        maxConcurrentWorkflows: value,
+        userId,
+      },
+      'controller concurrency setting updated',
+    );
+    return this.mapController(controller.toObject() as Record<string, unknown>);
+  }
+
   async setWorktreeDir(id: string, userId: string, worktreeDir: string): Promise<Record<string, unknown> | null> {
     const controller = await Controller.findOneAndUpdate(
       { _id: id, ...actorFilter(userId) },
@@ -278,6 +329,7 @@ export class ControllerService {
       status: controller.status,
       keyId: (controller.keyId as mongoose.Types.ObjectId).toString(),
       version: controller.version,
+      maxConcurrentWorkflows: normalizeMaxConcurrentWorkflows(controller.maxConcurrentWorkflows),
       worktreeDir: (controller as any).worktreeDir || null,
       // 交互式 PTY 终端能力（存量文档缺字段归一 false，非空 GraphQL 字段防崩）
       ptyAvailable: controller.ptyAvailable === true,

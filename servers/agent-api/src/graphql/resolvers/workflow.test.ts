@@ -37,6 +37,7 @@ vi.mock('../../services/workflow/instance.js', () => ({
     updateNode: vi.fn(),
     completeHumanNode: vi.fn(),
     rejectNode: vi.fn(),
+    restartNode: vi.fn(),
     failNode: vi.fn(),
     setAdditionalPrompt: vi.fn(),
     removeAdditionalPrompt: vi.fn(),
@@ -1171,5 +1172,95 @@ describe('Mutation.continueWorkflowInstance（T-WFC-R2）', () => {
     await expect(
       workflowResolvers.Mutation.continueWorkflowInstance({}, { id: 'inst-1', input: { workingDirectoryId: 'w' } as never }, ctx),
     ).rejects.toThrow('工作流实例当前可用，无需接续');
+  });
+});
+
+
+describe('WorkflowNode 排队字段与排位解析（T-WCQ-WF-RESOLVER）', () => {
+  it('mapInstance 输出 queuedAt 与内部队列上下文（不落库）', () => {
+    const mapped = mapInstance({
+      _id: 'inst-1',
+      controllerId: 'ctrl-1',
+      queueControllerId: 'ctrl-1',
+      queueSeq: 3,
+      queueQueuedAt: new Date('2026-12-23T10:00:00.000Z'),
+      queueClaimedAt: null,
+      concurrencySlotHeld: false,
+      nodes: [
+        {
+          nodeId: 'n1',
+          nodeKey: 'n1',
+          type: 'AI',
+          name: 'AI',
+          status: 'QUEUED',
+          stage: 'S',
+          createdAt: new Date('2026-12-23T09:00:00.000Z'),
+          queuedAt: new Date('2026-12-23T10:00:00.000Z'),
+        },
+      ],
+    });
+    expect(mapped.nodes[0].queuedAt).toBe('2026-12-23T10:00:00.000Z');
+    expect((mapped.nodes[0] as any).__queueContext).toMatchObject({
+      instanceId: 'inst-1',
+      queueControllerId: 'ctrl-1',
+      queueSeq: 3,
+      concurrencySlotHeld: false,
+    });
+  });
+
+  it('queuePosition 仅 QUEUED 且有效等待项时经 loader 批量解析', async () => {
+    const load = vi.fn().mockResolvedValue(2);
+    const mapped = mapInstance({
+      _id: 'inst-1',
+      controllerId: 'ctrl-1',
+      queueControllerId: 'ctrl-1',
+      queueSeq: 3,
+      queueQueuedAt: new Date(),
+      queueClaimedAt: null,
+      concurrencySlotHeld: false,
+      nodes: [
+        { nodeId: 'n1', nodeKey: 'n1', type: 'AI', name: 'AI', status: 'QUEUED', stage: 'S', createdAt: new Date(), queuedAt: new Date() },
+        { nodeId: 'n2', nodeKey: 'n2', type: 'AI', name: 'AI2', status: 'RUNNING', stage: 'S', createdAt: new Date() },
+      ],
+    });
+    const ctx = { currentUser: { id: 'u1' }, loaders: { queuePositionByInstance: { load } } } as never;
+    await expect(workflowResolvers.WorkflowNode.queuePosition(mapped.nodes[0], {}, ctx)).resolves.toBe(2);
+    expect(load).toHaveBeenCalledWith('ctrl-1:inst-1');
+    await expect(workflowResolvers.WorkflowNode.queuePosition(mapped.nodes[1], {}, ctx)).resolves.toBeNull();
+    // 已 claim / 持槽内部排空标记 → 返回 null
+    const claimed = mapInstance({
+      _id: 'inst-1',
+      controllerId: 'ctrl-1',
+      queueControllerId: 'ctrl-1',
+      queueSeq: 3,
+      queuedAt: new Date(),
+      queueClaimedAt: new Date(),
+      concurrencySlotHeld: false,
+      nodes: [{ nodeId: 'n1', nodeKey: 'n1', type: 'AI', name: 'AI', status: 'QUEUED', stage: 'S', createdAt: new Date(), queuedAt: new Date() }],
+    });
+    await expect(workflowResolvers.WorkflowNode.queuePosition(claimed.nodes[0], {}, ctx)).resolves.toBeNull();
+    await expect(workflowResolvers.WorkflowNode.queuePosition(mapped.nodes[0], {}, { currentUser: { id: 'u1' } } as never)).resolves.toBeNull();
+  });
+
+  it('updateWorkflowNode 单节点 mutation 从返回实例透传队列上下文，queuePosition 可解析', async () => {
+    const node = { nodeId: 'n1', nodeKey: 'n1', type: 'AI', name: 'AI', status: 'QUEUED', stage: 'S', createdAt: new Date(), queuedAt: new Date() };
+    vi.mocked(workflowInstanceService.updateNode).mockResolvedValue({
+      instance: { _id: 'inst-1', queueControllerId: 'ctrl-1', queueSeq: 1, queueQueuedAt: new Date(), queueClaimedAt: null, concurrencySlotHeld: false },
+      node,
+    } as never);
+    const mapped: any = await workflowResolvers.Mutation.updateWorkflowNode(
+      {},
+      { instanceId: 'inst-1', nodeId: 'n1', input: { description: 'x' } as never },
+      ctx,
+    );
+    expect(mapped.queuedAt).toBeTruthy();
+    const load = vi.fn().mockResolvedValue(1);
+    await expect(
+      workflowResolvers.WorkflowNode.queuePosition(
+        mapped,
+        {},
+        { currentUser: { id: 'user-1' }, loaders: { queuePositionByInstance: { load } } } as never,
+      ),
+    ).resolves.toBe(1);
   });
 });

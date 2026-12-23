@@ -50,6 +50,13 @@ vi.mock('./engine.js', () => ({
   },
 }));
 
+vi.mock('./workflow-concurrency-scheduler.js', () => ({
+  workflowConcurrencyScheduler: {
+    wake: vi.fn(),
+    rehangQueuedInstance: vi.fn(),
+  },
+}));
+
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { WorkingDirectory } from '../../models/working-directory.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
@@ -59,6 +66,7 @@ import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-defau
 import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-worktree.js';
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine } from './engine.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import { CONTINUATION_MESSAGES, continueWorkflowInstance } from './continuation.js';
 import { runWithWorkspace } from '../workspace-context.js';
 
@@ -715,5 +723,99 @@ describe('continueWorkflowInstance 全局只读工作区入口保护（#482）',
     expect(getAvailableServerTypes).not.toHaveBeenCalled();
     expect(resolveWorkingDirectoryDefaultBranch).not.toHaveBeenCalled();
     expect(createWorkflowWorktree).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('continueWorkflowInstance 并发队列/槽位处理（T-WCQ-CONT）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(workflowConcurrencyScheduler.wake).mockImplementation(() => undefined);
+    vi.mocked(workflowConcurrencyScheduler.rehangQueuedInstance).mockResolvedValue({
+      requeued: true,
+      queueSeq: 11,
+    });
+    vi.mocked(workflowEngine.withInstanceLock).mockImplementation((async (
+      id: string,
+      task: (ctx: { transition: (nodeId: string, event: string, payload?: unknown) => Promise<unknown> }) => Promise<unknown>,
+    ) => task({
+      transition: (nodeId, event, payload) => workflowEngine.transition(id, nodeId, event as never, payload as never),
+    })) as never);
+  });
+
+  function setupBase(instance: any, updated: any, modifiedCount = 1, controllerStatus = 'offline') {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({ lean: () => Promise.resolve(instance) } as never);
+    vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({ modifiedCount } as never);
+    vi.mocked(WorkflowInstance.findById).mockReturnValue({ lean: () => Promise.resolve(updated) } as never);
+    mockControllerStatus(controllerStatus);
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: () => Promise.resolve(workspace) } as never);
+    vi.mocked(getAvailableServerTypes).mockResolvedValue(['opencode', 'kimi_code']);
+    vi.mocked(ConfiguredWorkflow.findById).mockReturnValue({ lean: () => Promise.resolve(null) } as never);
+    vi.mocked(createWorkflowWorktree).mockResolvedValue({ path: '/wt/new', branch: 'workflow/new-1' });
+    vi.mocked(removeWorkflowWorktree).mockResolvedValue(undefined);
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
+    vi.mocked(invalidateWorkflowInstanceCache).mockResolvedValue(undefined);
+    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+  }
+
+  it('排队实例换绑：CAS 清旧槽位/队列/预约字段，保留节点排队意图并匹配目标控制器重挂队尾', async () => {
+    const instance = makeInstance({
+      nodes: [
+        { nodeId: 'n-human', nodeKey: 'human', type: 'HUMAN', status: 'DONE', name: '需求', sessionId: null, agentConfig: null },
+        { nodeId: 'n-ai-1', nodeKey: 'ai-1', type: 'AI', status: 'QUEUED', name: '方案', sessionId: null, agentConfig: { acpServerType: 'opencode', initNewWorktree: false } },
+      ],
+     queueControllerId: 'old-ctrl',
+      queueSeq: 3,
+      queueQueuedAt: new Date(),
+      queueClaimedAt: new Date(),
+      queueClaimExpiresAt: new Date(Date.now() + 120000),
+      queueClaimToken: 'tok',
+    });
+    const updated = { ...instance, controllerId: { toString: () => 'new-ctrl' } };
+    setupBase(instance, updated);
+    await continueWorkflowInstance('user-1', 'inst-1', mappingOf({
+      harnessMappings: [{ nodeId: 'n-ai-1', acpServerType: 'opencode' }],
+    }));
+    const [, update] = vi.mocked(WorkflowInstance.updateOne).mock.calls[0];
+    const set = (update as { $set: Record<string, unknown> }).$set;
+    expect(set).toMatchObject({
+      controllerId: 'new-ctrl',
+      concurrencySlotHeld: false,
+      concurrencySlotAcquiredAt: null,
+      queueControllerId: null,
+      queueSeq: null,
+      queueQueuedAt: null,
+      queueClaimedAt: null,
+      queueClaimExpiresAt: null,
+      queueClaimToken: null,
+    });
+    expect(workflowConcurrencyScheduler.wake).toHaveBeenCalledWith('old-ctrl');
+    expect(workflowConcurrencyScheduler.rehangQueuedInstance).toHaveBeenCalledWith('inst-1', 'new-ctrl');
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
+  });
+
+  it('执行中节点换绑收敛 FAILED(CONTROLLER_UNAVAILABLE) 后释放并唤醒旧控制器', async () => {
+    const instance = makeInstance();
+    const updated = { ...instance, controllerId: { toString: () => 'new-ctrl' } };
+    setupBase(instance, updated);
+    await continueWorkflowInstance('user-1', 'inst-1', mappingOf());
+    const failCalls = vi.mocked(workflowEngine.transition).mock.calls.filter((call) => call[2] === 'fail');
+    expect(failCalls.length).toBe(2);
+    for (const call of failCalls) {
+      expect(call[3]).toMatchObject({ source: 'CONTROLLER_UNAVAILABLE' });
+    }
+    expect(workflowConcurrencyScheduler.wake).toHaveBeenCalledWith('old-ctrl');
+    expect(workflowConcurrencyScheduler.rehangQueuedInstance).not.toHaveBeenCalled();
+  });
+
+  it('换绑 CAS 冲突失败零后续副作用（不唤醒/不重挂/不收敛节点）', async () => {
+    const instance = makeInstance({ queueSeq: 2, queueControllerId: 'old-ctrl' });
+    setupBase(instance, instance, 0);
+    await expect(continueWorkflowInstance('user-1', 'inst-1', mappingOf())).rejects.toThrow(
+      CONTINUATION_MESSAGES.concurrent,
+    );
+    expect(workflowConcurrencyScheduler.wake).not.toHaveBeenCalled();
+    expect(workflowConcurrencyScheduler.rehangQueuedInstance).not.toHaveBeenCalled();
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
   });
 });

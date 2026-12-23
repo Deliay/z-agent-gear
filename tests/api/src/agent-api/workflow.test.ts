@@ -304,6 +304,18 @@ async function registerFakeController(
   const registered = waitForEvent<{ controllerId: string }>(client, 'registered');
   client.emit('register', { key: rawKey, hostname: `wf-${tag}-host`, version: '2.0.0', homeDir: FAKE_CONTROLLER_HOME, platform: 'linux' });
   const regData = await registered;
+  // 本套件为既有工作流回归：共享控制器上会保留多个并行实例，显式放宽并发上限以保持原有无上限语义。
+  const setConcurrencyRes = await gqlRequest(
+    `mutation SetControllerMaxConcurrentWorkflows($controllerId: ID!, $maxConcurrentWorkflows: Int!) {
+      setControllerMaxConcurrentWorkflows(controllerId: $controllerId, maxConcurrentWorkflows: $maxConcurrentWorkflows) { id }
+    }`,
+    { controllerId: regData.controllerId, maxConcurrentWorkflows: 100 },
+    token,
+  );
+  const setConcurrencyBody = await setConcurrencyRes.json();
+  if (setConcurrencyBody.errors) {
+    throw new Error(`setControllerMaxConcurrentWorkflows failed: ${JSON.stringify(setConcurrencyBody.errors)}`);
+  }
   return { client, controllerId: regData.controllerId, rawKey };
 }
 

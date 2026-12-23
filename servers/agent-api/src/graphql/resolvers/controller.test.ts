@@ -20,9 +20,11 @@ vi.mock('../../services/controller.js', () => ({
     unbind: vi.fn(),
     setWorktreeDir: vi.fn(),
     setDefaultMcp: vi.fn(),
+    setMaxConcurrentWorkflows: vi.fn(),
   },
   CLOUD_CONTROLLER_RENAME_REJECTED: 'cloud controller cannot be renamed',
   CLOUD_CONTROLLER_UNBIND_REJECTED: 'cloud controller cannot be unbound',
+  MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE: 'maxConcurrentWorkflows must be an integer between 1 and 100',
 }));
 
 vi.mock('../../models/mcp-server.js', () => ({
@@ -613,5 +615,112 @@ describe('Controller.ptyAvailable 归一化（T-PTYG2）', () => {
     expect(resolve({ ptyAvailable: false })).toBe(false);
     expect(resolve({})).toBe(false);
     expect(resolve({ ptyAvailable: 'true' })).toBe(false);
+  });
+});
+
+
+describe('Controller 并发字段与设置 mutation（T-WCQ-CTRL-RESOLVER）', () => {
+  it('maxConcurrentWorkflows 缺省/非法归一 2，合法原样返回', () => {
+    const resolve = controllerResolvers.Controller.maxConcurrentWorkflows as (p: Record<string, unknown>) => number;
+    expect(resolve({})).toBe(2);
+    expect(resolve({ maxConcurrentWorkflows: null })).toBe(2);
+    expect(resolve({ maxConcurrentWorkflows: 101 })).toBe(2);
+    expect(resolve({ maxConcurrentWorkflows: 1 })).toBe(1);
+    expect(resolve({ maxConcurrentWorkflows: 100 })).toBe(100);
+  });
+
+  it('workflowConcurrency 通过请求级 loader 装配并透传', async () => {
+    const load = vi.fn().mockResolvedValue({
+      maxConcurrentWorkflows: 2,
+      activeWorkflowCount: 1,
+      queuedWorkflowCount: 0,
+      slotsAvailable: 1,
+      queue: [],
+    });
+    const result = await controllerResolvers.Controller.workflowConcurrency(
+      { id: 'c1', maxConcurrentWorkflows: 2 },
+      {},
+      { currentUser: { id: 'user1' }, loaders: { controllerWorkflowConcurrency: { load } } } as never,
+    );
+    expect(load).toHaveBeenCalledWith('c1');
+    expect(result.activeWorkflowCount).toBe(1);
+  });
+
+  it('workflowConcurrency loader 缺失/失败降级安全空概览', async () => {
+    const failLoader = { load: vi.fn().mockRejectedValue(new Error('db down')) };
+    const result = await controllerResolvers.Controller.workflowConcurrency(
+      { id: 'c1', maxConcurrentWorkflows: 5 },
+      {},
+      { currentUser: { id: 'user1' }, loaders: { controllerWorkflowConcurrency: failLoader } } as never,
+    );
+    expect(result).toEqual({
+      maxConcurrentWorkflows: 5,
+      activeWorkflowCount: 0,
+      queuedWorkflowCount: 0,
+      slotsAvailable: 5,
+      queue: [],
+    });
+    const fallback = await controllerResolvers.Controller.workflowConcurrency(
+      { id: 'c2' },
+      {},
+      { currentUser: { id: 'user1' } } as never,
+    );
+    expect(fallback.maxConcurrentWorkflows).toBe(2);
+  });
+
+  it('mutation 未认证 → Not authenticated', async () => {
+    await expect(
+      controllerResolvers.Mutation.setControllerMaxConcurrentWorkflows(
+        {},
+        { controllerId: 'c1', maxConcurrentWorkflows: 3 },
+        emptyContext as never,
+      ),
+    ).rejects.toThrow('Not authenticated');
+    expect(controllerService.setMaxConcurrentWorkflows).not.toHaveBeenCalled();
+  });
+
+  it('mutation 委托服务、返回结果、不存在 → Controller not found、错误文案原样透传', async () => {
+    vi.mocked(controllerService.setMaxConcurrentWorkflows).mockResolvedValue({
+      id: 'c1',
+      maxConcurrentWorkflows: 4,
+    });
+    const ok = await controllerResolvers.Mutation.setControllerMaxConcurrentWorkflows(
+      {},
+      { controllerId: 'c1', maxConcurrentWorkflows: 4 },
+      mockContext as never,
+    );
+    expect(ok).toMatchObject({ id: 'c1', maxConcurrentWorkflows: 4 });
+    expect(controllerService.setMaxConcurrentWorkflows).toHaveBeenCalledWith('user1', 'c1', 4);
+
+    vi.mocked(controllerService.setMaxConcurrentWorkflows).mockResolvedValue(null);
+    await expect(
+      controllerResolvers.Mutation.setControllerMaxConcurrentWorkflows(
+        {},
+        { controllerId: 'missing', maxConcurrentWorkflows: 4 },
+        mockContext as never,
+      ),
+    ).rejects.toThrow('Controller not found');
+
+    vi.mocked(controllerService.setMaxConcurrentWorkflows).mockRejectedValue(
+      new Error('global workspace is read-only'),
+    );
+    await expect(
+      controllerResolvers.Mutation.setControllerMaxConcurrentWorkflows(
+        {},
+        { controllerId: 'c1', maxConcurrentWorkflows: 4 },
+        mockContext as never,
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+
+    vi.mocked(controllerService.setMaxConcurrentWorkflows).mockRejectedValue(
+      new Error('maxConcurrentWorkflows must be an integer between 1 and 100'),
+    );
+    await expect(
+      controllerResolvers.Mutation.setControllerMaxConcurrentWorkflows(
+        {},
+        { controllerId: 'c1', maxConcurrentWorkflows: 0 },
+        mockContext as never,
+      ),
+    ).rejects.toThrow('maxConcurrentWorkflows must be an integer between 1 and 100');
   });
 });

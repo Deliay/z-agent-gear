@@ -12,6 +12,7 @@ import { httpContext } from './observability/http-context.js';
 import { typeDefs } from './graphql/schemas/index.js';
 import { resolvers } from './graphql/resolvers/index.js';
 import { createWorkflowInstanceLoaders } from './graphql/loaders/workflow-instance-loaders.js';
+import { startWorkflowConcurrencyRuntime } from './services/workflow/workflow-concurrency-runtime.js';
 import { createCloudHostLoaders } from './graphql/loaders/cloud-host-loaders.js';
 import { authenticateUser, resolveWorkspaceAccess } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
@@ -78,6 +79,7 @@ import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044
 import * as migration045ResourceScopeIndexes from './migrations/045-resource-scope-indexes.js';
 import * as migration049CloudHostCloudStorageQueryIndexes from './migrations/049-cloud-host-cloud-storage-query-indexes.js';
 import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-cloud-host-setup-github-running-index.js';
+import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -308,9 +310,17 @@ async function start() {
       migration045ResourceScopeIndexes,
       migration049CloudHostCloudStorageQueryIndexes,
       migration050CloudHostSetupGithubRunningIndex,
+      migration051WorkflowConcurrencyIndexes,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
+  }
+
+  // 工作流并发调度运行时：启动对账（无条件回收残留预约/修复异常/补调度）→ 周期对账定时器
+  try {
+    await startWorkflowConcurrencyRuntime();
+  } catch (err) {
+    logger.warn({ component: 'workflow-concurrency-runtime', err }, 'workflow concurrency runtime start failed');
   }
 
   // 第三方登录配置自检（D1/D14）：存在启用中的 provider 且加密键/对外地址为缺省值时仅告警，不阻塞启动。

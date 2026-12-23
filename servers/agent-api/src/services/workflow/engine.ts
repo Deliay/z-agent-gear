@@ -1,7 +1,22 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { KeyedMutex } from '../keyed-mutex.js';
 import { artifactKey, getArtifactKeys, removeKey, addRejectRecord, putValue } from './blackboard.js';
+import {
+  clearNodeQueueFields,
+  hasActiveControlledNode,
+  hasQueuedNode,
+  isControlledNode,
+  isQueueEligibleNode,
+  resolveRestartTargetStatus,
+} from './concurrency-rules.js';
+import {
+  workflowConcurrencyScheduler,
+  type QueueIntent,
+  type QueueReworkContext,
+  type QueueTargetStatus,
+} from './workflow-concurrency-scheduler.js';
 
 /** 引擎可操作的最小节点结构（Mongoose 文档或测试 mock 均可满足） */
 export interface WorkflowNodeDoc {
@@ -36,6 +51,15 @@ export interface WorkflowNodeDoc {
     modelId?: string | null;
     initNewWorktree: boolean;
   } | null;
+  /** 进入 QUEUED 的时间；出队/失败/删除后清空 */
+  queuedAt?: Date | null;
+  /** 恢复意图：START / REWORK / RESUME / RESTART */
+  queueIntent?: QueueIntent | string | null;
+  /** 出队后目标态：RUNNING / REWORK */
+  queueTargetStatus?: QueueTargetStatus | string | null;
+  /** 返工入队上下文 */
+  queueReworkReason?: string | null;
+  queueReworkFromNodeId?: string | null;
 }
 
 /** 引擎可操作的最小实例结构 */
@@ -72,6 +96,15 @@ export interface WorkflowInstanceDoc {
   workflowWorktreeBranch?: string | null;
   /** 工作流完成时间（全部节点 DONE 时由引擎一次性写入） */
   finishedAt?: Date | null;
+  /** 控制器并发槽位与 FIFO 队列字段（存量缺失视为 false/null） */
+  concurrencySlotHeld?: boolean | null;
+  concurrencySlotAcquiredAt?: Date | null;
+  queueControllerId?: unknown;
+  queueSeq?: number | null;
+  queueQueuedAt?: Date | null;
+  queueClaimedAt?: Date | null;
+  queueClaimExpiresAt?: Date | null;
+  queueClaimToken?: string | null;
   save(): Promise<unknown>;
 }
 
@@ -182,6 +215,55 @@ const EVENT_LABEL: Record<WorkflowEvent, string> = {
 /** 领域层实例锁：事件回调、GraphQL、MCP 与兜底流转共用同一把锁 */
 const transitionMutex = new KeyedMutex();
 
+interface PendingEffects {
+  controllerIds: Set<string>;
+  siblingDrainIds: Set<string>;
+}
+
+const pendingEffectsStorage = new AsyncLocalStorage<PendingEffects>();
+
+type ActivationAttempt =
+  | { kind: 'slot'; controllerId: string; acquiredAt: Date }
+  | { kind: 'queue'; controllerId: string; queueSeq: number };
+
+function recordWake(controllerId: unknown): void {
+  if (!controllerId) return;
+  pendingEffectsStorage.getStore()?.controllerIds.add(String(controllerId));
+}
+
+function recordSiblingDrain(instanceId: unknown): void {
+  if (!instanceId) return;
+  pendingEffectsStorage.getStore()?.siblingDrainIds.add(String(instanceId));
+}
+
+function syncSlotFields(
+  instance: WorkflowInstanceDoc,
+  result: { controllerId: string; acquiredAt: Date },
+): void {
+  instance.concurrencySlotHeld = true;
+  instance.concurrencySlotAcquiredAt = result.acquiredAt;
+}
+
+function syncQueueFields(
+  instance: WorkflowInstanceDoc,
+  result: {
+    controllerId: string;
+    queueSeq: number;
+    queueQueuedAt: Date;
+    queueClaimedAt?: Date | null;
+    queueClaimExpiresAt?: Date | null;
+    queueClaimToken?: string | null;
+  },
+): void {
+  instance.queueControllerId = result.controllerId;
+  instance.queueSeq = result.queueSeq;
+  instance.queueQueuedAt = result.queueQueuedAt;
+  // 复用已有队列项（含在途 claim）时保留 claim 字段；仅本次新入队（结果为 null）才清空
+  instance.queueClaimedAt = result.queueClaimedAt ?? null;
+  instance.queueClaimExpiresAt = result.queueClaimExpiresAt ?? null;
+  instance.queueClaimToken = result.queueClaimToken ?? null;
+}
+
 class WorkflowEngine {
   /** 按 hook 名追加监听列表（保持注册顺序；不再覆盖式浅合并） */
   private hookListeners: Record<string, Array<(...args: any[]) => unknown>> = {};
@@ -260,11 +342,71 @@ class WorkflowEngine {
     instanceId: string,
     task: (ctx: LockedTransitionContext) => Promise<T>,
   ): Promise<T> {
-    return transitionMutex.runExclusive(instanceId, () =>
-      task({
-        transition: (nodeId, event, payload = {}) =>
-          this.transitionUnlocked(instanceId, nodeId, event, payload),
-      }),
+    const effects: PendingEffects = {
+      controllerIds: new Set<string>(),
+      siblingDrainIds: new Set<string>(),
+    };
+    try {
+      const result = await transitionMutex.runExclusive(instanceId, () =>
+        pendingEffectsStorage.run(effects, () =>
+          task({
+            transition: (nodeId, event, payload = {}) =>
+              this.transitionUnlocked(instanceId, nodeId, event, payload),
+          }),
+        ),
+      );
+      this.flushEffects(effects);
+      return result;
+    } catch (err) {
+      this.flushEffects(effects);
+      throw err;
+    }
+  }
+
+  /** 锁外统一 flush：wake 只捕获 controllerId 并重新脱离上下文；兄弟排空异步触发。 */
+  private flushEffects(effects: PendingEffects): void {
+    for (const controllerId of effects.controllerIds) {
+      workflowConcurrencyScheduler.wake(controllerId);
+    }
+    for (const instanceId of effects.siblingDrainIds) {
+      workflowConcurrencyScheduler.scheduleSiblingDrain(instanceId);
+    }
+    effects.controllerIds.clear();
+    effects.siblingDrainIds.clear();
+  }
+
+  /** 评估并释放槽位（幂等）：无 RUNNING/REWORK 受控节点且无内部排空标记时释放并记录 wake。 */
+  private evaluateSlotRelease(instance: WorkflowInstanceDoc): void {
+    if (instance.concurrencySlotHeld !== true) return;
+    if (hasActiveControlledNode(instance.nodes)) return;
+    if (hasQueuedNode(instance.nodes)) {
+      // resumeFailed 内部继承排空窗口：保留槽位，待兄弟节点排空
+      recordSiblingDrain(instance._id.toString());
+      return;
+    }
+    const oldController = instance.controllerId
+      ? String(instance.controllerId)
+      : instance.queueControllerId
+        ? String(instance.queueControllerId)
+        : null;
+    instance.concurrencySlotHeld = false;
+    instance.concurrencySlotAcquiredAt = null;
+    // 释放槽位时同步清理可能残留的队列/预约字段，避免幽灵队列项
+    instance.queueControllerId = null;
+    instance.queueSeq = null;
+    instance.queueQueuedAt = null;
+    instance.queueClaimedAt = null;
+    instance.queueClaimExpiresAt = null;
+    instance.queueClaimToken = null;
+    if (oldController) recordWake(oldController);
+    rootLogger.info(
+      {
+        component: 'workflow-engine',
+        event: 'slot.released',
+        workflowInstanceId: instance._id.toString(),
+        controllerId: oldController,
+      },
+      'workflow concurrency slot released',
     );
   }
 
@@ -303,10 +445,12 @@ class WorkflowEngine {
     const sessionsBefore = new Set(collectSessionIds(instance));
     const finishedBefore = Boolean(instance.finishedAt);
     const eventByNode = new Map<string, WorkflowEvent>();
+    const attempts: ActivationAttempt[] = [];
 
     try {
-      await this.apply(instance, node, event, payload, eventByNode);
+      await this.apply(instance, node, event, payload, eventByNode, attempts);
     } catch (err) {
+      await this.rollbackActivationAttempts(instance, attempts);
       await this.cleanupOrphanSessions(instance, sessionsBefore);
       throw err;
     }
@@ -323,13 +467,15 @@ class WorkflowEngine {
       if (finishedNow) {
         instance.finishedAt = new Date();
       }
+      this.evaluateSlotRelease(instance);
       await instance.save();
 
       changes = instance.nodes
         .filter((n) => statusBefore.get(n.nodeId) !== n.status)
         .map((n) => ({ node: n, event: eventByNode.get(n.nodeId) ?? event }));
     } catch (err) {
-      // 落库失败：本转移新建的会话大概率只存在于内存，best-effort 关闭避免孤儿
+      // 落库失败：回滚本次新增占位/队列项 + best-effort 关闭本转移新建会话
+      await this.rollbackActivationAttempts(instance, attempts);
       await this.cleanupOrphanSessions(instance, sessionsBefore);
       throw err;
     }
@@ -354,6 +500,36 @@ class WorkflowEngine {
       await this.runHookSequential('onWorkflowFinished', [instance], true);
     }
     return node;
+  }
+
+  /** 转移失败补偿：条件回滚本次新增占位/队列项，同步清理内存字段；槽位回滚触发 wake。 */
+  private async rollbackActivationAttempts(
+    instance: WorkflowInstanceDoc,
+    attempts: ActivationAttempt[],
+  ): Promise<void> {
+    for (const attempt of attempts.reverse()) {
+      if (attempt.kind === 'queue') {
+        const rolledBack = await workflowConcurrencyScheduler.rollbackAttemptedQueue(
+          instance._id.toString(),
+          attempt.queueSeq,
+        );
+        if (rolledBack && instance.queueSeq === attempt.queueSeq) {
+          instance.queueControllerId = null;
+          instance.queueSeq = null;
+          instance.queueQueuedAt = null;
+        }
+      } else {
+        const rolledBack = await workflowConcurrencyScheduler.rollbackAttemptedSlot(
+          instance._id.toString(),
+          attempt.acquiredAt,
+        );
+        if (rolledBack) {
+          instance.concurrencySlotHeld = false;
+          instance.concurrencySlotAcquiredAt = null;
+          recordWake(attempt.controllerId);
+        }
+      }
+    }
   }
 
   /**
@@ -402,6 +578,7 @@ class WorkflowEngine {
     event: WorkflowEvent,
     payload: TransitionPayload,
     eventByNode?: Map<string, WorkflowEvent>,
+    attempts: ActivationAttempt[] = [],
   ): Promise<void> {
     const rule = TRANSITIONS[event];
     if (!rule.from.includes(node.status)) {
@@ -414,7 +591,7 @@ class WorkflowEngine {
     switch (event) {
       case 'start': {
         node.status = 'READY';
-        await this.maybeActivate(instance, node, eventByNode);
+        await this.maybeActivate(instance, node, eventByNode, attempts);
         // FLAG 透传已在 maybeActivate 内按时间序记录，避免覆盖下游
         if (node.type !== 'FLAG') this.markLastNode(instance, node);
         break;
@@ -426,12 +603,13 @@ class WorkflowEngine {
         this.markLastNode(instance, node);
         // 先推进下游再结束本会话：REJECT 且全部上游就绪 → resume；未激活 → start。
         // 已激活的兄弟下游（RUNNING/DONE 等）直接跳过，避免对非 READY 节点重复 start。
-        await this.advanceDownstreams(instance, node, eventByNode);
+        await this.advanceDownstreams(instance, node, eventByNode, attempts);
         // 先落库再结束本会话：onNodeDone 关闭会话会触发兜底检查（读取 DB 节点状态），
         // 若此时新状态未持久化，兜底逻辑会误读节点仍为 RUNNING 而错误 resume 会话。
         // finishedAt 必须在此处一并持久化：onNodeDone 仅 best-effort，失败不得回滚完成语义。
         this.refreshCurrentNodeNames(instance);
         this.markFinishedIfNeeded(instance);
+        this.evaluateSlotRelease(instance);
         await instance.save();
         try {
           await this.runHookSequential('onNodeDone', [instance, node], true);
@@ -474,6 +652,21 @@ class WorkflowEngine {
         }
         // 触发真实上游 REWORK（可通过 targetNodeIds 限定范围）
         for (const upstream of reworkTargets.values()) {
+          if (upstream.status === 'QUEUED' && upstream.queueIntent === 'REWORK') {
+            // 排队返工中再次被并行下游打回：保留原排队位/时间，仅覆盖最新上下文，不重复计数
+            upstream.queueReworkReason = payload.reason ?? '';
+            upstream.queueReworkFromNodeId = node.nodeId;
+            eventByNode?.set(upstream.nodeId, 'rework');
+            workflowConcurrencyScheduler.logReworkContextUpdated({
+              controllerId: instance.queueControllerId
+                ? String(instance.queueControllerId)
+                : String(instance.controllerId),
+              workflowInstanceId: instance._id.toString(),
+              nodeId: upstream.nodeId,
+              queueSeq: instance.queueSeq ?? null,
+            });
+            continue;
+          }
           if (TRANSITIONS.rework.from.includes(upstream.status)) {
             await this.apply(
               instance,
@@ -481,12 +674,35 @@ class WorkflowEngine {
               'rework',
               { reason: payload.reason, fromNodeId: node.nodeId },
               eventByNode,
+              attempts,
             );
           }
         }
         break;
       }
       case 'rework': {
+        if (isControlledNode(node) && node.type === 'AI') {
+          const gate = await this.gateControlledNode(
+            instance,
+            node,
+            'REWORK',
+            'REWORK',
+            { reason: payload.reason ?? '', fromNodeId: payload.fromNodeId ?? null },
+            attempts,
+          );
+          if (gate.outcome === 'QUEUED') {
+            node.status = 'QUEUED';
+            node.queuedAt = gate.queuedAt;
+            node.queueIntent = 'REWORK';
+            node.queueTargetStatus = 'REWORK';
+            node.queueReworkReason = payload.reason ?? '';
+            node.queueReworkFromNodeId = payload.fromNodeId ?? null;
+            this.markLastNode(instance, node);
+            this.resetRetryState(node);
+            break;
+          }
+        }
+        clearNodeQueueFields(node);
         node.status = 'REWORK';
         this.markLastNode(instance, node);
         this.resetRetryState(node);
@@ -507,9 +723,10 @@ class WorkflowEngine {
         // 下游 REJECT 且全部上游就绪 → 复工；扇入场景下仍有其他上游在返工时保持 REJECT，
         // 等最后一个上游完成返工再统一唤醒，避免用旧产物提前恢复。
         // 同时唤醒因扇出等待本节点而停在 READY 的下游。
-        await this.advanceDownstreams(instance, node, eventByNode);
+        await this.advanceDownstreams(instance, node, eventByNode, attempts);
         this.refreshCurrentNodeNames(instance);
         this.markFinishedIfNeeded(instance);
+        this.evaluateSlotRelease(instance);
         await instance.save();
         try {
           await this.runHookSequential('onNodeDone', [instance, node], true);
@@ -522,6 +739,28 @@ class WorkflowEngine {
         break;
       }
       case 'resume': {
+        if (isControlledNode(node)) {
+          const gate = await this.gateControlledNode(
+            instance,
+            node,
+            'RESUME',
+            'RUNNING',
+            undefined,
+            attempts,
+          );
+          if (gate.outcome === 'QUEUED') {
+            node.status = 'QUEUED';
+            node.queuedAt = gate.queuedAt;
+            node.queueIntent = 'RESUME';
+            node.queueTargetStatus = 'RUNNING';
+            node.queueReworkReason = null;
+            node.queueReworkFromNodeId = null;
+            this.markLastNode(instance, node);
+            this.resetRetryState(node);
+            break;
+          }
+        }
+        clearNodeQueueFields(node);
         node.status = 'RUNNING';
         this.markLastNode(instance, node);
         this.resetRetryState(node);
@@ -559,28 +798,249 @@ class WorkflowEngine {
         // 人工在节点会话中给出指示后由 LLM 调用恢复；会话仍在，无需 hook。
         // 返工周期内的故障恢复必须回到 REWORK（而非 RUNNING），否则只能走 complete，
         // 无法完成返工（completeRework 要求 REWORK），返工态下游永远等不到复工。
+        // 并发：不排队、不阻塞 MCP 回执；未持槽时温和超额占用（保留同实例排队项作为内部排空标记）。
         node.status = this.restoreRunningStatus(instance, node);
         this.markLastNode(instance, node);
         this.resetRetryState(node);
         node.failInfo = null;
+        if (isControlledNode(node)) {
+          if (instance.concurrencySlotHeld !== true) {
+            instance.concurrencySlotHeld = true;
+            instance.concurrencySlotAcquiredAt = new Date();
+          }
+          if (hasQueuedNode(instance.nodes)) {
+            recordSiblingDrain(instance._id);
+          }
+        }
         break;
       }
       case 'restart': {
         // 会话失败/卡住时人工重启：清失败/打回标记与重试状态，关闭旧会话拉起全新会话。
         // 返工周期内（存在 REJECT 下游）恢复为 REWORK，保留「待完成返工」语义。
-        node.status = this.restoreRunningStatus(instance, node);
+        const targetStatus = resolveRestartTargetStatus(
+          instance as never,
+          node as never,
+        ) as QueueTargetStatus;
         node.failInfo = null;
         node.rejectInfo = null;
         this.resetRetryState(node);
-        // 如果提供了新 agentConfig，更新节点快照
+        // 如果提供了新 agentConfig，更新节点快照（入队也需持久化）
         if (payload.agentConfig) {
           node.agentConfig = payload.agentConfig;
         }
+        if (isControlledNode(node)) {
+          const gate = await this.gateControlledNode(
+            instance,
+            node,
+            'RESTART',
+            targetStatus,
+            undefined,
+            attempts,
+          );
+          if (gate.outcome === 'QUEUED') {
+            node.status = 'QUEUED';
+            node.queuedAt = gate.queuedAt;
+            node.queueIntent = 'RESTART';
+            node.queueTargetStatus = targetStatus;
+            node.queueReworkReason = null;
+            node.queueReworkFromNodeId = null;
+            this.markLastNode(instance, node);
+            break;
+          }
+          clearNodeQueueFields(node);
+          node.status = targetStatus;
+          this.markLastNode(instance, node);
+          await this.runHookSequential('onNodeRestart', [instance, node, payload]);
+          break;
+        }
+        clearNodeQueueFields(node);
+        node.status = targetStatus;
         this.markLastNode(instance, node);
         await this.runHookSequential('onNodeRestart', [instance, node, payload]);
         break;
       }
     }
+  }
+
+  /**
+   * 出队激活 / 同实例兄弟 QUEUED 节点排空（调用方必须已持有实例锁）。
+   * 同一实例一次保存：按 queueIntent/queueTargetStatus 恢复目标态并执行对应 hook；
+   * 单节点 hook 失败转 FAILED(SESSION_START_FAILED) 并继续其余节点；全部失败则清队列释放槽位。
+   */
+  async activateQueuedNodesLocked(
+    instance: WorkflowInstanceDoc,
+    options: {
+      mode: 'dequeue' | 'sibling';
+      controllerId?: string;
+      queueSeq?: number;
+      claimToken?: string;
+      now?: Date;
+    },
+  ): Promise<{
+    activated: number;
+    failed: number;
+    released: boolean;
+    remainingQueued: number;
+    skippedClaimMismatch?: boolean;
+  }> {
+    const now = options.now ?? new Date();
+    const instanceId = instance._id.toString();
+    if (options.mode === 'dequeue') {
+      const matchesClaim =
+        instance.queueClaimedAt != null &&
+        (instance.queueClaimExpiresAt == null || new Date(instance.queueClaimExpiresAt).getTime() > now.getTime()) &&
+        String(instance.queueControllerId ?? '') === String(options.controllerId ?? '') &&
+        instance.queueSeq === options.queueSeq &&
+        instance.queueClaimToken === options.claimToken;
+      if (!matchesClaim) {
+        return { activated: 0, failed: 0, released: false, remainingQueued: 0, skippedClaimMismatch: true };
+      }
+    }
+
+    const eligible = instance.nodes.filter((node) =>
+      isQueueEligibleNode(instance as never, node as never),
+    );
+    let activated = 0;
+    let failed = 0;
+
+    for (const node of eligible) {
+      const sessionBefore = node.sessionId ? String(node.sessionId) : null;
+      const intent = (node.queueIntent ?? 'START') as QueueIntent;
+      const targetStatus = (node.queueTargetStatus ?? 'RUNNING') as QueueTargetStatus;
+      const reworkReason = node.queueReworkReason ?? '';
+      const reworkFromNodeId = node.queueReworkFromNodeId ?? null;
+      const agentConfig = node.agentConfig ?? null;
+      clearNodeQueueFields(node);
+      try {
+        if (intent === 'REWORK') {
+          node.status = 'REWORK';
+          node.reworkCount = (node.reworkCount ?? 0) + 1;
+          node.reworkedAt = now;
+          this.resetRetryState(node);
+          this.markLastNode(instance, node);
+          await this.runHookSequential('onNodeRework', [instance, node, { reason: reworkReason, fromNodeId: reworkFromNodeId }]);
+        } else if (intent === 'RESUME') {
+          node.status = 'RUNNING';
+          this.resetRetryState(node);
+          this.markLastNode(instance, node);
+          await this.runHookSequential('onNodeResume', [instance, node]);
+        } else if (intent === 'RESTART') {
+          const target: QueueTargetStatus = targetStatus === 'REWORK' ? 'REWORK' : 'RUNNING';
+          node.status = target;
+          node.failInfo = null;
+          node.rejectInfo = null;
+          this.resetRetryState(node);
+          if (agentConfig) node.agentConfig = agentConfig;
+          this.markLastNode(instance, node);
+          await this.runHookSequential('onNodeRestart', [instance, node, { agentConfig }]);
+        } else {
+          node.status = 'RUNNING';
+          node.startedAt = node.startedAt ?? now;
+          this.resetRetryState(node);
+          this.markLastNode(instance, node);
+          await this.runHookSequential('onNodeStart', [instance, node]);
+        }
+        activated += 1;
+      } catch (err) {
+        failed += 1;
+        clearNodeQueueFields(node);
+        node.status = 'FAILED';
+        node.failInfo = {
+          reason: sanitizeActivationFailureReason(err),
+          source: 'SESSION_START_FAILED',
+          at: now,
+        };
+        this.markLastNode(instance, node);
+        const newSessionId = node.sessionId ? String(node.sessionId) : null;
+        if (newSessionId && newSessionId !== sessionBefore) {
+          await this.runHookSequential('onNodeSessionOrphaned', [instance, [newSessionId]], true);
+          node.sessionId = undefined;
+        }
+        workflowConcurrencyScheduler.logActivationFailed({
+          controllerId: options.controllerId ?? (instance.controllerId ? String(instance.controllerId) : undefined),
+          workflowInstanceId: instanceId,
+          nodeId: node.nodeId,
+          queueSeq: options.queueSeq ?? instance.queueSeq ?? null,
+          reason: sanitizeActivationFailureReason(err),
+        });
+      }
+    }
+
+    this.refreshCurrentNodeNames(instance);
+    const remainingQueued = instance.nodes.filter((node) => node.status === 'QUEUED').length;
+    let wakeControllerId: string | null = null;
+    let scheduleSibling = false;
+    let released = false;
+
+    if (options.mode === 'dequeue') {
+      const active = hasActiveControlledNode(instance.nodes);
+      instance.queueClaimedAt = null;
+      instance.queueClaimExpiresAt = null;
+      instance.queueClaimToken = null;
+      if (activated > 0 || active) {
+        instance.concurrencySlotHeld = true;
+        instance.concurrencySlotAcquiredAt = instance.concurrencySlotAcquiredAt ?? now;
+        if (remainingQueued > 0) {
+          scheduleSibling = true;
+        } else {
+          instance.queueControllerId = null;
+          instance.queueSeq = null;
+          instance.queueQueuedAt = null;
+        }
+      } else {
+        const controllerId =
+          options.controllerId ??
+          (instance.controllerId ? String(instance.controllerId) : null);
+        instance.concurrencySlotHeld = false;
+        instance.concurrencySlotAcquiredAt = null;
+        instance.queueControllerId = null;
+        instance.queueSeq = null;
+        instance.queueQueuedAt = null;
+        released = true;
+        wakeControllerId = controllerId;
+      }
+    } else {
+      // sibling drain
+      if (remainingQueued > 0) {
+        // 保留队列项作为内部继承排空标记
+        instance.queueClaimedAt = null;
+        instance.queueClaimExpiresAt = null;
+        instance.queueClaimToken = null;
+      } else {
+        instance.queueControllerId = null;
+        instance.queueSeq = null;
+        instance.queueQueuedAt = null;
+        instance.queueClaimedAt = null;
+        instance.queueClaimExpiresAt = null;
+        instance.queueClaimToken = null;
+      }
+      if (!hasActiveControlledNode(instance.nodes) && instance.concurrencySlotHeld === true) {
+        instance.concurrencySlotHeld = false;
+        instance.concurrencySlotAcquiredAt = null;
+        released = true;
+        wakeControllerId = instance.controllerId ? String(instance.controllerId) : null;
+      }
+    }
+
+    await instance.save();
+
+    if (wakeControllerId) recordWake(wakeControllerId);
+    if (scheduleSibling) recordSiblingDrain(instanceId);
+    if (activated > 0) {
+      rootLogger.info(
+        {
+          component: 'workflow-engine',
+          event: 'queue.dequeued.activated',
+          workflowInstanceId: instanceId,
+          mode: options.mode,
+          activated,
+          failed,
+          remainingQueued,
+        },
+        'queued workflow nodes activated',
+      );
+    }
+    return { activated, failed, released, remainingQueued };
   }
 
   /** 记录最后执行过的节点（实例对外状态展示用；级联转移时后调用者覆盖先调用者） */
@@ -606,11 +1066,48 @@ class WorkflowEngine {
     node.retryTrigger = null;
   }
 
+  /** 受控节点激活门控：返回 INHERIT/ACQUIRED/QUEUED，并同步实例内存槽位/队列字段与补偿记录。 */
+  private async gateControlledNode(
+    instance: WorkflowInstanceDoc,
+    _node: WorkflowNodeDoc,
+    intent: QueueIntent,
+    targetStatus: QueueTargetStatus,
+    reworkContext: QueueReworkContext | undefined,
+    attempts: ActivationAttempt[],
+  ) {
+    const result = await workflowConcurrencyScheduler.gateControlledActivation({
+      instance: instance as never,
+      node: _node as never,
+      intent,
+      targetStatus,
+      reworkContext,
+    });
+    if (result.outcome === 'ACQUIRED') {
+      syncSlotFields(instance, result);
+      attempts.push({
+        kind: 'slot',
+        controllerId: result.controllerId,
+        acquiredAt: result.acquiredAt,
+      });
+    } else if (result.outcome === 'QUEUED') {
+      syncQueueFields(instance, result);
+      if (!result.reuseExisting) {
+        attempts.push({
+          kind: 'queue',
+          controllerId: result.controllerId,
+          queueSeq: result.queueSeq,
+        });
+      }
+    }
+    return result;
+  }
+
   /** READY 节点的激活评估：上游全部 DONE 后按类型推进 */
   private async maybeActivate(
     instance: WorkflowInstanceDoc,
     node: WorkflowNodeDoc,
     eventByNode?: Map<string, WorkflowEvent>,
+    attempts: ActivationAttempt[] = [],
   ): Promise<void> {
     if (node.status !== 'READY') return;
     if (!this.upstreamsAllDone(instance, node)) return;
@@ -620,12 +1117,33 @@ class WorkflowEngine {
       // 下游可能是被打回后等待上游返工完成的 REJECT 节点，此时应 resume 而非 start。
       node.status = 'DONE';
       this.markLastNode(instance, node);
-      await this.advanceDownstreams(instance, node, eventByNode);
+      await this.advanceDownstreams(instance, node, eventByNode, attempts);
       return;
     }
 
     if (node.type === 'AI') {
+      const gate = await this.gateControlledNode(
+        instance,
+        node,
+        'START',
+        'RUNNING',
+        undefined,
+        attempts,
+      );
+      if (gate.outcome === 'QUEUED') {
+        node.status = 'QUEUED';
+        node.queuedAt = gate.queuedAt;
+        node.queueIntent = 'START';
+        node.queueTargetStatus = 'RUNNING';
+        node.queueReworkReason = null;
+        node.queueReworkFromNodeId = null;
+        this.markLastNode(instance, node);
+        return;
+      }
+      clearNodeQueueFields(node);
       await this.runHookSequential('onNodeStart', [instance, node]);
+    } else {
+      clearNodeQueueFields(node);
     }
     node.status = 'RUNNING';
     node.startedAt = node.startedAt ?? new Date();
@@ -654,16 +1172,17 @@ class WorkflowEngine {
     instance: WorkflowInstanceDoc,
     node: WorkflowNodeDoc,
     eventByNode?: Map<string, WorkflowEvent>,
+    attempts: ActivationAttempt[] = [],
   ): Promise<void> {
     for (const downstream of this.downstreamsOf(instance, node)) {
       if (downstream.status === 'REJECT') {
         if (this.upstreamsAllDone(instance, downstream)) {
-          await this.apply(instance, downstream, 'resume', {}, eventByNode);
+          await this.apply(instance, downstream, 'resume', {}, eventByNode, attempts);
         }
         continue;
       }
       if (downstream.status === 'INITIALIZING' || downstream.status === 'READY') {
-        await this.apply(instance, downstream, 'start', {}, eventByNode);
+        await this.apply(instance, downstream, 'start', {}, eventByNode, attempts);
       }
     }
   }
@@ -740,4 +1259,10 @@ function collectSessionIds(instance: WorkflowInstanceDoc | null): string[] {
     if (node.sessionId) ids.push(String(node.sessionId));
   }
   return ids;
+}
+
+
+function sanitizeActivationFailureReason(err: unknown): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '节点启动失败';
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 300) || '节点启动失败';
 }

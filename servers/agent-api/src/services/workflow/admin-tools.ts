@@ -1,4 +1,6 @@
-import { Controller } from '../../models/controller.js';
+import { Controller, normalizeMaxConcurrentWorkflows } from '../../models/controller.js';
+import { WorkflowInstance } from '../../models/workflow-instance.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import { actorFilter } from '../workspace-context.js';
 import { workflowTemplateService } from './template.js';
 import { configuredWorkflowService } from './configured.js';
@@ -172,6 +174,7 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   instantiateWorkflowFromTemplate: {
     type: 'object',
+    description: '从模板实例化工作流；子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成',
     properties: {
       templateId: { type: 'string', description: '模板 ID（必填）' },
       controllerId: { type: 'string', description: '控制器 ID（必填）' },
@@ -189,6 +192,7 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   instantiateWorkflowFromConfigured: {
     type: 'object',
+    description: '从已配置工作流实例化工作流；子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成',
     properties: {
       configuredWorkflowId: { type: 'string', description: '已配置工作流 ID（必填）' },
       controllerId: { type: 'string', description: '控制器 ID（必填）' },
@@ -206,7 +210,7 @@ const ADMIN_TOOL_SCHEMAS: Record<string, Record<string, unknown>> = {
   },
   instantiateWorkflowFromContent: {
     type: 'object',
-    description: '从原始工作流内容直接实例化（不落库模板/已配置工作流）',
+    description: '从原始工作流内容直接实例化（不落库模板/已配置工作流）；子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成',
     properties: {
       controllerId: { type: 'string', description: '控制器 ID（必填）' },
       workingDirectoryId: { type: 'string', description: '工作目录 ID（必填；与旧 workspaceId 二选一）' },
@@ -279,9 +283,9 @@ function toolDescription(name: string): string {
     listConfiguredWorkflows: '列出当前用户的已配置工作流',
     getConfiguredWorkflow: '获取指定已配置工作流详情',
     deleteConfiguredWorkflow: '删除已配置工作流（仅可删除 AI 创建的配置）',
-    instantiateWorkflowFromTemplate: '从模板实例化工作流',
-    instantiateWorkflowFromConfigured: '从已配置工作流实例化工作流',
-    instantiateWorkflowFromContent: '从原始工作流内容直接实例化（不落库）',
+    instantiateWorkflowFromTemplate: '从模板实例化工作流；子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成',
+    instantiateWorkflowFromConfigured: '从已配置工作流实例化工作流；子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成',
+    instantiateWorkflowFromContent: '从原始工作流内容直接实例化（不落库）；子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成',
     getWorkflowToolInputSchema: '查询指定管理工具的入参 JSON Schema',
   };
   return map[name] ?? name;
@@ -494,12 +498,46 @@ async function instantiateFromSource(
       creationOrigin: 'SESSION',
       callerSessionId: sessionId ?? null,
     });
-    return { id: toId((inst as unknown as { _id: unknown })._id), name: (inst as unknown as { name: string }).name, nodes: (inst as unknown as { nodes: unknown }).nodes };
+    const targetControllerId = requireString(args, 'controllerId');
+    const response: Record<string, unknown> = {
+      id: toId((inst as unknown as { _id: unknown })._id),
+      name: (inst as unknown as { name: string }).name,
+      nodes: (inst as unknown as { nodes: unknown }).nodes,
+    };
+    const notice = await resolveChildWorkflowConcurrencyNotice(sessionId, targetControllerId);
+    if (notice) response.concurrencyNotice = notice;
+    return response;
   } catch (err) {
     if (err instanceof ResourceScopeError) {
       throw new AdminToolError(err.code, err.message);
     }
     throw err;
+  }
+}
+
+/**
+ * 派生工作流并发提示：仅当会话内派生、父工作流与子工作流同控制器、且目标控制器已满或上限为 1 时返回。
+ * 子工作流永远独立计槽（不继承父槽），提示父不得同步等待以避免父子互等死锁。
+ */
+async function resolveChildWorkflowConcurrencyNotice(
+  sessionId: string | undefined,
+  targetControllerId: string,
+): Promise<string | null> {
+  if (!sessionId) return null;
+  try {
+    const parent = (await (WorkflowInstance as any)
+      .findOne({ 'nodes.sessionId': sessionId, deletedAt: null })
+      .select('controllerId')
+      .lean()) as { controllerId?: unknown } | null;
+    if (!parent?.controllerId) return null;
+    if (String(parent.controllerId) !== targetControllerId) return null;
+    const snapshot = await workflowConcurrencyScheduler.getCapacitySnapshot(targetControllerId);
+    const max = normalizeMaxConcurrentWorkflows(snapshot.maxConcurrentWorkflows);
+    const full = snapshot.activeWorkflowCount + snapshot.claimCount >= max;
+    if (!full && max !== 1) return null;
+    return '子工作流独立排队计入目标控制器并发，父工作流不得同步等待子工作流完成；请先完成当前节点释放名额或提高控制器最大并发上限后继续，避免父子互相等待。';
+  } catch {
+    return null;
   }
 }
 
