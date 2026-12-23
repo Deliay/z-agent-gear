@@ -145,4 +145,44 @@ describe('useCloudHostProvisioning', () => {
     expect(result.current.operationId).toBeNull()
     expect(result.current.error).toBeNull()
   })
+
+  it('T-UIR-HOOK1 创建请求 reject 后复位 submitting 并记录错误，Promise 继续抛出', async () => {
+    mockCreateCloudHost.mockRejectedValueOnce(new Error('insufficient balance'))
+    const { result } = renderHook(() => useCloudHostProvisioning())
+
+    let caught: unknown
+    await act(async () => {
+      try {
+        await result.current.start({ name: '云容器 A', harnessKeys: ['opencode'], specId, project })
+      } catch (err) {
+        caught = err
+      }
+    })
+
+    expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error).message).toBe('insufficient balance')
+    expect(result.current.hostId).toBeNull()
+    expect(result.current.operationId).toBeNull()
+    expect(result.current.submitting).toBe(false)
+    expect(result.current.error).toBe('insufficient balance')
+  })
+
+  it('T-UIR-HOOK2 创建返回空结果同样复位 submitting 并抛出', async () => {
+    mockCreateCloudHost.mockResolvedValueOnce({ data: { createCloudHost: null } })
+    const { result } = renderHook(() => useCloudHostProvisioning())
+
+    let caught: unknown
+    await act(async () => {
+      try {
+        await result.current.start({ name: '云容器 A', harnessKeys: ['opencode'], specId, project })
+      } catch (err) {
+        caught = err
+      }
+    })
+
+    expect(caught).toBeInstanceOf(Error)
+    expect(result.current.submitting).toBe(false)
+    expect(result.current.error).toBe('创建云容器失败，请稍后重试')
+    expect(result.current.hostId).toBeNull()
+  })
 })

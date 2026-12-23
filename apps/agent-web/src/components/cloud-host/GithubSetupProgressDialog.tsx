@@ -122,6 +122,9 @@ export default function GithubSetupProgressDialog({
   const [retryError, setRetryError] = useState<string | null>(null)
   // C-17：操作进入终态后停止 1.5s 轮询
   const [pollStopped, setPollStopped] = useState(false)
+  // 启动阶段轮询独立于操作进度：启动终态 / RUNNING / operationId / null / 查询错误 / hostId 变化后停止
+  const [hostPollStopped, setHostPollStopped] = useState(false)
+  const [hostRetryToken, setHostRetryToken] = useState(0)
   const navigatedRef = useRef(false)
   const finishedRef = useRef(false)
   const hostRunningRef = useRef<string | null>(null)
@@ -136,15 +139,21 @@ export default function GithubSetupProgressDialog({
     },
   )
 
-  const { data: hostData } = useQuery<CloudHostQuery>(CLOUD_HOST, {
+  const {
+    data: hostData,
+    error: hostError,
+    refetch: refetchHost,
+  } = useQuery<CloudHostQuery>(CLOUD_HOST, {
     variables: { id: hostId ?? '' },
     skip: !open || !hostId,
-    pollInterval: pollStopped ? 0 : 1500,
+    pollInterval: hostPollStopped ? 0 : 1500,
     fetchPolicy: 'cache-and-network',
   })
 
   const operation = data?.cloudHostSetupOperation ?? null
   const host = hostData?.cloudHost ?? null
+  const hostUnavailable = Boolean(open && hostId && hostData && !host)
+  const hostQueryFailed = Boolean(open && hostId && (hostError || hostUnavailable))
 
   useEffect(() => {
     if (!open) {
@@ -155,6 +164,43 @@ export default function GithubSetupProgressDialog({
       setPollStopped(false)
     }
   }, [open])
+
+  // hostId 变化 / 重新打开：复位启动轮询停止态与一次性回调
+  useEffect(() => {
+    hostRunningRef.current = null
+    setHostPollStopped(false)
+    setHostRetryToken(0)
+  }, [open, hostId])
+
+  useEffect(() => {
+    if (!open || !hostId) return
+    const hostTerminal =
+      host !== null &&
+      (host.status === 'RUNNING' ||
+        host.status === 'FAILED' ||
+        host.status === 'STOPPED' ||
+        host.status === 'STOPPING' ||
+        Boolean(host.deletedAt))
+    if (hostTerminal || hostUnavailable || hostError || Boolean(operationId)) {
+      setHostPollStopped(true)
+    }
+  }, [
+    open,
+    hostId,
+    host,
+    hostData,
+    hostError,
+    hostUnavailable,
+    operationId,
+    hostRetryToken,
+  ])
+
+  const handleRetryHost = () => {
+    setHostPollStopped(false)
+    void Promise.resolve(refetchHost())
+      .catch(() => undefined)
+      .finally(() => setHostRetryToken((token) => token + 1))
+  }
 
   // 云容器启动成功：每个 hostId 只通知调用方一次（避免轮询重复触发 setup）
   useEffect(() => {
@@ -227,9 +273,16 @@ export default function GithubSetupProgressDialog({
   const startupStep = hostId
     ? host
       ? startupStepFromHost(host)
-      : { status: 'RUNNING' as CloudHostSetupStepStatus, detail: null }
+      : hostQueryFailed
+        ? {
+            status: 'FAILED' as CloudHostSetupStepStatus,
+            detail: hostUnavailable
+              ? '云容器不存在或已删除'
+              : getErrorMessage(hostError),
+          }
+        : { status: 'RUNNING' as CloudHostSetupStepStatus, detail: null }
     : null
-  const startupFailed = startupStep?.status === 'FAILED'
+  const startupFailed = startupStep?.status === 'FAILED' || hostQueryFailed
 
   const terminal =
     startupFailed || operation?.status === 'SUCCEEDED' || operation?.status === 'FAILED'
@@ -314,7 +367,20 @@ export default function GithubSetupProgressDialog({
               </div>
             )}
 
-            {startupFailed && (
+            {hostQueryFailed && (
+              <div className="space-y-2">
+                <p role="alert" className="break-words text-sm text-destructive-text">
+                  {hostUnavailable
+                    ? '云容器不存在或已删除，无法继续启动'
+                    : getErrorMessage(hostError)}
+                </p>
+                <Button type="button" variant="outline" size="sm" onClick={handleRetryHost}>
+                  重试
+                </Button>
+              </div>
+            )}
+
+            {startupFailed && !hostQueryFailed && (
               <p role="alert" className="break-words text-sm text-destructive-text">
                 云容器启动失败，请删除后重新创建
               </p>
@@ -342,7 +408,6 @@ export default function GithubSetupProgressDialog({
             <Button
               type="button"
               onClick={() => {
-                handleClose()
                 onStartupFailed()
               }}
             >

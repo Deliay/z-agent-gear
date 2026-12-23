@@ -305,7 +305,7 @@ describe('GithubSetupProgressDialog 新建云容器编排（四阶段）', () =>
     expect(onHostRunning).toHaveBeenCalledWith(expect.objectContaining({ id: 'cloud-1' }))
   })
 
-  it('启动失败停在「启动云容器」：展示失败原因与「返回新建」', () => {
+  it('启动失败停在「启动云容器」：展示失败原因与「返回新建」，返回新建不关闭外层弹窗并停止 host 轮询', async () => {
     const onStartupFailed = vi.fn()
     const onClose = vi.fn()
     mockHostAndOperation(
@@ -325,10 +325,14 @@ describe('GithubSetupProgressDialog 新建云容器编排（四阶段）', () =>
     expect(screen.getByText('容器启动超时')).toBeInTheDocument()
     expect(screen.getByText('云容器启动失败，请删除后重新创建')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    await waitFor(() => {
+      const hostCall = mockUseQuery.mock.calls.filter((call) => call[0] === CLOUD_HOST).at(-1)
+      expect(hostCall?.[1]).toMatchObject({ pollInterval: 0 })
+    })
 
     fireEvent.click(screen.getByRole('button', { name: '返回新建' }))
     expect(onStartupFailed).toHaveBeenCalledTimes(1)
-    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('N-3: 终态停止轮询，点击重试后重新启用 1.5s 轮询', async () => {
@@ -363,5 +367,157 @@ describe('GithubSetupProgressDialog 新建云容器编排（四阶段）', () =>
     expect(screen.getByRole('alert')).toHaveTextContent('repository is not authorized')
     fireEvent.click(screen.getByRole('button', { name: '重新设置' }))
     expect(onRetrySetup).toHaveBeenCalledTimes(1)
+  })
+
+  function latestHostOptions() {
+    return mockUseQuery.mock.calls.filter((call) => call[0] === CLOUD_HOST).at(-1)?.[1] as
+      | { pollInterval?: number; skip?: boolean }
+      | undefined
+  }
+
+  it('T-UIR-PROG2 云容器 RUNNING / 传入 operationId 时停止 host 轮询', async () => {
+    mockHostAndOperation(makeHost({ status: 'RUNNING' }), makeOperation())
+    const { rerender } = render(
+      <GithubSetupProgressDialog open hostId="cloud-1" operationId={null} onClose={vi.fn()} />,
+    )
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(0))
+
+    // 已取得 operationId（项目设置阶段）后同样保持 host 轮询停止
+    mockHostAndOperation(makeHost({ status: 'STARTING' }), makeOperation())
+    rerender(
+      <GithubSetupProgressDialog open hostId="cloud-1" operationId="op-1" onClose={vi.fn()} />,
+    )
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(0))
+  })
+
+  it('T-UIR-PROG3 云容器返回 null 视为不可用：停止轮询、展示提示与重试/返回新建', async () => {
+    const hostRefetch = vi.fn().mockResolvedValue(undefined)
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === CLOUD_HOST) {
+        return { data: { cloudHost: null }, loading: false, error: undefined, refetch: hostRefetch }
+      }
+      return { data: null, loading: false, error: undefined, refetch: mockRefetch }
+    })
+    const onStartupFailed = vi.fn()
+    render(
+      <GithubSetupProgressDialog
+        open
+        hostId="cloud-1"
+        operationId={null}
+        onStartupFailed={onStartupFailed}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent('云容器不存在或已删除，无法继续启动')
+    expect(screen.getByRole('button', { name: '返回新建' })).toBeInTheDocument()
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(0))
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(hostRefetch).toHaveBeenCalled())
+  })
+
+  it('T-UIR-PROG4 云容器查询错误：停止轮询、展示可读错误与重试，重试成功后恢复条件轮询', async () => {
+    const hostRefetch = vi.fn()
+    let hostResponse: Record<string, unknown> = {
+      data: null,
+      loading: false,
+      error: new Error('network down'),
+      refetch: hostRefetch,
+    }
+    hostRefetch.mockImplementation(async () => {
+      hostResponse = {
+        data: { cloudHost: makeHost({ status: 'STARTING' }) },
+        loading: false,
+        error: undefined,
+        refetch: hostRefetch,
+      }
+    })
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === CLOUD_HOST) return hostResponse
+      return { data: null, loading: false, error: undefined, refetch: mockRefetch }
+    })
+    render(
+      <GithubSetupProgressDialog open hostId="cloud-1" operationId={null} onClose={vi.fn()} />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent('network down')
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(0))
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(hostRefetch).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(1500))
+    expect(screen.queryAllByText('network down')).toHaveLength(0)
+  })
+
+  it('T-UIR-PROG5 hostId 变化复位一次性回调与停止态，新主机可再次触发 onHostRunning', async () => {
+    const onHostRunning = vi.fn()
+    let currentHost = makeHost({ id: 'cloud-1', status: 'RUNNING' })
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === CLOUD_HOST) {
+        return { data: { cloudHost: currentHost }, loading: false, error: undefined }
+      }
+      return { data: null, loading: false, error: undefined, refetch: mockRefetch }
+    })
+    const { rerender } = render(
+      <GithubSetupProgressDialog
+        open
+        hostId="cloud-1"
+        operationId={null}
+        onHostRunning={onHostRunning}
+        onClose={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(onHostRunning).toHaveBeenCalledTimes(1))
+    expect(onHostRunning).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'cloud-1' }))
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(0))
+
+    currentHost = makeHost({ id: 'cloud-2', status: 'RUNNING' })
+    rerender(
+      <GithubSetupProgressDialog
+        open
+        hostId="cloud-2"
+        operationId={null}
+        onHostRunning={onHostRunning}
+        onClose={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(onHostRunning).toHaveBeenCalledTimes(2))
+    expect(onHostRunning).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'cloud-2' }))
+
+    rerender(
+      <GithubSetupProgressDialog
+        open
+        hostId="cloud-2"
+        operationId={null}
+        onHostRunning={onHostRunning}
+        onClose={vi.fn()}
+      />,
+    )
+    expect(onHostRunning).toHaveBeenCalledTimes(2)
+  })
+
+  it('T-UIR-PROG6 关闭后重开复位启动停止态，重新开启 host 条件轮询', async () => {
+    let currentHost = makeHost({ status: 'FAILED', failureReason: 'boom' })
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === CLOUD_HOST) {
+        return { data: { cloudHost: currentHost }, loading: false, error: undefined }
+      }
+      return { data: null, loading: false, error: undefined, refetch: mockRefetch }
+    })
+    const { rerender, unmount } = render(
+      <GithubSetupProgressDialog open hostId="cloud-1" operationId={null} onClose={vi.fn()} />,
+    )
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(0))
+
+    rerender(
+      <GithubSetupProgressDialog open={false} hostId="cloud-1" operationId={null} onClose={vi.fn()} />,
+    )
+    currentHost = makeHost({ status: 'STARTING' })
+    rerender(
+      <GithubSetupProgressDialog open hostId="cloud-1" operationId={null} onClose={vi.fn()} />,
+    )
+    await waitFor(() => expect(latestHostOptions()?.pollInterval).toBe(1500))
+    unmount()
   })
 })
