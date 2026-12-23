@@ -418,6 +418,8 @@ const SCALAR_DATA_KEYS = [
   'sessionId',
   'startedAt',
   'tokenUsage',
+  'queuedAt',
+  'queuePosition',
   'reworkCount',
   'hasCheckRun',
   'moreResources',
