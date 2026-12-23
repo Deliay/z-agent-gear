@@ -22,6 +22,7 @@ export const CONTAINER_STATUS_LABELS: Record<CloudContainerStatus, string> = {
 // 用途展示映射（本期启动仅 IDLE）
 export const CONTAINER_PURPOSE_LABELS: Record<CloudContainerPurpose, string> = {
   IDLE: 'idle',
+  HARNESS: 'Harness',
   ADMIN_TASK: '后台任务',
   WORKFLOW: '工作流',
   SESSION: '独立会话',

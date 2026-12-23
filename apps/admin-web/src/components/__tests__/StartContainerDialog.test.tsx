@@ -332,4 +332,21 @@ describe('StartContainerDialog (T-FP5/T-FP6/T-FP7)', () => {
     expect(screen.queryByText('容器运行时实例（harness）')).toBeNull();
   });
 
+  it('T-CPSA-DIALOG1: 任务类型仅提供 idle 选项，不开放 Harness 或其他用途启动入口', async () => {
+    const onStart = renderDialog();
+    const trigger = screen.getByLabelText('任务类型');
+    expect(trigger).toHaveTextContent('idle');
+
+    fireEvent.click(trigger);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual(['idle']);
+    expect(screen.queryByRole('option', { name: 'Harness' })).toBeNull();
+    expect(screen.queryByRole('option', { name: '后台任务' })).toBeNull();
+    expect(screen.queryByRole('option', { name: '工作流' })).toBeNull();
+    expect(screen.queryByRole('option', { name: '独立会话' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith('IDLE', []));
+  });
+
 });
