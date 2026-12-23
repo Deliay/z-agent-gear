@@ -133,6 +133,7 @@ export interface CloudHostServiceDeps {
   hostMutex?: KeyedMutexLike;
   userMutex?: KeyedMutexLike;
   lockDeps?: DistributedKeyedMutexOptions;
+  scheduleBackground?: (task: () => Promise<void>) => void;
 }
 
 export function iso(value: unknown): string | null {
@@ -212,6 +213,7 @@ export class CloudHostRuntime {
   readonly ttlSeconds: number;
   readonly storageService: CloudStorageService;
   readonly logger: ObservationLogger;
+  readonly scheduleBackground: (task: () => Promise<void>) => void;
 
   constructor(deps: CloudHostServiceDeps) {
     this.controllerClient = deps.controllerClient ?? cloudControllerClient;
@@ -222,6 +224,11 @@ export class CloudHostRuntime {
     this.logger =
       (rootLogger.child({ component: 'cloud-host' }) as unknown as ObservationLogger) ??
       (rootLogger as unknown as ObservationLogger);
+    this.scheduleBackground =
+      deps.scheduleBackground ??
+      ((task) => {
+        void task().catch(() => undefined);
+      });
   }
 
   async findRawHost(id: string): Promise<Doc | null> {

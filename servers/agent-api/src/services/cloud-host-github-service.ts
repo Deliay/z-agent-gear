@@ -16,6 +16,7 @@ import { cloudHostService } from './cloud-host-service.js';
 import {
   cloudHostWorkloadService,
   CloudHostWorkloadService,
+  buildResetSteps,
   mapOperation,
   sanitizeOperationError,
 } from './cloud-host-workload-service.js';
@@ -27,6 +28,33 @@ import { sessionService } from './session.js';
 import { normalizeWorkspacePrefix, resolveClonePath } from './workspace-path.js';
 
 type Doc = Record<string, unknown>;
+
+const githubLogger = rootLogger.child({ component: 'cloud-host-github' });
+
+/** 判断是否为云容器 GitHub 设置运行中部分唯一索引冲突（非目标 11000 原样抛出）。 */
+function isGithubRunningDuplicateKey(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as {
+    code?: unknown;
+    keyPattern?: Record<string, unknown>;
+    keyValue?: Record<string, unknown>;
+    message?: unknown;
+    errmsg?: unknown;
+  };
+  if (record.code !== 11000) return false;
+  const pattern = record.keyPattern ?? record.keyValue;
+  if (pattern && typeof pattern === 'object') {
+    const keys = Object.keys(pattern);
+    if (keys.length > 0) {
+      return keys.includes('controllerId') && keys.includes('kind');
+    }
+  }
+  const message = `${String(record.message ?? '')} ${String(record.errmsg ?? '')}`;
+  return (
+    message.includes('cloud_host_setup_github_running') ||
+    (message.includes('controllerId') && message.includes('kind'))
+  );
+}
 
 interface GithubSetupServiceDeps {
   controllerClient?: CloudControllerClient;
@@ -171,29 +199,45 @@ export class CloudHostGithubService {
       }).lean();
       if (running) throw new Error('该云容器正在执行 Github 项目设置');
 
-      const operation = await CloudHostSetupOperation.create(({
-        userId: input.userId,
-        controllerId: input.controllerId,
-        hostId: host._id,
-        kind: 'githubSetup',
-        status: 'RUNNING',
-        steps: [
-          { key: 'workload', status: 'PENDING', detail: null },
-          { key: 'gitSetup', status: 'PENDING', detail: null },
-          input.createSession === false
-            ? {
-                key: 'session',
-                status: 'SKIPPED',
-                detail: '多 Harness 不自动创建会话',
-              }
-            : { key: 'session', status: 'PENDING', detail: null },
-        ],
-        containerId: String(host.containerId),
-        accountId: input.accountId,
-        repoFullName,
-        targetPath,
-        setupWorkloadIds: input.workloadIds ?? [],
-      }) as any);
+      let operation;
+      try {
+        operation = await CloudHostSetupOperation.create(({
+          userId: input.userId,
+          controllerId: input.controllerId,
+          hostId: host._id,
+          kind: 'githubSetup',
+          status: 'RUNNING',
+          steps: [
+            { key: 'workload', status: 'PENDING', detail: null },
+            { key: 'gitSetup', status: 'PENDING', detail: null },
+            input.createSession === false
+              ? {
+                  key: 'session',
+                  status: 'SKIPPED',
+                  detail: '多 Harness 不自动创建会话',
+                }
+              : { key: 'session', status: 'PENDING', detail: null },
+          ],
+          containerId: String(host.containerId),
+          accountId: input.accountId,
+          repoFullName,
+          targetPath,
+          setupWorkloadIds: input.workloadIds ?? [],
+        }) as any);
+      } catch (err) {
+        if (isGithubRunningDuplicateKey(err)) {
+          githubLogger.info(
+            {
+              event: 'setup-operation-retry-conflict',
+              kind: 'githubSetup',
+              reason: 'duplicate_running',
+            },
+            'github setup duplicate running operation rejected',
+          );
+          throw new Error('该云容器正在执行 Github 项目设置');
+        }
+        throw err;
+      }
       this.enqueue(String(operation._id));
       return mapOperation(operation.toObject());
     });
@@ -207,20 +251,50 @@ export class CloudHostGithubService {
   async retry(opId: string, userId: string): Promise<Doc> {
     const operation = await CloudHostSetupOperation.findOne({ _id: opId, ...actorFilter(userId) }).lean();
     if (!operation) throw new Error('Operation not found');
+    const hostVisible = await CloudHost.findOne({
+      _id: (operation as unknown as { hostId: unknown }).hostId,
+      ...actorFilter(userId),
+    })
+      .select('_id')
+      .lean();
+    if (!hostVisible) throw new Error('Operation not found');
     if (operation.status !== 'FAILED') throw new Error('仅失败的操作可以重试');
-    const steps = (operation.steps as any[]).map((step: Record<string, unknown>) => ({
-      ...step,
-      status:
-        step.status === 'SUCCEEDED' || step.status === 'SKIPPED' ? step.status : 'PENDING',
-      detail:
-        step.status === 'SUCCEEDED' || step.status === 'SKIPPED' ? step.detail : null,
-    }));
-    await CloudHostSetupOperation.updateOne(
-      { _id: opId },
-      { $set: { status: 'RUNNING', error: null, steps } },
-    );
+    const steps = buildResetSteps(operation.steps);
+    let updated;
+    try {
+      updated = await CloudHostSetupOperation.findOneAndUpdate(
+        { _id: opId, status: 'FAILED', ...actorFilter(userId) },
+        { $set: { status: 'RUNNING', error: null, steps } },
+        { returnDocument: 'after' },
+      ).lean();
+    } catch (err) {
+      if (isGithubRunningDuplicateKey(err)) {
+        githubLogger.info(
+          {
+            event: 'setup-operation-retry-conflict',
+            opId,
+            kind: 'githubSetup',
+            reason: 'duplicate_running',
+          },
+          'github setup retry conflict with running operation',
+        );
+        throw new Error('该云容器正在执行 Github 项目设置');
+      }
+      throw err;
+    }
+    if (!updated) {
+      githubLogger.info(
+        {
+          event: 'setup-operation-retry-conflict',
+          opId,
+          kind: 'githubSetup',
+          reason: 'concurrent_cas',
+        },
+        'github setup retry conflicted',
+      );
+      throw new Error('仅失败的操作可以重试');
+    }
     this.enqueue(opId);
-    const updated = await CloudHostSetupOperation.findById(opId).lean();
     return mapOperation(updated as Doc);
   }
 
@@ -413,8 +487,8 @@ export class CloudHostGithubService {
         { _id: op.hostId, ...workingDirectoryBothMissingFilter('workspaceId') },
         { $set: { workingDirectoryId: workspace.id, workspaceId: workspace.id } },
       ).catch((err) => {
-        rootLogger.warn(
-          { component: 'cloud-host-github', event: 'backfill-workspace-id-failed', err },
+        githubLogger.warn(
+          { event: 'backfill-workspace-id-failed', err },
           'backfill workingDirectoryId failed',
         );
       });
@@ -452,8 +526,8 @@ export class CloudHostGithubService {
           { _id: op.hostId, defaultSessionId: null },
           { $set: { defaultSessionId: session.id } },
         ).catch((err) => {
-          rootLogger.warn(
-            { component: 'cloud-host-github', event: 'backfill-default-session-id-failed', err },
+          githubLogger.warn(
+            { event: 'backfill-default-session-id-failed', err },
             'backfill defaultSessionId failed',
           );
         });

@@ -1,7 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const logMock = vi.hoisted(() => {
+  const mock: Record<string, any> = {
+    warn: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  };
+  mock.child = vi.fn(() => mock);
+  return mock;
+});
+
+vi.mock('../observability/logger.js', () => ({ logger: logMock }));
+
 import {
   CloudControllerClient,
   CloudControllerUnavailableError,
+  CloudControllerRequestError,
 } from './cloud-controller-client.js';
 
 describe('CloudControllerClient', () => {
@@ -196,6 +211,7 @@ describe('CloudControllerClient HTTP core (T-CCRL-HTTP)', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
+    logMock.warn.mockReset();
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -301,6 +317,238 @@ describe('CloudControllerClient HTTP core (T-CCRL-HTTP)', () => {
       status: 400,
       code: 'INVALID_BODY',
       message: '',
+    });
+  });
+});
+
+describe('T-845-CCL: 销毁独立长超时、失败分类与脱敏告警', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    logMock.warn.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function abortableFetch() {
+    return (_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+  }
+
+  it('T-845-CCL1: destroyContainer defaults to 180s while other requests stay at 30s', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(abortableFetch());
+    const client = new CloudControllerClient('http://cc', 'token');
+    let destroySettled = false;
+    const destroy = client.destroyContainer('c1').catch((err) => {
+      destroySettled = true;
+      return err;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(destroySettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(149_999);
+    expect(destroySettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const destroyErr = await destroy;
+    expect(destroyErr).toBeInstanceOf(CloudControllerUnavailableError);
+    expect((destroyErr as CloudControllerUnavailableError).failureKind).toBe('timeout');
+
+    fetchMock.mockImplementation(abortableFetch());
+    let listSettled = false;
+    const list = client.listContainers().catch((err) => {
+      listSettled = true;
+      return err;
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(listSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const listErr = await list;
+    expect(listErr).toBeInstanceOf(CloudControllerUnavailableError);
+    expect((listErr as CloudControllerUnavailableError).failureKind).toBe('timeout');
+  });
+
+  it('T-845-CCL2: destroyTimeoutMs can be injected independently', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(abortableFetch());
+    const client = new CloudControllerClient('http://cc', 'token', 30_000, 5_000);
+    let settled = false;
+    const pending = client.destroyContainer('c1').catch((err) => {
+      settled = true;
+      return err;
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const err = await pending;
+    expect((err as CloudControllerUnavailableError).failureKind).toBe('timeout');
+  });
+
+  it('T-845-CCL3: missing config skips fetch and classifies config failure; destroy logs redacted warn', async () => {
+    const client = new CloudControllerClient('', '');
+    await expect(client.destroyContainer('c-missing')).rejects.toMatchObject({
+      name: 'CloudControllerUnavailableError',
+      failureKind: 'config',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(logMock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'destroy-container-failed',
+        containerId: 'c-missing',
+        storageArchive: true,
+        failureKind: 'config',
+        durationMs: expect.any(Number),
+      }),
+      'destroy container failed',
+    );
+  });
+
+  it('T-845-CCL4/5: classifies network/http/parse failures with metadata and unchanged error types', async () => {
+    const client = new CloudControllerClient('http://cc', 'token');
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(client.destroyContainer('c-net')).rejects.toMatchObject({
+      name: 'CloudControllerUnavailableError',
+      failureKind: 'network',
+    });
+    expect(logMock.warn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ event: 'destroy-container-failed', failureKind: 'network', containerId: 'c-net' }),
+      'destroy container failed',
+    );
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: 'INTERNAL_ERROR' }),
+    });
+    await expect(client.startHarness({
+      hostId: 'h1',
+      controllerKeyId: 'k1',
+      containerApiKeyId: 'mk1',
+      userId: 'u1',
+      tenantId: 'u1',
+      hostName: 'h',
+      harnessTypes: ['opencode'],
+      expiresAt: new Date(),
+      billingAccountId: 'a1',
+      agentGearMinVersion: '2.17.1',
+      workloadPlan: [],
+      secrets: {
+        hostEndpoint: 'wss://x',
+        hostKey: 'k',
+        modelApiKey: 'm',
+        modelBaseUrl: 'http://x',
+        modelIds: '[]',
+        modelContextLengths: '{}',
+        modelProviders: '{}',
+        defaultWorkspace: '/home/worker/workspace',
+      },
+    })).rejects.toMatchObject({
+      name: 'CloudControllerUnavailableError',
+      failureKind: 'http',
+      status: 503,
+      code: 'INTERNAL_ERROR',
+    });
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('bad json');
+      },
+    });
+    await expect(client.listContainers()).rejects.toMatchObject({
+      name: 'CloudControllerUnavailableError',
+      failureKind: 'parse',
+    });
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'INVALID_BODY', message: 'bad' }),
+    });
+    const requestErr = await client.listContainers().catch((err) => err);
+    expect(requestErr).toBeInstanceOf(CloudControllerUnavailableError);
+    expect(requestErr).toMatchObject({ failureKind: 'http', status: 400, code: 'INVALID_BODY' });
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'INVALID_HARNESS', message: 'bad harness' }),
+    });
+    const detailed = await client.startRuntimeWorkload({
+      containerId: 'c1',
+      workloadId: 'w1',
+    }).catch((err) => err);
+    expect(detailed).toBeInstanceOf(CloudControllerRequestError);
+    expect(detailed).toMatchObject({ failureKind: 'http', status: 400, code: 'INVALID_HARNESS' });
+  });
+
+  it('T-845-CCL6: destroy failure warn is redacted and never logs token/headers/body', async () => {
+    const token = 'internal-secret-token';
+    const client = new CloudControllerClient('http://cc', token);
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: 'DESTROY_FAILED' }),
+    });
+    await expect(client.destroyContainer('c-secret', { storageArchive: false })).rejects.toBeInstanceOf(
+      CloudControllerUnavailableError,
+    );
+    const call = logMock.warn.mock.calls.at(-1);
+    expect(call?.[0]).toMatchObject({
+      event: 'destroy-container-failed',
+      containerId: 'c-secret',
+      storageArchive: false,
+      failureKind: 'http',
+      status: 500,
+      code: 'DESTROY_FAILED',
+      err: expect.any(Error),
+    });
+    const serialized = JSON.stringify(call);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain('Authorization');
+    expect(serialized).not.toContain('Bearer ');
+    expect(serialized).not.toContain('http://cc');
+  });
+
+  it('T-845-CCL7: ignoreNotFound treats 404 as success without warn; default still fails', async () => {
+    const client = new CloudControllerClient('http://cc', 'token');
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'NOT_FOUND' }),
+    });
+    await expect(
+      client.destroyContainer('c-404', { ignoreNotFound: true }),
+    ).resolves.toBeUndefined();
+    expect(logMock.warn).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'NOT_FOUND' }),
+    });
+    await expect(client.destroyContainer('c-404')).rejects.toMatchObject({
+      name: 'CloudControllerUnavailableError',
+      failureKind: 'http',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+    expect(logMock.warn).toHaveBeenCalledTimes(1);
+    expect(logMock.warn.mock.calls[0]?.[0]).toMatchObject({
+      event: 'destroy-container-failed',
+      containerId: 'c-404',
+      failureKind: 'http',
+      status: 404,
     });
   });
 });

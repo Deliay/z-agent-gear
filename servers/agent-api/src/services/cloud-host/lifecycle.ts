@@ -21,7 +21,10 @@ import {
   BillingServiceUnavailableError,
   InsufficientBalanceError,
 } from '../billing-client.js';
-import { CloudControllerUnavailableError } from '../cloud-controller-client.js';
+import {
+  CloudControllerRequestError,
+  CloudControllerUnavailableError,
+} from '../cloud-controller-client.js';
 import { toHarnessSpec, type HarnessPreset } from '../cloud-workload-reader.js';
 import { evictKeyById } from '../key-cache.js';
 import { modelService } from '../model.js';
@@ -55,6 +58,7 @@ import {
   type CreateCloudHostInput,
   type Doc,
 } from './shared.js';
+import { cleanupOrphanContainers, isUncertainStartHarnessFailure } from './orphan-cleanup.js';
 
 export interface ValidatedCreateCloudHostInput {
   name: string;
@@ -294,6 +298,7 @@ export class LifecycleManager {
     const workspaceId: string | null = null;
     let modelKeyId: string | null = null;
     let containerStarted = false;
+    let startHarnessFailure: unknown = null;
 
     try {
       const createdKey = await controllerKeyService.createForCloudHost(
@@ -371,7 +376,11 @@ export class LifecycleManager {
             defaultWorkspace: config.cloudHostDefaultWorkspace,
           },
         })
-        .catch(() => {
+        .catch((err) => {
+          startHarnessFailure = err;
+          if (err instanceof CloudControllerUnavailableError || err instanceof CloudControllerRequestError) {
+            throw err;
+          }
           throw new CloudControllerUnavailableError();
         });
       containerStarted = true;
@@ -437,8 +446,46 @@ export class LifecycleManager {
               );
             });
         }
+        if (
+          startHarnessFailure !== null &&
+          isUncertainStartHarnessFailure(startHarnessFailure)
+        ) {
+          const runCleanup = async (): Promise<void> => {
+            try {
+              await cleanupOrphanContainers({
+                client: this.rt.controllerClient,
+                cloudHostId,
+                logger: this.rt.logger,
+              });
+            } catch (cleanupErr) {
+              this.rt.logger.warn(
+                {
+                  event: 'start-harness-orphan-cleanup',
+                  cloudHostId,
+                  err: cleanupErr,
+                },
+                'orphan container cleanup failed',
+              );
+            }
+          };
+          try {
+            this.rt.scheduleBackground(runCleanup);
+          } catch (cleanupErr) {
+            this.rt.logger.warn(
+              {
+                event: 'start-harness-orphan-cleanup',
+                cloudHostId,
+                err: cleanupErr,
+              },
+              'orphan container cleanup failed',
+            );
+          }
+        }
       }
       if (err instanceof CloudControllerUnavailableError) {
+        throw new Error('control plane unavailable');
+      }
+      if (err instanceof CloudControllerRequestError) {
         throw new Error('control plane unavailable');
       }
       if (err instanceof BillingServiceUnavailableError) {

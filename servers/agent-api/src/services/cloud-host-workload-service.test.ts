@@ -11,8 +11,12 @@ vi.mock('../models/cloud-host-setup-operation.js', () => ({
     create: vi.fn(),
     findById: vi.fn(),
     findOne: vi.fn(),
+    findOneAndUpdate: vi.fn(),
     updateOne: vi.fn(),
   },
+}));
+vi.mock('../models/cloud-host.js', () => ({
+  CloudHost: { findOne: vi.fn() },
 }));
 vi.mock('./cloud-host-service.js', () => ({
   cloudHostService: { findOwnedRawHostByController: vi.fn() },
@@ -21,9 +25,14 @@ vi.mock('./acp-options-cache.js', () => ({ invalidateAcpHarnessInstall: vi.fn() 
 
 import { Controller } from '../models/controller.js';
 import { CloudContainer } from '../models/cloud-container.js';
+import { CloudHost } from '../models/cloud-host.js';
 import { CloudHostSetupOperation } from '../models/cloud-host-setup-operation.js';
 import { cloudHostService } from './cloud-host-service.js';
 import { invalidateAcpHarnessInstall } from './acp-options-cache.js';
+import {
+  CloudControllerRequestError,
+  CloudControllerUnavailableError,
+} from './cloud-controller-client.js';
 import {
   CloudHostWorkloadService,
   mapOperation,
@@ -438,11 +447,14 @@ describe('CloudHostWorkloadService', () => {
 
     await (service as any).runInstall('op4');
 
-    const patch = vi.mocked(CloudHostSetupOperation.updateOne).mock.calls.at(-1)?.[1] as any;
+    const [, patch, options] = vi.mocked(CloudHostSetupOperation.updateOne).mock.calls.at(-1)! as any[];
     expect(patch.$set.status).toBe('FAILED');
-    expect(patch.$set.steps).toEqual([
-      expect.objectContaining({ key: 'workload', status: 'FAILED' }),
-    ]);
+    expect(patch.$set['steps.$[step].status']).toBe('FAILED');
+    expect(patch.$set.steps).toBeUndefined();
+    expect(options.arrayFilters[0]).toMatchObject({
+      'step.key': 'workload',
+      'step.status': { $nin: ['SUCCEEDED', 'SKIPPED'] },
+    });
   });
 
   it('mapOperation/sanitizeOperationError 输出契约形态', () => {
@@ -457,5 +469,421 @@ describe('CloudHostWorkloadService', () => {
       }),
     ).toMatchObject({ kind: 'GITHUB_SETUP', status: 'FAILED' });
     expect(sanitizeOperationError('ghp_abc123 token=xyz')).toBe('*** token=***');
+  });
+});
+
+describe('Issue #845 workload service: CAS retry, single-step updates, polling resilience', () => {
+  function makeLogger() {
+    return {
+      warn: vi.fn(),
+      info: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+      child: vi.fn(),
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-845-RETRY1: retryInstall atomically CAS FAILED -> RUNNING, preserves SUCCEEDED/SKIPPED, enqueues once', async () => {
+    const logger = makeLogger();
+    const operation = {
+      _id: 'op1',
+      hostId: HOST_ID,
+      status: 'FAILED',
+      steps: [
+        { key: 'workload', status: 'SUCCEEDED', detail: 'Done' },
+        { key: 'gitSetup', status: 'FAILED', detail: 'old failure' },
+        { key: 'session', status: 'SKIPPED', detail: 'multi harness' },
+      ],
+    };
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(lean(operation) as never);
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ _id: HOST_ID })),
+    } as never);
+    const updated = {
+      ...operation,
+      status: 'RUNNING',
+      error: null,
+      steps: [
+        { key: 'workload', status: 'PENDING', detail: null },
+        { key: 'gitSetup', status: 'PENDING', detail: null },
+        { key: 'session', status: 'SKIPPED', detail: 'multi harness' },
+      ],
+    };
+    vi.mocked(CloudHostSetupOperation.findOneAndUpdate).mockReturnValue(lean(updated) as never);
+    const service = new CloudHostWorkloadService({ logger: logger as never });
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    const result = await service.retryInstall('op1', USER_ID);
+
+    expect(CloudHostSetupOperation.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'op1', status: 'FAILED', userId: USER_ID }),
+      {
+        $set: {
+          status: 'RUNNING',
+          error: null,
+          steps: [
+            { key: 'workload', status: 'SUCCEEDED', detail: 'Done' },
+            { key: 'gitSetup', status: 'PENDING', detail: null },
+            { key: 'session', status: 'SKIPPED', detail: 'multi harness' },
+          ],
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith('op1');
+    expect(result).toMatchObject({ id: 'op1', status: 'RUNNING' });
+    expect(CloudHostSetupOperation.updateOne).not.toHaveBeenCalled();
+    expect(CloudHostSetupOperation.findById).not.toHaveBeenCalled();
+  });
+
+  it('T-845-RETRY2: retryInstall CAS loser returns only-failed message, logs conflict and never enqueues', async () => {
+    const logger = makeLogger();
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(
+      lean({ _id: 'op1', hostId: HOST_ID, status: 'FAILED', steps: [] }) as never,
+    );
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ _id: HOST_ID })),
+    } as never);
+    vi.mocked(CloudHostSetupOperation.findOneAndUpdate).mockReturnValue(lean(null) as never);
+    const service = new CloudHostWorkloadService({ logger: logger as never });
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    await expect(service.retryInstall('op1', USER_ID)).rejects.toThrow('仅失败的操作可以重试');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'setup-operation-retry-conflict',
+        opId: 'op1',
+        kind: 'installWorkload',
+        reason: 'concurrent_cas',
+      }),
+      expect.any(String),
+    );
+    expect(CloudHostSetupOperation.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('T-845-RETRY3: retryInstall rejects non-FAILED / missing host / missing operation without CAS', async () => {
+    const service = new CloudHostWorkloadService();
+    vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ _id: HOST_ID })),
+    } as never);
+
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValueOnce(
+      lean({ _id: 'op1', hostId: HOST_ID, status: 'SUCCEEDED', steps: [] }) as never,
+    );
+    await expect(service.retryInstall('op1', USER_ID)).rejects.toThrow('仅失败的操作可以重试');
+
+    vi.mocked(CloudHost.findOne).mockReturnValueOnce({
+      select: vi.fn().mockReturnValue(lean(null)),
+    } as never);
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValueOnce(
+      lean({ _id: 'op1', hostId: HOST_ID, status: 'FAILED', steps: [] }) as never,
+    );
+    await expect(service.retryInstall('op1', USER_ID)).rejects.toThrow('Operation not found');
+
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValueOnce(lean(null) as never);
+    await expect(service.retryInstall('op1', USER_ID)).rejects.toThrow('Operation not found');
+    expect(CloudHostSetupOperation.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('T-845-STEP1: updateStep uses a single positioned single-step update without reading whole array', async () => {
+    const service = new CloudHostWorkloadService();
+    vi.mocked(CloudHostSetupOperation.updateOne).mockResolvedValue({} as never);
+
+    await service.updateStep('op1', 'gitSetup', { status: 'RUNNING', detail: 'cloning' });
+    expect(CloudHostSetupOperation.findById).not.toHaveBeenCalled();
+    expect(CloudHostSetupOperation.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'op1', 'steps.key': 'gitSetup' }),
+      {
+        $set: {
+          'steps.$.status': 'RUNNING',
+          'steps.$.detail': 'cloning',
+        },
+      },
+    );
+
+    vi.mocked(CloudHostSetupOperation.updateOne).mockClear();
+    await service.updateStep('op1', 'workload', { detail: 'Only detail' });
+    expect(CloudHostSetupOperation.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'op1', 'steps.key': 'workload' }),
+      { $set: { 'steps.$.detail': 'Only detail' } },
+    );
+  });
+
+  it('T-845-STEP2: fail atomically marks only the target step FAILED and preserves SUCCEEDED/SKIPPED', async () => {
+    const service = new CloudHostWorkloadService();
+    vi.mocked(CloudHostSetupOperation.updateOne).mockResolvedValue({} as never);
+    const secret = 'Authorization: Bearer abc token=ghp_secret ' + 'x'.repeat(700);
+
+    await service.fail('op1', new Error(secret), 'gitSetup');
+
+    expect(CloudHostSetupOperation.findById).not.toHaveBeenCalled();
+    const [filter, update, options] = vi.mocked(CloudHostSetupOperation.updateOne).mock.calls.at(-1)! as any[];
+    expect(filter).toEqual({ _id: 'op1' });
+    expect(update.$set.status).toBe('FAILED');
+    expect(update.$set.steps).toBeUndefined();
+    expect(update.$set['steps.$[step].status']).toBe('FAILED');
+    expect(update.$set['steps.$[step].detail']).toBe(update.$set.error);
+    expect(update.$set.error.length).toBeLessThanOrEqual(512);
+    expect(update.$set.error).not.toContain('ghp_secret');
+    expect(update.$set.error).not.toContain('Bearer abc');
+    expect(options.arrayFilters[0]).toEqual({
+      'step.key': 'gitSetup',
+      'step.status': { $nin: ['SUCCEEDED', 'SKIPPED'] },
+    });
+  });
+
+  it('T-845-POLL1: transient 502 recovers with 1s backoff and keeps installation running', async () => {
+    const client = {
+      getWorkloadLogs: vi
+        .fn()
+        .mockRejectedValueOnce(new CloudControllerRequestError(502, 'INTERNAL_ERROR'))
+        .mockResolvedValueOnce([
+          { id: 'l1', status: 'success', workloadName: 'W', log: '', exitCode: 0 },
+        ]),
+    };
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const logger = makeLogger();
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 600_000,
+      now: () => 0,
+      sleep,
+      logger: logger as never,
+    });
+    const updateStep = vi.spyOn(service, 'updateStep').mockResolvedValue();
+
+    await expect(service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload')).resolves.toBeUndefined();
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(sleep).toHaveBeenCalledWith(1000);
+    expect(updateStep).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'poll-batch-transient-retry',
+        opId: 'op1',
+        containerId: CONTAINER_ID,
+        stepKey: 'workload',
+        attempt: 1,
+        maxAttempts: 4,
+        delayMs: 1000,
+      }),
+      expect.any(String),
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('T-845-POLL2: up to 4 consecutive transient failures (network/timeout/503/429) recover with 1/2/4/8s backoff', async () => {
+    const client = {
+      getWorkloadLogs: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new CloudControllerUnavailableError(undefined, { failureKind: 'network' }),
+        )
+        .mockRejectedValueOnce(
+          new CloudControllerUnavailableError(undefined, { failureKind: 'timeout' }),
+        )
+        .mockRejectedValueOnce(new CloudControllerRequestError(503, 'INTERNAL_ERROR'))
+        .mockRejectedValueOnce(new CloudControllerRequestError(429, 'RATE_LIMITED'))
+        .mockResolvedValueOnce([
+          { id: 'l1', status: 'success', workloadName: 'W', log: '', exitCode: 0 },
+        ]),
+    };
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const logger = makeLogger();
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 600_000,
+      now: () => 0,
+      sleep,
+      logger: logger as never,
+    });
+    vi.spyOn(service, 'updateStep').mockResolvedValue();
+
+    await expect(service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload')).resolves.toBeUndefined();
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([1000, 2000, 4000, 8000]);
+    expect(logger.debug).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('T-845-POLL3: 5th consecutive transient failure fails with unavailable semantics and leak-free warn', async () => {
+    const err = new CloudControllerRequestError(502, 'INTERNAL_ERROR');
+    const client = {
+      getWorkloadLogs: vi.fn().mockRejectedValue(err),
+    };
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const logger = makeLogger();
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 600_000,
+      now: () => 0,
+      sleep,
+      logger: logger as never,
+    });
+
+    await expect(service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload')).rejects.toBeInstanceOf(
+      CloudControllerUnavailableError,
+    );
+    expect(client.getWorkloadLogs).toHaveBeenCalledTimes(5);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([1000, 2000, 4000, 8000]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'poll-batch-transient-retry',
+        opId: 'op1',
+        stepKey: 'workload',
+        maxAttempts: 4,
+        err,
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('T-845-POLL4: config failure and non-transient 4xx fail immediately without retry', async () => {
+    for (const err of [
+      new CloudControllerUnavailableError(undefined, { failureKind: 'config' }),
+      new CloudControllerRequestError(404, 'NOT_FOUND'),
+    ]) {
+      const client = { getWorkloadLogs: vi.fn().mockRejectedValue(err) };
+      const sleep = vi.fn().mockResolvedValue(undefined);
+      const logger = makeLogger();
+      const service = new CloudHostWorkloadService({
+        controllerClient: client as never,
+        pollIntervalMs: 1000,
+        stepTimeoutMs: 600_000,
+        now: () => 0,
+        sleep,
+        logger: logger as never,
+      });
+      await expect(
+        service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload'),
+      ).rejects.toBe(err);
+      expect(client.getWorkloadLogs).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.debug).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-845-POLL5: retry backoff is truncated by stepTimeoutMs and total budget throws timeout', async () => {
+    let clock = 0;
+    const client = {
+      getWorkloadLogs: vi
+        .fn()
+        .mockRejectedValue(
+          new CloudControllerUnavailableError(undefined, { failureKind: 'network' }),
+        ),
+    };
+    const sleep = vi.fn(async (ms: number) => {
+      clock += ms;
+    });
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 1500,
+      now: () => clock,
+      sleep,
+      logger: makeLogger() as never,
+    });
+
+    await expect(service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload')).rejects.toThrow(
+      '等待工作负载执行超时',
+    );
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([1000, 500]);
+    expect(client.getWorkloadLogs).toHaveBeenCalledTimes(2);
+  });
+
+  it('T-845-POLL6: updates step detail only when running workloadName changes', async () => {
+    const client = {
+      getWorkloadLogs: vi
+        .fn()
+        .mockResolvedValueOnce([
+          { id: 'l1', status: 'running', workloadName: 'A', log: '', exitCode: null },
+        ])
+        .mockResolvedValueOnce([
+          { id: 'l1', status: 'running', workloadName: 'A', log: '', exitCode: null },
+        ])
+        .mockResolvedValueOnce([
+          { id: 'l1', status: 'running', workloadName: 'B', log: '', exitCode: null },
+        ])
+        .mockResolvedValueOnce([
+          { id: 'l1', status: 'success', workloadName: 'B', log: '', exitCode: 0 },
+        ]),
+    };
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 600_000,
+      now: () => 0,
+      sleep,
+      logger: makeLogger() as never,
+    });
+    const updateStep = vi.spyOn(service, 'updateStep').mockResolvedValue();
+
+    await service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload');
+    expect(updateStep.mock.calls).toEqual([
+      ['op1', 'workload', { detail: 'A' }],
+      ['op1', 'workload', { detail: 'B' }],
+    ]);
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([1000, 1000, 1000]);
+  });
+
+  it('T-845-POLL7: transient counter resets after a successful response', async () => {
+    const client = {
+      getWorkloadLogs: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new CloudControllerUnavailableError(undefined, { failureKind: 'network' }),
+        )
+        .mockRejectedValueOnce(
+          new CloudControllerUnavailableError(undefined, { failureKind: 'network' }),
+        )
+        .mockResolvedValueOnce([{ id: 'l1', status: 'running', workloadName: 'A', log: '', exitCode: null }])
+        .mockRejectedValueOnce(new CloudControllerRequestError(502, 'INTERNAL_ERROR'))
+        .mockResolvedValueOnce([{ id: 'l1', status: 'success', workloadName: 'A', log: '', exitCode: 0 }]),
+    };
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 600_000,
+      now: () => 0,
+      sleep,
+      logger: makeLogger() as never,
+    });
+    vi.spyOn(service, 'updateStep').mockResolvedValue();
+
+    await expect(service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload')).resolves.toBeUndefined();
+    expect(sleep.mock.calls.map((call) => call[0])).toEqual([1000, 2000, 1000, 1000]);
+  });
+
+  it('T-845-POLL8: terminal failed log keeps readable failure and never writes step', async () => {
+    const client = {
+      getWorkloadLogs: vi.fn().mockResolvedValue([
+        { id: 'l1', status: 'failed', workloadName: 'W', log: 'boom', exitCode: 1 },
+      ]),
+    };
+    const service = new CloudHostWorkloadService({
+      controllerClient: client as never,
+      pollIntervalMs: 1000,
+      stepTimeoutMs: 600_000,
+      now: () => 0,
+      sleep: vi.fn(),
+      logger: makeLogger() as never,
+    });
+    const updateStep = vi.spyOn(service, 'updateStep').mockResolvedValue();
+    await expect(service.pollBatch('op1', CONTAINER_ID, ['l1'], 'workload')).rejects.toThrow(
+      '工作负载执行失败（W，状态 failed）：boom',
+    );
+    expect(updateStep).not.toHaveBeenCalled();
   });
 });

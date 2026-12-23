@@ -1,5 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const githubLogMock = vi.hoisted(() => {
+  const mock: Record<string, any> = {
+    warn: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  };
+  mock.child = vi.fn(() => mock);
+  return mock;
+});
+vi.mock('../observability/logger.js', () => ({ logger: githubLogMock }));
+
 vi.mock('../models/cloud-container.js', () => ({
   CloudContainer: { findOne: vi.fn() },
 }));
@@ -7,7 +19,7 @@ vi.mock('../models/cloud-host-github-binding.js', () => ({
   CloudHostGithubBinding: { findOneAndUpdate: vi.fn() },
 }));
 vi.mock('../models/cloud-host.js', () => ({
-  CloudHost: { updateOne: vi.fn(), findById: vi.fn() },
+  CloudHost: { updateOne: vi.fn(), findById: vi.fn(), findOne: vi.fn() },
 }));
 vi.mock('../models/cloud-host-setup-operation.js', () => ({
   CloudHostSetupOperation: {
@@ -116,6 +128,11 @@ describe('CloudHostGithubService', () => {
     vi.mocked(CloudHost.findById).mockReturnValue({
       select: vi.fn().mockReturnValue(lean(null)),
     } as never);
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ _id: HOST_ID })),
+    } as never);
+    githubLogMock.info.mockReset();
+    githubLogMock.warn.mockReset();
   });
 
   it('T-CHG1: 三步成功，sessionId 回填', async () => {
@@ -781,5 +798,256 @@ describe('CloudHostGithubService 旧字段兼容 CAS', () => {
     expect(call).toBeTruthy();
     expect((call![0] as any).$and).toHaveLength(2);
     expect(JSON.stringify((call![0] as any).$and[1])).toContain('workspaceId');
+  });
+});
+
+describe('Issue #845 github setup: unique conflicts, CAS retry and host visibility', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    githubLogMock.info.mockReset();
+    githubLogMock.warn.mockReset();
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue({ installedWorkloads: [] }) }),
+    } as never);
+    vi.mocked(CloudHost.updateOne).mockResolvedValue({ matchedCount: 1 } as never);
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ _id: HOST_ID })),
+    } as never);
+  });
+
+  function setupCreateInputs() {
+    vi.mocked(GitHubAccount.findOne).mockReturnValue(lean({ _id: ACCOUNT_ID }) as never);
+    vi.mocked(GitHubInstallation.find).mockReturnValue(
+      lean([{ repos: [{ fullName: 'owner/repo' }] }]) as never,
+    );
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(lean(null) as never);
+  }
+
+  it('T-845-GH1: createOperation maps target 11000 to existing readable message without leaking E11000', async () => {
+    setupCreateInputs();
+    const duplicate = Object.assign(new Error('E11000 duplicate key error'), {
+      code: 11000,
+      keyPattern: { controllerId: 1, kind: 1 },
+    });
+    vi.mocked(CloudHostSetupOperation.create).mockRejectedValueOnce(duplicate);
+    const { service } = makeService();
+
+    const result = await service
+      .createOperation({
+        userId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        accountId: ACCOUNT_ID,
+        repoFullName: 'owner/repo',
+        targetPath: '/home/worker/workspace',
+      })
+      .catch((err) => err);
+
+    expect(result).toBeInstanceOf(Error);
+    expect(result.message).toBe('该云容器正在执行 Github 项目设置');
+    expect(result.message).not.toContain('E11000');
+    expect(githubLogMock.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'setup-operation-retry-conflict',
+        kind: 'githubSetup',
+        reason: 'duplicate_running',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('T-845-GH2: createOperation rethrows non-target duplicate key errors untouched', async () => {
+    setupCreateInputs();
+    const other = Object.assign(new Error('E11000 other unique index'), {
+      code: 11000,
+      keyPattern: { userId: 1 },
+    });
+    vi.mocked(CloudHostSetupOperation.create).mockRejectedValueOnce(other);
+    const { service } = makeService();
+
+    await expect(
+      service.createOperation({
+        userId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        accountId: ACCOUNT_ID,
+        repoFullName: 'owner/repo',
+        targetPath: '/home/worker/workspace',
+      }),
+    ).rejects.toBe(other);
+    expect(githubLogMock.info).not.toHaveBeenCalled();
+  });
+
+  it('T-845-GH3: createOperation maps index-name-only message and rethrows non-error', async () => {
+    setupCreateInputs();
+    vi.mocked(CloudHostSetupOperation.create).mockRejectedValueOnce(
+      Object.assign(new Error('E11000 ... index: cloud_host_setup_github_running dup key'), {
+        code: 11000,
+      }),
+    );
+    const { service } = makeService();
+    await expect(
+      service.createOperation({
+        userId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        accountId: ACCOUNT_ID,
+        repoFullName: 'owner/repo',
+        targetPath: '/home/worker/workspace',
+      }),
+    ).rejects.toThrow('该云容器正在执行 Github 项目设置');
+
+    setupCreateInputs();
+    vi.mocked(CloudHostSetupOperation.create).mockRejectedValueOnce(new Error('plain failure'));
+    await expect(
+      service.createOperation({
+        userId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        accountId: ACCOUNT_ID,
+        repoFullName: 'owner/repo',
+        targetPath: '/home/worker/workspace',
+      }),
+    ).rejects.toThrow('plain failure');
+  });
+
+  it('T-845-GH4: retry rejects non-FAILED, missing operation and invisible host with exact messages', async () => {
+    const { service } = makeService();
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValueOnce(lean(null) as never);
+    await expect(service.retry('op1', USER_ID)).rejects.toThrow('Operation not found');
+
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValueOnce(
+      lean({ ...operation, status: 'SUCCEEDED' }) as never,
+    );
+    await expect(service.retry('op1', USER_ID)).rejects.toThrow('仅失败的操作可以重试');
+
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValueOnce(
+      lean({ ...operation, status: 'FAILED' }) as never,
+    );
+    vi.mocked(CloudHost.findOne).mockReturnValueOnce({
+      select: vi.fn().mockReturnValue(lean(null)),
+    } as never);
+    await expect(service.retry('op1', USER_ID)).rejects.toThrow('Operation not found');
+
+    expect(CloudHostSetupOperation.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('T-845-GH5: retry atomically CAS FAILED -> RUNNING, preserves SUCCEEDED/SKIPPED and enqueues only winner', async () => {
+    const failed = {
+      ...operation,
+      status: 'FAILED',
+      error: 'old error',
+      steps: [
+        { key: 'workload', status: 'SUCCEEDED', detail: 'Github' },
+        { key: 'gitSetup', status: 'FAILED', detail: 'old failure' },
+        { key: 'session', status: 'SKIPPED', detail: '多 Harness 不自动创建会话' },
+      ],
+    };
+    const updated = {
+      ...failed,
+      status: 'RUNNING',
+      error: null,
+      steps: [
+        { key: 'workload', status: 'SUCCEEDED', detail: 'Github' },
+        { key: 'gitSetup', status: 'PENDING', detail: null },
+        { key: 'session', status: 'SKIPPED', detail: '多 Harness 不自动创建会话' },
+      ],
+    };
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(lean(failed) as never);
+    vi.mocked(CloudHostSetupOperation.findOneAndUpdate).mockReturnValue(lean(updated) as never);
+    const { service } = makeService();
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    const result = await service.retry('op1', USER_ID);
+
+    expect(CloudHost.findOne).toHaveBeenCalledWith({ _id: HOST_ID, userId: USER_ID });
+    expect(CloudHostSetupOperation.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'op1', status: 'FAILED', userId: USER_ID },
+      {
+        $set: {
+          status: 'RUNNING',
+          error: null,
+          steps: [
+            { key: 'workload', status: 'SUCCEEDED', detail: 'Github' },
+            { key: 'gitSetup', status: 'PENDING', detail: null },
+            { key: 'session', status: 'SKIPPED', detail: '多 Harness 不自动创建会话' },
+          ],
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith('op1');
+    expect(result).toMatchObject({ id: 'op1', status: 'RUNNING' });
+    expect(result.steps).toEqual(updated.steps);
+    expect(CloudHostSetupOperation.updateOne).not.toHaveBeenCalled();
+    expect(CloudHostSetupOperation.findById).not.toHaveBeenCalled();
+  });
+
+  it('T-845-GH6: retry CAS loser returns retry-only message, logs conflict and does not enqueue', async () => {
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(
+      lean({ ...operation, status: 'FAILED' }) as never,
+    );
+    vi.mocked(CloudHostSetupOperation.findOneAndUpdate).mockReturnValue(lean(null) as never);
+    const { service } = makeService();
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    await expect(service.retry('op1', USER_ID)).rejects.toThrow('仅失败的操作可以重试');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(githubLogMock.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'setup-operation-retry-conflict',
+        opId: 'op1',
+        kind: 'githubSetup',
+        reason: 'concurrent_cas',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('T-845-GH7: retry target 11000 maps to readable GitHub singleton message and keeps failed operation', async () => {
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(
+      lean({ ...operation, status: 'FAILED' }) as never,
+    );
+    const duplicate = Object.assign(new Error('E11000 duplicate key'), {
+      code: 11000,
+      keyPattern: { controllerId: 1, kind: 1 },
+    });
+    vi.mocked(CloudHostSetupOperation.findOneAndUpdate).mockReturnValueOnce({
+      lean: vi.fn().mockRejectedValueOnce(duplicate),
+    } as never);
+    const { service } = makeService();
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    const err = await service.retry('op1', USER_ID).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe('该云容器正在执行 Github 项目设置');
+    expect(err.message).not.toContain('E11000');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(CloudHostSetupOperation.updateOne).not.toHaveBeenCalled();
+    expect(githubLogMock.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'setup-operation-retry-conflict',
+        opId: 'op1',
+        kind: 'githubSetup',
+        reason: 'duplicate_running',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('T-845-GH8: retry rethrows non-target CAS errors untouched', async () => {
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(
+      lean({ ...operation, status: 'FAILED' }) as never,
+    );
+    const other = Object.assign(new Error('E11000 non-target'), {
+      code: 11000,
+      keyPattern: { userId: 1 },
+    });
+    vi.mocked(CloudHostSetupOperation.findOneAndUpdate).mockReturnValueOnce({
+      lean: vi.fn().mockRejectedValueOnce(other),
+    } as never);
+    const { service } = makeService();
+    await expect(service.retry('op1', USER_ID)).rejects.toBe(other);
+    expect(githubLogMock.info).not.toHaveBeenCalled();
   });
 });
