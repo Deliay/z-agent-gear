@@ -36,6 +36,46 @@ describe('config optional boolean env', () => {
   });
 });
 
+describe('config cloudControllerDestroyTimeoutMs (T-845-CFG1~3)', () => {
+  const KEY = 'CLOUD_CONTROLLER_DESTROY_TIMEOUT_MS';
+  const original = process.env[KEY];
+
+  afterEach(() => {
+    if (original === undefined) delete process.env[KEY];
+    else process.env[KEY] = original;
+    vi.resetModules();
+  });
+
+  it('defaults to 180000 when missing or blank; keeps other timeouts at baseline', async () => {
+    delete process.env[KEY];
+    vi.resetModules();
+    let { config } = await import('./index.js');
+    expect(config.cloudControllerDestroyTimeoutMs).toBe(180_000);
+    expect(config.cloudHostSetupStepTimeoutMs).toBe(600_000);
+
+    process.env[KEY] = '   ';
+    vi.resetModules();
+    ({ config } = await import('./index.js'));
+    expect(config.cloudControllerDestroyTimeoutMs).toBe(180_000);
+  });
+
+  it('reads a positive integer override', async () => {
+    process.env[KEY] = '90000';
+    vi.resetModules();
+    const { config } = await import('./index.js');
+    expect(config.cloudControllerDestroyTimeoutMs).toBe(90_000);
+  });
+
+  it('falls back to 180000 on invalid values (non-number/zero/negative/decimal)', async () => {
+    for (const value of ['abc', '0', '-1', '1.5']) {
+      process.env[KEY] = value;
+      vi.resetModules();
+      const { config } = await import('./index.js');
+      expect(config.cloudControllerDestroyTimeoutMs, value).toBe(180_000);
+    }
+  });
+});
+
 describe('config reconcile and distributed lock additions', () => {
   const keys = [
     'CLOUD_HOST_RECONCILE_INTERVAL_MS',

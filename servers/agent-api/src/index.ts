@@ -77,6 +77,7 @@ import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-
 import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044-session-review-status-created-at-index.js';
 import * as migration045ResourceScopeIndexes from './migrations/045-resource-scope-indexes.js';
 import * as migration049CloudHostCloudStorageQueryIndexes from './migrations/049-cloud-host-cloud-storage-query-indexes.js';
+import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-cloud-host-setup-github-running-index.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -306,6 +307,7 @@ async function start() {
       migration044SessionReviewStatusCreatedAtIndex,
       migration045ResourceScopeIndexes,
       migration049CloudHostCloudStorageQueryIndexes,
+      migration050CloudHostSetupGithubRunningIndex,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

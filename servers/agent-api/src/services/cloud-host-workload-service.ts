@@ -46,6 +46,52 @@ interface CloudHostWorkloadServiceDeps {
 
 const TERMINAL_LOG_STATUSES = new Set(['success', 'failed', 'timeout']);
 
+export const POLL_TRANSIENT_MAX_RETRIES = 4;
+export const POLL_TRANSIENT_BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
+
+/** 构建重试后的步骤矩阵：保留 SUCCEEDED/SKIPPED 及 detail，其余重置 PENDING/detail=null。 */
+export function buildResetSteps(steps: unknown): Array<Record<string, unknown>> {
+  const list = Array.isArray(steps) ? steps : [];
+  return list.map((raw) => {
+    const step = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const preserved = step.status === 'SUCCEEDED' || step.status === 'SKIPPED';
+    return {
+      ...step,
+      status: preserved ? step.status : 'PENDING',
+      detail: preserved ? (step.detail ?? null) : null,
+    };
+  });
+}
+
+/** 轮询瞬态错误判定：网络/超时/5xx/408/429 为瞬态；配置缺失与非瞬态 4xx 立即失败。 */
+export function isTransientPollError(err: unknown): boolean {
+  if (err instanceof CloudControllerRequestError) {
+    return err.status >= 500 || err.status === 408 || err.status === 429;
+  }
+  if (err instanceof CloudControllerUnavailableError) {
+    if (err.failureKind === 'config') return false;
+    if (err.failureKind === 'http' && typeof err.status === 'number') {
+      return err.status >= 500 || err.status === 408 || err.status === 429;
+    }
+    return true;
+  }
+  if (err instanceof Error) {
+    const code = (err as { code?: unknown }).code;
+    if (err.name === 'AbortError' || err.name === 'TimeoutError' || err instanceof TypeError) {
+      return true;
+    }
+    if (
+      typeof code === 'string' &&
+      ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH'].includes(
+        code,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 落库小写 kind → GraphQL 大写枚举（未知/历史缺省按 STANDARD）。 */
 function toWorkloadKind(kind: unknown): 'STANDARD' | 'HARNESS' {
   return String(kind ?? 'standard').toLowerCase() === 'harness' ? 'HARNESS' : 'STANDARD';
@@ -294,19 +340,25 @@ export class CloudHostWorkloadService {
       .lean();
     if (!hostVisible) throw new Error('Operation not found');
     if (operation.status !== 'FAILED') throw new Error('仅失败的操作可以重试');
-    const steps = (operation.steps as any[]).map((step: Record<string, unknown>) => ({
-      ...step,
-      status:
-        step.status === 'SUCCEEDED' || step.status === 'SKIPPED' ? step.status : 'PENDING',
-      detail:
-        step.status === 'SUCCEEDED' || step.status === 'SKIPPED' ? step.detail : null,
-    }));
-    await CloudHostSetupOperation.updateOne(
-      { _id: opId },
+    const steps = buildResetSteps(operation.steps);
+    const updated = await CloudHostSetupOperation.findOneAndUpdate(
+      { _id: opId, status: 'FAILED', ...actorFilter(userId) },
       { $set: { status: 'RUNNING', error: null, steps } },
-    );
+      { returnDocument: 'after' },
+    ).lean();
+    if (!updated) {
+      this.logger.info(
+        {
+          event: 'setup-operation-retry-conflict',
+          opId,
+          kind: 'installWorkload',
+          reason: 'concurrent_cas',
+        },
+        'setup operation retry conflicted',
+      );
+      throw new Error('仅失败的操作可以重试');
+    }
     this.enqueue(opId);
-    const updated = await CloudHostSetupOperation.findById(opId).lean();
     return mapOperation(updated as Doc);
   }
 
@@ -399,7 +451,7 @@ export class CloudHostWorkloadService {
     return map.has(workloadId);
   }
 
-  /** 轮询执行记录直到全部终态；任一 failed/timeout → 抛可读错误。 */
+  /** 轮询执行记录直到全部终态；瞬态错误有限退避重试，任一 failed/timeout → 抛可读错误。 */
   async pollBatch(
     opId: string,
     containerId: string,
@@ -408,12 +460,68 @@ export class CloudHostWorkloadService {
   ): Promise<void> {
     const wanted = new Set(logIds.filter(Boolean));
     const deadline = this.now() + this.stepTimeoutMs;
+    let consecutiveTransient = 0;
+    let lastReportedWorkloadName: string | null = null;
     for (;;) {
-      const logs = await this.controllerClient.getWorkloadLogs(containerId);
+      if (this.now() >= deadline) {
+        throw new Error('等待工作负载执行超时');
+      }
+      let logs;
+      try {
+        logs = await this.controllerClient.getWorkloadLogs(containerId);
+      } catch (err) {
+        if (isTransientPollError(err)) {
+          consecutiveTransient += 1;
+          if (consecutiveTransient <= POLL_TRANSIENT_MAX_RETRIES) {
+            const remaining = deadline - this.now();
+            if (remaining <= 0) {
+              throw new Error('等待工作负载执行超时');
+            }
+            const baseDelay =
+              POLL_TRANSIENT_BACKOFF_MS[consecutiveTransient - 1] ??
+              POLL_TRANSIENT_BACKOFF_MS[POLL_TRANSIENT_BACKOFF_MS.length - 1];
+            const delayMs = Math.min(baseDelay, remaining);
+            if (consecutiveTransient === 1) {
+              this.logger.debug(
+                {
+                  event: 'poll-batch-transient-retry',
+                  opId,
+                  containerId,
+                  stepKey,
+                  attempt: consecutiveTransient,
+                  maxAttempts: POLL_TRANSIENT_MAX_RETRIES,
+                  delayMs,
+                  err,
+                },
+                'poll batch transient error, retrying',
+              );
+            }
+            await this.sleep(delayMs);
+            continue;
+          }
+          this.logger.warn(
+            {
+              event: 'poll-batch-transient-retry',
+              opId,
+              containerId,
+              stepKey,
+              attempt: consecutiveTransient,
+              maxAttempts: POLL_TRANSIENT_MAX_RETRIES,
+              delayMs: 0,
+              err,
+            },
+            'poll batch transient retries exhausted',
+          );
+          throw new CloudControllerUnavailableError();
+        }
+        throw err;
+      }
+      consecutiveTransient = 0;
       const relevant = logs.filter((log) => wanted.has(log.id));
       const running = relevant.find((log) => log.status === 'running');
-      if (running) {
+      if (running && running.workloadName !== lastReportedWorkloadName) {
         await this.updateStep(opId, stepKey, { detail: running.workloadName });
+        lastReportedWorkloadName = running.workloadName;
       }
       const pending = relevant.filter((log) => !TERMINAL_LOG_STATUSES.has(log.status));
       if (pending.length === 0) {
@@ -426,9 +534,6 @@ export class CloudHostWorkloadService {
         }
         return;
       }
-      if (this.now() >= deadline) {
-        throw new Error('等待工作负载执行超时');
-      }
       await this.sleep(this.pollIntervalMs);
     }
   }
@@ -438,27 +543,38 @@ export class CloudHostWorkloadService {
     key: string,
     patch: { status?: string; detail?: string | null },
   ): Promise<void> {
-    const operation = await CloudHostSetupOperation.findById(opId).lean();
-    if (!operation) return;
-    const steps = (operation.steps as any[]).map((step: Record<string, unknown>) =>
-      step.key === key ? { ...step, ...patch } : step,
+    const update: Record<string, unknown> = {};
+    if (patch.status !== undefined) update['steps.$.status'] = patch.status;
+    if (patch.detail !== undefined) update['steps.$.detail'] = patch.detail;
+    if (Object.keys(update).length === 0) return;
+    const filter = { _id: opId, 'steps.key': key } as never;
+    await CloudHostSetupOperation.updateOne(
+      filter,
+      { $set: update },
     );
-    await CloudHostSetupOperation.updateOne({ _id: opId }, { $set: { steps } });
   }
 
   async fail(opId: string, err: unknown, stepKey = 'workload'): Promise<void> {
     const message = sanitizeOperationError(err);
     this.logger.warn({ event: 'operation-failed', opId, detail: message }, 'cloud-host-setup operation failed');
-    const operation = await CloudHostSetupOperation.findById(opId).lean();
-    if (!operation) return;
-    const steps = (operation.steps as any[]).map((step: Record<string, unknown>) =>
-      step.key === stepKey && step.status !== 'SUCCEEDED' && step.status !== 'SKIPPED'
-        ? { ...step, status: 'FAILED', detail: message }
-        : step,
-    );
     await CloudHostSetupOperation.updateOne(
       { _id: opId },
-      { $set: { status: 'FAILED', error: message, steps } },
+      {
+        $set: {
+          status: 'FAILED',
+          error: message,
+          'steps.$[step].status': 'FAILED',
+          'steps.$[step].detail': message,
+        },
+      },
+      {
+        arrayFilters: [
+          {
+            'step.key': stepKey,
+            'step.status': { $nin: ['SUCCEEDED', 'SKIPPED'] },
+          },
+        ],
+      },
     );
   }
 

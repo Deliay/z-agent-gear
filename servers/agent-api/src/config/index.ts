@@ -22,8 +22,11 @@ function toOptionalBooleanWithWarn(name: string, value: string | undefined, fall
 }
 
 function toPositiveInt(value: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(value ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  if (value === undefined) return fallback;
+  const trimmed = value.trim();
+  if (trimmed === '') return fallback;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 /**
@@ -112,6 +115,11 @@ export const config = {
   harnessContainerTtlSeconds: toPositiveInt(process.env.HARNESS_CONTAINER_TTL_SECONDS, 86400),
   // cloud-controller 内部 API
   cloudControllerUrl: process.env.CLOUD_CONTROLLER_URL || '',
+  // 云容器销毁请求独立长超时（默认 180s，覆盖 post/停机/删 Job 重试；非法/缺省回落 180000）
+  cloudControllerDestroyTimeoutMs: toPositiveInt(
+    process.env.CLOUD_CONTROLLER_DESTROY_TIMEOUT_MS,
+    180_000,
+  ),
   // 容器内标准连接地址与模型网关地址（随创建请求下发，不落库）
   // PUBLIC：浏览器可达地址（如 PTY endpoint 下发）；INTERNAL：云容器/容器内可达地址，
   // 未配置时回退 PUBLIC（单地址部署保持既有行为）。

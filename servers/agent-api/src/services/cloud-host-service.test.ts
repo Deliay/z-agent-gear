@@ -70,8 +70,23 @@ vi.mock('./billing-client.js', () => ({
 }));
 
 vi.mock('./cloud-controller-client.js', () => ({
-  CloudControllerUnavailableError: class extends Error {},
+  CloudControllerUnavailableError: class CloudControllerUnavailableError extends Error {
+    readonly failureKind?: string;
+    readonly status?: number;
+    readonly code?: string;
+    constructor(
+      message = 'control plane unavailable',
+      meta?: { failureKind?: string; status?: number; code?: string },
+    ) {
+      super(message);
+      this.name = 'CloudControllerUnavailableError';
+      this.failureKind = meta?.failureKind;
+      this.status = meta?.status;
+      this.code = meta?.code;
+    }
+  },
   CloudControllerRequestError: class CloudControllerRequestError extends Error {
+    readonly failureKind = 'http';
     constructor(
       public readonly status: number,
       public readonly code: string,
@@ -199,12 +214,19 @@ vi.mock('./working-directory-compat.js', () => wdCompatHoisted);
 import { CloudHostService, mapAgentGearUpgradeError, resolveDefaultWorkingDirectoryPath, toCloudHostGraphQLError } from './cloud-host-service.js';
 import { KeyedMutex } from './keyed-mutex.js';
 
-function createTestHostService() {
-  return new CloudHostService({ hostMutex: new KeyedMutex(), userMutex: new KeyedMutex() });
+function createTestHostService(extra: Record<string, unknown> = {}) {
+  return new CloudHostService({
+    hostMutex: new KeyedMutex(),
+    userMutex: new KeyedMutex(),
+    ...(extra as object),
+  } as never);
 }
 import { CloudContainer } from '../models/cloud-container.js';
 import { getLatestAgentGearVersion } from './agent-gear-version.js';
-import { CloudControllerRequestError } from './cloud-controller-client.js';
+import {
+  CloudControllerRequestError,
+  CloudControllerUnavailableError,
+} from './cloud-controller-client.js';
 import { runWithWorkspace } from './workspace-context.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
@@ -353,6 +375,10 @@ beforeEach(() => {
   vi.mocked(ControllerKey.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(CloudHost.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(CloudHost.updateOne).mockResolvedValue(undefined as never);
+  vi.mocked(cloudControllerClient.listContainers).mockReset();
+  vi.mocked(cloudControllerClient.listContainers).mockResolvedValue([] as never);
+  vi.mocked(cloudControllerClient.destroyContainer).mockReset();
+  vi.mocked(cloudControllerClient.destroyContainer).mockResolvedValue(undefined as never);
 });
 
 describe('CloudHostService', () => {
@@ -2310,5 +2336,259 @@ describe('CloudHostService create 校验顺序（拆分零回归）', () => {
     } finally {
       h.config.harnessEnabled = originalEnabled;
     }
+  });
+});
+
+describe('Issue #845: 销毁长超时/孤儿清理接入与终态容器标识快照', () => {
+  it('T-845-ORPHAN-L1: uncertain startHarness failure rolls back then schedules hostId-scoped cleanup', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(
+      new CloudControllerUnavailableError(undefined, { failureKind: 'timeout' }),
+    );
+    vi.mocked(cloudControllerClient.listContainers).mockResolvedValue([
+      { id: 'orphan-c1', status: 'online' },
+    ] as never);
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('control plane unavailable');
+
+    expect(billingClient.refundCharge).toHaveBeenCalled();
+    expect(CloudHost.deleteOne).toHaveBeenCalled();
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks);
+
+    const createArg = vi.mocked(CloudHost.create).mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    const hostId = String(createArg._id);
+    expect(cloudControllerClient.listContainers).toHaveBeenCalledWith({ hostId });
+    expect(cloudControllerClient.destroyContainer).toHaveBeenCalledWith('orphan-c1', {
+      ignoreNotFound: true,
+    });
+    expect(cloudControllerClient.listContainers).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-845-ORPHAN-L2: unknown startHarness error is also treated as uncertain and cleans up', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(new Error('boom'));
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('control plane unavailable');
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks);
+    expect(cloudControllerClient.listContainers).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-845-ORPHAN-L3~5: deterministic 4xx, config and request errors skip cleanup', async () => {
+    const cases: Array<[unknown, string]> = [
+      [
+        new CloudControllerUnavailableError(undefined, {
+          failureKind: 'http',
+          status: 400,
+          code: 'INVALID_HARNESS',
+        }),
+        'control plane unavailable',
+      ],
+      [
+        new CloudControllerUnavailableError(undefined, { failureKind: 'config' }),
+        'control plane unavailable',
+      ],
+      [new CloudControllerRequestError(409, 'STORAGE_IN_USE'), 'control plane unavailable'],
+    ];
+    for (const [failure, message] of cases) {
+      vi.clearAllMocks();
+      setupCreateSuccess();
+      const tasks: Array<Promise<void>> = [];
+      const service = createTestHostService({
+        scheduleBackground: (task: () => Promise<void>) => {
+          tasks.push(task());
+        },
+      });
+      vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(failure);
+      vi.mocked(cloudControllerClient.listContainers).mockResolvedValue([] as never);
+
+      await expect(
+        service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+      ).rejects.toThrow(message);
+      expect(tasks).toHaveLength(0);
+      expect(cloudControllerClient.listContainers).not.toHaveBeenCalled();
+      expect(cloudControllerClient.destroyContainer).not.toHaveBeenCalled();
+      expect(billingClient.refundCharge).toHaveBeenCalled();
+    }
+  });
+
+  it('T-845-ORPHAN-L6: pre-start failures (model key creation) never trigger cleanup', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(billingClient.createCloudHostApiKey).mockRejectedValue(
+      new BillingServiceUnavailableError('down'),
+    );
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('billing service unavailable');
+    expect(cloudControllerClient.startHarness).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(0);
+    expect(cloudControllerClient.listContainers).not.toHaveBeenCalled();
+  });
+
+  it('T-845-ORPHAN-L7: cleanup failures never alter the main create error or refund result', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(
+      new CloudControllerUnavailableError(undefined, { failureKind: 'network' }),
+    );
+    vi.mocked(cloudControllerClient.listContainers).mockRejectedValue(new Error('list down'));
+    const before = vi.mocked(billingClient.refundCharge).mock.calls.length;
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('control plane unavailable');
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks);
+    expect(billingClient.refundCharge).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it('T-845-CB1: active terminal captures previousContainerId before CAS clears it', async () => {
+    const readyAt = new Date('2026-10-20T01:00:00.000Z');
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      chain(
+        hostDoc({
+          status: 'RUNNING',
+          readyAt,
+          containerId: 'container-pre-cas',
+          storageId: STORAGE_ID,
+        }),
+      ) as never,
+    );
+    vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(
+      chain(
+        hostDoc({
+          status: 'STOPPED',
+          readyAt,
+          containerId: null,
+          storageId: STORAGE_ID,
+        }),
+      ) as never,
+    );
+    vi.mocked(cloudStorageService.reconcileFromTerminal).mockResolvedValueOnce(true);
+
+    const service = createTestHostService();
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+
+    expect(cloudStorageService.reconcileFromTerminal).toHaveBeenCalledWith(
+      STORAGE_ID,
+      'container-pre-cas',
+    );
+    expect(cloudStorageService.releaseStorage).not.toHaveBeenCalled();
+  });
+
+  it('T-845-CB2: terminal branches preserve previousContainerId semantics (release / markArchiving / detach)', async () => {
+    const readyAt = new Date('2026-10-20T01:00:00.000Z');
+    const service = createTestHostService();
+    const cases: Array<{
+      label: string;
+      hostOverrides: Record<string, unknown>;
+      input: { status: 'stopped'; storage: Record<string, unknown> };
+      assert: () => void;
+    }> = [
+      {
+        label: 'unready release',
+        hostOverrides: { readyAt: null, status: 'STARTING', storageId: STORAGE_ID, containerId: 'c1' },
+        input: { status: 'stopped', storage: { id: STORAGE_ID, archiveStatus: 'pending' } },
+        assert: () => expect(cloudStorageService.releaseStorage).toHaveBeenCalledWith(STORAGE_ID, HOST_ID),
+      },
+      {
+        label: 'pending markArchiving',
+        hostOverrides: { readyAt, status: 'RUNNING', storageId: STORAGE_ID, containerId: 'c1' },
+        input: { status: 'stopped', storage: { id: STORAGE_ID, archiveStatus: 'pending', archiveId: 'a1' } },
+        assert: () => expect(cloudStorageService.markArchiving).toHaveBeenCalledWith(STORAGE_ID, HOST_ID, 'a1'),
+      },
+      {
+        label: 'archiveSkipped detach',
+        hostOverrides: { readyAt, status: 'RUNNING', storageId: STORAGE_ID, containerId: 'c1' },
+        input: { status: 'stopped', storage: { id: STORAGE_ID, archiveSkipped: true } },
+        assert: () => expect(cloudStorageService.detachToIdle).toHaveBeenCalledWith(STORAGE_ID, HOST_ID),
+      },
+    ];
+    for (const entry of cases) {
+      vi.clearAllMocks();
+      vi.mocked(CloudHost.findOne).mockReturnValue(chain(hostDoc(entry.hostOverrides)) as never);
+      vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(
+        chain(hostDoc({ ...entry.hostOverrides, status: 'STOPPED', containerId: null })) as never,
+      );
+      await service.handleTerminal(HOST_ID, entry.input);
+      entry.assert();
+      expect(cloudStorageService.reconcileFromTerminal).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-845-CB3: repeated terminal callback is idempotent and passes current containerId (or fallback)', async () => {
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      chain(
+        hostDoc({
+          status: 'STOPPED',
+          readyAt: new Date('2026-10-20T01:00:00.000Z'),
+          containerId: 'container-retry',
+          storageId: STORAGE_ID,
+        }),
+      ) as never,
+    );
+    vi.mocked(cloudStorageService.reconcileFromTerminal).mockResolvedValue(true);
+
+    const service = createTestHostService();
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+
+    expect(CloudHost.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(cloudStorageService.reconcileFromTerminal).toHaveBeenNthCalledWith(
+      1,
+      STORAGE_ID,
+      'container-retry',
+    );
+    expect(cloudStorageService.reconcileFromTerminal).toHaveBeenNthCalledWith(
+      2,
+      STORAGE_ID,
+      'container-retry',
+    );
+    expect(sessionService.endByController).toHaveBeenCalledTimes(2);
+    expect(billingClient.revokeApiKeysByHost).toHaveBeenCalledTimes(2);
+  });
+
+  it('T-845-CB4: host without storage skips all storage side effects', async () => {
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      chain(hostDoc({ status: 'RUNNING', readyAt: new Date(), containerId: 'c-nostorage' })) as never,
+    );
+    vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(
+      chain(hostDoc({ status: 'STOPPED', readyAt: new Date(), containerId: null })) as never,
+    );
+    const service = createTestHostService();
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+    expect(cloudStorageService.reconcileFromTerminal).not.toHaveBeenCalled();
+    expect(cloudStorageService.releaseStorage).not.toHaveBeenCalled();
+    expect(cloudStorageService.markArchiving).not.toHaveBeenCalled();
+    expect(cloudStorageService.detachToIdle).not.toHaveBeenCalled();
   });
 });

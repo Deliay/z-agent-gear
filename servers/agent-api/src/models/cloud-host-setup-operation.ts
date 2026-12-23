@@ -60,6 +60,14 @@ const cloudHostSetupOperationSchema = new mongoose.Schema(
 
 cloudHostSetupOperationSchema.index({ userId: 1, createdAt: -1 });
 cloudHostSetupOperationSchema.index({ controllerId: 1, status: 1 });
+cloudHostSetupOperationSchema.index(
+  { controllerId: 1, kind: 1 },
+  {
+    name: 'cloud_host_setup_github_running',
+    unique: true,
+    partialFilterExpression: { kind: 'githubSetup', status: 'RUNNING' },
+  },
+);
 
 applyTenantScope(cloudHostSetupOperationSchema);
 

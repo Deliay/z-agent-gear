@@ -119,7 +119,12 @@ export class CallbacksManager {
     if (!host) return null;
     if (host.status === 'STOPPED' || host.status === 'FAILED') {
       await this.refundUnreadyHost(host, id, 'cloud host terminal before ready (retry)');
-      await this.syncStorageOnTerminal(host, id, input);
+      await this.syncStorageOnTerminal(
+        host,
+        id,
+        input,
+        host.containerId ? String(host.containerId) : null,
+      );
       await sessionService.endByController(String(host.controllerId), String(host.userId));
       await billingClient.revokeApiKeysByHost(id).catch((err) => {
         this.rt.logger.warn(
@@ -130,6 +135,7 @@ export class CallbacksManager {
       return mapCloudHost(host, 0);
     }
 
+    const previousContainerId = host.containerId ? String(host.containerId) : null;
     const target = input.status === 'failed' ? 'FAILED' : 'STOPPED';
     const updated = await CloudHost.findOneAndUpdate(
       { _id: id, status: { $in: ACTIVE_STATUSES } },
@@ -147,7 +153,7 @@ export class CallbacksManager {
     if (!current) return null;
 
     await this.refundUnreadyHost(current, id, input.reason ?? 'cloud host terminal before ready');
-    await this.syncStorageOnTerminal(current, id, input);
+    await this.syncStorageOnTerminal(current, id, input, previousContainerId);
     await sessionService.endByController(String(current.controllerId), String(current.userId));
     await billingClient.revokeApiKeysByHost(id).catch((err) => {
       this.rt.logger.warn({ event: 'revoke-key-terminal-failed', err }, 'revoke model key on terminal failed');
@@ -187,6 +193,7 @@ export class CallbacksManager {
     host: Doc,
     id: string,
     input: TerminalCallbackInput,
+    containerId: string | null,
   ): Promise<void> {
     const storageId = input.storage?.id
       ? String(input.storage.id)
@@ -214,7 +221,7 @@ export class CallbacksManager {
       }
       const reconciled = await this.rt.storageService.reconcileFromTerminal(
         storageId,
-        host.containerId ? String(host.containerId) : null,
+        containerId,
       );
       if (!reconciled) {
         await this.rt.storageService.releaseStorage(storageId, id);
