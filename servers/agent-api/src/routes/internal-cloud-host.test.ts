@@ -86,9 +86,28 @@ describe('internal cloud host routes', () => {
     });
   }
 
-  it('rejects missing/invalid internal token', async () => {
-    expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`, 'wrong')).status).toBe(401);
-    expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`, '')).status).toBe(401);
+  it('rejects missing/invalid/empty internal token with 401 UNAUTHORIZED before handlers', async () => {
+    const missing = await fetch(`${baseUrl}/internal/cloud-hosts/${HOST_ID}/ready`, {
+      method: 'POST',
+    });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: 'UNAUTHORIZED' });
+
+    for (const token of ['wrong', '']) {
+      const response = await post(`/internal/cloud-hosts/${HOST_ID}/ready`, token);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'UNAUTHORIZED' });
+    }
+    expect(cloudHostService.findRawHost).not.toHaveBeenCalled();
+    expect(cloudHostService.handleReady).not.toHaveBeenCalled();
+
+    const terminal = await post(`/internal/cloud-hosts/${HOST_ID}/terminal`, 'wrong', {
+      status: 'stopped',
+    });
+    expect(terminal.status).toBe(401);
+    expect(await terminal.json()).toEqual({ error: 'UNAUTHORIZED' });
+    expect(cloudHostService.findRawHost).not.toHaveBeenCalled();
+    expect(cloudHostService.handleTerminal).not.toHaveBeenCalled();
   });
 
   it('returns 404 only for unknown hosts; custom-only / 0-harness are accepted', async () => {

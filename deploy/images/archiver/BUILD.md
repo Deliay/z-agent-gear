@@ -66,5 +66,5 @@ bash -n deploy/images/archiver/entrypoint.sh
 
 - 归档 Job：`deploy/k8s/cloud-controller.yaml` 的 `ARCHIVER_IMAGE` 指向本镜像；
   source PVC 只读挂 `/source`、归档 PVC 挂 `/archive`；
-- 恢复：云电脑 Job 的 `storage-restore` initContainer 使用同一镜像（`tar -xjf`）；
+- 恢复：云容器 Job 的 `storage-restore` initContainer 使用同一镜像（`tar -xjf`）；
 - 用量：du Job 只读挂载 source PVC 并固定 `nodeName`（RWO 同节点）。

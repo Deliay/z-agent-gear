@@ -47,6 +47,7 @@ export class ContainerArchiveManager implements ArchiveModuleLike {
         storageArchiveFinishedAt: null,
         storageArchiveFailure: null,
         storageArchiveUsageBytes: null,
+        storageArchiveCallbackDeliveredAt: null,
       },
       { matchFields: { storageArchiveStatus: status } },
     );
@@ -103,6 +104,7 @@ export class ContainerArchiveManager implements ArchiveModuleLike {
               storageArchiveFinishedAt: null,
               storageArchiveFailure: null,
               storageArchiveUsageBytes: null,
+              storageArchiveCallbackDeliveredAt: null,
             },
             { requireNullFields: ['storageArchiveStatus'] },
           )
@@ -118,6 +120,7 @@ export class ContainerArchiveManager implements ArchiveModuleLike {
           storageArchiveFinishedAt: null,
           storageArchiveFailure: null,
           storageArchiveUsageBytes: null,
+          storageArchiveCallbackDeliveredAt: null,
         },
         { matchFields: { storageArchiveStatus: 'failed' } },
       );
@@ -253,7 +256,7 @@ export class ContainerArchiveManager implements ArchiveModuleLike {
         failureReason: null,
         sourcePvcReleased,
       });
-      if (delivered) this.rt.state.callbackDelivered.add(containerId);
+      if (delivered) await this.rt.markArchiveCallbackDelivered(containerId, archiveId);
       this.rt.deps.logger.info(
         {
           component: 'cloud-storage',
@@ -318,7 +321,12 @@ export class ContainerArchiveManager implements ArchiveModuleLike {
         finishedAt: finishedAt.toISOString(),
         failureReason,
       });
-      if (delivered) this.rt.state.callbackDelivered.add(containerId);
+      if (delivered) {
+        await this.rt.markArchiveCallbackDelivered(
+          containerId,
+          updated.storageArchiveId ?? archiveId,
+        );
+      }
       this.rt.deps.logger.error(
         { component: 'cloud-storage', event: 'archive_failed', containerId, archiveId, failureReason },
         'storage archive failed',

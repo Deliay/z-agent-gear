@@ -346,4 +346,105 @@ describe('ContainerService 云存储挂载（T-CC-J1/J2/RS1/RS2）', () => {
     expect(all[0]!.exitReason).toContain('存储 PVC 准备失败');
     expect(client.createdManifests).toHaveLength(0);
   });
+
+  it('T-CSS-DEL3: destroy succeeds when the Job is already gone and still triggers storage archive', async () => {
+    const { repo, client, service, storageService, testLog } = setup();
+    const created = await service.start(
+      'harness',
+      'ck-1',
+      [],
+      [],
+      harnessOptions({ storage: storageInput() }),
+    );
+    await service.markOnline(created.id);
+    await client.deleteJob(created.name);
+    expect(await client.getJob(created.name)).toBeNull();
+    autoCompleteArchive(client);
+
+    const result = await service.destroy(created.id);
+    await waitFor(async () => {
+      const stored = await repo.findById(created.id);
+      return stored?.storageArchiveStatus === 'succeeded' &&
+        stored.storageArchiveCallbackDeliveredAt instanceof Date
+        ? true
+        : false;
+    });
+    await storageService.drainArchiveTasks();
+
+    expect(result).toMatchObject({ success: true, deletedJob: true, status: 'exited' });
+    const stored = await repo.findById(created.id);
+    expect(stored?.status).toBe('exited');
+    expect(stored?.exitReason).toBe('强制销毁');
+    expect(stored?.storageArchiveSkipped).not.toBe(true);
+    expect(stored?.storageArchiveStatus).toBe('succeeded');
+    expect(stored?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    expect(testLog.records.some((r) => r.msg === 'Failed to delete job')).toBe(false);
+  });
+
+  it('T-CSS-DEL4: reclaimResidualJob migrates destroying→exited when Job is gone and triggers archive', async () => {
+    const { repo, client, service, storageService } = setup();
+    const created = await service.start(
+      'harness',
+      'ck-1',
+      [],
+      [],
+      harnessOptions({ storage: storageInput() }),
+    );
+    await service.markOnline(created.id);
+    await client.deleteJob(created.name);
+    await repo.update(created.id, { status: 'destroying' });
+    autoCompleteArchive(client);
+
+    const deleted = await service.reclaimResidualJob(created.id);
+    await waitFor(async () => {
+      const stored = await repo.findById(created.id);
+      return stored?.storageArchiveStatus === 'succeeded' &&
+        stored.storageArchiveCallbackDeliveredAt instanceof Date
+        ? true
+        : false;
+    });
+    await storageService.drainArchiveTasks();
+
+    expect(deleted).toBe(false);
+    const stored = await repo.findById(created.id);
+    expect(stored?.status).toBe('exited');
+    expect(stored?.storageArchiveStatus).toBe('succeeded');
+    expect(stored?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+  });
+
+  it('T-CSS-DEL5: non-404 delete failure keeps the existing failure branch and does not archive', async () => {
+    const { repo, client, service, storageService } = setup();
+    const created = await service.start(
+      'harness',
+      'ck-1',
+      [],
+      [],
+      harnessOptions({ storage: storageInput() }),
+    );
+    await service.markOnline(created.id);
+    autoCompleteArchive(client);
+    client.failDeleteTimes = 100;
+
+    const result = await service.destroy(created.id);
+    await storageService.drainArchiveTasks();
+
+    expect(result.success).toBe(true);
+    expect(result.deletedJob).toBe(false);
+    const stored = await repo.findById(created.id);
+    expect(stored?.status).toBe('exited');
+    expect(stored?.exitReason).toContain('Job 删除失败，需人工清理');
+    expect(stored?.storageArchiveStatus).toBeNull();
+    expect(
+      client.createdManifests.filter((m) => m.metadata.labels.app === 'zag-archive'),
+    ).toHaveLength(0);
+  });
 });
+
+async function waitFor(predicate: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error('waitFor timeout');
+}

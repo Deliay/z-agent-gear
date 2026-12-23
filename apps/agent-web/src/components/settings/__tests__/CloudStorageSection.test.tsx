@@ -17,10 +17,15 @@ const mockArchiveStorage = vi.fn()
 const mockRestoreStorage = vi.fn()
 const mockForkStorage = vi.fn()
 const mockRefetch = vi.fn()
+const mockWorkspaceAccess = vi.fn(() => ({ workspace: { id: 'ws-1' } }))
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: (...args: unknown[]) => mockUseMutation(...args),
+}))
+
+vi.mock('@/stores/workspace', () => ({
+  useWorkspaceAccess: () => mockWorkspaceAccess(),
 }))
 
 vi.mock('@/stores/settingsOverview', () => ({
@@ -181,11 +186,15 @@ describe('CloudStorageSection', () => {
     render(<CloudStorageSection />)
 
     expect(mockSettings).toHaveBeenCalled()
-    // 主列表不再单独发起 CLOUD_STORAGES 查询；仅「含已销毁」切换按需查询
+    // 无瞬态时主列表条件查询仍声明但 skip:true（不发起额外请求）
     const mainCalls = mockUseQuery.mock.calls.filter(
       (call) => call[0] === CLOUD_STORAGES && call[1]?.variables?.includeDestroyed === false,
     )
-    expect(mainCalls).toHaveLength(0)
+    expect(mainCalls.length).toBeGreaterThan(0)
+    expect(mainCalls.at(-1)?.[1]).toMatchObject({
+      skip: true,
+      variables: { onlyAttachable: false, includeDestroyed: false },
+    })
   })
 
   it('T-WEB6 ATTACHED / ARCHIVING 进行中无销毁入口；归档失败时展示额外警示', async () => {
@@ -347,5 +356,346 @@ describe('CloudStorageSection', () => {
     fireEvent.click(screen.getByRole('button', { name: '复原到归档 设计资料' }))
     fireEvent.click(screen.getByRole('button', { name: '确认复原' }))
     expect(await screen.findByText('没有复原该云存储的权限')).toBeInTheDocument()
+  })
+
+  it('T-CCT-STORAGE1 云存储说明明确停止云容器时可选归档', () => {
+    mockStorages([makeStorage()])
+    render(<CloudStorageSection />)
+
+    expect(
+      screen.getByText('云存储归属当前工作区，创建成功即开始按小时计费；停止云容器时可选归档（归档后按半价计费）。'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/销毁云容器时自动归档/)).not.toBeInTheDocument()
+  })
+
+})
+
+describe('CloudStorageSection 条件轮询与收敛（T-UIR-STORE）', () => {
+  let contextStorages: CloudStorageData[]
+  let mainResponse: {
+    data?: { cloudStorages: CloudStorageData[] } | null
+    loading?: boolean
+    error?: Error | null
+  }
+  let destroyedStorages: CloudStorageData[]
+  let settingsRefetch: ReturnType<typeof vi.fn>
+  let mainRefetch: ReturnType<typeof vi.fn>
+  let destroyedRefetch: ReturnType<typeof vi.fn>
+
+  function setupHarness(options: {
+    context: CloudStorageData[]
+    mainResponse: {
+      data?: { cloudStorages: CloudStorageData[] } | null
+      loading?: boolean
+      error?: Error | null
+    }
+    destroyed?: CloudStorageData[]
+    settingsRefetch?: ReturnType<typeof vi.fn>
+  }) {
+    contextStorages = options.context
+    mainResponse = options.mainResponse
+    destroyedStorages = options.destroyed ?? []
+    settingsRefetch = options.settingsRefetch ?? vi.fn().mockResolvedValue(undefined)
+    mainRefetch = vi.fn().mockResolvedValue(undefined)
+    destroyedRefetch = vi.fn().mockResolvedValue(undefined)
+    mockSettings.mockImplementation(() => ({
+      data: { cloudStorages: contextStorages },
+      loading: false,
+      error: null,
+      refetch: settingsRefetch,
+    }))
+    mockUseQuery.mockImplementation((query: unknown, queryOptions?: {
+      variables?: { onlyAttachable?: boolean; includeDestroyed?: boolean }
+    }) => {
+      if (query === CLOUD_STORAGES) {
+        if (queryOptions?.variables?.includeDestroyed) {
+          return {
+            data: { cloudStorages: destroyedStorages },
+            loading: false,
+            error: null,
+            refetch: destroyedRefetch,
+          }
+        }
+        return {
+          data: mainResponse.data ?? null,
+          loading: mainResponse.loading ?? false,
+          error: mainResponse.error ?? null,
+          refetch: mainRefetch,
+        }
+      }
+      return { data: null, loading: false, error: null, refetch: mockRefetch }
+    })
+  }
+
+  function latestMainOptions() {
+    return mockUseQuery.mock.calls
+      .filter(
+        (call) =>
+          call[0] === CLOUD_STORAGES &&
+          (call[1] as { variables?: { includeDestroyed?: boolean } })?.variables
+            ?.includeDestroyed === false,
+      )
+      .at(-1)?.[1] as
+      | {
+          skip?: boolean
+          pollInterval?: number
+          variables?: { onlyAttachable?: boolean; includeDestroyed?: boolean }
+        }
+      | undefined
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockWorkspaceAccess.mockReturnValue({ workspace: { id: 'ws-1' } })
+    mockUseMutation.mockImplementation((mutation: unknown) => {
+      if (mutation === ARCHIVE_CLOUD_STORAGE) return [mockArchiveStorage, { loading: false }]
+      if (mutation === RESTORE_CLOUD_STORAGE_TO_ARCHIVE) {
+        return [mockRestoreStorage, { loading: false }]
+      }
+      if (mutation === FORK_CLOUD_STORAGE) return [mockForkStorage, { loading: false }]
+      return [mockDestroyStorage, { loading: false }]
+    })
+    mockDestroyStorage.mockResolvedValue({ data: { destroyCloudStorage: makeStorage() } })
+    mockArchiveStorage.mockResolvedValue({ data: { archiveCloudStorage: makeStorage() } })
+    mockRestoreStorage.mockResolvedValue({ data: { restoreCloudStorageToArchive: makeStorage() } })
+  })
+
+  it('T-UIR-STORE1 无瞬态时主查询 skip:true 且展示 Context 数据', () => {
+    const idle = makeStorage({ status: 'IDLE' })
+    setupHarness({
+      context: [idle],
+      mainResponse: { data: { cloudStorages: [idle] }, loading: false, error: null },
+    })
+    render(<CloudStorageSection />)
+
+    expect(screen.getByText('设计资料')).toBeInTheDocument()
+    expect(latestMainOptions()).toMatchObject({
+      skip: true,
+      variables: { onlyAttachable: false, includeDestroyed: false },
+    })
+  })
+
+  it('T-UIR-STORE2 五类进行中状态激活主查询且 pollInterval=4000', () => {
+    const cases: CloudStorageData[] = [
+      makeStorage({ id: 'st-creating', status: 'CREATING' }),
+      makeStorage({ id: 'st-attaching', status: 'ATTACHING' }),
+      makeStorage({
+        id: 'st-archiving',
+        status: 'ARCHIVING',
+        currentArchive: { id: 'a1', fileName: 'a.tar.gz2', status: 'RUNNING' },
+      }),
+      makeStorage({
+        id: 'st-restoring',
+        status: 'RESTORING',
+        currentRestore: { id: 'r1', status: 'RUNNING' },
+      }),
+      makeStorage({ id: 'st-destroying', status: 'DESTROYING' }),
+    ]
+    for (const item of cases) {
+      setupHarness({
+        context: [item],
+        mainResponse: { data: { cloudStorages: [item] }, loading: false, error: null },
+      })
+      const { unmount } = render(<CloudStorageSection />)
+      expect(latestMainOptions()).toMatchObject({
+        skip: false,
+        pollInterval: 4000,
+      })
+      unmount()
+    }
+  })
+
+  it('T-UIR-STORE3 归档失败 / 复原失败等待处理态不激活轮询', () => {
+    for (const item of [
+      makeStorage({
+        status: 'ARCHIVING',
+        currentArchive: { id: 'a1', fileName: 'a.tar.gz2', status: 'FAILED' },
+      }),
+      makeStorage({
+        status: 'RESTORING',
+        currentRestore: { id: 'r1', status: 'FAILED' },
+      }),
+    ]) {
+      setupHarness({
+        context: [item],
+        mainResponse: { data: { cloudStorages: [item] }, loading: false, error: null },
+      })
+      const { unmount } = render(<CloudStorageSection />)
+      expect(latestMainOptions()).toMatchObject({ skip: true })
+      unmount()
+    }
+  })
+
+  it('T-UIR-STORE4 轮询返回最新状态后更新内容且 loading 期间不清空', async () => {
+    const creating = makeStorage({ status: 'CREATING' })
+    const idle = makeStorage({ status: 'IDLE', usageBytes: 2048 })
+    setupHarness({
+      context: [creating],
+      mainResponse: { data: { cloudStorages: [creating] }, loading: false, error: null },
+    })
+    const { rerender } = render(<CloudStorageSection />)
+    expect(screen.getByText('创建中')).toBeInTheDocument()
+
+    mainResponse = { data: { cloudStorages: [idle] }, loading: true, error: null }
+    rerender(<CloudStorageSection />)
+    expect(screen.queryByText('正在加载云存储...')).not.toBeInTheDocument()
+    expect(screen.getByText('2.0 KiB')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '归档 设计资料' })).toBeInTheDocument()
+
+    mainResponse = { data: { cloudStorages: [idle] }, loading: false, error: null }
+    rerender(<CloudStorageSection />)
+    await waitFor(() => expect(settingsRefetch).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('待挂载')).toBeInTheDocument()
+  })
+
+  it('T-UIR-STORE5 收敛后保留最新结果、仅单次 refetchSettings 且不回退旧 Context', async () => {
+    const creating = makeStorage({ status: 'CREATING', name: '旧状态' })
+    const attached = makeStorage({ status: 'ATTACHED', name: '收敛状态' })
+    setupHarness({
+      context: [creating],
+      mainResponse: { data: { cloudStorages: [creating] }, loading: false, error: null },
+    })
+    const { rerender } = render(<CloudStorageSection />)
+    expect(screen.getByText('旧状态')).toBeInTheDocument()
+
+    mainResponse = { data: { cloudStorages: [attached] }, loading: false, error: null }
+    rerender(<CloudStorageSection />)
+    await waitFor(() => expect(settingsRefetch).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('收敛状态')).toBeInTheDocument()
+    expect(screen.queryByText('旧状态')).not.toBeInTheDocument()
+    expect(latestMainOptions()).toMatchObject({ skip: true })
+
+    // Context 仍为旧快照时额外渲染：不重复同步、不重新激活轮询、不回退旧状态
+    rerender(<CloudStorageSection />)
+    expect(settingsRefetch).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('收敛状态')).toBeInTheDocument()
+    expect(latestMainOptions()).toMatchObject({ skip: true })
+
+    // Context 同步完成后清除本地覆盖并回到 Context 数据
+    contextStorages = [attached]
+    rerender(<CloudStorageSection />)
+    expect(screen.getByText('收敛状态')).toBeInTheDocument()
+    expect(latestMainOptions()).toMatchObject({ skip: true })
+    expect(settingsRefetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('T-UIR-STORE6 showDestroyed=true 收敛时触发 refetchAll（主查询与已销毁列表均刷新）', async () => {
+    const destroying = makeStorage({ id: 'st-destroying', name: '销毁中存储', status: 'DESTROYING' })
+    const idle = makeStorage({ id: 'st-destroying', name: '收敛存储', status: 'IDLE' })
+    const oldDestroyed = makeStorage({ id: 'st-old', name: '旧销毁', status: 'DESTROYED' })
+    setupHarness({
+      context: [destroying],
+      mainResponse: { data: { cloudStorages: [destroying] }, loading: false, error: null },
+      destroyed: [oldDestroyed],
+    })
+    const { rerender } = render(<CloudStorageSection />)
+    fireEvent.click(screen.getByRole('button', { name: '已销毁' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('destroyed-cloud-storages')).toHaveTextContent('旧销毁'),
+    )
+
+    mainResponse = { data: { cloudStorages: [idle] }, loading: false, error: null }
+    rerender(<CloudStorageSection />)
+    await waitFor(() => {
+      expect(settingsRefetch).toHaveBeenCalledTimes(1)
+      expect(destroyedRefetch).toHaveBeenCalledTimes(1)
+    })
+    expect(screen.getByText('收敛存储')).toBeInTheDocument()
+  })
+
+  it('T-UIR-STORE7 同步失败保留覆盖并提示/重试，不重新激活轮询；工作区切换清理覆盖', async () => {
+    const creating = makeStorage({ id: 'st-1', name: '旧状态', status: 'CREATING' })
+    const idle = makeStorage({ id: 'st-1', name: '收敛状态', status: 'IDLE' })
+    const refetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('sync boom'))
+      .mockResolvedValue(undefined)
+    setupHarness({
+      context: [creating],
+      mainResponse: { data: { cloudStorages: [creating] }, loading: false, error: null },
+      settingsRefetch: refetch,
+    })
+    const { rerender } = render(<CloudStorageSection />)
+
+    mainResponse = { data: { cloudStorages: [idle] }, loading: false, error: null }
+    rerender(<CloudStorageSection />)
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1))
+    const syncAlert = await screen.findByTestId('cloud-storage-sync-error')
+    expect(syncAlert).toHaveTextContent('sync boom')
+    expect(screen.getByText('收敛状态')).toBeInTheDocument()
+    expect(screen.queryByText('旧状态')).not.toBeInTheDocument()
+    expect(latestMainOptions()).toMatchObject({ skip: true })
+
+    fireEvent.click(within(syncAlert).getByRole('button', { name: '重试同步' }))
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.queryByTestId('cloud-storage-sync-error')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('收敛状态')).toBeInTheDocument()
+    expect(latestMainOptions()).toMatchObject({ skip: true })
+
+    // 工作区切换清理覆盖并展示新工作区数据
+    contextStorages = [makeStorage({ id: 'st-new', name: '新工作区', status: 'IDLE' })]
+    mockWorkspaceAccess.mockReturnValue({ workspace: { id: 'ws-2' } })
+    rerender(<CloudStorageSection />)
+    expect(screen.getByText('新工作区')).toBeInTheDocument()
+    expect(screen.queryByText('收敛状态')).not.toBeInTheDocument()
+  })
+
+  it('T-UIR-STORE7b 显式操作清理收敛覆盖并重新进入条件查询', async () => {
+    const creating = makeStorage({ id: 'st-1', name: '旧状态', status: 'CREATING' })
+    const idle = makeStorage({ id: 'st-1', name: '收敛状态', status: 'IDLE' })
+    const refetch = vi.fn().mockResolvedValue(undefined)
+    setupHarness({
+      context: [creating],
+      mainResponse: { data: { cloudStorages: [creating] }, loading: false, error: null },
+      settingsRefetch: refetch,
+    })
+    const { rerender } = render(<CloudStorageSection />)
+    mainResponse = { data: { cloudStorages: [idle] }, loading: false, error: null }
+    rerender(<CloudStorageSection />)
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1))
+
+    const archiving = makeStorage({
+      id: 'st-1',
+      name: '收敛状态',
+      status: 'ARCHIVING',
+      currentArchive: { id: 'a1', fileName: 'a.tar.gz2', status: 'RUNNING' },
+    })
+    contextStorages = [archiving]
+    mainResponse = { data: { cloudStorages: [archiving] }, loading: false, error: null }
+    fireEvent.click(screen.getByRole('button', { name: '归档 收敛状态' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }))
+    await waitFor(() => expect(mockArchiveStorage).toHaveBeenCalled())
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(2))
+    expect(latestMainOptions()).toMatchObject({ skip: false, pollInterval: 4000 })
+  })
+
+  it('T-UIR-STORE8 后台轮询错误保留现有列表并展示可重试反馈', async () => {
+    const archiving = makeStorage({
+      id: 'st-1',
+      status: 'ARCHIVING',
+      currentArchive: { id: 'a1', fileName: 'a.tar.gz2', status: 'RUNNING' },
+    })
+    setupHarness({
+      context: [archiving],
+      mainResponse: { data: { cloudStorages: [archiving] }, loading: false, error: null },
+    })
+    const { rerender } = render(<CloudStorageSection />)
+    expect(screen.getByText('设计资料')).toBeInTheDocument()
+
+    mainResponse = {
+      data: { cloudStorages: [archiving] },
+      loading: false,
+      error: new Error('background down'),
+    }
+    rerender(<CloudStorageSection />)
+    expect(screen.getByText('设计资料')).toBeInTheDocument()
+    expect(screen.getByText('归档中')).toBeInTheDocument()
+    expect(screen.queryByText('正在加载云存储...')).not.toBeInTheDocument()
+    const refreshError = screen.getByTestId('cloud-storage-refresh-error')
+    expect(refreshError).toHaveTextContent('background down')
+    fireEvent.click(within(refreshError).getByRole('button', { name: '重试刷新' }))
+    await waitFor(() => expect(mainRefetch).toHaveBeenCalledTimes(1))
   })
 })

@@ -14,6 +14,7 @@ import {
   type HarnessSecretRepository,
 } from '../repositories/harness-secret-repository.js';
 import type { K8sJobManager } from './k8s-job-manager.js';
+import type { K8sJobInfo } from './k8s-client.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import type { TokenService } from './token-service.js';
 import { SecretStore, type HarnessSecrets } from './secret-store.js';
@@ -821,7 +822,14 @@ export class ContainerService {
     // 归档触发在容器互斥锁**外**（KeyedMutex 非可重入；裁决 12）。
     // 卡死的 destroying（Job 删除失败）不在此触发，由终态巡检 reclaim 成功后补触发。
     const current = await this.repo.findById(containerId);
-    if (current && current.status !== 'destroying') this.triggerStorageArchive(current);
+    // 非 404 删除失败时不触发归档（Job 可能仍在读写源卷；由终态巡检 reclaim 成功后补触发）。
+    if (
+      current &&
+      current.status !== 'destroying' &&
+      (result.deletedJob || isTerminalStatus(container.status))
+    ) {
+      this.triggerStorageArchive(current);
+    }
     return result;
   }
 
@@ -1092,10 +1100,23 @@ export class ContainerService {
     const records = await this.repo.findAll();
     const result: CloudContainerEntity[] = [];
 
+    let byContainerId = new Map<string, K8sJobInfo>();
+    let byName = new Map<string, K8sJobInfo>();
+    if (records.some((record) => !isTerminalStatus(record.status))) {
+      const jobs = await this.jobManager.listJobs();
+      for (const job of jobs) {
+        byName.set(job.name, job);
+        if (job.containerId) byContainerId.set(job.containerId, job);
+      }
+    } else {
+      byContainerId = new Map();
+      byName = new Map();
+    }
+
     for (const record of records) {
       let effective = record;
       if (!isTerminalStatus(record.status)) {
-        const job = await this.jobManager.getJob(record.name);
+        const job = byContainerId.get(record.id) ?? byName.get(record.name);
         if (!job) {
           if (record.status !== 'creating') {
             effective = (await this.markFailed(record.id, 'Job 已回收')) ?? record;

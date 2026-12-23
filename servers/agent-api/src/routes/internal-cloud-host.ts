@@ -1,8 +1,8 @@
 import { Router, type Request, type Response } from 'express';
-import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { config } from '../config/index.js';
+import { requireInternalBearer, timingSafeEquals } from './internal-auth.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
@@ -13,15 +13,6 @@ import { commitSettingsService } from '../services/commit-settings-service.js';
 import { lookupKey } from '../services/key-cache.js';
 
 const logger = rootLogger.child({ component: 'internal-cloud-host' });
-
-function authorized(req: Request): boolean {
-  if (!config.internalApiToken) return false;
-  const header = req.headers.authorization;
-  if (typeof header !== 'string') return false;
-  const expected = Buffer.from(`Bearer ${config.internalApiToken}`);
-  const actual = Buffer.from(header);
-  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
-}
 
 /**
  * cloud-controller → agent-api 内部回调：
@@ -40,12 +31,6 @@ interface CredentialAuthResult {
   userId?: string;
   /** 鉴权主体所属租户（云容器/绑定查询的显式隔离维度；团队租户 tenantId != userId）。 */
   tenantId?: string;
-}
-
-function timingSafeEquals(actual: string, expected: string): boolean {
-  const a = Buffer.from(actual);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 /**
@@ -269,13 +254,8 @@ internalCloudHostRouter.post(
   },
 );
 
-internalCloudHostRouter.use((req: Request, res: Response, next) => {
-  if (!authorized(req)) {
-    res.status(401).json({ error: 'UNAUTHORIZED' });
-    return;
-  }
-  next();
-});
+// ready / terminal 共用服务间内部 Bearer 鉴权；上方双鉴权端点保持独立语义，不被拦截。
+internalCloudHostRouter.use(requireInternalBearer);
 
 async function findHarnessHost(id: string, res: Response): Promise<Record<string, unknown> | Response> {
   const host = await cloudHostService.findRawHost(id);

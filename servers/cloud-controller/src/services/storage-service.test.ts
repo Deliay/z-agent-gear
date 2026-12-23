@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryK8sClient } from './k8s-client.js';
 import { K8sStorageManager } from './k8s-storage-manager.js';
 import {
@@ -6,7 +6,9 @@ import {
   InvalidOperationIdError,
   OperationRunningError,
   StorageArchiveRunningError,
+  StorageInUseError,
   StorageService,
+  ARCHIVE_RECONCILE_BATCH_SIZE,
   buildArchiveScript,
   parseUsageBytes,
   type ArchiveCallbackPayload,
@@ -934,5 +936,367 @@ describe('存储级归档/复原（T-AR4 / T-RS4 / T-OP）', () => {
     const second = await service.reconcileStorageOperations(Date.now());
     expect(second.recalled).toBe(0);
     expect(archiveCalls).toHaveLength(1);
+  });
+});
+
+describe('StorageService 归档巡检拆分与送达持久化（T-CSS-AR / T-CSS-INSP）', () => {
+  it('T-CSS-AR1: 55 unconnected rows and a skipped row do not starve a valid candidate; independent batch queries', async () => {
+    const { repo, client, storageManager, service, archiveCalls } = setup({ timeoutMs: 1000 });
+    await seedStorage(client, storageManager);
+    const now = Date.now();
+    const old = new Date(now - 20 * 60_000);
+    const interferenceId = 'a'.repeat(24);
+    const interferenceIds: string[] = [];
+    for (let i = 0; i < 55; i += 1) {
+      const row = await createTerminalContainer(repo, {
+        status: 'failed',
+        storageId: interferenceId,
+        storagePvcName: `zag-storage-${interferenceId}`,
+        connectedAt: null,
+        storageArchiveStatus: null,
+        storageArchiveId: null,
+        storageArchiveCallbackDeliveredAt: null,
+        updatedAt: old,
+      });
+      interferenceIds.push(row.id);
+    }
+    const skipped = await createTerminalContainer(repo, {
+      status: 'exited',
+      storageId: interferenceId,
+      storagePvcName: `zag-storage-${interferenceId}`,
+      connectedAt: new Date(now - 60_000),
+      storageArchiveStatus: null,
+      storageArchiveSkipped: true,
+      updatedAt: old,
+    });
+    const valid = await createTerminalContainer(repo, {
+      status: 'exited',
+      storageId: interferenceId,
+      storagePvcName: `zag-storage-${interferenceId}`,
+      connectedAt: new Date(now - 60_000),
+      storageArchiveStatus: null,
+      storageArchiveSkipped: null,
+      storageWorkspaceId: null,
+      updatedAt: new Date(now),
+    });
+
+    const inflightSpy = vi.spyOn(repo, 'findInflightArchives');
+    const startSpy = vi.spyOn(repo, 'findArchiveStartCandidates');
+    const callbackSpy = vi.spyOn(repo, 'findUndeliveredArchiveCallbacks');
+    const findAllSpy = vi.spyOn(repo, 'findAll');
+
+    const result = await service.reconcileArchives(now);
+    await service.drainArchiveTasks();
+
+    expect(inflightSpy).toHaveBeenCalledWith(ARCHIVE_RECONCILE_BATCH_SIZE);
+    expect(startSpy).toHaveBeenCalledWith(ARCHIVE_RECONCILE_BATCH_SIZE);
+    expect(callbackSpy).toHaveBeenCalledWith(ARCHIVE_RECONCILE_BATCH_SIZE);
+    expect(findAllSpy).not.toHaveBeenCalled();
+    expect(result.retried).toBeGreaterThanOrEqual(1);
+
+    const stored = await repo.findById(valid.id);
+    expect(stored?.storageArchiveStatus).toBe('failed');
+    expect(stored?.storageArchiveFailure).toBe('归档参数缺失');
+    expect(stored?.storageArchiveId).toBeTruthy();
+    expect(stored?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    expect(archiveCalls.at(-1)?.payload.status).toBe('FAILED');
+
+    for (const id of interferenceIds) {
+      const row = await repo.findById(id);
+      expect(row?.storageArchiveStatus).toBeNull();
+      expect(row?.storageArchiveId).toBeNull();
+      expect(row?.storageArchiveCallbackDeliveredAt).toBeNull();
+    }
+    const storedSkipped = await repo.findById(skipped.id);
+    expect(storedSkipped?.storageArchiveStatus).toBeNull();
+    expect(storedSkipped?.storageArchiveSkipped).toBe(true);
+    expect(storedSkipped?.storageArchiveCallbackDeliveredAt).toBeNull();
+  });
+
+  it('T-CSS-AR2: start candidates align with maybeStartArchive entry conditions', async () => {
+    const { repo, client, storageManager, service } = setup();
+    await seedStorage(client, storageManager);
+    autoComplete(client, { app: 'zag-archive', log: 'ZAG_ARCHIVE_RESULT={"usageBytes":5}' });
+    const base = {
+      status: 'failed' as const,
+      storageId: STORAGE_ID,
+      storagePvcName: `zag-storage-${STORAGE_ID}`,
+      storageArchiveStatus: null,
+      storageArchiveCallbackDeliveredAt: null,
+    };
+    const noConnected = await createTerminalContainer(repo, { ...base, connectedAt: null });
+    const noPvc = await createTerminalContainer(repo, { ...base, storagePvcName: null });
+    const emptyPvc = await createTerminalContainer(repo, { ...base, storagePvcName: '' });
+    const skipped = await createTerminalContainer(repo, { ...base, storageArchiveSkipped: true });
+    const valid = await createTerminalContainer(repo, { ...base, status: 'exited' });
+
+    const result = await service.reconcileArchives(Date.now());
+    await service.drainArchiveTasks();
+
+    expect(result.retried).toBe(1);
+    for (const id of [noConnected.id, noPvc.id, emptyPvc.id, skipped.id]) {
+      const row = await repo.findById(id);
+      expect(row?.storageArchiveStatus).toBeNull();
+      expect(row?.storageArchiveCallbackDeliveredAt).toBeNull();
+    }
+    expect((await repo.findById(valid.id))?.storageArchiveStatus).toBe('succeeded');
+    expect((await repo.findById(valid.id))?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+  });
+
+  it('T-CSS-AR3: delivered terminal records are not reposted after restart; undelivered is delivered once', async () => {
+    const { repo, client, storageManager, archiveCalls } = setup();
+    await seedStorage(client, storageManager);
+    const past = new Date(Date.now() - 10 * 60_000);
+    const deliveredSuccess = await createTerminalContainer(repo, {
+      storageArchiveStatus: 'succeeded',
+      storageArchiveId: 'arch-delivered-ok',
+      storageArchiveFileName: FILE_NAME,
+      storageArchiveUsageBytes: 10,
+      storageArchiveStartedAt: new Date(Date.now() - 20 * 60_000),
+      storageArchiveFinishedAt: new Date(Date.now() - 15 * 60_000),
+      storageArchiveCallbackDeliveredAt: past,
+      updatedAt: new Date(Date.now() - 5 * 60_000),
+    });
+    const deliveredFailure = await createTerminalContainer(repo, {
+      status: 'failed',
+      storageArchiveStatus: 'failed',
+      storageArchiveId: 'arch-delivered-fail',
+      storageArchiveFailure: 'inflate failed',
+      storageArchiveCallbackDeliveredAt: past,
+      updatedAt: new Date(Date.now() - 4 * 60_000),
+    });
+    const undelivered = await createTerminalContainer(repo, {
+      storageArchiveStatus: 'succeeded',
+      storageArchiveId: 'arch-undelivered',
+      storageArchiveFileName: FILE_NAME,
+      storageArchiveUsageBytes: 11,
+      storageArchiveStartedAt: new Date(Date.now() - 20 * 60_000),
+      storageArchiveFinishedAt: new Date(Date.now() - 15 * 60_000),
+      storageArchiveCallbackDeliveredAt: null,
+      updatedAt: new Date(Date.now()),
+    });
+
+    const restarted = new StorageService({
+      repo,
+      k8sClient: client,
+      storageManager,
+      logger: createTestLogger().logger,
+      config: {
+        namespace: 'zag-cloud',
+        archiverImage: 'archiver:test',
+        archiveTimeoutMs: 1000,
+        pollIntervalMs: 2,
+      },
+      agentApiClient: {
+        notifyStorageArchive: async (storageId, payload) => {
+          archiveCalls.push({ storageId, payload: payload as ArchiveCallbackPayload });
+        },
+        notifyStorageUsage: async () => undefined,
+        notifyStorageRestore: async () => undefined,
+      },
+    });
+
+    const result = await restarted.reconcileArchives(Date.now());
+
+    expect(result.recalled).toBe(1);
+    expect(archiveCalls).toHaveLength(1);
+    expect(archiveCalls[0]!.payload.archiveId).toBe('arch-undelivered');
+    expect((await repo.findById(deliveredSuccess.id))?.storageArchiveCallbackDeliveredAt).toEqual(
+      past,
+    );
+    expect((await repo.findById(deliveredFailure.id))?.storageArchiveCallbackDeliveredAt).toEqual(
+      past,
+    );
+    expect(
+      (await repo.findById(undelivered.id))?.storageArchiveCallbackDeliveredAt,
+    ).toBeInstanceOf(Date);
+    expect((await repo.findById(undelivered.id))?.storageArchiveCallbackDeliveredAt).not.toEqual(
+      past,
+    );
+  });
+
+  it('T-CSS-AR4: every new archive attempt resets and then rewrites storageArchiveCallbackDeliveredAt', async () => {
+    const { repo, client, storageManager, service, archiveCalls } = setup();
+    await seedStorage(client, storageManager);
+    autoComplete(client, { app: 'zag-archive', log: 'ZAG_ARCHIVE_RESULT={"usageBytes":7}' });
+    const oldAt = new Date(Date.now() - 24 * 3600_000);
+
+    const manual = await createTerminalContainer(repo, {
+      status: 'exited',
+      storageArchiveStatus: 'succeeded',
+      storageArchiveId: 'arch-old',
+      storageArchiveFileName: 'old.tar.gz2',
+      storageArchiveStartedAt: new Date(Date.now() - 3600_000),
+      storageArchiveFinishedAt: new Date(Date.now() - 3000_000),
+      storageArchiveCallbackDeliveredAt: oldAt,
+    });
+    const pendingPatches: Array<Record<string, unknown>> = [];
+    const originalUpdate = repo.update.bind(repo);
+    vi.spyOn(repo, 'update').mockImplementation(async (id, patch, options) => {
+      if (patch.storageArchiveStatus === 'pending') {
+        pendingPatches.push({ ...patch });
+      }
+      return originalUpdate(id, patch, options);
+    });
+
+    await service.startArchive(manual.id, { archiveId: 'arch-manual-new', fileName: FILE_NAME });
+    await service.drainArchiveTasks();
+
+    expect(pendingPatches[0]).toMatchObject({
+      storageArchiveStatus: 'pending',
+      storageArchiveId: 'arch-manual-new',
+      storageArchiveCallbackDeliveredAt: null,
+    });
+    const storedManual = await repo.findById(manual.id);
+    expect(storedManual?.storageArchiveStatus).toBe('succeeded');
+    expect(storedManual?.storageArchiveId).toBe('arch-manual-new');
+    expect(storedManual?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    expect(storedManual?.storageArchiveCallbackDeliveredAt!.getTime()).toBeGreaterThan(
+      oldAt.getTime(),
+    );
+    expect(archiveCalls.some((c) => c.payload.archiveId === 'arch-manual-new')).toBe(true);
+
+    // 失败后自动重试同样重置旧送达标记
+    const retry = await createTerminalContainer(repo, {
+      status: 'failed',
+      storageArchiveStatus: 'failed',
+      storageArchiveId: 'arch-retry-old',
+      storageArchiveFileName: 'retry-old.tar.gz2',
+      storageArchiveCallbackDeliveredAt: oldAt,
+      storageArchiveSkipped: null,
+    });
+    pendingPatches.length = 0;
+    const started = await service.maybeStartArchive(retry.id);
+    expect(started.started).toBe(true);
+    await service.drainArchiveTasks();
+    expect(pendingPatches[0]).toMatchObject({
+      storageArchiveStatus: 'pending',
+      storageArchiveCallbackDeliveredAt: null,
+    });
+    const storedRetry = await repo.findById(retry.id);
+    expect(storedRetry?.storageArchiveStatus).toBe('succeeded');
+    expect(storedRetry?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    expect(storedRetry?.storageArchiveCallbackDeliveredAt!.getTime()).toBeGreaterThan(
+      oldAt.getTime(),
+    );
+  });
+
+  it('T-CSS-AR5: success, failure and timeout callbacks persist the delivered marker', async () => {
+    // success
+    {
+      const { repo, client, storageManager, service } = setup();
+      await seedStorage(client, storageManager);
+      const container = await createTerminalContainer(repo);
+      autoComplete(client, { app: 'zag-archive', log: 'ZAG_ARCHIVE_RESULT={"usageBytes":9}' });
+      await service.startArchive(container.id, { archiveId: 'arch-s', fileName: FILE_NAME });
+      await service.drainArchiveTasks();
+      const stored = await repo.findById(container.id);
+      expect(stored?.storageArchiveStatus).toBe('succeeded');
+      expect(stored?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    }
+    // failure
+    {
+      const { repo, client, storageManager, service } = setup();
+      await seedStorage(client, storageManager);
+      const container = await createTerminalContainer(repo);
+      autoComplete(client, { app: 'zag-archive', log: null, phase: 'failed' });
+      await service.startArchive(container.id, { archiveId: 'arch-f', fileName: FILE_NAME });
+      await service.drainArchiveTasks();
+      const stored = await repo.findById(container.id);
+      expect(stored?.storageArchiveStatus).toBe('failed');
+      expect(stored?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    }
+    // timeout via reconcile
+    {
+      const { repo, service, archiveCalls } = setup({ timeoutMs: 100 });
+      const timedOut = await createTerminalContainer(repo, {
+        storageArchiveStatus: 'running',
+        storageArchiveId: 'arch-timeout',
+        storageArchiveFileName: FILE_NAME,
+        storageArchiveStartedAt: new Date(Date.now() - 10_000),
+        storageArchiveCallbackDeliveredAt: null,
+      });
+      const result = await service.reconcileArchives(Date.now());
+      expect(result.failed).toBe(1);
+      expect(archiveCalls.at(-1)?.payload.status).toBe('FAILED');
+      const stored = await repo.findById(timedOut.id);
+      expect(stored?.storageArchiveStatus).toBe('failed');
+      expect(stored?.storageArchiveCallbackDeliveredAt).toBeInstanceOf(Date);
+    }
+  });
+
+  it('T-CSS-AR6: mark CAS failure warns and keeps the completed recalled fact', async () => {
+    const { repo, client, storageManager, service, archiveCalls, testLog } = setup();
+    await seedStorage(client, storageManager);
+    const container = await createTerminalContainer(repo, {
+      storageArchiveStatus: 'succeeded',
+      storageArchiveId: 'arch-cas-fail',
+      storageArchiveFileName: FILE_NAME,
+      storageArchiveUsageBytes: 3,
+      storageArchiveStartedAt: new Date(Date.now() - 600_000),
+      storageArchiveFinishedAt: new Date(Date.now() - 300_000),
+      storageArchiveCallbackDeliveredAt: null,
+    });
+    vi.spyOn(repo, 'markArchiveCallbackDelivered').mockResolvedValue(false);
+
+    const result = await service.reconcileArchives(Date.now());
+
+    expect(result.recalled).toBe(1);
+    expect(archiveCalls).toHaveLength(1);
+    expect(archiveCalls[0]!.payload.archiveId).toBe('arch-cas-fail');
+    const warn = testLog.records.find((r) => r.event === 'archive_callback_mark_failed');
+    expect(warn).toMatchObject({
+      level: 'warn',
+      component: 'cloud-storage',
+      containerId: container.id,
+      archiveId: 'arch-cas-fail',
+    });
+  });
+
+  it('T-CSS-AR7: active-container and inflight-archive checks use filtered queries, never findAll', async () => {
+    const { repo, client, storageManager, service } = setup();
+    await seedStorage(client, storageManager);
+    const active = await repo.create({
+      name: 'zag-worker-active-storage',
+      namespace: 'zag-cloud',
+      purpose: 'harness',
+      image: 'worker:test',
+      status: 'online',
+      connectedAt: new Date(),
+      storageId: STORAGE_ID,
+      storagePvcName: `zag-storage-${STORAGE_ID}`,
+      storageWorkspaceId: WORKSPACE_ID,
+    });
+    const findAllSpy = vi.spyOn(repo, 'findAll').mockRejectedValue(new Error('findAll forbidden'));
+
+    expect(await service.hasActiveContainer(STORAGE_ID)).toBe(true);
+    await expect(service.deleteStorage(STORAGE_ID)).rejects.toBeInstanceOf(StorageInUseError);
+    await expect(
+      service.startStorageArchive(STORAGE_ID, {
+        operationId: 'd'.repeat(24),
+        archiveId: 'arch-op',
+        fileName: FILE_NAME,
+        workspaceId: WORKSPACE_ID,
+      }),
+    ).rejects.toBeInstanceOf(StorageInUseError);
+    expect(findAllSpy).not.toHaveBeenCalled();
+
+    await repo.update(active.id, { status: 'exited' });
+    expect(await service.hasActiveContainer(STORAGE_ID)).toBe(false);
+
+    const inflight = await createTerminalContainer(repo, {
+      storageId: STORAGE_ID,
+      storagePvcName: `zag-storage-${STORAGE_ID}`,
+      storageArchiveStatus: 'running',
+      storageArchiveId: 'arch-inflight',
+    });
+    await expect(service.deleteStorage(STORAGE_ID)).rejects.toBeInstanceOf(
+      StorageArchiveRunningError,
+    );
+    await expect(
+      service.cleanup({ storageId: STORAGE_ID, workspaceId: WORKSPACE_ID, deleteArchive: false }),
+    ).rejects.toBeInstanceOf(StorageArchiveRunningError);
+    expect(findAllSpy).not.toHaveBeenCalled();
+    void inflight;
   });
 });
