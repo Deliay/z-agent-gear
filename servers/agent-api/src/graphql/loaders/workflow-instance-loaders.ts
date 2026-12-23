@@ -1,5 +1,12 @@
 import DataLoader from 'dataloader';
 import { controllerService } from '../../services/controller.js';
+import {
+  emptyWorkflowConcurrency,
+  loadQueuePositionsByInstance,
+  loadWorkflowConcurrencyForControllers,
+  type ControllerWorkflowConcurrencyData,
+} from '../../services/workflow/workflow-concurrency-query.js';
+import { normalizeMaxConcurrentWorkflows } from '../../models/controller.js';
 import { workingDirectoryService } from '../../services/working-directory.js';
 import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
@@ -34,6 +41,10 @@ export interface WorkflowInstanceLoaders {
   resourceUnreleasedByOwnedRoot: DataLoader<string, boolean>;
   /** controller id → 控制器展示名（staleBindings.controllerName 批量 join） */
   staleBindingControllerNames: DataLoader<string, string | null>;
+  /** controller id → 只读并发概览（批量取可见控制器 + 批量统计，失败降级安全空概览） */
+  controllerWorkflowConcurrency: DataLoader<string, ControllerWorkflowConcurrencyData>;
+  /** `${controllerId}:${instanceId}` → 实例队列排位（1-based；无/失败为 null） */
+  queuePositionByInstance: DataLoader<string, number | null>;
 }
 
 function warnDegraded(loader: string, batchSize: number, err: unknown): void {
@@ -157,6 +168,45 @@ export function createWorkflowInstanceLoaders(input: {
     }
   });
 
+  const controllerWorkflowConcurrency = new DataLoader<string, ControllerWorkflowConcurrencyData>(
+    async (ids) => {
+      const unique = [...new Set(ids)];
+      try {
+        const controllers = await controllerService.findByIds(unique, userId);
+        const map = await loadWorkflowConcurrencyForControllers(unique, { controllers });
+        return ids.map((id) => {
+          const row = map.get(id);
+          if (row) return row;
+          const controller = controllers.get(id);
+          const max = normalizeMaxConcurrentWorkflows(controller?.maxConcurrentWorkflows);
+          return emptyWorkflowConcurrency(max);
+        });
+      } catch (err) {
+        warnDegraded('controllerWorkflowConcurrency', unique.length, err);
+        return ids.map(() => emptyWorkflowConcurrency(2));
+      }
+    },
+  );
+
+  const queuePositionByInstance = new DataLoader<string, number | null>(async (keys) => {
+    const unique = [...new Set(keys)];
+    try {
+      const parsed = unique.map((key) => {
+        const index = key.indexOf(':');
+        return index > 0
+          ? { controllerId: key.slice(0, index), instanceId: key.slice(index + 1), key }
+          : { controllerId: '', instanceId: key, key };
+      });
+      const map = await loadQueuePositionsByInstance(
+        parsed.filter((entry) => entry.controllerId).map(({ controllerId, instanceId }) => ({ controllerId, instanceId })),
+      );
+      return keys.map((key) => map.get(key) ?? null);
+    } catch (err) {
+      warnDegraded('queuePositionByInstance', unique.length, err);
+      return keys.map(() => null);
+    }
+  });
+
   return {
     workspace,
     controller,
@@ -167,5 +217,7 @@ export function createWorkflowInstanceLoaders(input: {
     resourceScopeDetailById,
     resourceUnreleasedByOwnedRoot,
     staleBindingControllerNames,
+    controllerWorkflowConcurrency,
+    queuePositionByInstance,
   };
 }

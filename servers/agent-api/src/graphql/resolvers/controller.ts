@@ -7,7 +7,17 @@ import {
   controllerService,
   CLOUD_CONTROLLER_RENAME_REJECTED,
   CLOUD_CONTROLLER_UNBIND_REJECTED,
+  MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE,
 } from '../../services/controller.js';
+import {
+  normalizeMaxConcurrentWorkflows,
+  DEFAULT_MAX_CONCURRENT_WORKFLOWS,
+} from '../../models/controller.js';
+import { WORKSPACE_READ_ONLY_MESSAGE } from '../../services/workspace-context.js';
+import {
+  emptyWorkflowConcurrency,
+  loadWorkflowConcurrencyForControllers,
+} from '../../services/workflow/workflow-concurrency-query.js';
 import { McpServer } from '../../models/mcp-server.js';
 import { CustomMcpServer } from '../../models/custom-mcp-server.js';
 import { getLatestAgentGearVersion } from '../../services/agent-gear-version.js';
@@ -110,6 +120,35 @@ export const controllerResolvers = {
           currentVersion && latestVersion && currentVersion !== latestVersion,
         ),
       };
+    },
+    /** 单个控制器最大同时执行工作流数；存量缺失/非法读侧归一为 2。 */
+    maxConcurrentWorkflows: (parent: Doc) =>
+      normalizeMaxConcurrentWorkflows(parent.maxConcurrentWorkflows),
+    /** 只读派生并发概览（按请求工作区可见性；请求级 loader 批量装载，降级安全空概览）。 */
+    workflowConcurrency: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const controllerId = parent.id ? String(parent.id) : parent._id ? String(parent._id) : '';
+      if (!controllerId) {
+        return emptyWorkflowConcurrency(
+          normalizeMaxConcurrentWorkflows(parent.maxConcurrentWorkflows),
+        );
+      }
+      const fallbackMax = normalizeMaxConcurrentWorkflows(
+        parent.maxConcurrentWorkflows ?? DEFAULT_MAX_CONCURRENT_WORKFLOWS,
+      );
+      try {
+        if (context.loaders?.controllerWorkflowConcurrency) {
+          return await context.loaders.controllerWorkflowConcurrency.load(controllerId);
+        }
+        const userId = context.currentUser?.id ?? '';
+        const controllers = new Map<string, Doc>([[controllerId, parent]]);
+        const map = await loadWorkflowConcurrencyForControllers([controllerId], {
+          userId,
+          controllers,
+        });
+        return map.get(controllerId) ?? emptyWorkflowConcurrency(fallbackMax);
+      } catch {
+        return emptyWorkflowConcurrency(fallbackMax);
+      }
     },
   },
   Query: {
@@ -252,6 +291,37 @@ export const controllerResolvers = {
           throw new GraphQLError((err as Error).message);
         }
         throw new GraphQLError((err as Error).message);
+      }
+    },
+    setControllerMaxConcurrentWorkflows: async (
+      _parent: unknown,
+      args: { controllerId: string; maxConcurrentWorkflows: number },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        const result = await controllerService.setMaxConcurrentWorkflows(
+          context.currentUser.id,
+          args.controllerId,
+          args.maxConcurrentWorkflows,
+        );
+        if (!result) {
+          throw new GraphQLError('Controller not found');
+        }
+        return result;
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        const message = (err as Error).message;
+        if (
+          message === MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE ||
+          message === WORKSPACE_READ_ONLY_MESSAGE ||
+          message === 'Controller not found'
+        ) {
+          throw new GraphQLError(message);
+        }
+        throw err;
       }
     },
     regenerateControllerKey: async (

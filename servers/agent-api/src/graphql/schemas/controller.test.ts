@@ -21,6 +21,8 @@ const COMPARED_DEFINITIONS = [
   'ControllerKey',
   'Controller',
   'ControllerDefaultMcp',
+  'ControllerWorkflowConcurrency',
+  'ControllerWorkflowQueueEntry',
   'AgentGearVersion',
   'CreateKeyInput',
   'RenameInput',
@@ -56,7 +58,7 @@ describe('agent-controller schema 契约对齐（T-LCP-SCH1）', () => {
     expect(definitionPrint(controllerTypeDefs, name)).toBe(definitionPrint(contract, name));
   });
 
-  it('Controller 类型与 extend 分置后仍含 defaultMcp / agentGearVersion', () => {
+  it('Controller 类型与 extend 分置后仍含 defaultMcp / agentGearVersion / 并发字段', () => {
     const document = parse(controllerTypeDefs);
     const base = document.definitions.find(
       (definition) =>
@@ -75,7 +77,7 @@ describe('agent-controller schema 契约对齐（T-LCP-SCH1）', () => {
       (extension as { fields?: Array<{ name: { value: string } }> }).fields ?? []
     ).map((field) => field.name.value);
     expect(baseFields).not.toContain('defaultMcp');
-    expect(extensionFields).toEqual(['defaultMcp', 'agentGearVersion']);
+    expect(extensionFields).toEqual(['defaultMcp', 'agentGearVersion', 'maxConcurrentWorkflows', 'workflowConcurrency']);
   });
 });
 

@@ -6,6 +6,7 @@ import { WORKFLOW_NODE_TYPES, WORKFLOW_CREATED_BY, WORKFLOW_NODE_SESSION_BEHAVIO
 export const WORKFLOW_NODE_STATUSES = [
   'INITIALIZING',
   'READY',
+  'QUEUED',
   'RUNNING',
   'DONE',
   'REJECT',
@@ -15,6 +16,11 @@ export const WORKFLOW_NODE_STATUSES = [
   'RETRY_FAILED',
 ] as const;
 export type WorkflowNodeStatus = (typeof WORKFLOW_NODE_STATUSES)[number];
+
+export const WORKFLOW_NODE_QUEUE_INTENTS = ['START', 'REWORK', 'RESUME', 'RESTART'] as const;
+export type WorkflowNodeQueueIntent = (typeof WORKFLOW_NODE_QUEUE_INTENTS)[number];
+export const WORKFLOW_NODE_QUEUE_TARGET_STATUSES = ['RUNNING', 'REWORK'] as const;
+export type WorkflowNodeQueueTargetStatus = (typeof WORKFLOW_NODE_QUEUE_TARGET_STATUSES)[number];
 
 const agentNodeConfigSchema = new mongoose.Schema(
   {
@@ -103,6 +109,12 @@ const instanceNodeSchema = new mongoose.Schema(
     retryTrigger: { type: String, enum: ['ENDED', 'IDLED'], default: null },
     rejectInfo: { type: rejectInfoSchema, default: undefined },
     failInfo: { type: failInfoSchema, default: undefined },
+    // ---- 控制器并发排队（QUEUED 节点） ----
+    queuedAt: { type: Date, default: null },
+    queueIntent: { type: String, enum: WORKFLOW_NODE_QUEUE_INTENTS, default: null },
+    queueTargetStatus: { type: String, enum: WORKFLOW_NODE_QUEUE_TARGET_STATUSES, default: null },
+    queueReworkReason: { type: String, default: null },
+    queueReworkFromNodeId: { type: String, default: null },
     // ---- 实例快照字段（实例化时从最终节点图复制；旧实例缺失时由 orchestrator 回退读配置） ----
     prompts: { type: [String], default: undefined },
     artifactTitles: { type: [String], default: undefined },
@@ -184,6 +196,15 @@ const workflowInstanceSchema = new mongoose.Schema(
     worktreeCleanupFailed: { type: Boolean, default: false },
     // 实例接续历史（时间升序；零迁移：缺省空数组）
     continuationHistory: { type: [workflowContinuationSchema], default: [] },
+    // ---- 控制器并发槽位与 FIFO 队列（Issue #882；存量缺失按 false/null 解释） ----
+    concurrencySlotHeld: { type: Boolean, default: false },
+    concurrencySlotAcquiredAt: { type: Date, default: null },
+    queueControllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', default: null },
+    queueSeq: { type: Number, default: null },
+    queueQueuedAt: { type: Date, default: null },
+    queueClaimedAt: { type: Date, default: null },
+    queueClaimExpiresAt: { type: Date, default: null },
+    queueClaimToken: { type: String, default: null },
     // 资源进程域绑定（Issue #829；普通共享/历史数据为 null）
     resourceScopeId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -272,6 +293,25 @@ workflowInstanceSchema.index(
   },
 );
 workflowInstanceSchema.index({ configuredWorkflowId: 1 });
+// 控制器并发调度索引（Issue #882；生产 autoIndex=false，由迁移 051 创建，同名同键同 partial）
+workflowInstanceSchema.index(
+  { controllerId: 1, concurrencySlotHeld: 1, deletedAt: 1 },
+  { name: 'workflow_instance_controller_slot' },
+);
+workflowInstanceSchema.index(
+  { queueControllerId: 1, queueSeq: 1 },
+  {
+    name: 'workflow_instance_controller_queue',
+    partialFilterExpression: { queueSeq: { $type: 'number' } },
+  },
+);
+workflowInstanceSchema.index(
+  { queueClaimExpiresAt: 1 },
+  {
+    name: 'workflow_instance_controller_claim_expiry',
+    partialFilterExpression: { queueClaimExpiresAt: { $type: 'date' } },
+  },
+);
 // 中断自动重试调度扫描（30s 周期）：只索引存在排期的节点（部分索引，生产 autoIndex=false 由迁移 021 兜底）
 workflowInstanceSchema.index(
   { 'nodes.nextRetryAt': 1 },

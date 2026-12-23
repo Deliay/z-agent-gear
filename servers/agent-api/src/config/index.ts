@@ -217,4 +217,15 @@ export const config = {
     'MODEL_REFRESH_PENDING_TTL_MS',
     300_000,
   ),
+  // 工作流并发出队预约租约与周期对账（Issue #882；严格正整数，非法 fail-fast）
+  workflowDequeueClaimLeaseMs: toPositiveIntStrict(
+    process.env.WORKFLOW_DEQUEUE_CLAIM_LEASE_MS,
+    'WORKFLOW_DEQUEUE_CLAIM_LEASE_MS',
+    120_000,
+  ),
+  workflowConcurrencyReconcileIntervalMs: toPositiveIntStrict(
+    process.env.WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS,
+    'WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS',
+    10_000,
+  ),
 };
