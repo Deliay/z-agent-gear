@@ -68,6 +68,7 @@ export class StatusSyncService {
   private watchRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private watchRetryAttempt = 0;
   private stopped = true;
+  private tickInFlight = false;
   private readonly creatingGraceMs: number;
 
   constructor(private readonly opts: StatusSyncOptions) {
@@ -93,6 +94,14 @@ export class StatusSyncService {
    * 不做三步 `records.length` 全量累加（C5）。
    */
   private async runInspectionTick(): Promise<void> {
+    if (this.tickInFlight) {
+      this.opts.logger.debug(
+        { component: 'status-sync', event: 'inspection-tick-skipped' },
+        'inspection tick skipped: previous tick still running',
+      );
+      return;
+    }
+    this.tickInFlight = true;
     try {
       await withSpan('status.sync.tick', {}, async (span) => {
         const stats: ScanStats = { checked: 0, changed: 0 };
@@ -140,6 +149,8 @@ export class StatusSyncService {
         { component: 'status-sync', event: 'inspection-tick-failed', err },
         'inspection tick failed',
       );
+    } finally {
+      this.tickInFlight = false;
     }
   }
 
@@ -352,10 +363,14 @@ export class StatusSyncService {
       if (job.containerId) byContainerId.set(job.containerId, job);
     }
 
-    const records = await this.opts.repo.findAll();
+    const records = await this.opts.repo.findByStatuses([
+      'creating',
+      'connecting',
+      'initializing',
+      'online',
+    ]);
 
     for (const record of records) {
-      if (record.status === 'destroying' || isTerminalStatus(record.status)) continue;
       if (record.status === 'creating' && !this.isCreatingExpired(record, now)) continue;
       const job = byContainerId.get(record.id) ?? (await this.opts.k8sClient.getJob(record.name));
       if (!job) {
@@ -369,7 +384,21 @@ export class StatusSyncService {
       }
     }
 
-    const knownIds = new Set(records.map((r) => r.id));
+    const jobContainerIds = [
+      ...new Set(
+        jobs
+          .map((job) => job.containerId)
+          .filter((containerId): containerId is string => Boolean(containerId)),
+      ),
+    ];
+    const referencedRecords = await this.opts.repo.findExistingJobReferences(
+      jobContainerIds,
+      [],
+    );
+    const knownIds = new Set<string>([
+      ...records.map((record) => record.id),
+      ...referencedRecords.map((record) => record.id),
+    ]);
     const orphans: string[] = [];
     for (const job of jobs) {
       if (!job.containerId || knownIds.has(job.containerId)) continue;
@@ -403,30 +432,34 @@ export class StatusSyncService {
    */
   async sweepTerminalJobs(stats?: ScanStats): Promise<string[]> {
     const jobs = await this.opts.k8sClient.listJobs(WORKER_LABEL_SELECTOR);
-    const byContainerId = new Map<string, K8sJobEvent['job']>();
-    const byName = new Map<string, K8sJobEvent['job']>();
-    for (const job of jobs) {
-      byName.set(job.name, job);
-      if (job.containerId) byContainerId.set(job.containerId, job);
-    }
-
-    const records = await this.opts.repo.findAll();
     const reclaimed: string[] = [];
-    for (const record of records) {
+
+    const destroyingRecords = await this.opts.repo.findByStatuses(['destroying']);
+    for (const record of destroyingRecords) {
       // 卡死的 destroying：无论 Job 是否还在都需迁移终态，故不做 Job 存在性前置过滤。
-      if (record.status === 'destroying') {
-        this.countChecked(stats, record.id);
-        const deleted = await this.opts.containerService.reclaimResidualJob(record.id);
-        if (deleted) reclaimed.push(record.id);
-        continue;
-      }
-      if (record.status !== 'failed' && record.status !== 'exited') continue;
       this.countChecked(stats, record.id);
-      const job = byContainerId.get(record.id) ?? byName.get(record.name);
-      if (!job) continue;
       const deleted = await this.opts.containerService.reclaimResidualJob(record.id);
       if (deleted) reclaimed.push(record.id);
     }
+
+    if (jobs.length > 0) {
+      const containerIds = [
+        ...new Set(
+          jobs
+            .map((job) => job.containerId)
+            .filter((containerId): containerId is string => Boolean(containerId)),
+        ),
+      ];
+      const names = [...new Set(jobs.map((job) => job.name).filter((name) => name.length > 0))];
+      const referenced = await this.opts.repo.findExistingJobReferences(containerIds, names);
+      for (const record of referenced) {
+        if (record.status !== 'failed' && record.status !== 'exited') continue;
+        this.countChecked(stats, record.id);
+        const deleted = await this.opts.containerService.reclaimResidualJob(record.id);
+        if (deleted) reclaimed.push(record.id);
+      }
+    }
+
     if (stats) {
       stats.changed += reclaimed.length;
     }
@@ -451,7 +484,7 @@ export class StatusSyncService {
    * 由 workload-dispatcher 看门狗按「单条超时 + 容差」收口（裁决 10 / 契约 §3.2）。
    */
   async scanTimeouts(now: number = Date.now(), stats?: ScanStats): Promise<string[]> {
-    const records = await this.opts.repo.findAll();
+    const records = await this.opts.repo.findByStatuses(['connecting', 'creating']);
     const timedOut: string[] = [];
     for (const record of records) {
       if (record.status !== 'connecting' && record.status !== 'creating') continue;
@@ -474,7 +507,7 @@ export class StatusSyncService {
    * 心跳离线巡检：online 容器连续 3 次（约 90s）未收到心跳 → 退回 connecting 等待重连。
    */
   async scanHeartbeats(now: number = Date.now(), stats?: ScanStats): Promise<string[]> {
-    const records = await this.opts.repo.findAll();
+    const records = await this.opts.repo.findByStatuses(['online']);
     const offline: string[] = [];
     for (const record of records) {
       if (record.status !== 'online') continue;

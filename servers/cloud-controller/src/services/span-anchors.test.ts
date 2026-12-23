@@ -156,11 +156,12 @@ describe('C5 span 锚定', () => {
     const spans = exporter.spans.filter((s) => s.name === 'status.sync.tick');
     // 两轮 × 4 容器仍恰 2 个 span（整轮一个，不逐容器开 span）
     expect(spans).toHaveLength(2);
-    // checked = 实际检查状态数（去重后容器数 4），非三步 records.length 全量累加（12）
-    expect(spans[0]!.attributes.checked).toBe(4);
+    // checked = 实际检查状态数（去重后容器数 3：online/connecting/creating；
+    // 无残留 Job 的历史 exited 不进入巡检范围），非三步 records.length 全量累加
+    expect(spans[0]!.attributes.checked).toBe(3);
     expect(spans[0]!.attributes.changed).toBe(1);
-    // 轮 2：online 已退回 connecting，4 个容器仍各被检查一次，无新变更
-    expect(spans[1]!.attributes.checked).toBe(4);
+    // 轮 2：online 已退回 connecting，3 个容器仍各被检查一次，无新变更
+    expect(spans[1]!.attributes.checked).toBe(3);
     expect(spans[1]!.attributes.changed).toBe(0);
   });
 

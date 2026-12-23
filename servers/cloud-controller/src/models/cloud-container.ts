@@ -181,8 +181,50 @@ const cloudContainerSchema = new mongoose.Schema(
      * 历史行 null 容忍；显式 `startArchive`（手动重试）不受其限制。
      */
     storageArchiveSkipped: { type: Boolean, default: null },
+    /** 容器级归档终态回调成功送达时间；null = 尚未送达（新归档尝试进入 pending 时重置）。 */
+    storageArchiveCallbackDeliveredAt: { type: Date, default: null },
   },
   { timestamps: true, collection: 'cloudcontainers' },
+);
+
+cloudContainerSchema.index(
+  { hostId: 1, createdAt: -1 },
+  { name: 'cloud_container_host_created' },
+);
+cloudContainerSchema.index(
+  { status: 1, updatedAt: 1 },
+  { name: 'cloud_container_status_updated' },
+);
+cloudContainerSchema.index(
+  { storageArchiveStatus: 1, updatedAt: 1 },
+  {
+    name: 'cloud_container_archive_inflight',
+    partialFilterExpression: {
+      storageId: { $type: 'string' },
+      storageArchiveStatus: { $in: ['pending', 'running'] },
+    },
+  },
+);
+cloudContainerSchema.index(
+  { status: 1, storageArchiveStatus: 1, connectedAt: 1 },
+  {
+    name: 'cloud_container_archive_start',
+    partialFilterExpression: {
+      storageId: { $type: 'string' },
+      connectedAt: { $type: 'date' },
+      storagePvcName: { $type: 'string' },
+    },
+  },
+);
+cloudContainerSchema.index(
+  { status: 1, storageArchiveStatus: 1, storageArchiveCallbackDeliveredAt: 1 },
+  {
+    name: 'cloud_container_archive_callback',
+    partialFilterExpression: {
+      storageId: { $type: 'string' },
+      storageArchiveStatus: { $in: ['succeeded', 'failed'] },
+    },
+  },
 );
 
 export const CloudContainer = mongoose.model('CloudContainer', cloudContainerSchema);

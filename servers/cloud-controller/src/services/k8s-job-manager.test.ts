@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { InMemoryK8sClient } from './k8s-client.js';
+import { describe, it, expect, vi } from 'vitest';
+import { InMemoryK8sClient, RealK8sClient } from './k8s-client.js';
 import {
   buildServerEndpoint,
   K8sJobManager,
@@ -219,6 +219,55 @@ describe('K8sJobManager', () => {
     expect(foreground.length).toBe(3);
     expect(background.length).toBe(1);
     expect(await client.getJob('zag-worker-del')).toBeNull();
+  });
+
+  it('T-CSS-DEL1: 404-normalized deleteJob succeeds on the first Foreground attempt without retry/fallback', async () => {
+    const deleteNamespacedJob = vi.fn().mockRejectedValue({ code: 404 });
+    const real = new RealK8sClient('zag-workers');
+    (real as unknown as { initialized: boolean; batchApi: unknown }).initialized = true;
+    (real as unknown as { initialized: boolean; batchApi: unknown }).batchApi = {
+      deleteNamespacedJob,
+    };
+    const manager = new K8sJobManager(real, {
+      namespace: 'zag-workers',
+      image: 'worker:1.0.0',
+      publicWsEndpoint: 'cloud.example.com:4003',
+    });
+
+    await manager.deleteJob('zag-worker-gone');
+
+    expect(deleteNamespacedJob).toHaveBeenCalledTimes(1);
+    expect(deleteNamespacedJob.mock.calls[0]![0]).toMatchObject({
+      name: 'zag-worker-gone',
+      propagationPolicy: 'Foreground',
+    });
+  });
+
+  it('T-CSS-DEL2: non-404 delete failures still retry and fall back to Background', async () => {
+    const deleteNamespacedJob = vi.fn().mockRejectedValue({ statusCode: 500 });
+    const real = new RealK8sClient('zag-workers');
+    (real as unknown as { initialized: boolean; batchApi: unknown }).initialized = true;
+    (real as unknown as { initialized: boolean; batchApi: unknown }).batchApi = {
+      deleteNamespacedJob,
+    };
+    const manager = new K8sJobManager(real, {
+      namespace: 'zag-workers',
+      image: 'worker:1.0.0',
+      publicWsEndpoint: 'cloud.example.com:4003',
+    });
+
+    await expect(manager.deleteJob('zag-worker-error')).rejects.toMatchObject({ statusCode: 500 });
+    const policies = deleteNamespacedJob.mock.calls.map(
+      (call) => (call[0] as { propagationPolicy: string }).propagationPolicy,
+    );
+    expect(policies).toEqual([
+      'Foreground',
+      'Foreground',
+      'Foreground',
+      'Background',
+      'Background',
+      'Background',
+    ]);
   });
 
   it('buildServerEndpoint normalises bare hosts and existing paths (token-free)', () => {

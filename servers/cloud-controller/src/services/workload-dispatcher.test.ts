@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ContainerService } from './container-service.js';
 import { InMemoryK8sClient } from './k8s-client.js';
 import { K8sJobManager } from './k8s-job-manager.js';
@@ -485,6 +485,22 @@ describe('WorkloadDispatcher - 掉线与看门狗', () => {
     await dispatcher.onWatchdog();
 
     expect((await repo.findById(container.id))?.status).toBe('online');
+  });
+
+  it('T-CSS-WD1/WD2: onWatchdog queries only initializing and never calls findAll', async () => {
+    const { dispatcher, repo, createContainer } = setup();
+    const online = await createContainer([], 'online');
+    const initializing = await createContainer([], 'initializing');
+    await repo.update(initializing.id, { status: 'initializing' });
+
+    const findByStatusesSpy = vi.spyOn(repo, 'findByStatuses');
+    const findAllSpy = vi.spyOn(repo, 'findAll');
+
+    await dispatcher.onWatchdog();
+
+    expect(findByStatusesSpy).toHaveBeenCalledWith(['initializing']);
+    expect(findAllSpy).not.toHaveBeenCalled();
+    expect((await repo.findById(online.id))?.status).toBe('online');
   });
 });
 

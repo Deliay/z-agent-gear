@@ -376,7 +376,7 @@ describe('StatusSyncService', () => {
 
       // 周期巡检中的异步 rejection 也不应打挂进程
       const recordsBefore = log.records.length;
-      repo.findAll = async () => {
+      repo.findByStatuses = async () => {
         throw new Error('mongo down');
       };
       await vi.advanceTimersByTimeAsync(15000);
@@ -493,5 +493,211 @@ describe('StatusSyncService', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('StatusSyncService 巡检索引化与防重入（T-CSS-SS1~10）', () => {
+  it('T-CSS-SS1: skips overlapping inspection ticks and releases after completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const { repo, service, log } = setup();
+      let watchdogCalls = 0;
+      let releaseFirst: (() => void) | null = null;
+      const statusSyncWithSlowWatchdog = new StatusSyncService({
+        repo,
+        k8sClient: new InMemoryK8sClient(),
+        containerService: service,
+        heartbeatTracker: new HeartbeatTracker(),
+        connectTimeoutMs: CONNECT_TIMEOUT_MS,
+        image: 'zero-tools/zag-worker:latest',
+        reconnectDelayMs: 0,
+        logger: log.logger,
+        dispatcher: {
+          onWatchdog: async () => {
+            watchdogCalls += 1;
+            if (watchdogCalls === 1) {
+              await new Promise<void>((resolve) => {
+                releaseFirst = resolve;
+              });
+            }
+          },
+        },
+      });
+
+      await statusSyncWithSlowWatchdog.start();
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(watchdogCalls).toBe(1);
+
+      // 第一轮仍被 slow watchdog 占用：第二个周期必须跳过，不重复执行步骤。
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(watchdogCalls).toBe(1);
+      expect(
+        log.records.some(
+          (r) => r.level === 'debug' && r.event === 'inspection-tick-skipped',
+        ),
+      ).toBe(true);
+
+      releaseFirst!();
+      await vi.advanceTimersByTimeAsync(0);
+      // 释放后下一周期正常执行。
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(watchdogCalls).toBe(2);
+      statusSyncWithSlowWatchdog.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('T-CSS-SS2: releases the in-flight guard after a step failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const { repo, statusSync, log } = setup();
+      let calls = 0;
+      const original = repo.findByStatuses.bind(repo);
+      repo.findByStatuses = async (statuses) => {
+        if (statuses.includes('connecting')) {
+          calls += 1;
+          throw new Error('mongo down');
+        }
+        return original(statuses);
+      };
+      await statusSync.start();
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(calls).toBe(2);
+      expect(
+        log.records.some((r) => r.level === 'error' && r.msg === 'scanTimeouts failed'),
+      ).toBe(true);
+      statusSync.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('T-CSS-SS3: scanTimeouts and scanHeartbeats query only their status sets', async () => {
+    const { repo, statusSync } = setup();
+    const calls: string[][] = [];
+    const original = repo.findByStatuses.bind(repo);
+    repo.findByStatuses = async (statuses) => {
+      calls.push([...statuses]);
+      return original(statuses);
+    };
+
+    await statusSync.scanTimeouts();
+    await statusSync.scanHeartbeats();
+
+    expect(calls).toEqual([['connecting', 'creating'], ['online']]);
+  });
+
+  it('T-CSS-SS4: reconcile never calls findAll and does not flag terminal records as orphans', async () => {
+    const { repo, client, service, statusSync } = setup();
+    const terminal = await service.start('idle');
+    await service.markExited(terminal.id, 'done');
+    // Job 仍在 K8s 中（TTL 未到），终态记录也已在库。
+    expect(await client.getJob(terminal.name)).not.toBeNull();
+
+    const findAllSpy = vi.spyOn(repo, 'findAll').mockRejectedValue(new Error('findAll forbidden'));
+    await statusSync.reconcile();
+    expect(findAllSpy).not.toHaveBeenCalled();
+
+    // 终态记录被 findExistingJobReferences 识别，不产生重复孤儿记录。
+    findAllSpy.mockRestore();
+    const stored = await repo.findAll();
+    expect(stored.filter((row) => row.name === terminal.name)).toHaveLength(1);
+    expect((await repo.findById(terminal.id))?.exitReason).toBe('done');
+  });
+
+  it('T-CSS-SS5: reconcile orphan detection carries both active ids and referenced terminal records', async () => {
+    const { repo, client, service, jobManager, statusSync } = setup();
+    const terminal = await service.start('idle');
+    await service.markExited(terminal.id, 'done');
+
+    const orphanManifest = jobManager.buildManifest({
+      jobName: 'zag-worker-orphan-ss5',
+      containerId: '507f1f77bcf86cd799439011',
+      token: 'orphan.secret',
+    });
+    await client.createJob(orphanManifest);
+
+    const orphans = await statusSync.reconcile();
+
+    expect(orphans).toContain('zag-worker-orphan-ss5');
+    expect(orphans).not.toContain(terminal.name);
+  });
+
+  it('T-CSS-SS6: sweepTerminalJobs reclaims destroying plus actively referenced terminal records only', async () => {
+    const { repo, client, service, statusSync } = setup();
+    const historical = await repo.create({
+      name: 'zag-worker-hist-exited',
+      namespace: 'zag-workers',
+      purpose: 'idle',
+      image: 'zero-tools/zag-worker:latest',
+      status: 'exited',
+      exitReason: 'hist-exit',
+    });
+    const withResidualJob = await service.start('idle');
+    await service.markExited(withResidualJob.id, 'done');
+    const destroyingWithoutJob = await repo.create({
+      name: 'zag-worker-stuck-destroying',
+      namespace: 'zag-workers',
+      purpose: 'idle',
+      image: 'zero-tools/zag-worker:latest',
+      status: 'destroying',
+    });
+    expect(await client.getJob(historical.name)).toBeNull();
+    expect(await client.getJob(withResidualJob.name)).not.toBeNull();
+
+    const stats = { checked: 0, changed: 0 } as { checked: number; changed: number; checkedIds?: Set<string> };
+    const reclaimed = await statusSync.sweepTerminalJobs(stats);
+
+    expect(reclaimed).toEqual([withResidualJob.id]);
+    expect(await client.getJob(withResidualJob.name)).toBeNull();
+    expect((await repo.findById(withResidualJob.id))?.tokenHash).toBeNull();
+    expect((await repo.findById(destroyingWithoutJob.id))?.status).toBe('exited');
+    const historicalAfter = await repo.findById(historical.id);
+    expect(historicalAfter?.status).toBe('exited');
+    expect(historicalAfter?.exitReason).toBe('hist-exit');
+    expect(historicalAfter?.updatedAt).toEqual(historical.updatedAt);
+    expect(stats.checked).toBe(2);
+    expect(stats.checkedIds!.has(historical.id)).toBe(false);
+    expect(stats.changed).toBe(1);
+  });
+
+  it('T-CSS-SS7: sweepTerminalJobs short-circuits reference query when listJobs is empty', async () => {
+    const { repo, statusSync } = setup();
+    const destroying = await repo.create({
+      name: 'zag-worker-stuck-empty',
+      namespace: 'zag-workers',
+      purpose: 'idle',
+      image: 'zero-tools/zag-worker:latest',
+      status: 'destroying',
+    });
+    const refSpy = vi.spyOn(repo, 'findExistingJobReferences');
+
+    const reclaimed = await statusSync.sweepTerminalJobs();
+
+    expect(refSpy).not.toHaveBeenCalled();
+    expect(reclaimed).toEqual([]);
+    expect((await repo.findById(destroying.id))?.status).toBe('exited');
+    expect((await repo.findById(destroying.id))?.exitReason).toBe('强制销毁（Job 已不存在）');
+  });
+
+  it('T-CSS-SS8: checked deduplicates across steps', async () => {
+    const { repo, statusSync } = setup();
+    const now = Date.now();
+    const creating = await repo.create({
+      name: 'zag-worker-dup-check',
+      namespace: 'zag-workers',
+      purpose: 'idle',
+      image: 'zero-tools/zag-worker:latest',
+      status: 'creating',
+      updatedAt: new Date(now - 1000),
+    });
+    const stats = { checked: 0, changed: 0 } as { checked: number; changed: number; checkedIds?: Set<string> };
+    await statusSync.scanTimeouts(now, stats);
+    await statusSync.scanHeartbeats(now, stats);
+    expect(stats.checked).toBe(1);
+    expect(stats.checkedIds!.has(creating.id)).toBe(true);
   });
 });
