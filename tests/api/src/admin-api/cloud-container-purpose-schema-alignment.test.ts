@@ -316,6 +316,11 @@ describe('API-CPSA 容器用途识别与内部数据一致性（Issue #848）', 
       const indexesBefore = await readIndexes(db, 'cloudcontainers');
       const expectedIndexNames = [
         '_id_',
+        'cloud_container_archive_callback',
+        'cloud_container_archive_inflight',
+        'cloud_container_archive_start',
+        'cloud_container_host_created',
+        'cloud_container_status_updated',
         'hostId_1',
         'name_1',
         'status_1',
