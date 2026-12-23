@@ -12,7 +12,6 @@ import {
   hasActiveControlledNode,
   hasQueuedNode,
   hasValidQueueItem,
-  isWaitingQueueItem,
   type ConcurrencyInstanceLike,
 } from './concurrency-rules.js';
 
@@ -68,6 +67,9 @@ export type GateControlledActivationResult =
       queuedAt: Date;
       queueQueuedAt: Date;
       reuseExisting: boolean;
+      queueClaimedAt?: Date | null;
+      queueClaimExpiresAt?: Date | null;
+      queueClaimToken?: string | null;
     };
 
 export interface ActivationAdapterInput {
@@ -152,28 +154,34 @@ class WorkflowConcurrencyScheduler {
     const controllerId = String(instance.controllerId);
     const now = input.now ?? new Date();
 
-    // 同一次级联/同实例多分支已入队：复用现有队列项，不重复分配序号
-    if (
-      hasValidQueueItem(instance) &&
-      (instance.queueClaimedAt ?? null) === null &&
-      !instance.concurrencySlotHeld
-    ) {
-      const ctx = {
-        controllerId: String(instance.queueControllerId),
-        queueSeq: instance.queueSeq as number,
-        queueQueuedAt: instance.queueQueuedAt ?? now,
-      };
-      return {
-        outcome: 'QUEUED',
-        controllerId: ctx.controllerId,
-        queueSeq: ctx.queueSeq,
-        queuedAt: now,
-        queueQueuedAt: ctx.queueQueuedAt,
-        reuseExisting: true,
-      };
-    }
-
     return this.controllerLock(controllerId, async () => {
+      // 先读取 DB 现有队列项（含出队 claim 在途，内存实例可能尚未加载 claim）：
+      // 直接复用并原样保留 claim 字段，绝不覆盖/重新分配 queueSeq。
+      const existingQueueItem = (await (WorkflowInstance as any)
+        .findOne({
+          _id: instance._id,
+          queueSeq: { $type: 'number' },
+          queueControllerId: { $ne: null },
+          deletedAt: null,
+        })
+        .select('queueSeq queueControllerId queueQueuedAt queueClaimedAt queueClaimExpiresAt queueClaimToken')
+        .lean()) as Record<string, any> | null;
+
+      if (existingQueueItem) {
+        const seq = Number(existingQueueItem.queueSeq);
+        return {
+          outcome: 'QUEUED' as const,
+          controllerId: String(existingQueueItem.queueControllerId),
+          queueSeq: seq,
+          queuedAt: now,
+          queueQueuedAt: (existingQueueItem.queueQueuedAt as Date | null) ?? now,
+          reuseExisting: true,
+          queueClaimedAt: (existingQueueItem.queueClaimedAt as Date | null) ?? null,
+          queueClaimExpiresAt: (existingQueueItem.queueClaimExpiresAt as Date | null) ?? null,
+          queueClaimToken: (existingQueueItem.queueClaimToken as string | null) ?? null,
+        };
+      }
+
       const controller = (await (Controller as any)
         .findById(controllerId)
         .select('status maxConcurrentWorkflows')
@@ -192,27 +200,6 @@ class WorkflowConcurrencyScheduler {
         queueClaimedAt: { $ne: null },
         deletedAt: null,
       });
-      const existingQueueItem = await (WorkflowInstance as any)
-        .findOne({
-          _id: instance._id,
-          queueSeq: { $type: 'number' },
-          queueControllerId: { $ne: null },
-          deletedAt: null,
-        })
-        .select('queueSeq queueControllerId queueQueuedAt queueClaimedAt')
-        .lean();
-
-      if (existingQueueItem && existingQueueItem.queueClaimedAt == null) {
-        const seq = Number(existingQueueItem.queueSeq);
-        return {
-          outcome: 'QUEUED' as const,
-          controllerId: String(existingQueueItem.queueControllerId),
-          queueSeq: seq,
-          queuedAt: now,
-          queueQueuedAt: (existingQueueItem.queueQueuedAt as Date | null) ?? now,
-          reuseExisting: true,
-        };
-      }
 
       const earlierWaiting = await (WorkflowInstance as any)
         .findOne({
@@ -291,7 +278,7 @@ class WorkflowConcurrencyScheduler {
         // 并发/已存在队列项：读取最新队列字段复用，避免重复序号
         const fresh = await (WorkflowInstance as any)
           .findById(instance._id)
-          .select('queueControllerId queueSeq queueQueuedAt')
+          .select('queueControllerId queueSeq queueQueuedAt queueClaimedAt queueClaimExpiresAt queueClaimToken')
           .lean();
         if (fresh && typeof fresh.queueSeq === 'number') {
           return {
@@ -301,6 +288,9 @@ class WorkflowConcurrencyScheduler {
             queuedAt: now,
             queueQueuedAt: (fresh.queueQueuedAt as Date | null) ?? now,
             reuseExisting: true,
+            queueClaimedAt: (fresh.queueClaimedAt as Date | null) ?? null,
+            queueClaimExpiresAt: (fresh.queueClaimExpiresAt as Date | null) ?? null,
+            queueClaimToken: (fresh.queueClaimToken as string | null) ?? null,
           };
         }
       }
@@ -326,6 +316,9 @@ class WorkflowConcurrencyScheduler {
         queuedAt: now,
         queueQueuedAt,
         reuseExisting: false,
+        queueClaimedAt: null,
+        queueClaimExpiresAt: null,
+        queueClaimToken: null,
       };
     });
   }
@@ -716,19 +709,11 @@ class WorkflowConcurrencyScheduler {
     );
   }
 
-  logEnqueued(input: { controllerId: string; workflowInstanceId: string; nodeId: string; queueSeq: number }): void {
-    log.info({ event: 'workflow.concurrency.enqueued', ...input }, 'workflow node queued');
-  }
-
   logReworkContextUpdated(input: { controllerId?: string; workflowInstanceId: string; nodeId: string; queueSeq?: number | null }): void {
     log.info(
       { event: 'queue.rework_context_updated', ...input },
       'queued rework context updated by repeated reject',
     );
-  }
-
-  logAnomalyRepaired(input: { controllerId?: string; workflowInstanceId?: string; anomaly: string; detail?: unknown }): void {
-    log.warn({ event: 'reconcile.anomaly_repaired', ...input }, 'workflow concurrency anomaly repaired');
   }
 
   /** 启动对账：无条件回收全部残留预约、修复占位泄漏/孤儿排队/内部排空，并补调度。 */
@@ -753,30 +738,33 @@ class WorkflowConcurrencyScheduler {
           if (!latest || latest.deletedAt) return;
           const active = hasActiveControlledNode(latest.nodes);
           if (active || latest.concurrencySlotHeld === true) {
-            await (WorkflowInstance as any).updateOne(
-              { _id: instanceId },
-              {
-                $set: {
-                  concurrencySlotHeld: true,
-                  concurrencySlotAcquiredAt: latest.concurrencySlotAcquiredAt ?? new Date(),
-                  queueControllerId: null,
-                  queueSeq: null,
-                  queueQueuedAt: null,
-                  queueClaimedAt: null,
-                  queueClaimExpiresAt: null,
-                  queueClaimToken: null,
-                },
-              },
-            );
+            const keepQueueMarker = hasQueuedNode(latest.nodes);
+            const set: Record<string, unknown> = {
+              concurrencySlotHeld: true,
+              concurrencySlotAcquiredAt: latest.concurrencySlotAcquiredAt ?? new Date(),
+              queueClaimedAt: null,
+              queueClaimExpiresAt: null,
+              queueClaimToken: null,
+            };
+            if (!keepQueueMarker) {
+              set.queueControllerId = null;
+              set.queueSeq = null;
+              set.queueQueuedAt = null;
+            }
+            await (WorkflowInstance as any).updateOne({ _id: instanceId }, { $set: set });
             log.info(
               {
                 event: 'queue.claim_recovered',
                 workflowInstanceId: instanceId,
                 mode: 'startup',
                 convergedToSlot: true,
+                keptQueueMarker: keepQueueMarker,
               },
               'recovered stale queue claim at startup',
             );
+            if (keepQueueMarker) {
+              this.scheduleSiblingDrain(instanceId);
+            }
           } else {
             await (WorkflowInstance as any).updateOne(
               { _id: instanceId },

@@ -9,6 +9,7 @@ vi.mock('../../models/workflow-instance.js', () => ({
 
 import { workflowEngine, type WorkflowInstanceDoc, type WorkflowNodeDoc } from './engine.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -1224,5 +1225,354 @@ describe('WorkflowEngine 落库原子性与孤儿会话', () => {
     await expect(workflowEngine.transition('inst-1', 'n2', 'start')).rejects.toThrow('mongo down');
 
     expect(atomicHooks.onNodeSessionOrphaned).toHaveBeenCalledWith(instance, ['sess-new']);
+  });
+});
+
+
+describe('WorkflowEngine T-WCQ-ENG 并发门控 / 排队 / 继承 / 释放 / 回滚', () => {
+  const now = new Date('2026-12-23T10:00:00.000Z');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    workflowEngine.registerHooks(hooks);
+  });
+
+  function aiInstance(nodeOverrides: Partial<WorkflowNodeDoc> = {}, instanceOverrides: Partial<WorkflowInstanceDoc> = {}) {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', type: 'HUMAN', name: '需求', status: 'DONE' }),
+      makeNode({
+        nodeId: 'n2',
+        nodeKey: 'n2',
+        type: 'AI',
+        name: 'AI节点',
+        status: 'READY',
+        dependsOn: ['n1'],
+        ...nodeOverrides,
+      }),
+    ]);
+    Object.assign(instance, instanceOverrides);
+    return instance;
+  }
+
+  it('T-WCQ-ENG1: start 门控 QUEUED 落库意图且不触发 hook；复用已有 claim 时保留 claim 字段', async () => {
+    const gate = vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation');
+    gate.mockResolvedValueOnce({
+      outcome: 'QUEUED',
+      controllerId: 'ctrl-1',
+      queueSeq: 5,
+      queuedAt: now,
+      queueQueuedAt: now,
+      reuseExisting: false,
+      queueClaimedAt: null,
+      queueClaimExpiresAt: null,
+      queueClaimToken: null,
+    });
+    const instance = aiInstance();
+    loadInstance(instance);
+    await workflowEngine.transition('inst-1', 'n2', 'start');
+    expect(instance.nodes[1].status).toBe('QUEUED');
+    expect(instance.nodes[1].queueIntent).toBe('START');
+    expect(instance.nodes[1].queueTargetStatus).toBe('RUNNING');
+    expect(instance.queueSeq).toBe(5);
+    expect(instance.queueClaimedAt).toBeNull();
+    expect(hooks.onNodeStart).not.toHaveBeenCalled();
+
+    gate.mockResolvedValueOnce({
+      outcome: 'QUEUED',
+      controllerId: 'ctrl-1',
+      queueSeq: 7,
+      queuedAt: now,
+      queueQueuedAt: now,
+      reuseExisting: true,
+      queueClaimedAt: now,
+      queueClaimExpiresAt: new Date(now.getTime() + 120000),
+      queueClaimToken: 'token-keep',
+    });
+    const claimed = aiInstance();
+    loadInstance(claimed);
+    await workflowEngine.transition('inst-1', 'n2', 'start');
+    expect(claimed.queueSeq).toBe(7);
+    expect(claimed.queueClaimedAt).toEqual(now);
+    expect(claimed.queueClaimToken).toBe('token-keep');
+  });
+
+  it('T-WCQ-ENG2: 获取槽位、继承与 QUEUED→运行恢复', async () => {
+    const gate = vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation');
+    gate.mockResolvedValueOnce({
+      outcome: 'ACQUIRED',
+      controllerId: 'ctrl-1',
+      acquiredAt: now,
+      activeWorkflowCount: 1,
+      maxConcurrentWorkflows: 2,
+    });
+    const instance = aiInstance();
+    loadInstance(instance);
+    await workflowEngine.transition('inst-1', 'n2', 'start');
+    expect(instance.nodes[1].status).toBe('RUNNING');
+    expect(instance.concurrencySlotHeld).toBe(true);
+    expect(hooks.onNodeStart).toHaveBeenCalled();
+
+    gate.mockResolvedValueOnce({ outcome: 'INHERIT' });
+    const inheritInstance = aiInstance({ status: 'READY' }, { concurrencySlotHeld: true });
+    inheritInstance.nodes[0].status = 'DONE';
+    loadInstance(inheritInstance);
+    await workflowEngine.transition('inst-1', 'n2', 'start');
+    expect(inheritInstance.nodes[1].status).toBe('RUNNING');
+  });
+
+  it('T-WCQ-ENG3: complete 后整次级联无活跃受控节点才释放槽位并清理队列字段、锁外 wake', async () => {
+    const wake = vi.spyOn(workflowConcurrencyScheduler, 'wake').mockImplementation(() => undefined);
+    const instance = aiInstance(
+      { status: 'RUNNING', sessionId: 's1' },
+      {
+        concurrencySlotHeld: true,
+        concurrencySlotAcquiredAt: now,
+        queueControllerId: 'ctrl-1',
+        queueSeq: 9,
+        queueQueuedAt: now,
+      },
+    );
+    loadInstance(instance);
+    await workflowEngine.transition('inst-1', 'n2', 'complete', { artifacts: [{ title: 'r', value: 'v' }] });
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.concurrencySlotHeld).toBe(false);
+    expect(instance.queueSeq).toBeNull();
+    expect(instance.queueControllerId).toBeNull();
+    expect(wake).toHaveBeenCalledWith('ctrl-1');
+  });
+
+  it('T-WCQ-ENG4: FLAG 穿透继承槽位不释放；rework 入队不计数不触发 hook', async () => {
+    const gate = vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation');
+    gate.mockResolvedValue({ outcome: 'INHERIT' });
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', type: 'AI', name: 'AI1', status: 'RUNNING', sessionId: 's1' }),
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: 'FLAG', status: 'INITIALIZING', dependsOn: ['n1'] }),
+      makeNode({ nodeId: 'n2', nodeKey: 'n2', type: 'AI', name: 'AI2', status: 'INITIALIZING', dependsOn: ['f'] }),
+    ]);
+    Object.assign(instance, { concurrencySlotHeld: true });
+    loadInstance(instance);
+    await workflowEngine.transition('inst-1', 'n1', 'complete');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+    expect(instance.concurrencySlotHeld).toBe(true);
+
+    gate.mockResolvedValue({
+      outcome: 'QUEUED',
+      controllerId: 'ctrl-1',
+      queueSeq: 2,
+      queuedAt: now,
+      queueQueuedAt: now,
+      reuseExisting: false,
+      queueClaimedAt: null,
+      queueClaimExpiresAt: null,
+      queueClaimToken: null,
+    });
+    const reworkInstance = aiInstance({ status: 'DONE' }, { concurrencySlotHeld: false });
+    loadInstance(reworkInstance);
+    await workflowEngine.transition('inst-1', 'n2', 'rework', { reason: '原因A', fromNodeId: 'n3' });
+    expect(reworkInstance.nodes[1].status).toBe('QUEUED');
+    expect(reworkInstance.nodes[1].queueIntent).toBe('REWORK');
+    expect(reworkInstance.nodes[1].queueReworkReason).toBe('原因A');
+    expect(reworkInstance.nodes[1].reworkCount).toBe(0);
+    expect(reworkInstance.nodes[1].reworkedAt).toBeUndefined();
+    expect(hooks.onNodeRework).not.toHaveBeenCalled();
+  });
+
+  it('T-WCQ-ENG5: QUEUED(REWORK) 二次打回仅覆盖上下文且保持原位不计数', async () => {
+    const gate = vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation');
+    const instance = makeInstance([
+      makeNode({
+        nodeId: 'n1',
+        nodeKey: 'n1',
+        type: 'AI',
+        name: 'AI1',
+        status: 'QUEUED',
+        queueIntent: 'REWORK',
+        queueTargetStatus: 'REWORK',
+        queueReworkReason: '原因A',
+        queueReworkFromNodeId: 'h2',
+        queuedAt: now,
+      }),
+      makeNode({ nodeId: 'h2', nodeKey: 'h2', type: 'HUMAN', name: 'H2', status: 'RUNNING', dependsOn: ['n1'] }),
+    ]);
+    Object.assign(instance, { queueSeq: 3, queueControllerId: 'ctrl-1', queueQueuedAt: now });
+    loadInstance(instance);
+    await workflowEngine.transition('inst-1', 'h2', 'reject', { reason: '原因B' });
+    expect(instance.nodes[0].status).toBe('QUEUED');
+    expect(instance.nodes[0].queueReworkReason).toBe('原因B');
+    expect(instance.nodes[0].queueReworkFromNodeId).toBe('h2');
+    expect(instance.nodes[0].reworkCount).toBe(0);
+    expect(instance.queueSeq).toBe(3);
+    expect(gate).not.toHaveBeenCalled();
+    expect(hooks.onNodeRework).not.toHaveBeenCalled();
+  });
+
+  it('T-WCQ-ENG6: restart 入队固化目标态与新 agentConfig、保留会话、不累计返工', async () => {
+    const gate = vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation');
+    gate.mockResolvedValue({
+      outcome: 'QUEUED',
+      controllerId: 'ctrl-1',
+      queueSeq: 4,
+      queuedAt: now,
+      queueQueuedAt: now,
+      reuseExisting: false,
+      queueClaimedAt: null,
+      queueClaimExpiresAt: null,
+      queueClaimToken: null,
+    });
+    const instance = aiInstance({ status: 'FAILED', sessionId: 'old-session' });
+    loadInstance(instance);
+    const cfg = { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false };
+    await workflowEngine.transition('inst-1', 'n2', 'restart', { agentConfig: cfg });
+    expect(instance.nodes[1].status).toBe('QUEUED');
+    expect(instance.nodes[1].queueIntent).toBe('RESTART');
+    expect(instance.nodes[1].queueTargetStatus).toBe('RUNNING');
+    expect(instance.nodes[1].agentConfig).toEqual(cfg);
+    expect(instance.nodes[1].sessionId).toBe('old-session');
+    expect(instance.nodes[1].reworkCount).toBe(0);
+    expect(hooks.onNodeRestart).not.toHaveBeenCalled();
+  });
+
+  it('T-WCQ-ENG7: resumeFailed 不排队、温和超额持槽并保留内部排空标记触发兄弟排空', async () => {
+    const drain = vi.spyOn(workflowConcurrencyScheduler, 'scheduleSiblingDrain').mockImplementation(() => undefined);
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', type: 'AI', name: 'AI1', status: 'FAILED', sessionId: 's1' }),
+      makeNode({ nodeId: 'n2', nodeKey: 'n2', type: 'AI', name: 'AI2', status: 'QUEUED', dependsOn: ['n1'], queueIntent: 'START' }),
+    ]);
+    Object.assign(instance, {
+      concurrencySlotHeld: false,
+      queueControllerId: 'ctrl-1',
+      queueSeq: 6,
+      queueQueuedAt: now,
+    });
+    loadInstance(instance);
+    await workflowEngine.transition('inst-1', 'n1', 'resumeFailed');
+    expect(instance.nodes[0].status).toBe('RUNNING');
+    expect(instance.concurrencySlotHeld).toBe(true);
+    expect(instance.queueSeq).toBe(6);
+    expect(drain).toHaveBeenCalledWith('inst-1');
+  });
+
+  it('T-WCQ-ENG8: hook 失败条件回滚新增占位并锁外 wake', async () => {
+    const acquiredAt = now;
+    const gate = vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation').mockResolvedValue({
+      outcome: 'ACQUIRED',
+      controllerId: 'ctrl-1',
+      acquiredAt,
+      activeWorkflowCount: 1,
+      maxConcurrentWorkflows: 1,
+    });
+    const rollback = vi.spyOn(workflowConcurrencyScheduler, 'rollbackAttemptedSlot').mockResolvedValue(true);
+    const wake = vi.spyOn(workflowConcurrencyScheduler, 'wake').mockImplementation(() => undefined);
+    hooks.onNodeStart.mockRejectedValueOnce(new Error('session failed'));
+    const instance = aiInstance();
+    loadInstance(instance);
+    await expect(workflowEngine.transition('inst-1', 'n2', 'start')).rejects.toThrow('session failed');
+    expect(rollback).toHaveBeenCalledWith('inst-1', acquiredAt);
+    expect(instance.concurrencySlotHeld).toBe(false);
+    expect(wake).toHaveBeenCalledWith('ctrl-1');
+    expect(gate).toHaveBeenCalled();
+  });
+
+  it('T-WCQ-ENG9: 出队激活按意图恢复、REWORK 读取上下文计数一次、单节点失败隔离/全失败释放', async () => {
+    hooks.onNodeRework.mockResolvedValue(undefined);
+    hooks.onNodeStart.mockResolvedValue(undefined);
+    const reworkInstance = makeInstance([
+      makeNode({
+        nodeId: 'n1',
+        nodeKey: 'n1',
+        type: 'AI',
+        name: 'AI1',
+        status: 'QUEUED',
+        queueIntent: 'REWORK',
+        queueTargetStatus: 'REWORK',
+        queueReworkReason: '原因B',
+        queueReworkFromNodeId: 'h3',
+        queuedAt: now,
+        reworkCount: 0,
+      }),
+    ]);
+    Object.assign(reworkInstance, {
+      queueControllerId: 'ctrl-1',
+      queueSeq: 1,
+      queueClaimedAt: now,
+      queueClaimExpiresAt: new Date(now.getTime() + 60000),
+      queueClaimToken: 'tok',
+    });
+    const result = await workflowEngine.activateQueuedNodesLocked(reworkInstance as never, {
+      mode: 'dequeue',
+      controllerId: 'ctrl-1',
+      queueSeq: 1,
+      claimToken: 'tok',
+      now,
+    });
+    expect(result.activated).toBe(1);
+    expect(reworkInstance.nodes[0].status).toBe('REWORK');
+    expect(reworkInstance.nodes[0].reworkCount).toBe(1);
+    expect(hooks.onNodeRework).toHaveBeenCalledWith(
+      reworkInstance,
+      reworkInstance.nodes[0],
+      { reason: '原因B', fromNodeId: 'h3' },
+    );
+    expect(reworkInstance.concurrencySlotHeld).toBe(true);
+    expect(reworkInstance.queueSeq).toBeNull();
+
+    hooks.onNodeStart.mockRejectedValueOnce(new Error('start failed'));
+    const mixed = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', type: 'AI', name: 'A', status: 'QUEUED', queueIntent: 'START', queueTargetStatus: 'RUNNING' }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'QUEUED', queueIntent: 'START', queueTargetStatus: 'RUNNING' }),
+    ]);
+    Object.assign(mixed, {
+      queueControllerId: 'ctrl-1',
+      queueSeq: 2,
+      queueClaimedAt: now,
+      queueClaimExpiresAt: new Date(now.getTime() + 60000),
+      queueClaimToken: 'tok2',
+    });
+    const res2 = await workflowEngine.activateQueuedNodesLocked(mixed as never, {
+      mode: 'dequeue',
+      controllerId: 'ctrl-1',
+      queueSeq: 2,
+      claimToken: 'tok2',
+      now,
+    });
+    expect(res2).toMatchObject({ activated: 1, failed: 1 });
+    expect(mixed.nodes[0].status).toBe('FAILED');
+    expect(mixed.nodes[0].failInfo?.source).toBe('SESSION_START_FAILED');
+    expect(mixed.nodes[1].status).toBe('RUNNING');
+
+    hooks.onNodeStart.mockRejectedValue(new Error('all fail'));
+    const allFail = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', type: 'AI', name: 'A', status: 'QUEUED', queueIntent: 'START', queueTargetStatus: 'RUNNING' }),
+    ]);
+    Object.assign(allFail, {
+      queueControllerId: 'ctrl-1',
+      queueSeq: 3,
+      queueClaimedAt: now,
+      queueClaimExpiresAt: new Date(now.getTime() + 60000),
+      queueClaimToken: 'tok3',
+    });
+    const res3 = await workflowEngine.activateQueuedNodesLocked(allFail as never, {
+      mode: 'dequeue',
+      controllerId: 'ctrl-1',
+      queueSeq: 3,
+      claimToken: 'tok3',
+      now,
+    });
+    expect(res3).toMatchObject({ activated: 0, failed: 1, released: true });
+    expect(allFail.concurrencySlotHeld).toBe(false);
+    expect(allFail.queueSeq).toBeNull();
+  });
+
+  it('T-WCQ-ENG10: QUEUED 节点拒绝 restart/fail 等状态机事件', async () => {
+    const instance = aiInstance({ status: 'QUEUED', queueIntent: 'START', queueTargetStatus: 'RUNNING' });
+    loadInstance(instance);
+    await expect(workflowEngine.transition('inst-1', 'n2', 'restart')).rejects.toThrow(
+      '当前状态为 QUEUED',
+    );
+    await expect(workflowEngine.transition('inst-1', 'n2', 'fail')).rejects.toThrow(
+      '当前状态为 QUEUED',
+    );
   });
 });

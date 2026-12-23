@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { KeyedMutex } from '../keyed-mutex.js';
-import { runWithWorkspace } from '../workspace-context.js';
 import { artifactKey, getArtifactKeys, removeKey, addRejectRecord, putValue } from './blackboard.js';
 import {
   clearNodeQueueFields,
@@ -247,14 +246,22 @@ function syncSlotFields(
 
 function syncQueueFields(
   instance: WorkflowInstanceDoc,
-  result: { controllerId: string; queueSeq: number; queueQueuedAt: Date },
+  result: {
+    controllerId: string;
+    queueSeq: number;
+    queueQueuedAt: Date;
+    queueClaimedAt?: Date | null;
+    queueClaimExpiresAt?: Date | null;
+    queueClaimToken?: string | null;
+  },
 ): void {
   instance.queueControllerId = result.controllerId;
   instance.queueSeq = result.queueSeq;
   instance.queueQueuedAt = result.queueQueuedAt;
-  instance.queueClaimedAt = null;
-  instance.queueClaimExpiresAt = null;
-  instance.queueClaimToken = null;
+  // 复用已有队列项（含在途 claim）时保留 claim 字段；仅本次新入队（结果为 null）才清空
+  instance.queueClaimedAt = result.queueClaimedAt ?? null;
+  instance.queueClaimExpiresAt = result.queueClaimExpiresAt ?? null;
+  instance.queueClaimToken = result.queueClaimToken ?? null;
 }
 
 class WorkflowEngine {
@@ -384,6 +391,13 @@ class WorkflowEngine {
         : null;
     instance.concurrencySlotHeld = false;
     instance.concurrencySlotAcquiredAt = null;
+    // 释放槽位时同步清理可能残留的队列/预约字段，避免幽灵队列项
+    instance.queueControllerId = null;
+    instance.queueSeq = null;
+    instance.queueQueuedAt = null;
+    instance.queueClaimedAt = null;
+    instance.queueClaimExpiresAt = null;
+    instance.queueClaimToken = null;
     if (oldController) recordWake(oldController);
     rootLogger.info(
       {

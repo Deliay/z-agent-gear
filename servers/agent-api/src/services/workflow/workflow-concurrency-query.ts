@@ -1,12 +1,8 @@
 import mongoose from 'mongoose';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
+import { normalizeMaxConcurrentWorkflows } from '../../models/controller.js';
 import { controllerService } from '../controller.js';
 import { computeSlotsAvailable, isWaitingQueueItem } from './concurrency-rules.js';
-
-function normalizeMaxConcurrentWorkflows(raw: unknown): number {
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 100) return raw;
-  return 2;
-}
 
 export interface ControllerWorkflowQueueEntryData {
   workflowInstanceId: string;

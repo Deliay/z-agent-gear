@@ -244,6 +244,91 @@ describe('WorkflowConcurrencyScheduler core (Issue #882)', () => {
     expect(afterExpired?.queueClaimToken).toBeNull();
   });
 
+  it('serializes concurrent gate calls in controller lock without over-issuing slots', async () => {
+    const controllerId = await seedController({ maxConcurrentWorkflows: 2 });
+    const ids = await Promise.all(Array.from({ length: 5 }, () => seedInstance(controllerId)));
+    const results = await Promise.all(
+      ids.map((id) => scheduler.gateControlledActivation(gateInput(id, controllerId))),
+    );
+    expect(results.filter((r) => r.outcome === 'ACQUIRED')).toHaveLength(2);
+    const queued = results.filter((r) => r.outcome === 'QUEUED') as Array<{ queueSeq: number }>;
+    expect(queued).toHaveLength(3);
+    expect(queued.map((r) => r.queueSeq).sort()).toEqual([1, 2, 3]);
+    const active = await db().collection('workflowinstances').countDocuments({
+      controllerId: new mongoose.Types.ObjectId(controllerId),
+      concurrencySlotHeld: true,
+    });
+    expect(active).toBe(2);
+  });
+
+  it('reuses existing claimed queue item inside controller lock without consuming nextQueueSeq or clearing claim', async () => {
+    const controllerId = await seedController({ maxConcurrentWorkflows: 1 });
+    const claimedAt = new Date();
+    const expiresAt = new Date(claimedAt.getTime() + 120_000);
+    const w1 = await seedInstance(controllerId, {
+      queueControllerId: new mongoose.Types.ObjectId(controllerId),
+      queueSeq: 4,
+      queueQueuedAt: claimedAt,
+      queueClaimedAt: claimedAt,
+      queueClaimExpiresAt: expiresAt,
+      queueClaimToken: 'inflight-token',
+    });
+    // 模拟内存实例队列字段陈旧（queueSeq 已加载但 claim 尚未加载）：控制器锁内读 DB 保留在途 claim
+    const result = await scheduler.gateControlledActivation(
+      gateInput(w1, controllerId, {
+        queueControllerId: controllerId,
+        queueSeq: 4,
+        queueQueuedAt: claimedAt,
+        queueClaimedAt: null,
+        queueClaimExpiresAt: null,
+        queueClaimToken: null,
+      }),
+    );
+    expect(result).toMatchObject({
+      outcome: 'QUEUED',
+      queueSeq: 4,
+      reuseExisting: true,
+      queueClaimToken: 'inflight-token',
+    });
+    if (result.outcome === 'QUEUED') {
+      expect(result.queueClaimedAt?.getTime()).toBe(claimedAt.getTime());
+      expect(result.queueClaimExpiresAt?.getTime()).toBe(expiresAt.getTime());
+    }
+    const state = await db().collection('workflowconcurrencystates').findOne({ controllerId: new mongoose.Types.ObjectId(controllerId) });
+    expect(state).toBeNull();
+    const doc = await db().collection('workflowinstances').findOne({ _id: new mongoose.Types.ObjectId(w1) });
+    expect(doc?.queueClaimToken).toBe('inflight-token');
+    expect(doc?.queueSeq).toBe(4);
+  });
+
+  it('startup reconcile preserves internal drain marker queue item when queued siblings remain', async () => {
+    const controllerId = await seedController({ maxConcurrentWorkflows: 1 });
+    const now = new Date();
+    const w1 = await seedInstance(controllerId, {
+      concurrencySlotHeld: true,
+      concurrencySlotAcquiredAt: now,
+      queueControllerId: new mongoose.Types.ObjectId(controllerId),
+      queueSeq: 8,
+      queueQueuedAt: now,
+      queueClaimedAt: now,
+      queueClaimExpiresAt: new Date(now.getTime() + 120_000),
+      queueClaimToken: 'claim-token',
+      nodes: [
+        { nodeId: 'n1', nodeKey: 'n1', type: 'AI', name: 'AI1', status: 'RUNNING', dependsOn: [], reworkCount: 0 },
+        { nodeId: 'n2', nodeKey: 'n2', type: 'AI', name: 'AI2', status: 'QUEUED', dependsOn: [], reworkCount: 0, queueIntent: 'START', queueTargetStatus: 'RUNNING' },
+      ],
+    });
+    await scheduler.reconcileStartup();
+    const doc = await db().collection('workflowinstances').findOne({ _id: new mongoose.Types.ObjectId(w1) });
+    expect(doc?.concurrencySlotHeld).toBe(true);
+    expect(doc?.queueSeq).toBe(8);
+    expect(doc?.queueControllerId?.toString()).toBe(controllerId);
+    expect(doc?.queueClaimedAt).toBeNull();
+    expect(doc?.queueClaimToken).toBeNull();
+    const state = await db().collection('workflowconcurrencystates').findOne({ controllerId: new mongoose.Types.ObjectId(controllerId) });
+    expect(state).toBeNull();
+  });
+
   it('periodic reconcile drains waiting queue when controller becomes online (offline -> online recovery)', async () => {
     const controllerId = await seedController({ status: 'offline', maxConcurrentWorkflows: 1 });
     const w1 = await seedInstance(controllerId, {

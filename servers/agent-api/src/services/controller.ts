@@ -1,5 +1,10 @@
 import mongoose from 'mongoose';
-import { Controller } from '../models/controller.js';
+import {
+  Controller,
+  normalizeMaxConcurrentWorkflows,
+  MIN_MAX_CONCURRENT_WORKFLOWS,
+  MAX_MAX_CONCURRENT_WORKFLOWS,
+} from '../models/controller.js';
 import {
   actorFilter,
   assertWorkspaceWritable,
@@ -30,23 +35,6 @@ const log = rootLogger.child({ component: 'controller-service' });
 
 export const MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE =
   'maxConcurrentWorkflows must be an integer between 1 and 100';
-
-const DEFAULT_MAX_CONCURRENT_WORKFLOWS = 2;
-const MIN_MAX_CONCURRENT_WORKFLOWS = 1;
-const MAX_MAX_CONCURRENT_WORKFLOWS = 100;
-
-/** 读侧归一：仅合法整数 1..100 原样返回，缺失/非法/历史脏值统一归一为默认 2。 */
-export function normalizeMaxConcurrentWorkflows(raw: unknown): number {
-  if (
-    typeof raw === 'number' &&
-    Number.isInteger(raw) &&
-    raw >= MIN_MAX_CONCURRENT_WORKFLOWS &&
-    raw <= MAX_MAX_CONCURRENT_WORKFLOWS
-  ) {
-    return raw;
-  }
-  return DEFAULT_MAX_CONCURRENT_WORKFLOWS;
-}
 
 export class ControllerService {
   async findAllByUser(userId: string): Promise<Record<string, unknown>[]> {
@@ -218,8 +206,8 @@ export class ControllerService {
     if (
       typeof value !== 'number' ||
       !Number.isInteger(value) ||
-      value < (MIN_MAX_CONCURRENT_WORKFLOWS ?? 1) ||
-      value > (MAX_MAX_CONCURRENT_WORKFLOWS ?? 100)
+      value < MIN_MAX_CONCURRENT_WORKFLOWS ||
+      value > MAX_MAX_CONCURRENT_WORKFLOWS
     ) {
       throw new Error(MAX_CONCURRENT_WORKFLOWS_INVALID_MESSAGE);
     }

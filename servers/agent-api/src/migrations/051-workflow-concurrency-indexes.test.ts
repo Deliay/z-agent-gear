@@ -37,6 +37,21 @@ describe('migration 051-workflow-concurrency-indexes', () => {
     expect(WORKFLOW_CONCURRENCY_STATE_UNIQUE_INDEX.options.unique).toBe(true);
   });
 
+  it('replaces same-key default-name index before creating fixed-name index (autoIndex compat)', async () => {
+    const collection = db().collection('workflowinstances');
+    await collection.insertOne({ _id: new mongoose.Types.ObjectId(), seed: true });
+    const existingIndexes = await collection.indexes().catch(() => []);
+    for (const index of existingIndexes) {
+      if (index.name && index.name !== '_id_') await collection.dropIndex(index.name);
+    }
+    await collection.createIndex({ controllerId: 1, concurrencySlotHeld: 1, deletedAt: 1 });
+    expect((await collection.indexes()).some((i) => i.name === 'controllerId_1_concurrencySlotHeld_1_deletedAt_1')).toBe(true);
+    await runMigration();
+    const indexes = await collection.indexes();
+    expect(indexes.some((i) => i.name === 'workflow_instance_controller_slot')).toBe(true);
+    expect(indexes.some((i) => i.name === 'controllerId_1_concurrencySlotHeld_1_deletedAt_1')).toBe(false);
+  });
+
   it('idempotently creates indexes and leaves existing workflowinstances documents untouched', async () => {
     const existing = {
       _id: new mongoose.Types.ObjectId(),

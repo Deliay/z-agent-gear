@@ -334,6 +334,9 @@ export async function cleanupFixtures(input: {
   token?: string;
   instanceIds?: string[];
   controllerIds?: string[];
+  controllerKeyIds?: string[];
+  workspaceIds?: string[];
+  tenantIds?: string[];
   fakes?: FakeController[];
 }): Promise<void> {
   for (const fake of input.fakes ?? []) {
@@ -346,13 +349,41 @@ export async function cleanupFixtures(input: {
   if (!HAS_MONGO) return;
   try {
     const db = await getDb();
+    const controllerObjectIds = (input.controllerIds ?? []).map((id) => oid(id));
+    const keyIds = new Set(input.controllerKeyIds ?? []);
+    if (controllerObjectIds.length > 0) {
+      const controllers = await db
+        .collection('controllers')
+        .find({ _id: { $in: controllerObjectIds } })
+        .project({ keyId: 1 })
+        .toArray();
+      for (const controller of controllers) {
+        if (controller.keyId) keyIds.add(String(controller.keyId));
+      }
+    }
     if (input.instanceIds && input.instanceIds.length > 0) {
       await db.collection('workflowinstances').deleteMany({ _id: { $in: input.instanceIds.map((id) => oid(id)) } });
       await db.collection('sessions').deleteMany({ workflowInstanceId: { $in: input.instanceIds } });
     }
-    if (input.controllerIds && input.controllerIds.length > 0) {
-      await db.collection('controllers').deleteMany({ _id: { $in: input.controllerIds.map((id) => oid(id)) } });
-      await db.collection('workingdirectories').deleteMany({ controllerId: { $in: input.controllerIds.map((id) => oid(id)) } });
+    if (controllerObjectIds.length > 0) {
+      await db.collection('workflowconcurrencystates').deleteMany({ controllerId: { $in: controllerObjectIds } });
+      await db.collection('workingdirectories').deleteMany({ controllerId: { $in: controllerObjectIds } });
+      await db.collection('controllerkeys').deleteMany({
+        $or: [
+          ...(keyIds.size > 0 ? [{ _id: { $in: [...keyIds].map((id) => oid(id)) } }] : []),
+          { controllerId: { $in: controllerObjectIds } },
+        ],
+      });
+      await db.collection('controllers').deleteMany({ _id: { $in: controllerObjectIds } });
+    }
+    if (input.workspaceIds && input.workspaceIds.length > 0) {
+      await db.collection('workspaces').deleteMany({ _id: { $in: input.workspaceIds.map((id) => oid(id)) } });
+    }
+    if (input.tenantIds && input.tenantIds.length > 0) {
+      const tenantObjectIds = input.tenantIds.map((id) => oid(id));
+      await db.collection('tenantmembers').deleteMany({ tenantId: { $in: tenantObjectIds } });
+      await db.collection('workspaces').deleteMany({ tenantId: { $in: tenantObjectIds } });
+      await db.collection('tenants').deleteMany({ _id: { $in: tenantObjectIds } });
     }
   } catch {
     // cleanup best-effort
