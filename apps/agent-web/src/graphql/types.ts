@@ -542,6 +542,47 @@ export interface ControllerData {
   resourceScopeCapabilities?: ControllerResourceScopeCapabilitiesData | null
   /** agent-gear 版本信息：仅 type=local 求值（云容器走 CloudHost.agentGearVersion） */
   agentGearVersion?: AgentGearVersionData | null
+  /** 单个控制器最大同时执行工作流数（默认/存量归一 2；仅并发页签查询选择） */
+  maxConcurrentWorkflows?: number | null
+  /** 只读派生并发概览（仅并发页签查询选择，不注入 GET_CONTROLLERS） */
+  workflowConcurrency?: ControllerWorkflowConcurrencyData | null
+}
+
+export interface ControllerWorkflowQueueEntryData {
+  workflowInstanceId: string
+  workflowInstanceName: string
+  /** 实例进入当前控制器队列的时间（ISO 字符串） */
+  queuedAt: string
+  /** 队列内当前排位（1-based） */
+  position: number
+}
+
+export interface ControllerWorkflowConcurrencyData {
+  maxConcurrentWorkflows: number
+  activeWorkflowCount: number
+  queuedWorkflowCount: number
+  slotsAvailable: number
+  queue: ControllerWorkflowQueueEntryData[]
+}
+
+/** 控制器并发页签单控制器查询/设置 mutation 的最小返回集 */
+export interface ControllerWorkflowSettingsData {
+  id: string
+  maxConcurrentWorkflows?: number | null
+  workflowConcurrency?: ControllerWorkflowConcurrencyData | null
+}
+
+export interface GetControllerWorkflowConcurrencyQuery {
+  controller: ControllerWorkflowSettingsData | null
+}
+
+export interface SetControllerMaxConcurrentWorkflowsVariables {
+  controllerId: string
+  maxConcurrentWorkflows: number
+}
+
+export interface SetControllerMaxConcurrentWorkflowsMutation {
+  setControllerMaxConcurrentWorkflows: ControllerWorkflowSettingsData
 }
 
 /** 本地控制器 agent-gear 版本信息（contracts/agent-controller.graphql） */

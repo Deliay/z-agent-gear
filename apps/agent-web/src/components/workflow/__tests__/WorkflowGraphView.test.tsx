@@ -58,6 +58,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
         data-testid="minimap-mock"
         data-mask-color={props.maskColor}
         data-node-color={props.nodeColor?.({ data: { status: 'READY', type: 'AI' } })}
+        data-queued-color={props.nodeColor?.({ data: { status: 'QUEUED', type: 'AI' } })}
       />
     ),
     ViewportPortal: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
@@ -91,6 +92,8 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string }): WorkflowNo
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -245,5 +248,22 @@ describe('画布 chrome 与交互（T-GC-C13 ~ C16）', () => {
     const mini = screen.getByTestId('minimap-mock')
     expect(mini.getAttribute('data-mask-color')).toContain('70%')
     expect(mini.getAttribute('data-node-color')).toBe('var(--color-muted-foreground)')
+  })
+
+  it('T-WFQ-GRAPH QUEUED 节点不开启执行窗口定位，MiniMap 使用 --color-queued', async () => {
+    render(
+      <WorkflowGraphView
+        instance={instance([
+          node({ id: 'q1', type: 'AI', status: 'QUEUED', queuePosition: 1 }),
+          node({ id: 'r1', type: 'AI', status: 'READY', dependsOn: ['q1'] }),
+        ])}
+      />,
+    )
+    expect(screen.getByTestId('minimap-mock').getAttribute('data-queued-color')).toBe(
+      'var(--color-queued)',
+    )
+    expect(screen.getByTestId('graph-focus-active')).toBeDisabled()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(flowApi.fitView).not.toHaveBeenCalled()
   })
 })

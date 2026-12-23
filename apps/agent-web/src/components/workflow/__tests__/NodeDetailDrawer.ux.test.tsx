@@ -61,6 +61,8 @@ function node(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -165,5 +167,17 @@ describe('NodeDetailDrawer 编辑入口与提示词配置（T-WFUX7）', () => {
         .getAllByText(/^\d{2}-\d{2} \d{2}:\d{2}$/, { selector: '[title]' })
         .map((element) => element.getAttribute('title')),
     ).toContain('2026-11-27T01:00:00Z')
+  })
+
+  it('QUEUED 节点详情展示排队信息与等待原因，无编辑/重启/失败入口', () => {
+    const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+    renderDrawer({
+      nodeOverrides: { type: 'AI', status: 'QUEUED', queuedAt, queuePosition: 1 },
+    })
+    expect(screen.getByTestId('drawer-node-status')).toHaveTextContent('排队中 · 第 1 位')
+    expect(screen.getByTestId('drawer-queue-section')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '编辑节点' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重启节点' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即失败' })).not.toBeInTheDocument()
   })
 })

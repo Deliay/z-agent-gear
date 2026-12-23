@@ -5,14 +5,18 @@ import {
   NODE_STATUS_LABELS,
   NODE_STATUS_VISUAL,
   failSourceText,
+  formatQueuedAt,
+  instanceStatusText,
   nodeStatusColorVar,
   retryProgressText,
+  workflowNodeQueueText,
 } from '../WorkflowNodeTreeConstants'
 import type { WorkflowNodeStatus } from '@/graphql/workflow'
 
 const STATUSES: WorkflowNodeStatus[] = [
   'INITIALIZING',
   'READY',
+  'QUEUED',
   'RUNNING',
   'DONE',
   'REJECT',
@@ -80,9 +84,57 @@ describe('类型感知取色（T-GC-U19 MiniMap 取色）', () => {
   it('其余状态沿用状态矩阵；未知状态回退中性连线色', () => {
     expect(nodeStatusColorVar('DONE', 'AI')).toBe(NODE_STATUS_COLOR_VAR.DONE)
     expect(nodeStatusColorVar('RUNNING', 'AI')).toBe(NODE_STATUS_COLOR_VAR.RUNNING)
+    expect(nodeStatusColorVar('QUEUED', 'AI')).toBe('var(--color-queued)')
     expect(nodeStatusColorVar('SOMETHING_NEW' as WorkflowNodeStatus, 'AI')).toBe(
       'var(--color-graph-edge)',
     )
+  })
+})
+
+describe('QUEUED 排队文案与时间（T-WFQ）', () => {
+  it('workflowNodeQueueText：排位 / 无排位 / 非法排位 / 非排队回退', () => {
+    expect(workflowNodeQueueText({ status: 'QUEUED', queuePosition: 3 })).toBe('排队中 · 第 3 位')
+    expect(workflowNodeQueueText({ status: 'QUEUED', queuePosition: null })).toBe('排队中')
+    expect(workflowNodeQueueText({ status: 'QUEUED', queuePosition: 0 })).toBe('排队中')
+    expect(workflowNodeQueueText({ status: 'QUEUED', queuePosition: Number.NaN })).toBe('排队中')
+    expect(workflowNodeQueueText({ status: 'RUNNING', queuePosition: 2 })).toBe('执行中')
+    expect(workflowNodeQueueText({ status: 'READY', type: 'HUMAN' })).toBe('待审批')
+    expect(workflowNodeQueueText({ status: 'READY', type: 'AI' })).toBe('待开始')
+  })
+
+  it('formatQueuedAt：本地短时间格式化与空/非法容错', () => {
+    const iso = new Date(2026, 11, 23, 9, 5).toISOString()
+    expect(formatQueuedAt(iso)).toBe('12-23 09:05')
+    expect(formatQueuedAt(null)).toBeNull()
+    expect(formatQueuedAt(undefined)).toBeNull()
+    expect(formatQueuedAt('not-a-date')).toBeNull()
+  })
+
+  it('instanceStatusText：排队中摘要含节点名与排位，无排位/旧数据兼容', () => {
+    const base = {
+      currentNodeNames: [],
+      lastNodeName: '实现',
+      lastNodeStatus: 'QUEUED' as WorkflowNodeStatus,
+      nodes: [{ name: '实现', type: 'AI' as const, status: 'QUEUED' as const, queuePosition: 2 }],
+    }
+    expect(instanceStatusText(base)).toBe('实现 · 排队中 · 第 2 位')
+    expect(instanceStatusText({ ...base, nodes: undefined })).toBe('实现 · 排队中')
+    expect(
+      instanceStatusText({
+        currentNodeNames: ['实现'],
+        lastNodeName: '实现',
+        lastNodeStatus: 'QUEUED',
+        nodes: base.nodes,
+      }),
+    ).toBe('执行中：实现')
+    expect(
+      instanceStatusText({
+        currentNodeNames: [],
+        lastNodeName: '实现',
+        lastNodeStatus: 'RUNNING',
+        nodes: [{ name: '实现', type: 'AI', status: 'RUNNING' }],
+      }),
+    ).toBe('实现 · 执行中')
   })
 })
 

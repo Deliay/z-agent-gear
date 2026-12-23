@@ -197,6 +197,8 @@ function makeInstance(): WorkflowInstanceData {
         rejectInfo: null,
         failInfo: null,
         tokenUsage: null,
+        queuedAt: null,
+        queuePosition: null,
       },
     ],
     blackboard: [],

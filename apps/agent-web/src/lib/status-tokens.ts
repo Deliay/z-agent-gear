@@ -101,6 +101,7 @@ export type SessionStatus =
 export type WorkflowNodeStatusKey =
   | 'INITIALIZING'
   | 'READY'
+  | 'QUEUED'
   | 'RUNNING'
   | 'DONE'
   | 'REJECT'
@@ -144,6 +145,8 @@ export const WORKFLOW_NODE_STATUS: Record<WorkflowNodeStatusKey, StatusEntry> = 
   // READY 的节点卡语义见 status-matrix.ts（D-09）：人类节点待办=琥珀「待审批」，
   // 非人类节点等待上游=中性「待开始」。此处保留无类型上下文的通用「就绪」。
   READY: { key: 'neutral', label: '就绪' },
+  // 排队中：静态 info（无 pulse），与 RUNNING 的 active 脉冲区分
+  QUEUED: { key: 'info', label: '排队中' },
   RUNNING: { key: 'active', label: '运行中' },
   DONE: { key: 'ready', label: '已完成' },
   REJECT: { key: 'attention', label: '已驳回' },

@@ -55,10 +55,11 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
     }
   })
 
-  it('T-SMX1c: 工作流节点 8 态齐全，扩展态按语义并入（REJECT→warning / RETRY_FAILED→destructive）', () => {
+  it('T-SMX1c: 工作流节点 9 态齐全，扩展态按语义并入（REJECT→warning / RETRY_FAILED→destructive / QUEUED→info 静态）', () => {
     const statuses = [
       'INITIALIZING',
       'READY',
+      'QUEUED',
       'RUNNING',
       'DONE',
       'REJECT',
@@ -84,6 +85,32 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
     expect(WORKFLOW_NODE_STATUS_MATRIX.RETRY_FAILED.badge).toContain('destructive')
     expect(WORKFLOW_NODE_STATUS_MATRIX.INITIALIZING.badge).toContain('muted')
     expect(WORKFLOW_NODE_STATUS_MATRIX.READY.badge).toContain('warning')
+  })
+
+  it('T-SMX1f: QUEUED 静态 info 虚线浅色脊，与 RUNNING 脉冲实底明确区分', () => {
+    const queued = WORKFLOW_NODE_STATUS_MATRIX.QUEUED
+    const running = WORKFLOW_NODE_STATUS_MATRIX.RUNNING
+
+    expect(queued.label).toBe('排队中')
+    expect(queued.dot).toBe('bg-info')
+    expect(queued.dot).not.toContain('animate-pulse')
+    expect(queued.badge).toContain('bg-card')
+    expect(queued.badge).toContain('text-info-text')
+    expect(queued.badge).toContain('border-dashed')
+    expect(queued.badge).toContain('border-info/60')
+    expect(queued.badge).not.toContain('animate-pulse')
+    expect(queued.spine).toBe('bg-info/40')
+    expect(queued.spine).not.toContain('animate-pulse')
+    expect(queued.tint).toBe('bg-card')
+    expect(WORKFLOW_NODE_COLOR_VAR.QUEUED).toBe('var(--color-queued)')
+
+    // RUNNING 保留脉冲圆点 / 实底徽标 / 实心色脊，互不混淆
+    expect(running.dot).toContain('animate-pulse')
+    expect(running.badge).toContain('bg-info/15')
+    expect(running.spine).toBe('bg-info')
+    expect(queued.badge).not.toBe(running.badge)
+    expect(queued.dot).not.toBe(running.dot)
+    expect(queued.spine).not.toBe(running.spine)
   })
 
   it('T-SMX1e: READY 语义词按节点类型区分（人类节点待办=琥珀「待审批」，其他=中性「待开始」）', () => {

@@ -57,6 +57,10 @@ export interface NodeCardViewModel {
   startedAt?: string | null
   /** 实例详情提供的节点主会话最新 Token 用量摘要；null = 无摘要 */
   tokenUsage: number | null
+  /** 进入 QUEUED 的 ISO 时间（仅排队态有值） */
+  queuedAt: string | null
+  /** 排队排位（1-based，仅 QUEUED 且有有效队列项有值） */
+  queuePosition: number | null
   reworkCount: number
   /** PR 唯一数据源（资源集合中不再包含 PR） */
   prLinks: WorkflowPullRequestLinkData[]
@@ -200,6 +204,8 @@ export function toNodeCardViewModel(
     sessionId: node.sessionId,
     startedAt: node.startedAt,
     tokenUsage: node.tokenUsage ?? null,
+    queuedAt: node.queuedAt ?? null,
+    queuePosition: node.queuePosition ?? null,
     reworkCount: node.reworkCount,
     prLinks,
     hasCheckRun: prLinks.some((link) => Boolean(link.checkRunUrl)),
@@ -224,6 +230,7 @@ export const ESTIMATE_MAX_HEIGHT = 320
 const HEIGHT_SEGMENTS = {
   base: 88,
   metaRow: 20,
+  queueRow: 18,
   liveActivity: 18,
   pendingInteraction: 22,
   approvalEntry: 32,
@@ -248,6 +255,7 @@ export type NodeHeightInput = Pick<
 export function estimateNodeHeight(viewModel: NodeHeightInput): number {
   let height = HEIGHT_SEGMENTS.base
   if (viewModel.type === 'AI') height += HEIGHT_SEGMENTS.metaRow
+  if (viewModel.status === 'QUEUED') height += HEIGHT_SEGMENTS.queueRow
   if (viewModel.type === 'AI' && ACTIVE_STATUSES.includes(viewModel.status)) {
     height += HEIGHT_SEGMENTS.liveActivity
   }

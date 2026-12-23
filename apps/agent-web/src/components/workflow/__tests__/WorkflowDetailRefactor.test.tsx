@@ -63,6 +63,8 @@ function makeNode(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   };
 }
@@ -225,6 +227,8 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
           model: 'claude-sonnet',
           sessionId: 'sess-1',
           tokenUsage: null,
+          queuedAt: null,
+          queuePosition: null,
           reworkCount: 0,
           prLinks: [],
           hasCheckRun: false,

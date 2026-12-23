@@ -93,6 +93,12 @@ vi.mock('@/components/settings/McpDefaultSection', () => ({
   ),
 }));
 
+vi.mock('@/components/settings/ControllerWorkflowConcurrencySection', () => ({
+  default: ({ controllerId }: { controllerId: string }) => (
+    <div data-testid="controller-workflow-concurrency-section" data-controller-id={controllerId} />
+  ),
+}));
+
 vi.mock('@/components/cloud-host/RepoWorkflowSection', () => ({
   default: ({ controllerId, controllerVersion }: { controllerId: string; controllerVersion?: string | null }) => (
     <div data-testid="repo-workflow-section" data-controller-id={controllerId} data-version={controllerVersion} />
@@ -1317,5 +1323,52 @@ describe('ControllerConfigPage 本地控制器能力开放（#613）', () => {
 
     fireEvent.click(screen.getByText('mock-workspace-created'));
     await waitFor(() => expect(mockClientQuery).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('ControllerConfigPage 工作流并发页签（T-WFQ-CONFIG）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsMobile.mockReturnValue(false);
+  });
+
+  it('本地控制器展示「工作流并发」页签，默认不挂载，切换后按需渲染并发组件', () => {
+    mockControllers([makeController({ id: 'ctrl-1', type: 'local' })]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    const tab = screen.getByTestId('config-tab-concurrency');
+    expect(tab).toHaveTextContent('工作流并发');
+    expect(screen.queryByTestId('controller-workflow-concurrency-section')).not.toBeInTheDocument();
+
+    fireEvent.click(tab);
+    const section = screen.getByTestId('controller-workflow-concurrency-section');
+    expect(section).toHaveAttribute('data-controller-id', 'ctrl-1');
+  });
+
+  it('云容器展示「工作流并发」页签并挂载并发组件', () => {
+    mockControllers([
+      makeController({
+        id: 'ctrl-cloud',
+        type: 'cloud',
+        cloudHost: makeCloudHost({ controllerId: 'ctrl-cloud' }),
+      }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-cloud" onBack={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId('config-tab-concurrency'));
+    expect(screen.getByTestId('controller-workflow-concurrency-section')).toHaveAttribute(
+      'data-controller-id',
+      'ctrl-cloud',
+    );
+  });
+
+  it('其它控制器类型不展示「工作流并发」页签', () => {
+    mockControllers([makeController({ id: 'ctrl-1', type: 'github' })]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    expect(screen.queryByTestId('config-tab-concurrency')).not.toBeInTheDocument();
   });
 });

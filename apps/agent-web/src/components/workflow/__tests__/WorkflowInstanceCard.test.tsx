@@ -133,3 +133,45 @@ describe('WorkflowInstanceCard 资源未释放标识（T-WFRS-WEB8）', () => {
     expect(screen.queryByTestId('workflow-instance-resource-unreleased')).not.toBeInTheDocument();
   });
 });
+
+describe('WorkflowInstanceCard 排队中状态（QUEUED）', () => {
+  it('lastNodeStatus=QUEUED 展示排队中徽标/摘要与排位信息，不误报异常/已完成', () => {
+    render(
+      <ul>
+        <WorkflowInstanceCard
+          instance={makeInstance({
+            currentNodeNames: [],
+            lastNodeName: '实现',
+            lastNodeStatus: 'QUEUED',
+            nodes: [{ id: 'n1', name: '实现', type: 'AI', status: 'QUEUED', queuePosition: 2 }],
+          })}
+        />
+      </ul>,
+    )
+    const badge = screen.getByTestId('workflow-instance-status')
+    expect(badge).toHaveAttribute('data-status', 'QUEUED')
+    expect(badge).toHaveTextContent('排队中')
+    expect(badge.className).toContain('border-dashed')
+    expect(badge.className).not.toContain('destructive')
+    expect(screen.getByTestId('workflow-instance-status-dot').className).toContain('bg-info')
+    expect(screen.getByTestId('workflow-instance-status-dot').className).not.toContain('animate-pulse')
+    const link = screen.getByRole('link')
+    expect(link.getAttribute('title')).toContain('实现 · 排队中 · 第 2 位')
+  })
+
+  it('currentNodeNames 非空时仍优先展示执行中（排队态不覆盖执行信号）', () => {
+    render(
+      <ul>
+        <WorkflowInstanceCard
+          instance={makeInstance({
+            currentNodeNames: ['实现'],
+            lastNodeName: '实现',
+            lastNodeStatus: 'QUEUED',
+          })}
+        />
+      </ul>,
+    )
+    expect(screen.getByTestId('workflow-instance-status')).toHaveAttribute('data-status', 'RUNNING')
+    expect(screen.getByTestId('workflow-instance-status')).toHaveTextContent('执行中')
+  })
+})

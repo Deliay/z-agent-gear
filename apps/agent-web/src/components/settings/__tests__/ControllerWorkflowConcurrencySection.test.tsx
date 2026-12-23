@@ -1,0 +1,360 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import ControllerWorkflowConcurrencySection from '../ControllerWorkflowConcurrencySection'
+import { GET_CONTROLLER_WORKFLOW_CONCURRENCY } from '@/graphql/queries'
+import { SET_CONTROLLER_MAX_CONCURRENT_WORKFLOWS } from '@/graphql/mutations'
+
+const h = vi.hoisted(() => ({
+  useQuery: vi.fn(),
+  useMutation: vi.fn(),
+  mutate: vi.fn(),
+  refetch: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  mutationState: { loading: false } as { loading: boolean },
+}))
+
+vi.mock('@apollo/client/react', () => ({
+  useQuery: (...args: unknown[]) => h.useQuery(...args),
+  useMutation: (...args: unknown[]) => {
+    h.useMutation(...args)
+    return [h.mutate, h.mutationState]
+  },
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: (...args: unknown[]) => h.toastSuccess(...args),
+    error: (...args: unknown[]) => h.toastError(...args),
+  },
+}))
+
+const QUEUED_AT_1 = new Date(2026, 11, 23, 8, 30).toISOString()
+const QUEUED_AT_2 = new Date(2026, 11, 23, 8, 35).toISOString()
+
+function concurrencyData(overrides: {
+  maxConcurrentWorkflows?: number
+  activeWorkflowCount?: number
+  queuedWorkflowCount?: number
+  slotsAvailable?: number
+  queue?: Array<{
+    workflowInstanceId: string
+    workflowInstanceName: string
+    queuedAt: string
+    position: number
+  }>
+} = {}) {
+  return {
+    controller: {
+      id: 'ctrl-1',
+      maxConcurrentWorkflows: overrides.maxConcurrentWorkflows ?? 2,
+      workflowConcurrency: {
+        maxConcurrentWorkflows: overrides.maxConcurrentWorkflows ?? 2,
+        activeWorkflowCount: overrides.activeWorkflowCount ?? 1,
+        queuedWorkflowCount: overrides.queuedWorkflowCount ?? 2,
+        slotsAvailable: overrides.slotsAvailable ?? 1,
+        queue: overrides.queue ?? [
+          {
+            workflowInstanceId: 'wf-2',
+            workflowInstanceName: '排队实例二',
+            queuedAt: QUEUED_AT_1,
+            position: 1,
+          },
+          {
+            workflowInstanceId: 'wf-3',
+            workflowInstanceName: '排队实例三',
+            queuedAt: QUEUED_AT_2,
+            position: 2,
+          },
+        ],
+      },
+    },
+  }
+}
+
+function mockQueryResult(overrides: Record<string, unknown> = {}) {
+  return {
+    data: concurrencyData(),
+    loading: false,
+    error: null,
+    refetch: h.refetch,
+    ...overrides,
+  }
+}
+
+function renderSection() {
+  return render(
+    <MemoryRouter>
+      <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+    </MemoryRouter>,
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: 'visible',
+  })
+  h.refetch.mockResolvedValue({})
+  h.mutate.mockResolvedValue({
+    data: {
+      setControllerMaxConcurrentWorkflows: {
+        id: 'ctrl-1',
+        maxConcurrentWorkflows: 4,
+        workflowConcurrency: {
+          maxConcurrentWorkflows: 4,
+          activeWorkflowCount: 1,
+          queuedWorkflowCount: 2,
+          slotsAvailable: 3,
+          queue: [],
+        },
+      },
+    },
+  })
+  h.mutationState.loading = false
+  h.useQuery.mockReturnValue(mockQueryResult())
+})
+
+describe('ControllerWorkflowConcurrencySection 数据加载与默认值', () => {
+  it('loading && !data 展示加载态，按需单控制器查询并配置可见轮询', () => {
+    h.useQuery.mockReturnValue(mockQueryResult({ data: null, loading: true }))
+    renderSection()
+
+    expect(screen.getByTestId('workflow-concurrency-loading')).toHaveTextContent('加载中')
+    expect(h.useQuery).toHaveBeenCalledWith(
+      GET_CONTROLLER_WORKFLOW_CONCURRENCY,
+      expect.objectContaining({
+        variables: { controllerId: 'ctrl-1' },
+        fetchPolicy: 'cache-and-network',
+        notifyOnNetworkStatusChange: false,
+        pollInterval: 5000,
+      }),
+    )
+  })
+
+  it('展示上限/活跃/排队/剩余槽位与有序队列（位次、链接、时间）', () => {
+    renderSection()
+
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
+    expect(screen.getByTestId('workflow-concurrency-max')).toHaveTextContent('2')
+    expect(screen.getByTestId('workflow-concurrency-active')).toHaveTextContent('1')
+    expect(screen.getByTestId('workflow-concurrency-queued')).toHaveTextContent('2')
+    expect(screen.getByTestId('workflow-concurrency-slots')).toHaveTextContent('1')
+
+    const items = screen.getAllByTestId(/^workflow-concurrency-queue-item-/)
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('第 1 位')
+    expect(items[0]).toHaveTextContent('排队实例二')
+    expect(items[0]).toHaveTextContent('12-23 08:30')
+    expect(screen.getByRole('link', { name: '排队实例二' })).toHaveAttribute(
+      'href',
+      '/workflows/wf-2',
+    )
+    expect(items[1]).toHaveTextContent('第 2 位')
+    expect(screen.getByRole('link', { name: '排队实例三' })).toHaveAttribute(
+      'href',
+      '/workflows/wf-3',
+    )
+  })
+
+  it('无排队数据展示空态；存量缺失字段默认 2 / 空队列', () => {
+    h.useQuery.mockReturnValue(
+      mockQueryResult({
+        data: {
+          controller: {
+            id: 'ctrl-1',
+            workflowConcurrency: null,
+          },
+        },
+      }),
+    )
+    renderSection()
+
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
+    expect(screen.getByTestId('workflow-concurrency-max')).toHaveTextContent('2')
+    expect(screen.getByTestId('workflow-concurrency-active')).toHaveTextContent('0')
+    expect(screen.getByTestId('workflow-concurrency-queued')).toHaveTextContent('0')
+    expect(screen.getByTestId('workflow-concurrency-slots')).toHaveTextContent('2')
+    expect(screen.getByTestId('workflow-concurrency-queue-empty')).toHaveTextContent(
+      '暂无排队工作流',
+    )
+  })
+
+  it('controller=null 时安全默认，不崩溃', () => {
+    h.useQuery.mockReturnValue(mockQueryResult({ data: { controller: null } }))
+    renderSection()
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
+    expect(screen.getByTestId('workflow-concurrency-queue-empty')).toBeInTheDocument()
+  })
+})
+
+describe('ControllerWorkflowConcurrencySection 校验与保存', () => {
+  it.each(['', '0', '-1', '1.5', 'abc', '101'])(
+    '非法输入 %j 拒绝保存：不调用 mutation、保留输入并展示可读错误',
+    (value) => {
+      renderSection()
+      const input = screen.getByTestId('workflow-concurrency-input')
+      fireEvent.change(input, { target: { value } })
+
+      fireEvent.click(screen.getByTestId('workflow-concurrency-save'))
+
+      expect(h.mutate).not.toHaveBeenCalled()
+      expect(screen.getByTestId('workflow-concurrency-validation-error')).toHaveTextContent(
+        '请输入 1~100 的整数',
+      )
+      if (value === '') expect(input).toHaveValue(null)
+      else if (value !== 'abc') expect(input).toHaveValue(Number(value))
+    },
+  )
+
+  it('合法值保存：调用 mutation、成功 toast、回显并刷新概览', async () => {
+    renderSection()
+    const input = screen.getByTestId('workflow-concurrency-input')
+    fireEvent.change(input, { target: { value: '4' } })
+    fireEvent.click(screen.getByTestId('workflow-concurrency-save'))
+
+    await waitFor(() =>
+      expect(h.mutate).toHaveBeenCalledWith({
+        variables: { controllerId: 'ctrl-1', maxConcurrentWorkflows: 4 },
+      }),
+    )
+    expect(h.useMutation).toHaveBeenCalledWith(SET_CONTROLLER_MAX_CONCURRENT_WORKFLOWS)
+    await waitFor(() => expect(h.refetch).toHaveBeenCalled())
+    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalled())
+    expect(input).toHaveValue(4)
+    expect(screen.queryByTestId('workflow-concurrency-validation-error')).not.toBeInTheDocument()
+  })
+
+  it('range 边界 1 与 100 合法', async () => {
+    renderSection()
+    const input = screen.getByTestId('workflow-concurrency-input')
+    for (const value of ['1', '100']) {
+      fireEvent.change(input, { target: { value } })
+      fireEvent.click(screen.getByTestId('workflow-concurrency-save'))
+      await waitFor(() =>
+        expect(h.mutate).toHaveBeenLastCalledWith({
+          variables: { controllerId: 'ctrl-1', maxConcurrentWorkflows: Number(value) },
+        }),
+      )
+    }
+  })
+
+  it.each([
+    'global workspace is read-only',
+    'Controller not found',
+    'maxConcurrentWorkflows must be an integer between 1 and 100',
+  ])('服务端错误「%s」原样透传，保留用户输入并提示失败', async (message) => {
+    h.mutate.mockRejectedValueOnce(new Error(message))
+    renderSection()
+    const input = screen.getByTestId('workflow-concurrency-input')
+    fireEvent.change(input, { target: { value: '3' } })
+    fireEvent.click(screen.getByTestId('workflow-concurrency-save'))
+
+    expect(await screen.findByTestId('workflow-concurrency-save-error')).toHaveTextContent(message)
+    expect(h.toastError).toHaveBeenCalledWith(message)
+    expect(input).toHaveValue(3)
+    expect(h.refetch).not.toHaveBeenCalled()
+  })
+
+  it('保存中禁用按钮与输入并显示保存中状态', () => {
+    h.mutationState.loading = true
+    renderSection()
+    const button = screen.getByTestId('workflow-concurrency-save')
+    expect(button).toBeDisabled()
+    expect(button).toHaveTextContent('保存中')
+    expect(screen.getByTestId('workflow-concurrency-input')).toBeDisabled()
+  })
+})
+
+describe('ControllerWorkflowConcurrencySection 轮询、错误与重试', () => {
+  it('轮询 loading=true 但已有 data 时不卸载输入且保留焦点与草稿', () => {
+    const { rerender } = renderSection()
+    const input = screen.getByTestId('workflow-concurrency-input')
+    fireEvent.change(input, { target: { value: '5' } })
+    input.focus()
+
+    h.useQuery.mockReturnValue(mockQueryResult({ loading: true }))
+    rerender(
+      <MemoryRouter>
+        <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+      </MemoryRouter>,
+    )
+
+    const sameInput = screen.getByTestId('workflow-concurrency-input')
+    expect(sameInput).toBe(input)
+    expect(sameInput).toHaveValue(5)
+    expect(document.activeElement).toBe(input)
+    expect(screen.queryByTestId('workflow-concurrency-loading')).not.toBeInTheDocument()
+  })
+
+  it('未编辑时服务端上限变化自动回显；编辑中不被轮询覆盖', () => {
+    const { rerender } = renderSection()
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(2)
+
+    h.useQuery.mockReturnValue(mockQueryResult({ data: concurrencyData({ maxConcurrentWorkflows: 6 }) }))
+    rerender(
+      <MemoryRouter>
+        <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(6)
+
+    const input = screen.getByTestId('workflow-concurrency-input')
+    fireEvent.change(input, { target: { value: '3' } })
+    h.useQuery.mockReturnValue(mockQueryResult({ data: concurrencyData({ maxConcurrentWorkflows: 8 }) }))
+    rerender(
+      <MemoryRouter>
+        <ControllerWorkflowConcurrencySection controllerId="ctrl-1" />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('workflow-concurrency-input')).toHaveValue(3)
+  })
+
+  it('已有数据时刷新失败保留展示并可内联重试', () => {
+    h.useQuery.mockReturnValue(mockQueryResult({ error: new Error('network down') }))
+    renderSection()
+
+    expect(screen.getByTestId('workflow-concurrency-refresh-error')).toHaveTextContent('network down')
+    expect(screen.getByTestId('workflow-concurrency-queue')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    expect(h.refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('首次加载失败展示错误态与重试', () => {
+    h.useQuery.mockReturnValue(
+      mockQueryResult({ data: null, loading: false, error: new Error('boom') }),
+    )
+    renderSection()
+
+    expect(screen.getByTestId('workflow-concurrency-error')).toHaveTextContent('boom')
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    expect(h.refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('页面不可见时停止轮询（pollInterval=0），恢复可见后重新开启', () => {
+    const { unmount } = renderSection()
+    const lastOptions = () => h.useQuery.mock.calls.at(-1)?.[1] as { pollInterval: number }
+    expect(lastOptions().pollInterval).toBe(5000)
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(lastOptions().pollInterval).toBe(0)
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(lastOptions().pollInterval).toBe(5000)
+    unmount()
+  })
+})

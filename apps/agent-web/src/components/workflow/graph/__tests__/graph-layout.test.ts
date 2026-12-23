@@ -8,6 +8,7 @@ import {
   GRAPH_RANK_SEP,
   MAX_NODE_RESOURCES,
   buildGraphViewModel,
+  buildResourceOwnership,
   estimateNodeHeight,
   layoutGraphNodes,
   layoutSignature,
@@ -43,6 +44,8 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string }): WorkflowNo
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -251,6 +254,34 @@ describe('卡片视图模型（T-GC-U16）', () => {
     expect(view.nodes.find((item) => item.id === 'h1')!.data.approvalPending).toBe(true)
     expect(view.nodes.find((item) => item.id === 'h2')!.data.approvalPending).toBe(false)
     expect(view.nodes.find((item) => item.id === 'a1')!.data.approvalPending).toBe(false)
+  })
+
+  it('QUEUED 节点透传 queuedAt/queuePosition 且不误判待审批/运行中', () => {
+    const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+    const view = buildGraphViewModel(
+      instance([
+        node({
+          id: 'q1',
+          type: 'AI',
+          status: 'QUEUED',
+          queuedAt,
+          queuePosition: 2,
+        }),
+      ]),
+    )
+    const data = view.nodes.find((item) => item.id === 'q1')!.data
+    expect(data.queuedAt).toBe(queuedAt)
+    expect(data.queuePosition).toBe(2)
+    expect(data.approvalPending).toBe(false)
+    // 排队中节点不进入实例资源归属的「执行中节点」集合
+    const ownership = buildResourceOwnership({
+      ...instance([
+        node({ id: 'q1', type: 'AI', status: 'QUEUED', queuedAt, queuePosition: 2 }),
+      ]),
+      additionalPrompts: [{ key: 'p1', value: '提示词' }],
+    })
+    expect(ownership.byNode.get('q1')).toEqual([])
+    expect(ownership.instanceResources.some((item) => item.kind === 'prompt')).toBe(true)
   })
 
   it('PR 与资源单源：prLinks 唯一，resources 不含 PR', () => {

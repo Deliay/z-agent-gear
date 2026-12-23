@@ -33,6 +33,8 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string }): WorkflowNo
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }

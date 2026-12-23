@@ -60,6 +60,8 @@ function node(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     rejectInfo: { reason: '缺少测试覆盖', fromNodeId: 'n0', at: '' },
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -628,5 +630,56 @@ describe('NodeDetailDrawer 立即失败（T-MNF-W1~W3）', () => {
     )
     expect(screen.getByText('重试失败原因：重试用尽')).toBeInTheDocument()
     expect(screen.getByTestId('drawer-fail-source')).toHaveTextContent('失败来源：中断重试用尽')
+  })
+
+  it('T-WFQ-DRAWER QUEUED 节点展示排位/进入时间/等待原因且无人工操作入口', () => {
+    const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+    render(
+      <NodeDetailDrawer
+        open
+        onOpenChange={() => {}}
+        instance={instance({
+          nodes: [
+            node({
+              type: 'AI',
+              status: 'QUEUED',
+              queuedAt,
+              queuePosition: 3,
+              startedAt: null,
+              rejectInfo: null,
+              failInfo: null,
+            }),
+          ],
+        })}
+        target={{ type: 'node', nodeId: 'n1' }}
+        onRestartNode={vi.fn()}
+        onEditNode={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('drawer-node-status')).toHaveTextContent('排队中 · 第 3 位')
+    expect(screen.getByTestId('drawer-queue-section')).toBeInTheDocument()
+    expect(screen.getByTestId('drawer-queue-position')).toHaveTextContent('第 3 位')
+    expect(screen.getByTestId('drawer-queue-at')).toHaveTextContent('12-23 08:30')
+    expect(screen.getByTestId('drawer-queue-reason')).toHaveTextContent('等待控制器并发名额')
+    expect(screen.queryByRole('button', { name: '编辑节点' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重启节点' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即失败' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('drawer-human-actions-section')).not.toBeInTheDocument()
+  })
+
+  it('T-WFQ-DRAWER 非 QUEUED 节点不展示排队区块', () => {
+    render(
+      <NodeDetailDrawer
+        open
+        onOpenChange={() => {}}
+        instance={instance({
+          nodes: [node({ type: 'AI', status: 'RUNNING', rejectInfo: null, failInfo: null })],
+        })}
+        target={{ type: 'node', nodeId: 'n1' }}
+      />,
+    )
+    expect(screen.queryByTestId('drawer-queue-section')).not.toBeInTheDocument()
+    expect(screen.getByTestId('drawer-node-status')).toHaveTextContent('执行中')
   })
 })

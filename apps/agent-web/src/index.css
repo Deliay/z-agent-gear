@@ -53,6 +53,8 @@
   --color-info-text: var(--info-text);
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
+  /* 排队中语义别名：由 info 色相派生静态浅层色（画布/MiniMap 区别于 RUNNING 实色） */
+  --color-queued: var(--queued);
   --color-overlay: var(--overlay);
   --color-code: var(--code);
   --color-code-foreground: var(--code-foreground);
@@ -104,6 +106,8 @@
   --info: oklch(0.55 0.14 248);
   --info-foreground: oklch(0.99 0 0);
   --info-text: oklch(0.43 0.12 248);
+  /* 排队中（静态浅色 info 派生）：与实心 --info（RUNNING）区分离散色阶 */
+  --queued: color-mix(in oklch, var(--info) 52%, var(--background) 48%);
   /* 遮罩层统一来源（替代 bg-black/*） */
   --overlay: oklch(0.12 0.005 255);
   --border: oklch(0.890 0.007 85);
@@ -168,6 +172,8 @@
   --info: oklch(0.70 0.13 245);
   --info-foreground: oklch(0.15 0.01 255);
   --info-text: oklch(0.82 0.11 245);
+  /* 排队中（静态浅色 info 派生，暗色下与实心 --info 区分） */
+  --queued: color-mix(in oklch, var(--info) 46%, var(--background) 54%);
   --overlay: oklch(0 0 0);
   --border: oklch(1 0 0 / 10%);
   /* 画布连线中性色（暗色）：与 --background 约 ≥ 4:1 */

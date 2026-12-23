@@ -19,6 +19,7 @@ import CloudHostIssuesLinkageSection from '@/components/cloud-host/CloudHostIssu
 import GithubProjectSetupDialog from '@/components/cloud-host/GithubProjectSetupDialog';
 import McpDefaultSection from '@/components/settings/McpDefaultSection';
 import RepoWorkflowSection from '@/components/cloud-host/RepoWorkflowSection';
+import ControllerWorkflowConcurrencySection from '@/components/settings/ControllerWorkflowConcurrencySection';
 import RepoWorkflowPromptDialog from '@/components/cloud-host/RepoWorkflowPromptDialog';
 import ConfigureRepoWorkflowDialog from '@/components/workflow/ConfigureRepoWorkflowDialog';
 import { REPO_WORKFLOW_TEMPLATES, type RepoWorkflowTemplateData } from '@/graphql/workflow';
@@ -391,7 +392,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
   const isLocal = controller?.type === 'local';
   const isMobile = useIsMobile();
 
-  const [activeSection, setActiveSection] = useState<'working-directory' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow'>('working-directory');
+  const [activeSection, setActiveSection] = useState<'working-directory' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow' | 'concurrency'>('working-directory');
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [githubSetupOpen, setGithubSetupOpen] = useState(false);
@@ -604,6 +605,9 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
         {supportsRepoFeatures && (
           <TabsTrigger value="workflow" data-testid="config-tab-workflow">仓库工作流</TabsTrigger>
         )}
+        {supportsRepoFeatures && (
+          <TabsTrigger value="concurrency" data-testid="config-tab-concurrency">工作流并发</TabsTrigger>
+        )}
       </TabsList>
     </Tabs>
   );
@@ -622,6 +626,9 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       {activeSection === 'workloads' && workloadsSection}
       {activeSection === 'github' && githubSection}
       {activeSection === 'workflow' && workflowSection}
+      {activeSection === 'concurrency' && supportsRepoFeatures && (
+        <ControllerWorkflowConcurrencySection controllerId={controllerId} />
+      )}
     </>
   );
 
