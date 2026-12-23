@@ -74,42 +74,43 @@ export function mapAgentGearUpgradeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-const CLOUD_HOST_PUBLIC_ERRORS = new Set([
-  'name is required',
-  'name is too long',
-  'insufficient balance',
-  'harness feature is disabled',
-  'cloud host is not configured',
-  'control plane unavailable',
-  'billing service unavailable',
-  'Github 账号不存在或不属于当前用户',
-  'github account is locked',
-  'Cloud host not found',
-  'cloud host is not running',
-  'stop the cloud host before deleting',
-  'stopping this cloud host will permanently lose all active sessions',
-  'session is ended',
-  'global workspace is read-only',
-  'storage feature is disabled',
-  'storage not found',
-  'storage is not attachable',
-  'storage size must be between 1 and 30 Gi',
-  'spec not found',
-  'cloud host not found',
-  'controller not supported: only cloud host or local controller',
-  'workspace not found',
-  'Working directory not found',
-  'local linkage requires exactly 1 repo',
-  'workflow must contain a human node',
-  'invalid label name',
-  'at least one repo is required',
-  'too many repos',
-  'linkage not found',
-  'container is not online',
-  'agent-gear upgrade is not supported by the current version',
-  'agent-gear upgrade already in progress',
-  'harnessTypes and harnessKeys are mutually exclusive',
-]);
+const CLOUD_HOST_PUBLIC_ERRORS = new Set(
+  [
+    'name is required',
+    'name is too long',
+    'insufficient balance',
+    'harness feature is disabled',
+    'cloud host is not configured',
+    'control plane unavailable',
+    'billing service unavailable',
+    'Github 账号不存在或不属于当前用户',
+    'github account is locked',
+    'Cloud host not found',
+    'cloud host is not running',
+    'stop the cloud host before deleting',
+    'stopping this cloud host will permanently lose all active sessions',
+    'session is ended',
+    'global workspace is read-only',
+    'storage feature is disabled',
+    'storage not found',
+    'storage is not attachable',
+    'storage size must be between 1 and 30 Gi',
+    'spec not found',
+    'controller not supported: only cloud host or local controller',
+    'workspace not found',
+    'Working directory not found',
+    'local linkage requires exactly 1 repo',
+    'workflow must contain a human node',
+    'invalid label name',
+    'at least one repo is required',
+    'too many repos',
+    'linkage not found',
+    'container is not online',
+    'agent-gear upgrade is not supported by the current version',
+    'agent-gear upgrade already in progress',
+    'harnessTypes and harnessKeys are mutually exclusive',
+  ].map((message) => message.toLowerCase()),
+);
 
 const CLOUD_HOST_PUBLIC_ERROR_PREFIXES = [
   'unsupported harness type:',
@@ -132,14 +133,11 @@ export function toCloudHostGraphQLError(err: unknown): never {
   if (err instanceof GraphQLError) throw err;
   const message = err instanceof Error ? err.message : String(err);
   if (
-    CLOUD_HOST_PUBLIC_ERRORS.has(message) ||
+    CLOUD_HOST_PUBLIC_ERRORS.has(message.toLowerCase()) ||
     CLOUD_HOST_PUBLIC_ERROR_PREFIXES.some((prefix) => message.startsWith(prefix))
   ) {
-    if (message === 'Working directory not found') {
+    if (message.toLowerCase() === 'working directory not found') {
       throw new GraphQLError(message, { extensions: { code: 'WORKING_DIRECTORY_NOT_FOUND' } });
-    }
-    if (message === 'Working directory already exists') {
-      throw new GraphQLError(message, { extensions: { code: 'WORKING_DIRECTORY_ALREADY_EXISTS' } });
     }
     throw new GraphQLError(message);
   }
