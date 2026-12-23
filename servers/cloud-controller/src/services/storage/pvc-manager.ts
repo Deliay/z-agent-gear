@@ -7,7 +7,6 @@ import {
   StorageArchiveRunningError,
   StorageInUseError,
   OperationRunningError,
-  isStorageActiveStatus,
   jobSuffix,
   toLabelValue,
   STORAGE_APP_LABEL,
@@ -53,10 +52,7 @@ export class PvcManager implements PvcModuleLike {
   }
 
   async hasActiveContainer(storageId: string): Promise<boolean> {
-    const records = await this.rt.deps.repo.findAll();
-    return records.some(
-      (record) => record.storageId === storageId && isStorageActiveStatus(record.status),
-    );
+    return (await this.rt.deps.repo.findActiveByStorageId(storageId)).length > 0;
   }
 
   async deleteStorage(storageId: string): Promise<{ storageId: string; deleted: boolean }> {

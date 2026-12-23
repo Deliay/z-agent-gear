@@ -92,6 +92,8 @@ export const DEFAULT_ARCHIVE_ROOT = '/archive';
 export const DEFAULT_SOURCE_ROOT = '/source';
 export const DEFAULT_ARCHIVE_POLL_INTERVAL_MS = 5000;
 export const SOURCE_PVC_DELETE_ATTEMPTS = 3;
+/** 归档巡检三类独立查询（进行中/待启动/未送达回调）的批次上限。 */
+export const ARCHIVE_RECONCILE_BATCH_SIZE = 50;
 export const ARCHIVE_RESULT_PREFIX = 'ZAG_ARCHIVE_RESULT=';
 export const ARCHIVE_LABEL_ROLE = 'zag.cloud/role';
 export const ARCHIVE_ID_LABEL = 'zag.cloud/archive-id';
@@ -297,7 +299,6 @@ export interface StorageRuntimeState {
   archiveMutex: KeyedMutex;
   tasks: Set<Promise<void>>;
   runningArchiveContainers: Set<string>;
-  callbackDelivered: Set<string>;
   runningOperations: Set<string>;
   cleanupInFlight: Map<string, Promise<void>>;
 }
@@ -326,7 +327,6 @@ export class StorageRuntime {
       archiveMutex: new KeyedMutex(),
       tasks: new Set<Promise<void>>(),
       runningArchiveContainers: new Set<string>(),
-      callbackDelivered: new Set<string>(),
       runningOperations: new Set<string>(),
       cleanupInFlight: new Map<string, Promise<void>>(),
     };
@@ -375,15 +375,32 @@ export class StorageRuntime {
   }
 
   async findInflightArchive(storageId: string): Promise<CloudContainerEntity | null> {
-    const records = await this.deps.repo.findAll();
-    return (
-      records.find(
-        (record) =>
-          record.storageId === storageId &&
-          (record.storageArchiveStatus === 'pending' ||
-            record.storageArchiveStatus === 'running'),
-      ) ?? null
+    return this.deps.repo.findInflightArchiveByStorageId(storageId);
+  }
+
+  async markArchiveCallbackDelivered(
+    containerId: string,
+    archiveId: string | null | undefined,
+  ): Promise<boolean> {
+    if (typeof archiveId !== 'string' || archiveId.trim().length === 0) return false;
+    const updated = await this.deps.repo.markArchiveCallbackDelivered(
+      containerId,
+      archiveId,
+      this.now(),
     );
+    if (!updated) {
+      this.deps.logger.warn(
+        {
+          component: 'cloud-storage',
+          event: 'archive_callback_mark_failed',
+          containerId,
+          archiveId,
+        },
+        'failed to persist archive callback delivery',
+      );
+      return false;
+    }
+    return true;
   }
 
   async findInflightOperation(storageId: string): Promise<StorageOperationEntity | null> {
