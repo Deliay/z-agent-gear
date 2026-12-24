@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+### 新增能力（2.33.0）
+
+- 命名区分：工作目录与云容器（Issue #482，方案 PR #838，实现 PR #840 #841）：控制器上的目录 / Git 项目统一为 `WorkingDirectory` / `workingDirectoryId`（契约、数据模型、MCP 工具与前后台命名同步），租户工作区 `Workspace` 语义保持不变；云电脑 / 云主机对用户统一改称「云容器」，底层 `CloudContainer` 在后台与文档标注为「容器运行时实例」；会话当前路径展示改称「运行目录」。新增 canonical GraphQL 契约与旧别名兼容窗口、旧枚举归一及 Expand-Migrate 数据迁移 046/047（清理迁移 048 延后至兼容窗口结束），保持零行为变化与存量数据平滑过渡
+- 同步更新产品方案、技术提案、实现计划、API 集成测试 Spec、领域模型（24 个文件）及 UI 规范 / 设计文档术语
+
+### 变更（2.33.0）
+
+- agent-gear 包版本提升至 `2.33.0`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.32.1`，本次包含新增能力且保留兼容窗口、无破坏性变更，按语义化版本递增 minor）
+
+### 测试与验收（2.33.0）
+
+- 新增后端工作目录 / 云容器命名兼容单测与迁移测试，以及独立 API 集成测试套件 API-WDC1~31（覆盖 canonical 契约、旧别名兼容、非空入参归一、MCP 兼容、权限与旧数据回退）
+- 同步前端组件单测与 L2 浏览器测试断言，更新 E2E 术语与选择器回归
+
+### 修复（2.32.1）
+
+- 修复云电脑在线安装工作负载被看门狗误判超时（Issue #834，PR #835）：`cloudworkloadlogs` 增加内部 `batchId`，看门狗批次预算仅统计当前活跃批次，并兼容无 `batchId` 的历史日志回退
+- 修复云工作容器内 `worker` 无 cgroup v2 写权限导致资源进程域能力降级（Issue #836，PR #837）：worker 入口在启动 `agent-gear` 前 best-effort 将 cgroup v2 根目录、根 `cgroup.procs`、当前 cgroup 目录及其 `cgroup.procs` 委托给 `worker`（1000:1000）
+
+### 变更（2.32.1）
+
+- agent-gear 包版本提升至 `2.32.1`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.32.0`，本次仅缺陷修复，按语义化版本递增 patch）
+
+### 测试与验收（2.32.1）
+
+- cloud-controller 工作负载看门狗新增 T-WD-R6 / T-WD-R7 回归用例，`servers/cloud-controller` 469 用例通过；worker 入口新增 T-EP37~T-EP39 回归用例并通过（PR #835 #837）
+
+### 新增能力（2.32.0）
+
+- 工作流资源管控（Issue #829，方案 PR #830，实现 PR #831 #832）：为顶层工作流 / 工作组引入工作流级子工作进程域与资源作用域（ResourceScope），沿途派生的会话、PTY、Gateway、容器与后台进程递归继承并整体释放；支持释放失败重试、能力降级提示、归档 / 删除前提示与未释放标识；新增 `contracts/resource-scope.graphql` 与 scope 协议契约、领域模型 E0 资源进程域，并补充 GraphQL 读模型、迁移 045 与 API 集成套件
+- 代码编辑器内联批注体验升级（Issue #766，方案 PR #822，实现 PR #825 #827）：CodePreview 升级 Monaco 原生行内批注，行号槽触发与多行范围选择、ViewZone 原地展开、批注列表定位 / 行内查看编辑删除、快捷键与 IME 防护、批注模式切换不重建编辑器、主题即时跟随、多会话同名文件 model / viewState 隔离与 LRU 回收；后端零契约变更并新增内联批注消费面 API 回归套件
+- Markdown / HTML 批注精度与通用批注体验优化（Issue #767，方案 PR #823，实现 PR #826 #828）：Markdown 局部文本精确选区映射与 CSS Custom Highlight 无侵入高亮（含围栏代码块），HTML 批注协议 v1 与内容版本化双向同步（切模式不重载）、回传内容净化与选择器 round-trip 校验；批注弹层视口避让与快捷提交、批注列表限高折叠 / 就地编辑 / 定位与失败提示；同步批注锚点领域模型并新增后端 API 回归套件
+
+### 修复（2.32.0）
+
+- 修复工作流资源管控 Review / QA 发现的边界问题（PR #831）：受控关闭抑制中断重试、`scope:adopted` 整体写入、释放时 `acp:stop` ack 顺序保证，以及资源范围重建 / 续跑对账相关夹具与运行时问题
+- 修复代码编辑器内联批注与 Markdown / HTML 批注回归问题（PR #827 #828）：越界锚点与 not-found 重复回执、批注面板高度对齐、HTML 就绪探测、弹层焦点归还与选择集清空状态、定位失败提示与批注列表交互缺陷
+
+### 变更（2.32.0）
+
+- agent-gear 包版本提升至 `2.32.0`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.31.0`，本次包含新增能力，按语义化版本递增 minor）
+- 新增 / 更新文档：工作流资源管控 PRD / 技术提案 / 实现方案 / API 测试 Spec 与领域模型（含新增 E0 资源进程域），代码编辑器内联批注与 Markdown / HTML 批注精度 PRD / 技术提案 / 实现方案 / API 测试 Spec
+
+### 测试与验收（2.32.0）
+
+- 工作流资源管控：API 集成测试 API-WFRS1~70（70/70 通过），agent-api 304 文件 / 3944 用例、controller-api 40 文件 / 531 用例通过；agent-web 资源范围 9 个单测文件 147 用例与 3 个 L2 浏览器用例通过
+- 代码编辑器内联批注：API-MIA1~10（10/10 通过），agent-web 相关单测 26 文件 / 229 用例与全量 330 文件 / 2866 用例通过
+- Markdown / HTML 批注精度：API-MHA1~11（11/11 通过），agent-web 预览域及相关单测 33 文件 / 312 用例与相关浏览器测试 6 文件 / 16 用例通过
+
 ### 新增能力（2.30.0）
 
 - 统一通知底座（Notification Outbox）+ Web Push + Webhook：`todo.created` / `session.status` / `session.review.requested` 事件统一入站，Outbox 唯一 `eventId`、退避重试与死信、认领租约与 TTL；浏览器推送（VAPID、失效端点清理）与 Webhook（HMAC 原始字节验签、SSRF 双重校验、3xx 不跟随）双渠道；偏好支持事件开关、免打扰时区、在线抑制三态；新增 `contracts/notification.graphql` 与 `contracts/notification-webhook.md`（Issue #723，实现 PR #754 #755）
