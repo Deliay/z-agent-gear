@@ -99,6 +99,31 @@ export function isRestoreRunning(
   return storage.currentRestore?.status !== 'FAILED'
 }
 
+/** 云存储瞬态状态条件刷新间隔（3–5 秒目标区间内；列表与详情共用） */
+export const CLOUD_STORAGE_POLL_INTERVAL_MS = 4000
+
+/**
+ * 是否处于需要自动刷新收敛的瞬态：创建中 / 挂载中 / 进行中的归档或复原 / 销毁中。
+ * 归档失败、复原失败属于等待用户处理的失败态，不纳入自动刷新（重试后重新进入进行中才恢复）。
+ */
+export function isTransientCloudStorage(
+  storage?: Pick<CloudStorageData, 'status' | 'currentArchive' | 'currentRestore'> | null,
+): boolean {
+  if (!storage) return false
+  switch (storage.status) {
+    case 'CREATING':
+    case 'ATTACHING':
+    case 'DESTROYING':
+      return true
+    case 'ARCHIVING':
+      return !hasFailedArchive(storage)
+    case 'RESTORING':
+      return !hasFailedRestore(storage)
+    default:
+      return false
+  }
+}
+
 /** 手动归档入口：仅 IDLE（工作区可写；服务端权威） */
 export function canArchiveStorage(
   storage?: Pick<CloudStorageData, 'status'> | null,

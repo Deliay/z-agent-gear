@@ -175,6 +175,18 @@ async function registerFakeController(token: string, tag: string) {
     platform: 'linux',
   });
   const regData = await registered;
+  // 本套件为既有回归：共享控制器上会保留多个并行实例，显式放宽并发上限以保持原有无上限语义。
+  const setConcurrencyRes = await gqlRequest(
+    `mutation SetControllerMaxConcurrentWorkflows($controllerId: ID!, $maxConcurrentWorkflows: Int!) {
+      setControllerMaxConcurrentWorkflows(controllerId: $controllerId, maxConcurrentWorkflows: $maxConcurrentWorkflows) { id }
+    }`,
+    { controllerId: regData.controllerId, maxConcurrentWorkflows: 100 },
+    token,
+  );
+  const setConcurrencyBody = await setConcurrencyRes.json();
+  if (setConcurrencyBody.errors) {
+    throw new Error(`setControllerMaxConcurrentWorkflows failed: ${JSON.stringify(setConcurrencyBody.errors)}`);
+  }
   return { client, controllerId: regData.controllerId, starts, resumes, stops };
 }
 

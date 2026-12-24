@@ -46,6 +46,8 @@ function makeNode(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   };
 }

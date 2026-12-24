@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import { CLOUD_HOST, GET_CONTROLLERS, GET_WORKING_DIRECTORIES } from '@/graphql/queries';
 import { UPGRADE_CLOUD_HOST_AGENT_GEAR } from '@/graphql/mutations';
@@ -19,6 +19,7 @@ import CloudHostIssuesLinkageSection from '@/components/cloud-host/CloudHostIssu
 import GithubProjectSetupDialog from '@/components/cloud-host/GithubProjectSetupDialog';
 import McpDefaultSection from '@/components/settings/McpDefaultSection';
 import RepoWorkflowSection from '@/components/cloud-host/RepoWorkflowSection';
+import ControllerWorkflowConcurrencySection from '@/components/settings/ControllerWorkflowConcurrencySection';
 import RepoWorkflowPromptDialog from '@/components/cloud-host/RepoWorkflowPromptDialog';
 import ConfigureRepoWorkflowDialog from '@/components/workflow/ConfigureRepoWorkflowDialog';
 import { REPO_WORKFLOW_TEMPLATES, type RepoWorkflowTemplateData } from '@/graphql/workflow';
@@ -35,12 +36,14 @@ import {
 import { cloudStorageStatusLabel } from '@/lib/cloud-storage';
 import { harnessLabel } from '@/lib/harness-labels';
 import {
-  AGENT_GEAR_UPGRADE_POLL_INTERVAL_MS,
   AGENT_GEAR_UPGRADE_TIMEOUT_MESSAGE,
-  AGENT_GEAR_UPGRADE_TIMEOUT_MS,
   agentGearUpgradeErrorMessage,
   isAgentGearUpgradeAvailable,
 } from '@/lib/cloud-host-agent-gear';
+import {
+  createCloudHostUpgradePoller,
+  type CloudHostUpgradePoller,
+} from '@/lib/cloud-host-upgrade-poller';
 import { useHomeOverview } from '@/stores/homeOverview';
 import { useIsMobile } from '../hooks/useIsMobile';
 import MobileBackButton from '../components/MobileBackButton';
@@ -87,71 +90,93 @@ function CloudHostPanel({
     UpgradeCloudHostAgentGearMutation
   >(UPGRADE_CLOUD_HOST_AGENT_GEAR);
   const [upgrading, setUpgrading] = useState(false);
-  const upgradeTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const upgradePollerRef = useRef<CloudHostUpgradePoller | null>(null);
+  const upgradeGenerationRef = useRef(0);
   const mounted = useRef(true);
+  const latestIdentityRef = useRef({ controllerId, hostId: cloudHost.id });
   const version = cloudHost.agentGearVersion;
   const canUpgrade = isAgentGearUpgradeAvailable(cloudHost);
 
-  const clearUpgradeTimer = () => {
-    if (upgradeTimer.current) {
-      clearInterval(upgradeTimer.current);
-      upgradeTimer.current = null;
-    }
-  };
+  const cancelUpgradePolling = useCallback(() => {
+    upgradePollerRef.current?.cancel();
+    upgradePollerRef.current = null;
+  }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      clearUpgradeTimer();
+      upgradeGenerationRef.current += 1;
+      cancelUpgradePolling();
     };
-  }, []);
+  }, [cancelUpgradePolling]);
 
-  /** D14：mutation 成功后每 2s 轮询 cloudHost(id)，版本收敛或 3 分钟超时收敛。 */
-  const pollUntilUpgraded = (startedAt: number) => {
-    clearUpgradeTimer();
-    const tick = async () => {
-      if (!mounted.current) return;
-      if (Date.now() - startedAt >= AGENT_GEAR_UPGRADE_TIMEOUT_MS) {
-        clearUpgradeTimer();
-        setUpgrading(false);
-        toast.error(AGENT_GEAR_UPGRADE_TIMEOUT_MESSAGE);
-        onUpgraded?.();
-        return;
-      }
-      try {
-        const { data } = await client.query<CloudHostQuery>({
-          query: CLOUD_HOST,
-          variables: { id: cloudHost.id },
-          fetchPolicy: 'network-only',
-        });
-        if (!mounted.current) return;
-        const next = data?.cloudHost?.agentGearVersion;
-        if (
-          next?.currentVersion &&
-          next.latestVersion &&
-          next.currentVersion === next.latestVersion
-        ) {
-          clearUpgradeTimer();
-          setUpgrading(false);
-          toast.success(`工作组件已升级到 ${next.currentVersion}`);
-          onUpgraded?.();
-        }
-      } catch {
-        // 轮询失败按重试处理（下一个 tick 再试），超时后提示可重试
-      }
-    };
-    upgradeTimer.current = setInterval(() => void tick(), AGENT_GEAR_UPGRADE_POLL_INTERVAL_MS);
-    void tick();
-  };
+  // controllerId / cloudHost.id 变化：同步身份、提升代际、取消旧调度并复位升级中状态
+  useLayoutEffect(() => {
+    latestIdentityRef.current = { controllerId, hostId: cloudHost.id };
+    upgradeGenerationRef.current += 1;
+    cancelUpgradePolling();
+    setUpgrading(false);
+  }, [controllerId, cloudHost.id, cancelUpgradePolling]);
 
+  /** mutation 成功后按 2s 串行轮询 cloudHost(id)，版本收敛或 3 分钟超时仅结算一次。 */
   const handleUpgrade = async () => {
     if (upgrading || mutationLoading) return;
+    const generation = upgradeGenerationRef.current + 1;
+    upgradeGenerationRef.current = generation;
+    const targetControllerId = controllerId;
+    const targetHostId = cloudHost.id;
     setUpgrading(true);
     try {
-      await upgradeCloudHostAgentGear({ variables: { controllerId } });
-      pollUntilUpgraded(Date.now());
+      await upgradeCloudHostAgentGear({ variables: { controllerId: targetControllerId } });
+      if (
+        !mounted.current ||
+        generation !== upgradeGenerationRef.current ||
+        latestIdentityRef.current.controllerId !== targetControllerId ||
+        latestIdentityRef.current.hostId !== targetHostId
+      ) {
+        return;
+      }
+      cancelUpgradePolling();
+      const poller = createCloudHostUpgradePoller({
+        fetchHost: async () => {
+          const { data } = await client.query<CloudHostQuery>({
+            query: CLOUD_HOST,
+            variables: { id: targetHostId },
+            fetchPolicy: 'network-only',
+          });
+          return data?.cloudHost ?? null;
+        },
+        onSettled: (result) => {
+          if (
+            !mounted.current ||
+            generation !== upgradeGenerationRef.current ||
+            latestIdentityRef.current.controllerId !== targetControllerId ||
+            latestIdentityRef.current.hostId !== targetHostId
+          ) {
+            return;
+          }
+          upgradePollerRef.current = null;
+          setUpgrading(false);
+          if (result.outcome === 'success') {
+            toast.success(`工作组件已升级到 ${result.currentVersion}`);
+          } else {
+            toast.error(AGENT_GEAR_UPGRADE_TIMEOUT_MESSAGE);
+          }
+          onUpgraded?.();
+        },
+      });
+      upgradePollerRef.current = poller;
+      poller.start(Date.now());
     } catch (err) {
+      if (
+        !mounted.current ||
+        generation !== upgradeGenerationRef.current ||
+        latestIdentityRef.current.controllerId !== targetControllerId ||
+        latestIdentityRef.current.hostId !== targetHostId
+      ) {
+        return;
+      }
       setUpgrading(false);
       toast.error(agentGearUpgradeErrorMessage(err));
     }
@@ -346,16 +371,28 @@ function LocalAgentGearVersionCard({ controller }: { controller: GetControllersQ
 }
 
 export default function ControllerConfigPage({ controllerId, onBack, onOpenStorage }: ControllerConfigPageProps) {
-  const { data: controllerData, refetch } = useQuery<GetControllersQuery>(GET_CONTROLLERS);
+  const [controllersPollInterval, setControllersPollInterval] = useState(0);
+  const { data: controllerData, refetch } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
+    pollInterval: controllersPollInterval,
+  });
   const { refetch: refetchHome } = useHomeOverview();
   const controller = controllerData?.controllers.find((c) => c.id === controllerId);
   const cloudHost = controller?.type === 'cloud' ? controller.cloudHost : null;
+  // 仅云容器处于启动中/停止中且未软删时按 3s 条件刷新；进入稳定状态后自动归 0
+  const shouldPollControllers =
+    controller?.type === 'cloud' &&
+    Boolean(cloudHost) &&
+    !cloudHost?.deletedAt &&
+    (cloudHost?.status === 'STARTING' || cloudHost?.status === 'STOPPING');
+  useEffect(() => {
+    setControllersPollInterval(shouldPollControllers ? 3000 : 0);
+  }, [shouldPollControllers]);
   /** 非云专属能力对本地控制器开放（#613）：云容器与原「仅云」能力门控统一由该判定承接 */
   const supportsRepoFeatures = controller?.type === 'cloud' || controller?.type === 'local';
   const isLocal = controller?.type === 'local';
   const isMobile = useIsMobile();
 
-  const [activeSection, setActiveSection] = useState<'working-directory' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow'>('working-directory');
+  const [activeSection, setActiveSection] = useState<'working-directory' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow' | 'concurrency'>('working-directory');
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [githubSetupOpen, setGithubSetupOpen] = useState(false);
@@ -568,6 +605,9 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
         {supportsRepoFeatures && (
           <TabsTrigger value="workflow" data-testid="config-tab-workflow">仓库工作流</TabsTrigger>
         )}
+        {supportsRepoFeatures && (
+          <TabsTrigger value="concurrency" data-testid="config-tab-concurrency">工作流并发</TabsTrigger>
+        )}
       </TabsList>
     </Tabs>
   );
@@ -586,6 +626,12 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       {activeSection === 'workloads' && workloadsSection}
       {activeSection === 'github' && githubSection}
       {activeSection === 'workflow' && workflowSection}
+      {activeSection === 'concurrency' && supportsRepoFeatures && (
+        <ControllerWorkflowConcurrencySection
+          controllerId={controllerId}
+          controllerStatus={controller?.status}
+        />
+      )}
     </>
   );
 

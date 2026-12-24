@@ -1702,3 +1702,33 @@ export const NOTIFICATION_SETTINGS = gql`
     }
   }
 `
+
+/** 单控制器工作流并发设置与概览选择集（仅并发页签按需查询，不注入 GET_CONTROLLERS / HOME_OVERVIEW） */
+export const CONTROLLER_WORKFLOW_CONCURRENCY_FIELDS = gql`
+  fragment ControllerWorkflowConcurrencyFields on Controller {
+    id
+    status
+    maxConcurrentWorkflows
+    workflowConcurrency {
+      maxConcurrentWorkflows
+      activeWorkflowCount
+      queuedWorkflowCount
+      slotsAvailable
+      queue {
+        workflowInstanceId
+        workflowInstanceName
+        queuedAt
+        position
+      }
+    }
+  }
+`
+
+export const GET_CONTROLLER_WORKFLOW_CONCURRENCY = gql`
+  query GetControllerWorkflowConcurrency($controllerId: ID!) {
+    controller(id: $controllerId) {
+      ...ControllerWorkflowConcurrencyFields
+    }
+  }
+  ${CONTROLLER_WORKFLOW_CONCURRENCY_FIELDS}
+`

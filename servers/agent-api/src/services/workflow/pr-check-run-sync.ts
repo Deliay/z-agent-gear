@@ -171,6 +171,8 @@ export function mapNodeStatusToCheckRun(status: string): CheckRunProjection {
     case 'INITIALIZING':
     case 'READY':
       return { status: 'queued', label: '排队中' };
+    case 'QUEUED':
+      return { status: 'queued', label: '排队中' };
     case 'RUNNING':
       return { status: 'in_progress', label: '执行中' };
     case 'REWORK':

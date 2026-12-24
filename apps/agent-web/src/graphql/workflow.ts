@@ -109,6 +109,8 @@ export type WorkflowIsolationPreference = 'SUB_WORKER_PREFERRED' | 'SHARED'
 export type WorkflowNodeStatus =
   | 'INITIALIZING'
   | 'READY'
+  /** 排队中：受控执行节点等待控制器并发槽位；不创建会话、不支持人工操作 */
+  | 'QUEUED'
   | 'RUNNING'
   | 'DONE'
   | 'REJECT'
@@ -239,6 +241,10 @@ export interface WorkflowNodeData extends WorkflowNodeSessionBehaviorFields {
    * 只读派生：仅 AI + DONE + sessionId 时有值；null 表示无用量数据。
    */
   tokenUsage: number | null
+  /** 本次进入 QUEUED 的 ISO 时间；非排队态为 null；出队后清空 */
+  queuedAt: string | null
+  /** 派生只读排位（1-based）：仅 QUEUED 且有有效队列项时有值；不落库 */
+  queuePosition: number | null
 }
 
 export interface BlackboardEntryData {
@@ -284,6 +290,9 @@ export interface WorkflowNodeSummaryData {
   name: string
   type: WorkflowNodeType
   status: WorkflowNodeStatus
+  /** 可选轻量展示字段（列表默认不选择，兼容摘要夹具/按需扩展） */
+  queuedAt?: string | null
+  queuePosition?: number | null
 }
 
 export interface WorkflowInstanceSummaryData {
@@ -730,6 +739,8 @@ export const GET_WORKFLOW_INSTANCE = gql`
         retryCount
         nextRetryAt
         tokenUsage
+        queuedAt
+        queuePosition
         rejectInfo {
           reason
           fromNodeId
@@ -907,6 +918,8 @@ export const UPDATE_WORKFLOW_NODE = gql`
     updateWorkflowNode(instanceId: $instanceId, nodeId: $nodeId, input: $input) {
       id
       status
+      queuedAt
+      queuePosition
     }
   }
 `
@@ -916,6 +929,8 @@ export const COMPLETE_HUMAN_NODE = gql`
     completeHumanNode(instanceId: $instanceId, nodeId: $nodeId, input: $input) {
       id
       status
+      queuedAt
+      queuePosition
     }
   }
 `
@@ -925,6 +940,8 @@ export const REJECT_NODE = gql`
     rejectNode(instanceId: $instanceId, nodeId: $nodeId, reason: $reason) {
       id
       status
+      queuedAt
+      queuePosition
     }
   }
 `
@@ -934,6 +951,8 @@ export const FAIL_WORKFLOW_NODE = gql`
     failNode(instanceId: $instanceId, nodeId: $nodeId, reason: $reason) {
       id
       status
+      queuedAt
+      queuePosition
       failInfo {
         reason
         source
@@ -948,6 +967,8 @@ export const RESTART_NODE = gql`
     restartNode(instanceId: $instanceId, nodeId: $nodeId, agentConfig: $agentConfig) {
       id
       status
+      queuedAt
+      queuePosition
     }
   }
 `

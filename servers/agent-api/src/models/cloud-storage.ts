@@ -185,6 +185,11 @@ cloudStorageSchema.index(
   { status: 1, billingStartedAt: 1 },
   { name: 'cloud_storage_status_billing' },
 );
+// 归档/复原后台补偿扫描（status + updatedAt 超时对账）
+cloudStorageSchema.index(
+  { status: 1, updatedAt: 1 },
+  { name: 'cloud_storage_status_updated' },
+);
 // fork 来源索引（迁移 022 显式创建，避免关闭 autoIndex 时缺失；稀疏不适用范围）。
 cloudStorageSchema.index(
   { resourceWorkspaceId: 1, forkedFromStorageId: 1 },

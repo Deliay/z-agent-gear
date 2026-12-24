@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import WorkloadLogsDialog from '@/components/cloud-containers/WorkloadLogsDialog';
 import { formatParams } from '@/lib/workload-params';
 
@@ -44,9 +44,28 @@ function setup(logs: unknown[]) {
   });
 }
 
+function lastQueryOptions() {
+  const call = mocks.useQuery.mock.calls.at(-1);
+  return call?.[1] as { pollInterval?: number; skip?: boolean } | undefined;
+}
+
+const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+function setHidden(value: boolean) {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+}
+
 describe('WorkloadLogsDialog (T-FP9)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setHidden(false);
+  });
+
+  afterEach(() => {
+    if (originalHidden) {
+      Object.defineProperty(document, 'hidden', originalHidden);
+    } else {
+      delete (document as unknown as Record<string, unknown>).hidden;
+    }
   });
 
   it('shows the params snapshot alongside script and output', () => {
@@ -96,4 +115,216 @@ describe('WorkloadLogsDialog (T-FP9)', () => {
     );
     expect(screen.queryByText('必须')).toBeNull();
   });
+
+  it('T-CCT-LOGS1: polls every 5s when container is active and logs contain PENDING/RUNNING', () => {
+    setup([log({ status: 'PENDING' })]);
+    render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 5000, skip: false });
+  });
+
+  it('T-CCT-LOGS2: stops polling for terminal containers even with RUNNING logs', () => {
+    for (const containerStatus of ['EXITED', 'FAILED', 'DESTROYING'] as const) {
+      mocks.useQuery.mockClear();
+      setup([log({ status: 'RUNNING' })]);
+      const { unmount } = render(
+        <WorkloadLogsDialog
+          open
+          onOpenChange={() => {}}
+          containerId="c1"
+          containerName="zag-worker"
+          containerStatus={containerStatus}
+        />,
+      );
+      expect(lastQueryOptions()).toMatchObject({ pollInterval: 0 });
+      unmount();
+    }
+  });
+
+  it('T-CCT-LOGS3: stops polling when all logs are settled or empty', () => {
+    setup([log({ status: 'SUCCESS' }), log({ id: 'l2', status: 'FAILED' }), log({ id: 'l3', status: 'TIMEOUT' })]);
+    const { rerender } = render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 0 });
+
+    setup([]);
+    rerender(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 0 });
+    expect(screen.getByText('暂无执行记录')).toBeDefined();
+  });
+
+  it('T-CCT-LOGS4: runs the first query with pollInterval 0 and starts polling once active logs arrive', () => {
+    mocks.useQuery.mockReturnValue({
+      data: undefined,
+      loading: true,
+      error: undefined,
+      refetch: mocks.refetch,
+    });
+    const { rerender } = render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 0, skip: false });
+
+    setup([log({ status: 'RUNNING' })]);
+    rerender(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 5000 });
+  });
+
+  it('T-CCT-LOGS5: pauses polling while document is hidden and resumes when visible', () => {
+    setup([log({ status: 'RUNNING' })]);
+    render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 5000 });
+
+    setHidden(true);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 0 });
+
+    setHidden(false);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 5000 });
+  });
+
+  it('T-CCT-LOGS6: manual refresh works and keeps the selected record across updates', () => {
+    setup([
+      log({ id: 'l1', workloadName: 'first', script: 'echo first', status: 'RUNNING', log: '' }),
+      log({ id: 'l2', workloadName: 'second', script: 'echo second', status: 'SUCCESS' }),
+    ]);
+    const { rerender } = render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '查看 second 初始化' }));
+    expect(screen.getByText('echo second')).toBeDefined();
+
+    setup([
+      log({ id: 'l1', workloadName: 'first', script: 'echo first', status: 'SUCCESS', log: 'done' }),
+      log({ id: 'l2', workloadName: 'second', script: 'echo second', status: 'SUCCESS' }),
+    ]);
+    rerender(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(screen.getByText('echo second')).toBeDefined();
+    expect(screen.queryByText('done')).toBeNull();
+
+    mocks.refetch.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '刷新工作负载日志' }));
+    expect(mocks.refetch).toHaveBeenCalled();
+  });
+
+
+  it('T-CCT-LOGS7: switching container after close starts the new query with pollInterval 0 (no stale polling)', () => {
+    mocks.useQuery.mockImplementation((_doc: unknown, options?: { variables?: { containerId?: string } }) => {
+      if (options?.variables?.containerId === 'c1') {
+        return {
+          data: { adminCloudContainerWorkloadLogs: [log({ status: 'RUNNING' })] },
+          loading: false,
+          error: undefined,
+          refetch: mocks.refetch,
+        };
+      }
+      return { data: undefined, loading: true, error: undefined, refetch: mocks.refetch };
+    });
+
+    const { rerender } = render(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker-1"
+        containerStatus="ONLINE"
+      />,
+    );
+    expect(lastQueryOptions()).toMatchObject({ pollInterval: 5000, skip: false });
+
+    rerender(
+      <WorkloadLogsDialog
+        open={false}
+        onOpenChange={() => {}}
+        containerId="c1"
+        containerName="zag-worker-1"
+        containerStatus="ONLINE"
+      />,
+    );
+    mocks.useQuery.mockClear();
+
+    rerender(
+      <WorkloadLogsDialog
+        open
+        onOpenChange={() => {}}
+        containerId="c2"
+        containerName="zag-worker-2"
+        containerStatus="ONLINE"
+      />,
+    );
+
+    const c2Calls = mocks.useQuery.mock.calls.filter(
+      (call) => (call[1] as { variables?: { containerId?: string } })?.variables?.containerId === 'c2',
+    );
+    expect(c2Calls.length).toBeGreaterThan(0);
+    for (const call of c2Calls) {
+      expect(call[1]).toMatchObject({ pollInterval: 0, skip: false });
+    }
+  });
+
 });

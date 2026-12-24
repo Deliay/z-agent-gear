@@ -42,6 +42,8 @@ function node(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -116,5 +118,60 @@ describe('WorkflowNodeTree 编辑能力单点与 Harness 友好名（T-WFUX）',
     )
     fireEvent.click(screen.getByRole('button', { name: '重启' }))
     expect(onEditNode).toHaveBeenCalledWith(expect.objectContaining({ id: 'n1' }), true)
+  })
+})
+
+describe('WorkflowNodeTree 排队中节点（QUEUED）', () => {
+  const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+
+  it('默认展开展示排队中排位与进入排队时间，并隐藏人工操作入口', () => {
+    render(
+      <WorkflowNodeTree
+        instance={instance([
+          node({ status: 'QUEUED', queuedAt, queuePosition: 2, sessionId: 's-should-not-use' }),
+        ])}
+        onOpenSession={vi.fn()}
+        onEditNode={vi.fn()}
+      />,
+    )
+
+    const card = screen.getByTestId('workflow-list-node-n1')
+    expect(card).toHaveAttribute('data-status', 'QUEUED')
+    expect(card).toHaveTextContent('排队中 · 第 2 位')
+    expect(screen.getByTestId('node-queued-at-n1')).toHaveTextContent('进入排队 12-23 08:30')
+    expect(card.querySelector('span[aria-hidden="true"]')?.className).toContain('bg-info/40')
+
+    expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重启' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /人工完成|完成节点|打回|立即失败/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('排队中 · 第 2 位')).toBeInTheDocument()
+  })
+
+  it('无排位时展示排队中文案；出队后恢复执行中并清除排位/时间', () => {
+    const { rerender } = render(
+      <WorkflowNodeTree
+        instance={instance([node({ status: 'QUEUED', queuedAt: null, queuePosition: null })])}
+        onOpenSession={vi.fn()}
+        onEditNode={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('workflow-list-node-n1')).toHaveTextContent('排队中')
+    expect(screen.queryByTestId('node-queued-at-n1')).not.toBeInTheDocument()
+
+    rerender(
+      <WorkflowNodeTree
+        instance={instance([
+          node({ status: 'RUNNING', queuedAt: null, queuePosition: null, startedAt: '2026-12-23T08:31:00Z' }),
+        ])}
+        onOpenSession={vi.fn()}
+        onEditNode={vi.fn()}
+      />,
+    )
+    const card = screen.getByTestId('workflow-list-node-n1')
+    expect(card).toHaveAttribute('data-status', 'RUNNING')
+    expect(card).toHaveTextContent('执行中')
+    expect(card).not.toHaveTextContent('排队中')
+    expect(screen.queryByTestId('node-queued-at-n1')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重启' })).toBeInTheDocument()
   })
 })

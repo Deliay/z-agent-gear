@@ -87,6 +87,8 @@ export interface CloudContainerEntity {
   storageArchiveFailure: string | null;
   /** 本次销毁显式跳过归档（destroy `storageArchive:false`）；历史行 null。 */
   storageArchiveSkipped: boolean | null;
+  /** 容器级归档终态回调送达时间；null = 尚未送达。 */
+  storageArchiveCallbackDeliveredAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -141,6 +143,7 @@ export interface CreateContainerInput {
   storageArchiveFinishedAt?: Date | null;
   storageArchiveFailure?: string | null;
   storageArchiveSkipped?: boolean | null;
+  storageArchiveCallbackDeliveredAt?: Date | null;
   /** 仅测试用途：显式指定时间戳，便于超时巡检确定性测试。 */
   createdAt?: Date;
   updatedAt?: Date;
@@ -177,6 +180,35 @@ export interface ContainerRepository {
    * 回填。写点在 cloud-controller（agent-api 的 cloudcontainers 为只读镜像）。
    */
   addHarnessType(id: string, harnessType: string): Promise<void>;
+  /** 按状态集合查询（空集合短路）；按 `updatedAt:1,_id:1` 稳定排序。 */
+  findByStatuses(statuses: CloudContainerStatus[]): Promise<CloudContainerEntity[]>;
+  /**
+   * 按本轮活跃 Job 的 `containerId` / `name` 引用定点查询已有记录。
+   * 两侧有效集合均为空时短路返回 `[]`；仅一侧为空时只查该侧。
+   */
+  findExistingJobReferences(
+    containerIds: string[],
+    names: string[],
+  ): Promise<CloudContainerEntity[]>;
+  /** 指定存储上的活跃容器（排除 `exited` / `failed`）。 */
+  findActiveByStorageId(storageId: string): Promise<CloudContainerEntity[]>;
+  /** 指定存储上进行中的容器级归档（`pending` / `running`），取首条或 null。 */
+  findInflightArchiveByStorageId(storageId: string): Promise<CloudContainerEntity | null>;
+  /** 进行中的容器级归档（`storageId` 非空字符串且状态 `pending` / `running`）。 */
+  findInflightArchives(limit: number): Promise<CloudContainerEntity[]>;
+  /** 待启动归档候选（与 `maybeStartArchive` 入口条件对齐），`updatedAt` 升序取前 limit 条。 */
+  findArchiveStartCandidates(limit: number): Promise<CloudContainerEntity[]>;
+  /** 未送达的容器级归档终态回调记录，`updatedAt` 升序取前 limit 条。 */
+  findUndeliveredArchiveCallbacks(limit: number): Promise<CloudContainerEntity[]>;
+  /**
+   * 归档回调送达 CAS：仅当容器终态、归档终态、未送达且 `storageArchiveId` 匹配时才写入
+   * `storageArchiveCallbackDeliveredAt`。空/空白 `archiveId` 直接返回 false 且不查库。
+   */
+  markArchiveCallbackDelivered(
+    containerId: string,
+    archiveId: string | null | undefined,
+    at: Date,
+  ): Promise<boolean>;
 }
 
 interface RawDoc {
@@ -235,6 +267,7 @@ interface RawDoc {
   storageArchiveFinishedAt?: Date | null;
   storageArchiveFailure?: string | null;
   storageArchiveSkipped?: boolean | null;
+  storageArchiveCallbackDeliveredAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -347,6 +380,7 @@ function toEntity(doc: RawDoc): CloudContainerEntity {
         : doc.storageArchiveSkipped === false
           ? false
           : null,
+    storageArchiveCallbackDeliveredAt: doc.storageArchiveCallbackDeliveredAt ?? null,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
@@ -415,6 +449,7 @@ export class MongoContainerRepository implements ContainerRepository {
       storageArchiveFinishedAt: input.storageArchiveFinishedAt ?? null,
       storageArchiveFailure: input.storageArchiveFailure ?? null,
       storageArchiveSkipped: input.storageArchiveSkipped ?? null,
+      storageArchiveCallbackDeliveredAt: input.storageArchiveCallbackDeliveredAt ?? null,
     });
     return toEntity(doc.toObject() as unknown as RawDoc);
   }
@@ -462,6 +497,121 @@ export class MongoContainerRepository implements ContainerRepository {
   async addHarnessType(id: string, harnessType: string): Promise<void> {
     if (!mongoose.isValidObjectId(id)) return;
     await CloudContainer.updateOne({ _id: id }, { $addToSet: { harnessTypes: harnessType } });
+  }
+
+  async findByStatuses(statuses: CloudContainerStatus[]): Promise<CloudContainerEntity[]> {
+    if (statuses.length === 0) return [];
+    const docs = await CloudContainer.find({ status: { $in: statuses } })
+      .sort({ updatedAt: 1, _id: 1 })
+      .lean<RawDoc[]>();
+    return docs.map(toEntity);
+  }
+
+  async findExistingJobReferences(
+    containerIds: string[],
+    names: string[],
+  ): Promise<CloudContainerEntity[]> {
+    const validIds = [...new Set(containerIds.filter((id) => mongoose.isValidObjectId(id)))];
+    const uniqueNames = [
+      ...new Set(names.filter((name) => typeof name === 'string' && name.length > 0)),
+    ];
+    if (validIds.length === 0 && uniqueNames.length === 0) return [];
+
+    let filter: Record<string, unknown>;
+    if (validIds.length > 0 && uniqueNames.length > 0) {
+      filter = { $or: [{ _id: { $in: validIds } }, { name: { $in: uniqueNames } }] };
+    } else if (validIds.length > 0) {
+      filter = { _id: { $in: validIds } };
+    } else {
+      filter = { name: { $in: uniqueNames } };
+    }
+
+    const docs = await CloudContainer.find(filter)
+      .sort({ updatedAt: 1, _id: 1 })
+      .lean<RawDoc[]>();
+    return docs.map(toEntity);
+  }
+
+  async findActiveByStorageId(storageId: string): Promise<CloudContainerEntity[]> {
+    const docs = await CloudContainer.find({
+      storageId,
+      status: { $nin: ['exited', 'failed'] },
+    })
+      .sort({ updatedAt: 1, _id: 1 })
+      .lean<RawDoc[]>();
+    return docs.map(toEntity);
+  }
+
+  async findInflightArchiveByStorageId(
+    storageId: string,
+  ): Promise<CloudContainerEntity | null> {
+    const doc = await CloudContainer.findOne({
+      storageId,
+      storageArchiveStatus: { $in: ['pending', 'running'] },
+    })
+      .sort({ updatedAt: 1, _id: 1 })
+      .lean<RawDoc | null>();
+    return doc ? toEntity(doc) : null;
+  }
+
+  async findInflightArchives(limit: number): Promise<CloudContainerEntity[]> {
+    const docs = await CloudContainer.find({
+      storageId: { $type: 'string', $ne: '' },
+      storageArchiveStatus: { $in: ['pending', 'running'] },
+    })
+      .sort({ updatedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean<RawDoc[]>();
+    return docs.map(toEntity);
+  }
+
+  async findArchiveStartCandidates(limit: number): Promise<CloudContainerEntity[]> {
+    const docs = await CloudContainer.find({
+      status: { $in: ['exited', 'failed'] },
+      storageId: { $type: 'string', $ne: '' },
+      storageArchiveStatus: null,
+      storagePvcName: { $type: 'string', $ne: '' },
+      connectedAt: { $type: 'date' },
+      storageArchiveSkipped: { $ne: true },
+    })
+      .sort({ updatedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean<RawDoc[]>();
+    return docs.map(toEntity);
+  }
+
+  async findUndeliveredArchiveCallbacks(limit: number): Promise<CloudContainerEntity[]> {
+    const docs = await CloudContainer.find({
+      storageId: { $type: 'string', $ne: '' },
+      storageArchiveStatus: { $in: ['succeeded', 'failed'] },
+      storageArchiveId: { $type: 'string', $ne: '' },
+      status: { $in: ['exited', 'failed'] },
+      storageArchiveCallbackDeliveredAt: null,
+    })
+      .sort({ updatedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean<RawDoc[]>();
+    return docs.map(toEntity);
+  }
+
+  async markArchiveCallbackDelivered(
+    containerId: string,
+    archiveId: string | null | undefined,
+    at: Date,
+  ): Promise<boolean> {
+    if (typeof archiveId !== 'string' || archiveId.trim().length === 0) return false;
+    if (!mongoose.isValidObjectId(containerId)) return false;
+    const result = await CloudContainer.updateOne(
+      {
+        _id: containerId,
+        status: { $in: ['exited', 'failed'] },
+        storageArchiveStatus: { $in: ['succeeded', 'failed'] },
+        storageArchiveCallbackDeliveredAt: null,
+        storageArchiveId: archiveId,
+      },
+      { $set: { storageArchiveCallbackDeliveredAt: at } },
+    );
+    return result.modifiedCount > 0;
   }
 }
 
@@ -527,6 +677,7 @@ export class InMemoryContainerRepository implements ContainerRepository {
       storageArchiveFinishedAt: input.storageArchiveFinishedAt ?? null,
       storageArchiveFailure: input.storageArchiveFailure ?? null,
       storageArchiveSkipped: input.storageArchiveSkipped ?? null,
+      storageArchiveCallbackDeliveredAt: input.storageArchiveCallbackDeliveredAt ?? null,
       createdAt: input.createdAt ?? now,
       updatedAt: input.updatedAt ?? input.createdAt ?? now,
     };
@@ -597,5 +748,148 @@ export class InMemoryContainerRepository implements ContainerRepository {
     if (found.harnessTypes.includes(harnessType)) return;
     this.store.set(id, { ...found, harnessTypes: [...found.harnessTypes, harnessType] });
     this.operations.push(`addHarnessType:${harnessType}`);
+  }
+
+  private static sortByUpdatedAt(
+    a: CloudContainerEntity,
+    b: CloudContainerEntity,
+  ): number {
+    const diff = a.updatedAt.getTime() - b.updatedAt.getTime();
+    if (diff !== 0) return diff;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  }
+
+  private clone(entity: CloudContainerEntity): CloudContainerEntity {
+    return {
+      ...entity,
+      harnessTypes: [...entity.harnessTypes],
+      workloadPlan: clonePlan(entity.workloadPlan),
+    };
+  }
+
+  async findByStatuses(statuses: CloudContainerStatus[]): Promise<CloudContainerEntity[]> {
+    if (statuses.length === 0) return [];
+    const wanted = new Set(statuses);
+    return [...this.store.values()]
+      .filter((entity) => wanted.has(entity.status))
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)
+      .map((entity) => this.clone(entity));
+  }
+
+  async findExistingJobReferences(
+    containerIds: string[],
+    names: string[],
+  ): Promise<CloudContainerEntity[]> {
+    const idSet = new Set(
+      containerIds.filter((id) => typeof id === 'string' && id.length > 0),
+    );
+    const nameSet = new Set(
+      names.filter((name) => typeof name === 'string' && name.length > 0),
+    );
+    if (idSet.size === 0 && nameSet.size === 0) return [];
+    return [...this.store.values()]
+      .filter((entity) => idSet.has(entity.id) || nameSet.has(entity.name))
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)
+      .map((entity) => this.clone(entity));
+  }
+
+  async findActiveByStorageId(storageId: string): Promise<CloudContainerEntity[]> {
+    return [...this.store.values()]
+      .filter(
+        (entity) =>
+          entity.storageId === storageId &&
+          entity.status !== 'exited' &&
+          entity.status !== 'failed',
+      )
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)
+      .map((entity) => this.clone(entity));
+  }
+
+  async findInflightArchiveByStorageId(
+    storageId: string,
+  ): Promise<CloudContainerEntity | null> {
+    const found = [...this.store.values()]
+      .filter(
+        (entity) =>
+          entity.storageId === storageId &&
+          (entity.storageArchiveStatus === 'pending' ||
+            entity.storageArchiveStatus === 'running'),
+      )
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)[0];
+    return found ? this.clone(found) : null;
+  }
+
+  async findInflightArchives(limit: number): Promise<CloudContainerEntity[]> {
+    return [...this.store.values()]
+      .filter(
+        (entity) =>
+          typeof entity.storageId === 'string' &&
+          entity.storageId.length > 0 &&
+          (entity.storageArchiveStatus === 'pending' ||
+            entity.storageArchiveStatus === 'running'),
+      )
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)
+      .slice(0, limit)
+      .map((entity) => this.clone(entity));
+  }
+
+  async findArchiveStartCandidates(limit: number): Promise<CloudContainerEntity[]> {
+    return [...this.store.values()]
+      .filter(
+        (entity) =>
+          (entity.status === 'exited' || entity.status === 'failed') &&
+          typeof entity.storageId === 'string' &&
+          entity.storageId.length > 0 &&
+          entity.storageArchiveStatus === null &&
+          typeof entity.storagePvcName === 'string' &&
+          entity.storagePvcName.length > 0 &&
+          entity.connectedAt instanceof Date &&
+          entity.storageArchiveSkipped !== true,
+      )
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)
+      .slice(0, limit)
+      .map((entity) => this.clone(entity));
+  }
+
+  async findUndeliveredArchiveCallbacks(limit: number): Promise<CloudContainerEntity[]> {
+    return [...this.store.values()]
+      .filter(
+        (entity) =>
+          typeof entity.storageId === 'string' &&
+          entity.storageId.length > 0 &&
+          (entity.status === 'exited' || entity.status === 'failed') &&
+          (entity.storageArchiveStatus === 'succeeded' ||
+            entity.storageArchiveStatus === 'failed') &&
+          typeof entity.storageArchiveId === 'string' &&
+          entity.storageArchiveId.length > 0 &&
+          (entity.storageArchiveCallbackDeliveredAt === null ||
+            entity.storageArchiveCallbackDeliveredAt === undefined),
+      )
+      .sort(InMemoryContainerRepository.sortByUpdatedAt)
+      .slice(0, limit)
+      .map((entity) => this.clone(entity));
+  }
+
+  async markArchiveCallbackDelivered(
+    containerId: string,
+    archiveId: string | null | undefined,
+    at: Date,
+  ): Promise<boolean> {
+    if (typeof archiveId !== 'string' || archiveId.trim().length === 0) return false;
+    const found = this.store.get(containerId);
+    if (!found) return false;
+    if (found.status !== 'exited' && found.status !== 'failed') return false;
+    if (found.storageArchiveStatus !== 'succeeded' && found.storageArchiveStatus !== 'failed') {
+      return false;
+    }
+    if (found.storageArchiveCallbackDeliveredAt !== null) return false;
+    if (found.storageArchiveId !== archiveId) return false;
+    const updated: CloudContainerEntity = {
+      ...found,
+      storageArchiveCallbackDeliveredAt: at,
+      updatedAt: new Date(),
+    };
+    this.store.set(containerId, updated);
+    return true;
   }
 }

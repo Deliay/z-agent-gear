@@ -245,7 +245,21 @@ describe('cloudContainerResolvers', () => {
       expect(cloudControllerClient.start).not.toHaveBeenCalled();
     });
 
+    it('degrades stored harness document to purpose HARNESS (same mapper as online path)', async () => {
+      (cloudControllerClient.list as any).mockRejectedValue(new ControlPlaneUnavailableError('down'));
+      (findStoredCloudContainers as any).mockResolvedValue([
+        { ...storedDoc, purpose: 'harness' },
+      ]);
+
+      const result = await Query.adminCloudContainers({}, {}, good());
+
+      expect(result[0]).toMatchObject({ id: 'c9', purpose: 'HARNESS' });
+    });
+
     it('rejects non-IDLE purposes with a clear message and never calls the control plane', async () => {
+      await expect(Mutation.adminStartCloudContainer({}, { purpose: 'HARNESS' }, good())).rejects.toThrow(
+        '该任务类型暂未开放',
+      );
       await expect(Mutation.adminStartCloudContainer({}, { purpose: 'WORKFLOW' }, good())).rejects.toThrow(
         '该任务类型暂未开放',
       );

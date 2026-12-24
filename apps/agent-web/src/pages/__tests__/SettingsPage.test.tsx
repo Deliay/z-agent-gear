@@ -248,7 +248,7 @@ describe('SettingsPage 8 分类主从工作室', () => {
     expect(screen.getByRole('heading', { name: 'MCP 管理' })).toBeInTheDocument();
   });
 
-  it('SETTINGS_OVERVIEW 查询仅一次，且带 controllerId 时 skip', () => {
+  it('SETTINGS_OVERVIEW 查询仅一次，且带 controllerId 时 skip、绝不轮询', () => {
     mocks.searchParams = new URLSearchParams('controllerId=c1');
     render(<SettingsPage />);
     expect(screen.getByTestId('stub-config-page')).toBeInTheDocument();
@@ -256,6 +256,26 @@ describe('SettingsPage 8 分类主从工作室', () => {
       (c) => (c[0] as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value === 'SettingsOverview',
     );
     expect(call?.[1]).toMatchObject({ skip: true });
+    expect(call?.[1]).not.toHaveProperty('pollInterval');
+  });
+
+  it('T-UIR-SET1 设置聚合永不轮询；移动端云存储折叠态不挂载区块，展开后挂载', () => {
+    mockQueries({ storageEnabled: true });
+    render(<SettingsPage />);
+    const overviewCall = mockUseQuery.mock.calls.find(
+      (c) => (c[0] as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value === 'SettingsOverview',
+    );
+    expect(overviewCall?.[1]).not.toHaveProperty('pollInterval');
+    expect(overviewCall?.[1]).toMatchObject({ fetchPolicy: 'cache-and-network' });
+
+    mocks.isMobile = true;
+    mocks.searchParams = new URLSearchParams('category=storage');
+    const { unmount } = render(<SettingsPage />);
+    expect(screen.getByTestId('settings-mobile-guidance')).toBeInTheDocument();
+    expect(screen.queryByTestId('stub-storage')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /仍要在此查看/ }));
+    expect(screen.getByTestId('stub-storage')).toBeInTheDocument();
+    unmount();
   });
 
   it('移动端：重型分类折叠为桌面端引导，可展开', () => {

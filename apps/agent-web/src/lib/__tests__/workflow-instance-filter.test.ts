@@ -79,5 +79,27 @@ describe('instanceFilterBucket 四档互斥分桶（T-WFUX3）', () => {
     expect(instanceFilterBucket({ ...legacy, lastNodeStatus: 'RETRY_FAILED' })).toBe('abnormal')
     expect(instanceFilterBucket({ ...legacy, currentNodeNames: ['实现'] })).toBe('running')
     expect(instanceFilterBucket({ ...legacy, lastNodeStatus: 'READY' })).toBe('other')
+    expect(instanceFilterBucket({ ...legacy, lastNodeStatus: 'QUEUED' })).toBe('running')
+  })
+
+  it('QUEUED 节点归入执行中，不归入异常/其他；异常与待审批优先级不变', () => {
+    expect(instanceFilterBucket(instance({ nodes: [node({ status: 'QUEUED' })] }))).toBe('running')
+    expect(
+      instanceFilterBucket(
+        instance({
+          nodes: [
+            node({ id: 'q1', status: 'QUEUED' }),
+            node({ id: 'h1', type: 'HUMAN', status: 'READY' }),
+          ],
+        }),
+      ),
+    ).toBe('pending')
+    expect(
+      instanceFilterBucket(
+        instance({
+          nodes: [node({ id: 'q1', status: 'QUEUED' }), node({ id: 'f1', status: 'FAILED' })],
+        }),
+      ),
+    ).toBe('abnormal')
   })
 })

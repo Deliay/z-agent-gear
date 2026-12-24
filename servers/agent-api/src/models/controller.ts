@@ -2,6 +2,23 @@ import mongoose from 'mongoose';
 import { applyTenantScope } from '../services/tenant-scope.js';
 import { applyWorkspaceScope } from '../services/workspace-scope.js';
 
+export const DEFAULT_MAX_CONCURRENT_WORKFLOWS = 2;
+export const MIN_MAX_CONCURRENT_WORKFLOWS = 1;
+export const MAX_MAX_CONCURRENT_WORKFLOWS = 100;
+
+/** 读侧归一：仅合法整数 1..100 原样返回，缺失/非法/历史脏值统一归一为默认 2。 */
+export function normalizeMaxConcurrentWorkflows(raw: unknown): number {
+  if (
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= MIN_MAX_CONCURRENT_WORKFLOWS &&
+    raw <= MAX_MAX_CONCURRENT_WORKFLOWS
+  ) {
+    return raw;
+  }
+  return DEFAULT_MAX_CONCURRENT_WORKFLOWS;
+}
+
 const controllerSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
@@ -13,6 +30,13 @@ const controllerSchema = new mongoose.Schema({
   status: { type: String, enum: ['online', 'offline', 'registering', 'unbound'], default: 'registering' },
   keyId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerKey', required: true, unique: true },
   version: { type: String, required: true },
+  // 单个控制器最大同时执行工作流数（默认 2；1..100 整数；存量缺失/非法读侧归一 2）
+  maxConcurrentWorkflows: {
+    type: Number,
+    default: DEFAULT_MAX_CONCURRENT_WORKFLOWS,
+    min: MIN_MAX_CONCURRENT_WORKFLOWS,
+    max: MAX_MAX_CONCURRENT_WORKFLOWS,
+  },
   lastHeartbeatAt: { type: Date },
   lastIp: { type: String },
   worktreeDir: { type: String },

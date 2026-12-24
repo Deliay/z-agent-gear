@@ -36,6 +36,8 @@ function node(
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -484,6 +486,33 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     expect(controls).not.toBeNull()
     expect(attribution).not.toBeNull()
     expect(rectsIntersect(controls!.getBoundingClientRect(), attribution!.getBoundingClientRect())).toBe(false)
+  })
+})
+
+describe('工作流图形画布排队中节点（QUEUED）', () => {
+  it('T-WFQ-GRAPH-BROWSER 展静态排队中/排位/时间，无活动连接行与人工入口，无横向溢出', async () => {
+    await setViewport('DESKTOP')
+    const queuedAt = new Date(2026, 11, 23, 8, 30).toISOString()
+    const inst: WorkflowInstanceData = {
+      ...threeNodeInstance(),
+      nodes: [
+        node('q1', { status: 'QUEUED', queuedAt, queuePosition: 1 }),
+        node('r1', { status: 'RUNNING', dependsOn: ['q1'] }),
+      ],
+    }
+    await renderWithProviders(<Harness instance={inst} />, { mocks: graphMocks() })
+    await waitForCards(2)
+
+    const queuedCard = cardElements().find(
+      (element) => element.getAttribute('data-status') === 'QUEUED',
+    )
+    expect(queuedCard).toBeTruthy()
+    expect(queuedCard!.textContent).toContain('排队中')
+    expect(queuedCard!.textContent).toContain('排队中 · 第 1 位')
+    expect(queuedCard!.textContent).toContain('进入排队 12-23 08:30')
+    expect(queuedCard!.querySelector('[data-testid^="node-live-activity-"]')).toBeNull()
+    expect(queuedCard!.querySelector('[data-testid^="node-pending-interaction-"]')).toBeNull()
+    expectNoHorizontalOverflow(document.documentElement)
   })
 })
 

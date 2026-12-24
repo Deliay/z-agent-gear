@@ -71,18 +71,27 @@ function makeStorage(overrides: Partial<CloudStorageData> = {}): CloudStorageDat
   }
 }
 
-function mockDetail(storage: CloudStorageData) {
+function mockDetail(
+  storage: CloudStorageData | null,
+  options: { loading?: boolean; error?: Error | null; data?: boolean } = {},
+) {
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === CLOUD_STORAGE) {
       return {
-        data: { cloudStorage: storage },
-        loading: false,
-        error: null,
+        data: options.data === false ? null : { cloudStorage: storage },
+        loading: Boolean(options.loading),
+        error: options.error ?? null,
         refetch: mockRefetch,
       }
     }
     return { data: null, loading: false, error: null, refetch: mockRefetch }
   })
+}
+
+function latestDetailOptions() {
+  return mockUseQuery.mock.calls.filter(([query]) => query === CLOUD_STORAGE).at(-1)?.[1] as
+    | { pollInterval?: number; skip?: boolean; variables?: { id?: string } }
+    | undefined
 }
 
 describe('CloudStorageDetailDialog', () => {
@@ -292,5 +301,109 @@ describe('CloudStorageDetailDialog', () => {
       expect(await screen.findByText(expected)).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: '取消' }))
     }
+  })
+
+  it('T-UIR-DETAIL1 瞬态详情 pollInterval=4000，稳定/关闭/切换 storageId 为 0；ATTACHED 刷新用量不新增轮询', async () => {
+    const creating = makeStorage({ status: 'CREATING' })
+    mockDetail(creating)
+    const { rerender } = render(<CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} />)
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(4000))
+
+    // 后台轮询期间已有内容不卸载
+    mockDetail(creating, { loading: true })
+    rerender(<CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} />)
+    expect(screen.getByTestId('cloud-storage-basic-info')).toBeInTheDocument()
+    expect(screen.queryByText('加载中...')).not.toBeInTheDocument()
+
+    const attached = makeStorage({ status: 'ATTACHED' })
+    mockDetail(attached)
+    rerender(<CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} />)
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(0))
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新用量' }))
+    await waitFor(() => expect(mockRefreshUsage).toHaveBeenCalled())
+    expect(latestDetailOptions()?.pollInterval).toBe(0)
+
+    mockDetail(creating)
+    rerender(<CloudStorageDetailDialog open={false} storageId="st-1" onClose={vi.fn()} />)
+    expect(latestDetailOptions()).toMatchObject({ pollInterval: 0, skip: true })
+  })
+
+  it('T-UIR-DETAIL2 切换 storageId 后重新判定轮询条件', async () => {
+    const creating = makeStorage({ id: 'st-1', status: 'CREATING' })
+    mockDetail(creating)
+    const { rerender } = render(<CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} />)
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(4000))
+
+    const stable = makeStorage({ id: 'st-2', status: 'IDLE', currentArchive: null })
+    mockDetail(stable)
+    rerender(<CloudStorageDetailDialog open storageId="st-2" onClose={vi.fn()} />)
+    await waitFor(() => expect(latestDetailOptions()).toMatchObject({
+      pollInterval: 0,
+      variables: { id: 'st-2' },
+    }))
+  })
+
+  it('T-UIR-DETAIL3 详情瞬态→稳定仅调用一次 onChanged，后续 rerender 不重复', async () => {
+    const onChanged = vi.fn()
+    const creating = makeStorage({ status: 'CREATING' })
+    mockDetail(creating)
+    const { rerender } = render(
+      <CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(4000))
+    expect(onChanged).not.toHaveBeenCalled()
+
+    const attached = makeStorage({ status: 'ATTACHED' })
+    mockDetail(attached)
+    rerender(
+      <CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('T-UIR-DETAIL4 关闭/切换 storageId 清理转换记录，不触发过期 onChanged', async () => {
+    const onChanged = vi.fn()
+    const creating = makeStorage({ id: 'st-1', status: 'CREATING' })
+    mockDetail(creating)
+    const { rerender } = render(
+      <CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(4000))
+
+    // 切换 storageId 到稳定存储：按新 id 初始化，不把旧瞬态误判为收敛
+    const stable = makeStorage({ id: 'st-2', status: 'IDLE' })
+    mockDetail(stable)
+    rerender(
+      <CloudStorageDetailDialog open storageId="st-2" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(0))
+    expect(onChanged).not.toHaveBeenCalled()
+
+    // 关闭后重开瞬时状态同样不触发
+    mockDetail(creating)
+    rerender(
+      <CloudStorageDetailDialog open={false} storageId="st-1" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    rerender(
+      <CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} onChanged={onChanged} />,
+    )
+    await waitFor(() => expect(latestDetailOptions()?.pollInterval).toBe(4000))
+    expect(onChanged).not.toHaveBeenCalled()
+  })
+
+  it('T-UIR-DETAIL5 后台轮询错误保留已有内容', () => {
+    const attached = makeStorage({ status: 'ATTACHED' })
+    mockDetail(attached, { loading: false, error: new Error('poll failed') })
+    render(<CloudStorageDetailDialog open storageId="st-1" onClose={vi.fn()} />)
+
+    expect(screen.getByTestId('cloud-storage-basic-info')).toBeInTheDocument()
+    expect(within(screen.getByTestId('cloud-storage-basic-info')).getByText('设计资料')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

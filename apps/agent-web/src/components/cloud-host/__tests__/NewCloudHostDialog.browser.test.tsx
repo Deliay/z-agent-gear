@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 import { page } from 'vitest/browser'
 import NewCloudHostDialog from '../NewCloudHostDialog'
 import {
@@ -17,6 +18,8 @@ import {
 } from '@/test/browser'
 
 const mockUseQuery = vi.fn()
+let specsFailed = false
+let onSpecsRecovered: (() => void) | undefined
 
 vi.mock('@apollo/client/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@apollo/client/react')>()
@@ -33,6 +36,18 @@ const LONG_NAME = `Very Long Custom Harness ${'x'.repeat(48)}`
 function installQueryMocks() {
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === CLOUD_HOST_SPECS) {
+      if (specsFailed) {
+        return {
+          data: null,
+          loading: false,
+          error: new Error('specs down'),
+          refetch: async () => {
+            specsFailed = false
+            onSpecsRecovered?.()
+            return { data: { cloudHostSpecs: [] } }
+          },
+        }
+      }
       return {
         data: {
           cloudHostSpecs: [
@@ -50,6 +65,7 @@ function installQueryMocks() {
         },
         loading: false,
         error: null,
+        refetch: vi.fn(),
       }
     }
     if (query === CLOUD_HOST_SPEC_BILLING_QUOTE) {
@@ -144,5 +160,34 @@ describe('NewCloudHostDialog（browser）', () => {
 
     await expect.element(page.getByText('暂无可用的 Harness 工具')).toBeVisible()
     expectNoHorizontalOverflow()
+  })
+
+  it('T-UIR-B1 规格加载失败态与重试恢复在窄视口无横向溢出', async () => {
+    specsFailed = true
+    installQueryMocks()
+    function Harness() {
+      const [, force] = useState(0)
+      onSpecsRecovered = () => force((value) => value + 1)
+      return (
+        <NewCloudHostDialog
+          open
+          capabilities={capabilities}
+          onClose={vi.fn()}
+          onCreated={vi.fn()}
+        />
+      )
+    }
+    await setViewport('MOBILE_NARROW')
+    await renderWithProviders(<Harness />)
+
+    await expect.element(page.getByText('规格加载失败：specs down')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '重试' })).toBeVisible()
+    expectNoHorizontalOverflow()
+
+    await page.getByRole('button', { name: '重试' }).click()
+    await expect.element(page.getByText('2C 4G 10G')).toBeVisible()
+    expect(document.body.textContent ?? '').not.toContain('规格加载失败')
+    expectNoHorizontalOverflow()
+    onSpecsRecovered = undefined
   })
 })

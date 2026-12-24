@@ -822,6 +822,7 @@ export type Controller = {
   id: Scalars['ID']['output'];
   keyId: Scalars['ID']['output'];
   lastHeartbeatAt?: Maybe<Scalars['String']['output']>;
+  maxConcurrentWorkflows: Scalars['Int']['output'];
   name: Scalars['String']['output'];
   ptyAvailable: Scalars['Boolean']['output'];
   resourceScopeCapabilities?: Maybe<ControllerResourceScopeCapabilities>;
@@ -829,6 +830,7 @@ export type Controller = {
   type: ControllerType;
   updatedAt: Scalars['String']['output'];
   version: Scalars['String']['output'];
+  workflowConcurrency: ControllerWorkflowConcurrency;
   worktreeDir?: Maybe<Scalars['String']['output']>;
 };
 
@@ -875,6 +877,23 @@ export type ControllerType =
   | 'cloud'
   | 'github'
   | 'local';
+
+export type ControllerWorkflowConcurrency = {
+  __typename?: 'ControllerWorkflowConcurrency';
+  activeWorkflowCount: Scalars['Int']['output'];
+  maxConcurrentWorkflows: Scalars['Int']['output'];
+  queue: Array<ControllerWorkflowQueueEntry>;
+  queuedWorkflowCount: Scalars['Int']['output'];
+  slotsAvailable: Scalars['Int']['output'];
+};
+
+export type ControllerWorkflowQueueEntry = {
+  __typename?: 'ControllerWorkflowQueueEntry';
+  position: Scalars['Int']['output'];
+  queuedAt: Scalars['String']['output'];
+  workflowInstanceId: Scalars['ID']['output'];
+  workflowInstanceName: Scalars['String']['output'];
+};
 
 export type ControllerWorkspace = {
   __typename?: 'ControllerWorkspace';
@@ -1844,6 +1863,7 @@ export type Mutation = {
   sendSessionMessage: AcpMessage;
   sendWorkgroupMessage: WorkgroupMessage;
   setControllerDefaultMcp: Controller;
+  setControllerMaxConcurrentWorkflows: Controller;
   setControllerWorktreeDir: Controller;
   setMcpServerEnabled: McpServer;
   setSessionConfigOption: Scalars['Boolean']['output'];
@@ -2644,6 +2664,12 @@ export type MutationSetControllerDefaultMcpArgs = {
   customMcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   serverIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   useAllEnabled: Scalars['Boolean']['input'];
+};
+
+
+export type MutationSetControllerMaxConcurrentWorkflowsArgs = {
+  controllerId: Scalars['ID']['input'];
+  maxConcurrentWorkflows: Scalars['Int']['input'];
 };
 
 
@@ -4546,6 +4572,8 @@ export type WorkflowNode = {
   nextRetryAt?: Maybe<Scalars['String']['output']>;
   nodeKey: Scalars['String']['output'];
   prompts?: Maybe<Array<Scalars['String']['output']>>;
+  queuePosition?: Maybe<Scalars['Int']['output']>;
+  queuedAt?: Maybe<Scalars['String']['output']>;
   rejectInfo?: Maybe<WorkflowNodeRejectInfo>;
   requiresWorktree?: Maybe<Scalars['Boolean']['output']>;
   resumeCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
@@ -4586,6 +4614,7 @@ export type WorkflowNodeStatus =
   | 'DONE'
   | 'FAILED'
   | 'INITIALIZING'
+  | 'QUEUED'
   | 'READY'
   | 'REJECT'
   | 'RETRY_FAILED'

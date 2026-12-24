@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { toast } from 'sonner'
 import { CLOUD_STORAGE } from '@/graphql/queries'
@@ -20,6 +20,7 @@ import type {
 } from '@/graphql/types'
 import {
   ARCHIVE_FAILED_DESTROY_WARNING,
+  CLOUD_STORAGE_POLL_INTERVAL_MS,
   RESTORE_DESTRUCTIVE_WARNING,
   RESTORE_FAILED_DESTROY_WARNING,
   canArchiveStorage,
@@ -34,6 +35,7 @@ import {
   hasFailedArchive,
   hasFailedRestore,
   isAttachedStorage,
+  isTransientCloudStorage,
 } from '@/lib/cloud-storage'
 import { formatDateTime } from '@/lib/format'
 import {
@@ -79,11 +81,26 @@ export default function CloudStorageDetailDialog({
   onChanged,
   onDestroyed,
 }: CloudStorageDetailDialogProps) {
+  const [refreshing, setRefreshing] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [destroyOpen, setDestroyOpen] = useState(false)
+  const [destroying, setDestroying] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [restoreOpen, setRestoreOpen] = useState(false)
+  const [forkOpen, setForkOpen] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [transientPolling, setTransientPolling] = useState(false)
+  const previousTransientRef = useRef(false)
+  const previousStorageIdRef = useRef<string | null>(null)
+
   const { data, loading, error: queryError, refetch } = useQuery<GetCloudStorageQuery>(
     CLOUD_STORAGE,
     {
       variables: { id: storageId ?? '' },
       skip: !open || !storageId,
+      pollInterval:
+        open && storageId && transientPolling ? CLOUD_STORAGE_POLL_INTERVAL_MS : 0,
       fetchPolicy: 'cache-and-network',
     },
   )
@@ -99,30 +116,45 @@ export default function CloudStorageDetailDialog({
     RESTORE_CLOUD_STORAGE_TO_ARCHIVE,
   )
 
-  const [refreshing, setRefreshing] = useState(false)
-  const [retrying, setRetrying] = useState(false)
-  const [destroyOpen, setDestroyOpen] = useState(false)
-  const [destroying, setDestroying] = useState(false)
-  const [archiveOpen, setArchiveOpen] = useState(false)
-  const [restoreOpen, setRestoreOpen] = useState(false)
-  const [forkOpen, setForkOpen] = useState(false)
-  const [actionBusy, setActionBusy] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const storage: CloudStorageData | null | undefined = data?.cloudStorage
+  const transientNow = open && Boolean(storageId) && isTransientCloudStorage(storage)
+  useEffect(() => {
+    setTransientPolling(transientNow)
+  }, [transientNow])
 
   useEffect(() => {
-    if (!open) return
-    setRefreshing(false)
-    setRetrying(false)
-    setDestroyOpen(false)
-    setDestroying(false)
-    setArchiveOpen(false)
-    setRestoreOpen(false)
-    setForkOpen(false)
-    setActionBusy(false)
-    setActionError(null)
+    if (!open) {
+      setRefreshing(false)
+      setRetrying(false)
+      setDestroyOpen(false)
+      setDestroying(false)
+      setArchiveOpen(false)
+      setRestoreOpen(false)
+      setForkOpen(false)
+      setActionBusy(false)
+      setActionError(null)
+    }
   }, [open, storageId])
 
-  const storage: CloudStorageData | null | undefined = data?.cloudStorage
+  // 记录瞬态→稳定转换：仅在仍打开且同一 storageId 时回调一次 onChanged
+  useEffect(() => {
+    if (!open) {
+      previousTransientRef.current = false
+      previousStorageIdRef.current = null
+      return
+    }
+    if (previousStorageIdRef.current !== storageId) {
+      previousStorageIdRef.current = storageId
+      previousTransientRef.current = isTransientCloudStorage(storage)
+      return
+    }
+    if (!storage) return
+    const nowTransient = isTransientCloudStorage(storage)
+    const wasTransient = previousTransientRef.current
+    previousTransientRef.current = nowTransient
+    if (wasTransient && !nowTransient) onChanged?.()
+  }, [open, storageId, storage, onChanged])
+
   const attached = isAttachedStorage(storage)
   const archiveFailed = hasFailedArchive(storage)
   const restoreFailed = hasFailedRestore(storage)

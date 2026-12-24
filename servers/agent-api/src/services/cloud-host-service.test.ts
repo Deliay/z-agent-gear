@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import mongoose from 'mongoose';
 
 const h = vi.hoisted(() => ({
   config: {
@@ -53,7 +54,7 @@ vi.mock('../models/github-account.js', () => ({
 }));
 
 vi.mock('../models/session.js', () => ({
-  Session: { countDocuments: vi.fn(), find: vi.fn() },
+  Session: { countDocuments: vi.fn(), find: vi.fn(), aggregate: vi.fn() },
 }));
 
 vi.mock('./billing-client.js', () => ({
@@ -69,8 +70,23 @@ vi.mock('./billing-client.js', () => ({
 }));
 
 vi.mock('./cloud-controller-client.js', () => ({
-  CloudControllerUnavailableError: class extends Error {},
+  CloudControllerUnavailableError: class CloudControllerUnavailableError extends Error {
+    readonly failureKind?: string;
+    readonly status?: number;
+    readonly code?: string;
+    constructor(
+      message = 'control plane unavailable',
+      meta?: { failureKind?: string; status?: number; code?: string },
+    ) {
+      super(message);
+      this.name = 'CloudControllerUnavailableError';
+      this.failureKind = meta?.failureKind;
+      this.status = meta?.status;
+      this.code = meta?.code;
+    }
+  },
   CloudControllerRequestError: class CloudControllerRequestError extends Error {
+    readonly failureKind = 'http';
     constructor(
       public readonly status: number,
       public readonly code: string,
@@ -195,10 +211,22 @@ const wdCompatHoisted = vi.hoisted(() => ({
 }));
 vi.mock('./working-directory-compat.js', () => wdCompatHoisted);
 
-import { CloudHostService, mapAgentGearUpgradeError, toCloudHostGraphQLError } from './cloud-host-service.js';
+import { CloudHostService, mapAgentGearUpgradeError, resolveDefaultWorkingDirectoryPath, toCloudHostGraphQLError } from './cloud-host-service.js';
+import { KeyedMutex } from './keyed-mutex.js';
+
+function createTestHostService(extra: Record<string, unknown> = {}) {
+  return new CloudHostService({
+    hostMutex: new KeyedMutex(),
+    userMutex: new KeyedMutex(),
+    ...(extra as object),
+  } as never);
+}
 import { CloudContainer } from '../models/cloud-container.js';
 import { getLatestAgentGearVersion } from './agent-gear-version.js';
-import { CloudControllerRequestError } from './cloud-controller-client.js';
+import {
+  CloudControllerRequestError,
+  CloudControllerUnavailableError,
+} from './cloud-controller-client.js';
 import { runWithWorkspace } from './workspace-context.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
@@ -347,10 +375,14 @@ beforeEach(() => {
   vi.mocked(ControllerKey.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(CloudHost.deleteOne).mockResolvedValue(undefined as never);
   vi.mocked(CloudHost.updateOne).mockResolvedValue(undefined as never);
+  vi.mocked(cloudControllerClient.listContainers).mockReset();
+  vi.mocked(cloudControllerClient.listContainers).mockResolvedValue([] as never);
+  vi.mocked(cloudControllerClient.destroyContainer).mockReset();
+  vi.mocked(cloudControllerClient.destroyContainer).mockResolvedValue(undefined as never);
 });
 
 describe('CloudHostService', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
 
   describe('capabilities', () => {
     it('returns visible harness options (builtin + custom)', async () => {
@@ -1066,22 +1098,25 @@ describe('CloudHostService', () => {
   });
 
   describe('list and stop impact', () => {
-    it('maps hosts with active session counts and excludes soft-deleted hosts', async () => {
+    it('maps hosts with active session counts via single aggregate and excludes soft-deleted hosts', async () => {
+      const listUser = '507f1f77bcf86cd7994390c1';
       vi.mocked(CloudHost.find).mockReturnValue({
         sort: vi.fn().mockReturnValue({
           lean: vi.fn().mockResolvedValue([
             hostDoc({ status: 'RUNNING' }),
-            hostDoc({ _id: oid('507f1f77bcf86cd799439099'), status: 'STOPPED' }),
+            hostDoc({ _id: oid('507f1f77bcf86cd799439099'), status: 'STOPPED', controllerId: oid('507f1f77bcf86cd799439022') }),
           ]),
         }),
       } as never);
-      vi.mocked(Session.countDocuments)
-        .mockResolvedValueOnce(2 as never)
-        .mockResolvedValueOnce(0 as never);
+      vi.mocked(Session.aggregate).mockResolvedValue([
+        { _id: CONTROLLER_ID, count: 2 },
+      ] as never);
 
-      const result = await service.list('user-1');
+      const result = await service.list(listUser);
 
-      expect(CloudHost.find).toHaveBeenCalledWith({ userId: 'user-1', deletedAt: null });
+      expect(CloudHost.find).toHaveBeenCalledWith({ userId: listUser, deletedAt: null });
+      expect(Session.aggregate).toHaveBeenCalledTimes(1);
+      expect(Session.countDocuments).not.toHaveBeenCalled();
       expect(result).toHaveLength(2);
       expect(result[0]).toMatchObject({ status: 'RUNNING', activeSessionCount: 2 });
       expect(result[1]).toMatchObject({ status: 'STOPPED', activeSessionCount: 0 });
@@ -1943,7 +1978,7 @@ describe('CloudHostService', () => {
 });
 
 describe('云电脑工作组件版本与立即升级（T-UPG-S）', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
   const controllerFindOne = Controller.findOne as unknown as {
     mockReturnValue: (value: unknown) => void;
   };
@@ -2065,7 +2100,7 @@ describe('云电脑工作组件版本与立即升级（T-UPG-S）', () => {
 });
 
 describe('mapCloudHost 规格快照透传（P1-12）', () => {
-  const service = new CloudHostService();
+  const service = createTestHostService();
 
   it('保留 spec* 字段（resolver → buildCloudHostSpecSnapshot 可装配）', () => {
     const mapped = service.mapCloudHost(
@@ -2096,7 +2131,7 @@ describe('mapCloudHost 规格快照透传（P1-12）', () => {
 
 describe('CloudHostService rollback 兼容旧集合镜像（#482）', () => {
   it('rollback 删除 canonical 与 legacy 集合同 _id 行', async () => {
-    const service = new CloudHostService();
+    const service = createTestHostService();
     await (service as any).rollback({
       userId: 'user-1',
       cloudHostId: HOST_ID,
@@ -2106,5 +2141,454 @@ describe('CloudHostService rollback 兼容旧集合镜像（#482）', () => {
     });
     expect(WorkingDirectory.deleteOne).toHaveBeenCalledWith({ _id: 'ws-rollback' });
     expect(wdCompatHoisted.deleteWorkingDirectoryRows).toHaveBeenCalledWith('ws-rollback');
+  });
+});
+
+
+describe('活动会话数聚合与默认目录 helper（T-CHLP-AGG1~5 / C2 / C4）', () => {
+  const service = createTestHostService();
+  const AGG_USER = '507f1f77bcf86cd7994390c1';
+  const AGG_TENANT = '507f1f77bcf86cd7994390a1';
+  const AGG_WS = '507f1f77bcf86cd7994390b1';
+  const AGG_CTRL1 = '507f1f77bcf86cd799439012';
+  const AGG_CTRL2 = '507f1f77bcf86cd799439013';
+
+  it('T-CHLP-AGG1: 无上下文时 $match 显式 ObjectId 并带 userId+tenantId=userId 与 status!=ended', async () => {
+    vi.mocked(Session.aggregate).mockResolvedValue([
+      { _id: AGG_CTRL1, count: 3 },
+    ] as never);
+    const result = await service.countActiveSessionsByControllerIds(
+      [AGG_CTRL1, AGG_CTRL2, 'bad-id'],
+      AGG_USER,
+    );
+    expect(Session.aggregate).toHaveBeenCalledTimes(1);
+    const pipeline = vi.mocked(Session.aggregate).mock.calls[0][0] as unknown as Array<Record<string, unknown>>;
+    expect(pipeline[0]).toEqual({
+      $match: {
+        controllerId: {
+          $in: [new mongoose.Types.ObjectId(AGG_CTRL1), new mongoose.Types.ObjectId(AGG_CTRL2)],
+        },
+        status: { $ne: 'ended' },
+        userId: new mongoose.Types.ObjectId(AGG_USER),
+        tenantId: new mongoose.Types.ObjectId(AGG_USER),
+      },
+    });
+    expect(pipeline[1]).toEqual({ $group: { _id: '$controllerId', count: { $sum: 1 } } });
+    expect(result.get(AGG_CTRL1)).toBe(3);
+    expect(result.get(AGG_CTRL2)).toBe(0);
+    expect(result.size).toBe(2);
+  });
+
+  it('T-CHLP-AGG2: 有工作区上下文时显式 tenantId+workspaceId 作用域且不注入 userId', async () => {
+    vi.mocked(Session.aggregate).mockResolvedValue([] as never);
+    await runWithWorkspace(
+      {
+        id: AGG_WS,
+        tenantId: AGG_TENANT,
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: '507f1f77bcf86cd7994390b2',
+      },
+      () => service.countActiveSessionsByControllerIds([AGG_CTRL1], AGG_USER),
+    );
+    const pipeline = vi.mocked(Session.aggregate).mock.calls[0][0] as unknown as Array<Record<string, unknown>>;
+    expect(pipeline[0]).toEqual({
+      $match: {
+        controllerId: { $in: [new mongoose.Types.ObjectId(AGG_CTRL1)] },
+        status: { $ne: 'ended' },
+        tenantId: new mongoose.Types.ObjectId(AGG_TENANT),
+        workspaceId: new mongoose.Types.ObjectId(AGG_WS),
+      },
+    });
+  });
+
+  it('T-CHLP-AGG3: 非法用户/上下文 id 防护直接返回空 Map，不抛 BSONError', async () => {
+    await expect(
+      service.countActiveSessionsByControllerIds([AGG_CTRL1], 'user-1'),
+    ).resolves.toEqual(new Map());
+    await expect(
+      service.countActiveSessionsByControllerIds(['bad-controller'], AGG_USER),
+    ).resolves.toEqual(new Map());
+    await runWithWorkspace(
+      {
+        id: 'bad-ws',
+        tenantId: 'bad-tenant',
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: 'bad-global',
+      },
+      async () => {
+        await expect(
+          service.countActiveSessionsByControllerIds([AGG_CTRL1], AGG_USER),
+        ).resolves.toEqual(new Map());
+      },
+    );
+    expect(Session.aggregate).not.toHaveBeenCalled();
+  });
+
+  it('T-CHLP-AGG4: list N=50 仅一次 aggregate，不再逐台 countDocuments', async () => {
+    const hosts = Array.from({ length: 50 }, (_, index) => {
+      const controllerId = index.toString(16).padStart(24, '0');
+      return hostDoc({
+        _id: oid(index.toString(16).padStart(24, '1')),
+        controllerId: oid(controllerId),
+        status: 'RUNNING',
+      });
+    });
+    vi.mocked(CloudHost.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(hosts) }),
+    } as never);
+    vi.mocked(Session.aggregate).mockResolvedValue([
+      { _id: hosts[0].controllerId, count: 2 },
+    ] as never);
+
+    const result = await service.list(AGG_USER);
+
+    expect(result).toHaveLength(50);
+    expect(result[0]).toMatchObject({ activeSessionCount: 2 });
+    expect(result[1]).toMatchObject({ activeSessionCount: 0 });
+    expect(Session.aggregate).toHaveBeenCalledTimes(1);
+    expect(Session.countDocuments).not.toHaveBeenCalled();
+  });
+
+  it('T-CHLP-AGG5: 空列表不触发聚合；默认目录 helper 归属/回退规则不变', async () => {
+    vi.mocked(CloudHost.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+    } as never);
+    await expect(service.list(AGG_USER)).resolves.toEqual([]);
+    expect(Session.aggregate).not.toHaveBeenCalled();
+
+    const host = { controllerId: AGG_CTRL1, userId: '507f1f77bcf86cd7994390c2' };
+    const directory = {
+      controllerId: AGG_CTRL1,
+      userId: '507f1f77bcf86cd7994390c3',
+      path: '/work/a',
+    };
+    expect(resolveDefaultWorkingDirectoryPath(host, directory, AGG_USER, true)).toBe('/work/a');
+    expect(
+      resolveDefaultWorkingDirectoryPath(
+        host,
+        { ...directory, controllerId: AGG_CTRL2 },
+        AGG_USER,
+        true,
+      ),
+    ).toBe('/home/worker/workspace');
+    expect(resolveDefaultWorkingDirectoryPath(host, directory, AGG_USER, false)).toBe(
+      '/home/worker/workspace',
+    );
+    expect(
+      resolveDefaultWorkingDirectoryPath(host, { ...directory, userId: host.userId }, AGG_USER, false),
+    ).toBe('/work/a');
+    expect(resolveDefaultWorkingDirectoryPath(host, null, AGG_USER, true)).toBe(
+      '/home/worker/workspace',
+    );
+  });
+
+  it('T-CHLP-AGG6: getAgentGearVersionInfo 可接受已加载 currentVersion 覆盖（不再查容器）', async () => {
+    vi.mocked(CloudContainer.findOne).mockClear();
+    vi.mocked(getLatestAgentGearVersion).mockResolvedValue('2.20.0');
+    await expect(
+      service.getAgentGearVersionInfo({ containerId: '507f1f77bcf86cd799439021' }, '2.19.0'),
+    ).resolves.toEqual({
+      currentVersion: '2.19.0',
+      latestVersion: '2.20.0',
+      upgradeAvailable: true,
+      autoUpdateIntervalMinutes: 10,
+    });
+    expect(CloudContainer.findOne).not.toHaveBeenCalled();
+    await expect(
+      service.getAgentGearVersionInfo({ containerId: '507f1f77bcf86cd799439021' }, null),
+    ).resolves.toMatchObject({ currentVersion: null, upgradeAvailable: false });
+    expect(CloudContainer.findOne).not.toHaveBeenCalled();
+  });
+});
+
+describe('CloudHostService create 校验顺序（拆分零回归）', () => {
+  it('invalid create input fails before userMutex/span and keeps original error message', async () => {
+    const userMutex = {
+      runExclusive: vi.fn().mockRejectedValue(new Error('should not acquire user mutex')),
+    };
+    const hostMutex = {
+      runExclusive: vi.fn().mockRejectedValue(new Error('should not acquire host mutex')),
+    };
+    const service = new CloudHostService({ userMutex, hostMutex });
+
+    await expect(
+      service.create('user-1', { name: '   ', specId: SPEC_ID }),
+    ).rejects.toThrow('name is required');
+    expect(userMutex.runExclusive).not.toHaveBeenCalled();
+    expect(hostMutex.runExclusive).not.toHaveBeenCalled();
+
+    await expect(
+      service.create('user-1', { name: 'ok', specId: 'not-an-object-id' }),
+    ).rejects.toThrow('spec not found');
+    expect(userMutex.runExclusive).not.toHaveBeenCalled();
+
+    const originalEnabled = h.config.harnessEnabled;
+    h.config.harnessEnabled = false;
+    try {
+      await expect(
+        service.create('user-1', { name: 'ok', specId: SPEC_ID }),
+      ).rejects.toThrow('harness feature is disabled');
+      expect(userMutex.runExclusive).not.toHaveBeenCalled();
+    } finally {
+      h.config.harnessEnabled = originalEnabled;
+    }
+  });
+});
+
+describe('Issue #845: 销毁长超时/孤儿清理接入与终态容器标识快照', () => {
+  it('T-845-ORPHAN-L1: uncertain startHarness failure rolls back then schedules hostId-scoped cleanup', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(
+      new CloudControllerUnavailableError(undefined, { failureKind: 'timeout' }),
+    );
+    vi.mocked(cloudControllerClient.listContainers).mockResolvedValue([
+      { id: 'orphan-c1', status: 'online' },
+    ] as never);
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('control plane unavailable');
+
+    expect(billingClient.refundCharge).toHaveBeenCalled();
+    expect(CloudHost.deleteOne).toHaveBeenCalled();
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks);
+
+    const createArg = vi.mocked(CloudHost.create).mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    const hostId = String(createArg._id);
+    expect(cloudControllerClient.listContainers).toHaveBeenCalledWith({ hostId });
+    expect(cloudControllerClient.destroyContainer).toHaveBeenCalledWith('orphan-c1', {
+      ignoreNotFound: true,
+    });
+    expect(cloudControllerClient.listContainers).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-845-ORPHAN-L2: unknown startHarness error is also treated as uncertain and cleans up', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(new Error('boom'));
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('control plane unavailable');
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks);
+    expect(cloudControllerClient.listContainers).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-845-ORPHAN-L3~5: deterministic 4xx, config and request errors skip cleanup', async () => {
+    const cases: Array<[unknown, string]> = [
+      [
+        new CloudControllerUnavailableError(undefined, {
+          failureKind: 'http',
+          status: 400,
+          code: 'INVALID_HARNESS',
+        }),
+        'control plane unavailable',
+      ],
+      [
+        new CloudControllerUnavailableError(undefined, { failureKind: 'config' }),
+        'control plane unavailable',
+      ],
+      [new CloudControllerRequestError(409, 'STORAGE_IN_USE'), 'control plane unavailable'],
+    ];
+    for (const [failure, message] of cases) {
+      vi.clearAllMocks();
+      setupCreateSuccess();
+      const tasks: Array<Promise<void>> = [];
+      const service = createTestHostService({
+        scheduleBackground: (task: () => Promise<void>) => {
+          tasks.push(task());
+        },
+      });
+      vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(failure);
+      vi.mocked(cloudControllerClient.listContainers).mockResolvedValue([] as never);
+
+      await expect(
+        service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+      ).rejects.toThrow(message);
+      expect(tasks).toHaveLength(0);
+      expect(cloudControllerClient.listContainers).not.toHaveBeenCalled();
+      expect(cloudControllerClient.destroyContainer).not.toHaveBeenCalled();
+      expect(billingClient.refundCharge).toHaveBeenCalled();
+    }
+  });
+
+  it('T-845-ORPHAN-L6: pre-start failures (model key creation) never trigger cleanup', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(billingClient.createCloudHostApiKey).mockRejectedValue(
+      new BillingServiceUnavailableError('down'),
+    );
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('billing service unavailable');
+    expect(cloudControllerClient.startHarness).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(0);
+    expect(cloudControllerClient.listContainers).not.toHaveBeenCalled();
+  });
+
+  it('T-845-ORPHAN-L7: cleanup failures never alter the main create error or refund result', async () => {
+    setupCreateSuccess();
+    const tasks: Array<Promise<void>> = [];
+    const service = createTestHostService({
+      scheduleBackground: (task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+    });
+    vi.mocked(cloudControllerClient.startHarness).mockRejectedValue(
+      new CloudControllerUnavailableError(undefined, { failureKind: 'network' }),
+    );
+    vi.mocked(cloudControllerClient.listContainers).mockRejectedValue(new Error('list down'));
+    const before = vi.mocked(billingClient.refundCharge).mock.calls.length;
+
+    await expect(
+      service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] }),
+    ).rejects.toThrow('control plane unavailable');
+    expect(tasks).toHaveLength(1);
+    await Promise.all(tasks);
+    expect(billingClient.refundCharge).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it('T-845-CB1: active terminal captures previousContainerId before CAS clears it', async () => {
+    const readyAt = new Date('2026-10-20T01:00:00.000Z');
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      chain(
+        hostDoc({
+          status: 'RUNNING',
+          readyAt,
+          containerId: 'container-pre-cas',
+          storageId: STORAGE_ID,
+        }),
+      ) as never,
+    );
+    vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(
+      chain(
+        hostDoc({
+          status: 'STOPPED',
+          readyAt,
+          containerId: null,
+          storageId: STORAGE_ID,
+        }),
+      ) as never,
+    );
+    vi.mocked(cloudStorageService.reconcileFromTerminal).mockResolvedValueOnce(true);
+
+    const service = createTestHostService();
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+
+    expect(cloudStorageService.reconcileFromTerminal).toHaveBeenCalledWith(
+      STORAGE_ID,
+      'container-pre-cas',
+    );
+    expect(cloudStorageService.releaseStorage).not.toHaveBeenCalled();
+  });
+
+  it('T-845-CB2: terminal branches preserve previousContainerId semantics (release / markArchiving / detach)', async () => {
+    const readyAt = new Date('2026-10-20T01:00:00.000Z');
+    const service = createTestHostService();
+    const cases: Array<{
+      label: string;
+      hostOverrides: Record<string, unknown>;
+      input: { status: 'stopped'; storage: Record<string, unknown> };
+      assert: () => void;
+    }> = [
+      {
+        label: 'unready release',
+        hostOverrides: { readyAt: null, status: 'STARTING', storageId: STORAGE_ID, containerId: 'c1' },
+        input: { status: 'stopped', storage: { id: STORAGE_ID, archiveStatus: 'pending' } },
+        assert: () => expect(cloudStorageService.releaseStorage).toHaveBeenCalledWith(STORAGE_ID, HOST_ID),
+      },
+      {
+        label: 'pending markArchiving',
+        hostOverrides: { readyAt, status: 'RUNNING', storageId: STORAGE_ID, containerId: 'c1' },
+        input: { status: 'stopped', storage: { id: STORAGE_ID, archiveStatus: 'pending', archiveId: 'a1' } },
+        assert: () => expect(cloudStorageService.markArchiving).toHaveBeenCalledWith(STORAGE_ID, HOST_ID, 'a1'),
+      },
+      {
+        label: 'archiveSkipped detach',
+        hostOverrides: { readyAt, status: 'RUNNING', storageId: STORAGE_ID, containerId: 'c1' },
+        input: { status: 'stopped', storage: { id: STORAGE_ID, archiveSkipped: true } },
+        assert: () => expect(cloudStorageService.detachToIdle).toHaveBeenCalledWith(STORAGE_ID, HOST_ID),
+      },
+    ];
+    for (const entry of cases) {
+      vi.clearAllMocks();
+      vi.mocked(CloudHost.findOne).mockReturnValue(chain(hostDoc(entry.hostOverrides)) as never);
+      vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(
+        chain(hostDoc({ ...entry.hostOverrides, status: 'STOPPED', containerId: null })) as never,
+      );
+      await service.handleTerminal(HOST_ID, entry.input);
+      entry.assert();
+      expect(cloudStorageService.reconcileFromTerminal).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-845-CB3: repeated terminal callback is idempotent and passes current containerId (or fallback)', async () => {
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      chain(
+        hostDoc({
+          status: 'STOPPED',
+          readyAt: new Date('2026-10-20T01:00:00.000Z'),
+          containerId: 'container-retry',
+          storageId: STORAGE_ID,
+        }),
+      ) as never,
+    );
+    vi.mocked(cloudStorageService.reconcileFromTerminal).mockResolvedValue(true);
+
+    const service = createTestHostService();
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+
+    expect(CloudHost.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(cloudStorageService.reconcileFromTerminal).toHaveBeenNthCalledWith(
+      1,
+      STORAGE_ID,
+      'container-retry',
+    );
+    expect(cloudStorageService.reconcileFromTerminal).toHaveBeenNthCalledWith(
+      2,
+      STORAGE_ID,
+      'container-retry',
+    );
+    expect(sessionService.endByController).toHaveBeenCalledTimes(2);
+    expect(billingClient.revokeApiKeysByHost).toHaveBeenCalledTimes(2);
+  });
+
+  it('T-845-CB4: host without storage skips all storage side effects', async () => {
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      chain(hostDoc({ status: 'RUNNING', readyAt: new Date(), containerId: 'c-nostorage' })) as never,
+    );
+    vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(
+      chain(hostDoc({ status: 'STOPPED', readyAt: new Date(), containerId: null })) as never,
+    );
+    const service = createTestHostService();
+    await service.handleTerminal(HOST_ID, { status: 'stopped' });
+    expect(cloudStorageService.reconcileFromTerminal).not.toHaveBeenCalled();
+    expect(cloudStorageService.releaseStorage).not.toHaveBeenCalled();
+    expect(cloudStorageService.markArchiving).not.toHaveBeenCalled();
+    expect(cloudStorageService.detachToIdle).not.toHaveBeenCalled();
   });
 });

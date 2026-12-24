@@ -1,5 +1,8 @@
 import { config } from '../config/index.js';
+import { logger as rootLogger } from '../observability/logger.js';
 import type { ModelProvision } from './model-provision.js';
+
+const clientLogger = rootLogger.child({ component: 'cloud-controller-client' });
 
 export interface StartHarnessStorageInput {
   id: string;
@@ -78,15 +81,32 @@ export interface CloudContainerSummary {
   status: string;
 }
 
+export type CloudControllerFailureKind = 'config' | 'network' | 'timeout' | 'http' | 'parse';
+
+export interface CloudControllerErrorMeta {
+  failureKind?: CloudControllerFailureKind;
+  status?: number;
+  code?: string;
+}
+
 export class CloudControllerUnavailableError extends Error {
-  constructor(message = 'control plane unavailable') {
+  readonly failureKind?: CloudControllerFailureKind;
+  readonly status?: number;
+  readonly code?: string;
+
+  constructor(message = 'control plane unavailable', meta?: CloudControllerErrorMeta) {
     super(message);
     this.name = 'CloudControllerUnavailableError';
+    if (meta?.failureKind !== undefined) this.failureKind = meta.failureKind;
+    if (meta?.status !== undefined) this.status = meta.status;
+    if (meta?.code !== undefined) this.code = meta.code;
   }
 }
 
 /** 内部 API 明确返回非 2xx（保留状态码与错误码，供上层映射可读文案）。 */
 export class CloudControllerRequestError extends Error {
+  readonly failureKind = 'http' as const;
+
   constructor(
     public readonly status: number,
     public readonly code: string,
@@ -186,21 +206,51 @@ export interface StorageOperationInfoResponse {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_DESTROY_TIMEOUT_MS = 180_000;
 
 /** cloud-controller 内部管理 API 客户端（原生 fetch + 超时 + Bearer 内部 token）。 */
 export class CloudControllerClient {
+  private readonly destroyTimeoutMs: number;
+
   constructor(
     private readonly baseUrl: string = config.cloudControllerUrl,
     private readonly token: string = config.internalApiToken,
     private readonly timeoutMs: number = DEFAULT_TIMEOUT_MS,
-  ) {}
+    destroyTimeoutMs?: number | { destroyTimeoutMs?: number },
+  ) {
+    const explicitDestroyTimeout =
+      typeof destroyTimeoutMs === 'number'
+        ? destroyTimeoutMs
+        : destroyTimeoutMs?.destroyTimeoutMs;
+    this.destroyTimeoutMs =
+      explicitDestroyTimeout ??
+      (config as { cloudControllerDestroyTimeoutMs?: number }).cloudControllerDestroyTimeoutMs ??
+      DEFAULT_DESTROY_TIMEOUT_MS;
+  }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  /**
+   * 单一私有 HTTP 核心：URL/Token 未配置检查、超时 AbortController、Bearer/Content-Type、
+   * 网络异常与响应解析统一归一；错误映射由策略参数化：
+   * - `'unavailable'`：任意非 2xx / 网络 / 超时 / 解析失败均抛 `CloudControllerUnavailableError`；
+   * - `'detailed'`：非 2xx 解析 `{error,message}` 抛 `CloudControllerRequestError(status, code?, message?)`
+   *   （非 JSON 回退 `HTTP_<status>`），2xx 解析失败抛 `CloudControllerUnavailableError`。
+   * 超时、忽略状态码按次参数传入，每次请求独立 AbortController 并在 finally 清理计时器。
+   */
+  private async requestCore<T>(
+    path: string,
+    init: RequestInit,
+    strategy: 'unavailable' | 'detailed',
+    options: { timeoutMs?: number; ignoreHttpStatuses?: number[] } = {},
+  ): Promise<T> {
     if (!this.baseUrl || !this.token) {
-      throw new CloudControllerUnavailableError();
+      throw new CloudControllerUnavailableError(undefined, { failureKind: 'config' });
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, options.timeoutMs ?? this.timeoutMs);
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl.replace(/\/+$/, '')}${path}`, {
@@ -212,19 +262,52 @@ export class CloudControllerClient {
         },
         signal: controller.signal,
       });
-    } catch {
-      throw new CloudControllerUnavailableError();
+    } catch (err) {
+      const name = (err as { name?: string } | undefined)?.name;
+      const failureKind: CloudControllerFailureKind =
+        timedOut || name === 'AbortError' || name === 'TimeoutError' ? 'timeout' : 'network';
+      throw new CloudControllerUnavailableError(undefined, { failureKind });
     } finally {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      throw new CloudControllerUnavailableError();
+      if (options.ignoreHttpStatuses?.includes(response.status)) {
+        return undefined as T;
+      }
+      if (strategy === 'unavailable') {
+        let code: string | undefined;
+        try {
+          const body = (await response.json()) as { error?: unknown; message?: unknown };
+          if (typeof body.error === 'string') code = body.error;
+        } catch {
+          // 非 JSON 响应保留 status
+        }
+        throw new CloudControllerUnavailableError(undefined, {
+          failureKind: 'http',
+          status: response.status,
+          ...(code ? { code } : {}),
+        });
+      }
+      let code = `HTTP_${response.status}`;
+      let message: string | undefined;
+      try {
+        const body = (await response.json()) as { error?: unknown; message?: unknown };
+        if (typeof body.error === 'string') code = body.error;
+        if (typeof body.message === 'string') message = body.message;
+      } catch {
+        // 非 JSON 响应保留 HTTP_<status>
+      }
+      throw new CloudControllerRequestError(response.status, code, message);
     }
     try {
       return (await response.json()) as T;
     } catch {
-      throw new CloudControllerUnavailableError();
+      throw new CloudControllerUnavailableError(undefined, { failureKind: 'parse' });
     }
+  }
+
+  private request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.requestCore<T>(path, init, 'unavailable');
   }
 
   async startHarness(input: StartHarnessInput): Promise<CloudContainerSummary> {
@@ -263,7 +346,7 @@ export class CloudControllerClient {
       body: JSON.stringify(body),
     });
     if (!result || typeof result.id !== 'string' || result.id.length === 0) {
-      throw new CloudControllerUnavailableError();
+      throw new CloudControllerUnavailableError(undefined, { failureKind: 'parse' });
     }
     return { id: result.id, status: result.status ?? 'creating' };
   }
@@ -295,17 +378,47 @@ export class CloudControllerClient {
 
   async destroyContainer(
     id: string,
-    options?: { storageArchive?: boolean },
+    options?: { storageArchive?: boolean; ignoreNotFound?: boolean },
   ): Promise<void> {
     // D4：仅显式 false 时下发 `storageArchive:false`；true/缺省保持旧报文形状（无 body）。
     const body =
       options?.storageArchive === false
         ? JSON.stringify({ storageArchive: false })
         : undefined;
-    await this.request<{ success: boolean }>(`/internal/containers/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      ...(body ? { body } : {}),
-    });
+    const startedAt = Date.now();
+    try {
+      await this.requestCore<{ success: boolean }>(
+        `/internal/containers/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          ...(body ? { body } : {}),
+        },
+        'unavailable',
+        {
+          timeoutMs: this.destroyTimeoutMs,
+          ignoreHttpStatuses: options?.ignoreNotFound ? [404] : undefined,
+        },
+      );
+    } catch (err) {
+      const meta = err instanceof CloudControllerUnavailableError ? err : undefined;
+      const failureKind: CloudControllerFailureKind =
+        meta?.failureKind ??
+        (err instanceof CloudControllerRequestError ? 'http' : 'network');
+      clientLogger.warn(
+        {
+          event: 'destroy-container-failed',
+          containerId: id,
+          storageArchive: options?.storageArchive ?? true,
+          durationMs: Date.now() - startedAt,
+          failureKind,
+          ...(meta?.status !== undefined ? { status: meta.status } : {}),
+          ...(meta?.code ? { code: meta.code } : {}),
+          err,
+        },
+        'destroy container failed',
+      );
+      throw err;
+    }
   }
 
   /**
@@ -326,7 +439,7 @@ export class CloudControllerClient {
       body: JSON.stringify({ provision, minimal }),
     });
     if (!result || typeof result !== 'object' || typeof result.delivered !== 'boolean') {
-      throw new CloudControllerUnavailableError();
+      throw new CloudControllerUnavailableError(undefined, { failureKind: 'parse' });
     }
     return {
       delivered: result.delivered,
@@ -337,45 +450,8 @@ export class CloudControllerClient {
     };
   }
 
-  private async requestWithError<T>(path: string, init: RequestInit = {}): Promise<T> {
-    if (!this.baseUrl || !this.token) {
-      throw new CloudControllerUnavailableError();
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    let response: Response;
-    try {
-      response = await fetch(`${this.baseUrl.replace(/\/+$/, '')}${path}`, {
-        ...init,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.token}`,
-          ...(init.headers ?? {}),
-        },
-        signal: controller.signal,
-      });
-    } catch {
-      throw new CloudControllerUnavailableError();
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!response.ok) {
-      let code = `HTTP_${response.status}`;
-      let message: string | undefined;
-      try {
-        const body = (await response.json()) as { error?: unknown; message?: unknown };
-        if (typeof body.error === 'string') code = body.error;
-        if (typeof body.message === 'string') message = body.message;
-      } catch {
-        // 非 JSON 响应保留状态码
-      }
-      throw new CloudControllerRequestError(response.status, code, message);
-    }
-    try {
-      return (await response.json()) as T;
-    } catch {
-      throw new CloudControllerUnavailableError();
-    }
+  private requestWithError<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return this.requestCore<T>(path, init, 'detailed');
   }
 
   async startRuntimeWorkload(input: StartRuntimeWorkloadInput): Promise<RuntimeBatchResponse> {

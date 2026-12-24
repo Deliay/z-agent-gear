@@ -1,5 +1,5 @@
 import { gql } from '@apollo/client'
-import { CLOUD_HOST_SETUP_OPERATION_FIELDS, CLOUD_STORAGE_FIELDS } from './queries'
+import { CLOUD_HOST_SETUP_OPERATION_FIELDS, CLOUD_STORAGE_FIELDS, CONTROLLER_WORKFLOW_CONCURRENCY_FIELDS } from './queries'
 import { SESSION_GIT_STATUS_FIELDS } from './git-changes'
 
 export const CREATE_PROVIDER = gql`
@@ -1466,4 +1466,17 @@ export const TEST_WEBHOOK_ENDPOINT = gql`
       durationMs
     }
   }
+`
+
+/** 设置控制器最大同时执行工作流数（1~100 整数；保存后后端热生效并唤醒排队调度） */
+export const SET_CONTROLLER_MAX_CONCURRENT_WORKFLOWS = gql`
+  mutation SetControllerMaxConcurrentWorkflows($controllerId: ID!, $maxConcurrentWorkflows: Int!) {
+    setControllerMaxConcurrentWorkflows(
+      controllerId: $controllerId
+      maxConcurrentWorkflows: $maxConcurrentWorkflows
+    ) {
+      ...ControllerWorkflowConcurrencyFields
+    }
+  }
+  ${CONTROLLER_WORKFLOW_CONCURRENCY_FIELDS}
 `

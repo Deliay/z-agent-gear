@@ -8,6 +8,12 @@
  * 超时由 AbortController 控制；失败抛错交给调用方告警（不阻断容器生命周期），
  * 错误消息只包含 HTTP 状态/方法，不含请求头或 secret。
  */
+import {
+  classifyHttpStatus,
+  truncateLastError,
+  type CallbackDeliveryResult,
+} from './callback-delivery.js';
+
 export interface AgentApiClientOptions {
   /** agent-api 内部地址；为空表示未配置，所有调用为 no-op。 */
   baseUrl: string;
@@ -94,6 +100,80 @@ export class AgentApiClient {
     // 契约 A.2.10：仅挂载存储时携带，未挂载时保持既有报文形状。
     if (storage) body.storage = storage;
     await this.post(hostId, 'terminal', body);
+  }
+
+  /** 单次分类投递 ready（供 Outbox dispatcher 使用；不抛出异常）。 */
+  async deliverReadyOnce(hostId: string): Promise<CallbackDeliveryResult> {
+    return this.deliverLifecycleOnce(hostId, 'ready', undefined);
+  }
+
+  /** 单次分类投递 terminal（快照 payload；供 Outbox dispatcher 使用；不抛出异常）。 */
+  async deliverTerminalOnce(
+    hostId: string,
+    status: TerminalStatus,
+    reason?: string,
+    storage?: TerminalStorageState | null,
+  ): Promise<CallbackDeliveryResult> {
+    const body: Record<string, unknown> = { status };
+    if (reason !== undefined) body.reason = reason;
+    if (storage) body.storage = storage;
+    return this.deliverLifecycleOnce(hostId, 'terminal', body);
+  }
+
+  private async deliverLifecycleOnce(
+    hostId: string,
+    action: 'ready' | 'terminal',
+    body: Record<string, unknown> | undefined,
+  ): Promise<CallbackDeliveryResult> {
+    if (!this.configured) {
+      return { ok: false, retryable: false, error: 'agent-api not configured' };
+    }
+    const path = `/internal/cloud-hosts/${encodeURIComponent(hostId)}/${action}`;
+    const url = `${this.baseUrl}${path}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    try {
+      const response = await this.fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: controller.signal,
+      });
+      const classification = classifyHttpStatus(response.status);
+      if (!classification.ok) {
+        return {
+          ok: false,
+          retryable: classification.retryable,
+          status: response.status,
+          error: truncateLastError(`agent-api ${action} failed: HTTP ${response.status}`),
+        };
+      }
+      try {
+        await response.text();
+      } catch (err) {
+        return {
+          ok: false,
+          retryable: true,
+          status: response.status,
+          error: truncateLastError(
+            `agent-api ${action} response read failed: ${(err as Error)?.message ?? err}`,
+          ),
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      const error =
+        (err as Error)?.name === 'AbortError'
+          ? `agent-api ${action} timeout after ${this.timeoutMs}ms`
+          : `agent-api ${action} failed: ${(err as Error)?.message ?? String(err)}`;
+      return { ok: false, retryable: true, error: truncateLastError(error) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** 归档状态回调（`POST /internal/cloud-storages/:id/archives`，4 次退避重试）。 */

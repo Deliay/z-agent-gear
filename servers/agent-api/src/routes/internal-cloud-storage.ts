@@ -1,20 +1,10 @@
 import { Router, type Request, type Response } from 'express';
-import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import { config } from '../config/index.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { cloudStorageService } from '../services/cloud-storage-service.js';
+import { requireInternalBearer } from './internal-auth.js';
 
 const logger = rootLogger.child({ component: 'internal-cloud-storage' });
-
-function authorized(req: Request): boolean {
-  if (!config.internalApiToken) return false;
-  const header = req.headers.authorization;
-  if (typeof header !== 'string') return false;
-  const expected = Buffer.from(`Bearer ${config.internalApiToken}`);
-  const actual = Buffer.from(header);
-  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
-}
 
 /**
  * cloud-controller → agent-api 云存储回调：
@@ -25,13 +15,7 @@ function authorized(req: Request): boolean {
  */
 export const internalCloudStorageRouter = Router();
 
-internalCloudStorageRouter.use((req: Request, res: Response, next) => {
-  if (!authorized(req)) {
-    res.status(401).json({ error: 'UNAUTHORIZED' });
-    return;
-  }
-  next();
-});
+internalCloudStorageRouter.use(requireInternalBearer);
 
 function parseArchiveBody(body: unknown): {
   archiveId: string;

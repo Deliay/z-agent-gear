@@ -161,4 +161,51 @@ describe('WorkflowsIndexPage 窄视口布局与分页（T-WCLP-B1）', () => {
     await expect.element(screen.getByText('第二页长名称实例')).toBeVisible()
     expectNoHorizontalOverflow(document.documentElement)
   })
+
+})
+
+describe('WorkflowsIndexPage 排队中实例窄视口（T-WFQ-INDEX-BROWSER）', () => {
+  it('375px 长节点名/排队摘要卡片无横向溢出，执行中筛选包含 QUEUED 实例', async () => {
+    await setViewport({ width: 375, height: 812 })
+    const longNodeName = `超长无空格排队节点名称${'n'.repeat(120)}`
+    const longInstanceName = `排队长名称实例${'i'.repeat(80)}`
+    const queued = instance('wf-queued-long', longInstanceName, {
+      nodes: [{ id: 'n1', name: longNodeName, type: 'AI', status: 'QUEUED' }],
+      lastNodeName: longNodeName,
+      lastNodeStatus: 'QUEUED',
+      currentNodeNames: [],
+    })
+    h.useHomeOverview.mockReturnValue({
+      data: {
+        controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
+        workflowInstances: [queued],
+      },
+      loading: false,
+      error: undefined,
+      refetch: vi.fn(),
+    })
+    h.connection = connection([queued], null, false)
+    h.useQuery.mockImplementation(() => ({
+      data: h.connection ? { workflowInstances: h.connection } : undefined,
+      loading: false,
+      error: undefined,
+      fetchMore: h.fetchMore,
+      refetch: vi.fn(),
+    }))
+
+    const screen = await renderWithProviders(<WorkflowsIndexPage />, { withToaster: false })
+
+    await expect.element(screen.getByText(longInstanceName)).toBeVisible()
+    const badge = screen.getByTestId('workflow-index-status')
+    await expect.element(badge).toHaveTextContent('排队中')
+    expect(badge.element()).toHaveAttribute('data-status', 'QUEUED')
+    expectNoHorizontalOverflow(document.documentElement)
+    const card = screen.getByText(longInstanceName).element().closest('button') as HTMLElement | null
+    expect(card).not.toBeNull()
+    expectNoHorizontalOverflow(card)
+
+    await screen.getByRole('radio', { name: /存在执行中或返工中的节点/ }).click()
+    await expect.element(screen.getByText(longInstanceName)).toBeVisible()
+    expectNoHorizontalOverflow(document.documentElement)
+  })
 })

@@ -22,7 +22,7 @@ export interface WorkflowInstanceFilterOption {
 export const WORKFLOW_INSTANCE_FILTERS: WorkflowInstanceFilterOption[] = [
   { key: 'all', label: '全部', description: '展示全部实例' },
   { key: 'pending', label: '待审批', description: '待审批（人类节点待办）' },
-  { key: 'running', label: '执行中', description: '存在执行中或返工中的节点' },
+  { key: 'running', label: '执行中', description: '存在执行中或返工中的节点（含排队中节点）' },
   { key: 'abnormal', label: '异常', description: '控制器不可用或存在失败/重试用尽节点' },
   { key: 'other', label: '其他', description: '其他（未开始、已完成等）' },
 ]
@@ -48,11 +48,20 @@ export function instanceFilterBucket(instance: WorkflowInstanceSummaryData): Wor
     return 'pending'
   }
 
-  // 3. 执行中：非异常且非待审批，且存在运行/返工链路信号
+  // 3. 执行中：非异常且非待审批，且存在运行/返工/排队链路信号
   if (instance.currentNodeNames.length > 0) return 'running'
-  if (nodes?.some((node) => node.status === 'RUNNING' || node.status === 'REWORK' || node.status === 'REJECT')) {
+  if (
+    nodes?.some(
+      (node) =>
+        node.status === 'RUNNING' ||
+        node.status === 'REWORK' ||
+        node.status === 'REJECT' ||
+        node.status === 'QUEUED',
+    )
+  ) {
     return 'running'
   }
+  if (!nodes && instance.lastNodeStatus === 'QUEUED') return 'running'
 
   return 'other'
 }

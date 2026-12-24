@@ -867,7 +867,7 @@ export const FAIL_NODE = `
 export const RESTART_NODE = `
   mutation RestartNode($instanceId: ID!, $nodeId: ID!, $agentConfig: AgentNodeConfigInput) {
     restartNode(instanceId: $instanceId, nodeId: $nodeId, agentConfig: $agentConfig) {
-      id nodeKey name status sessionId failInfo { reason source }
+      id nodeKey name status sessionId queuedAt queuePosition failInfo { reason source }
     }
   }
 `;

@@ -69,6 +69,7 @@ const STATUS_TO_GQL: Record<string, string> = {
 /** 内部 API 的小写用途 → GraphQL 大写枚举 */
 const PURPOSE_TO_GQL: Record<string, string> = {
   idle: 'IDLE',
+  harness: 'HARNESS',
   'admin-task': 'ADMIN_TASK',
   workflow: 'WORKFLOW',
   session: 'SESSION',
@@ -77,6 +78,7 @@ const PURPOSE_TO_GQL: Record<string, string> = {
 /** GraphQL 大写用途 → 内部 API 小写用途 */
 const GQL_TO_PURPOSE: Record<string, string> = {
   IDLE: 'idle',
+  HARNESS: 'harness',
   ADMIN_TASK: 'admin-task',
   WORKFLOW: 'workflow',
   SESSION: 'session',

@@ -88,6 +88,50 @@ describe('AdminBillingClient', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it('deliverRevokeByHostOnce classifies statuses and timeout without throwing', async () => {
+    let status = 200;
+    const { baseUrl, requests } = await startServer((_req, res) => {
+      res.statusCode = status;
+      res.end('{"revoked":1}');
+    });
+    const client = new AdminBillingClient({ baseUrl, token: TOKEN, timeoutMs: 50 });
+
+    expect(await client.deliverRevokeByHostOnce('host-1')).toEqual({ ok: true });
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]!.body)).toEqual({ cloudHostId: 'host-1' });
+
+    status = 400;
+    expect(await client.deliverRevokeByHostOnce('bad')).toMatchObject({
+      ok: false,
+      retryable: false,
+      status: 400,
+    });
+    status = 503;
+    expect(await client.deliverRevokeByHostOnce('host-1')).toMatchObject({
+      ok: false,
+      retryable: true,
+      status: 503,
+    });
+
+    const unconfigured = new AdminBillingClient({ baseUrl: '', token: TOKEN });
+    expect(await unconfigured.deliverRevokeByHostOnce('host-1')).toMatchObject({
+      ok: false,
+      retryable: false,
+    });
+
+    const hanging = await startServer(() => {});
+    const timeoutClient = new AdminBillingClient({ baseUrl: hanging.baseUrl, token: TOKEN, timeoutMs: 30 });
+    expect(await timeoutClient.deliverRevokeByHostOnce('host-1')).toMatchObject({
+      ok: false,
+      retryable: true,
+    });
+
+    const badClient = new AdminBillingClient({ baseUrl: 'http://127.0.0.1:1', token: 'secret-token', timeoutMs: 100 });
+    const network = await badClient.deliverRevokeByHostOnce('host-1');
+    expect(network).toMatchObject({ ok: false, retryable: true });
+    expect(network.ok === false && network.error).not.toContain('secret-token');
+  });
+
   it('ADMIN_API_URL 未配置时 no-op', async () => {
     const { baseUrl, requests } = await startServer((_req, res) => {
       res.statusCode = 200;

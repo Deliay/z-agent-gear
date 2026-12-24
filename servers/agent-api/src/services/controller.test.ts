@@ -7,6 +7,11 @@ vi.mock('../models/controller.js', () => ({
     findOneAndUpdate: vi.fn(),
     deleteOne: vi.fn(),
   },
+  DEFAULT_MAX_CONCURRENT_WORKFLOWS: 2,
+  MIN_MAX_CONCURRENT_WORKFLOWS: 1,
+  MAX_MAX_CONCURRENT_WORKFLOWS: 100,
+  normalizeMaxConcurrentWorkflows: (raw: unknown) =>
+    typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 100 ? raw : 2,
 }));
 
 vi.mock('../models/controller-key.js', () => ({
@@ -55,6 +60,8 @@ vi.mock('./cloud-host-issues-linkage.js', () => ({
 }));
 
 import { controllerService } from '../services/controller.js';
+import { workflowConcurrencyScheduler } from './workflow/workflow-concurrency-scheduler.js';
+import { runWithWorkspace } from './workspace-context.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { McpServer } from '../models/mcp-server.js';
@@ -529,5 +536,104 @@ describe('ControllerService', () => {
         customMcpServerIds: [existingCustomId],
       });
     });
+  });
+});
+
+
+describe('ControllerService.setMaxConcurrentWorkflows (T-WCQ-CTRL)', () => {
+  const controllerId = '507f1f77bcf86cd799439011';
+
+  function makeDoc(existing: unknown = 2) {
+    const state: { maxConcurrentWorkflows?: number } = { maxConcurrentWorkflows: existing as number };
+    const doc = {
+      set: vi.fn((key: string, value: unknown) => {
+        if (key === 'maxConcurrentWorkflows') state.maxConcurrentWorkflows = value as number;
+      }),
+      save: vi.fn().mockResolvedValue(undefined),
+      toObject: vi.fn(() => ({
+        _id: { toString: () => controllerId },
+        name: 'My Machine',
+        hostname: 'dev-machine',
+        type: 'local',
+        status: 'online',
+        keyId: { toString: () => 'key1' },
+        version: '1.0.0',
+        maxConcurrentWorkflows: state.maxConcurrentWorkflows,
+        lastHeartbeatAt: null,
+        createdAt: new Date('2024-01-01'),
+        updatedAt: new Date('2024-01-01'),
+      })),
+    };
+    return doc;
+  }
+
+  it('rejects invalid values before any DB access with exact message', async () => {
+    for (const invalid of [0, -1, 101, 1.5, Number.NaN]) {
+      await expect(
+        controllerService.setMaxConcurrentWorkflows('user1', controllerId, invalid),
+      ).rejects.toThrow('maxConcurrentWorkflows must be an integer between 1 and 100');
+    }
+    expect(Controller.findOne).not.toHaveBeenCalled();
+  });
+
+  it('rejects read-only workspace before DB access with zero side effects', async () => {
+    const readonly = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    await expect(
+      runWithWorkspace(readonly, () =>
+        controllerService.setMaxConcurrentWorkflows('user1', controllerId, 3),
+      ),
+    ).rejects.toThrow('global workspace is read-only');
+    expect(Controller.findOne).not.toHaveBeenCalled();
+  });
+
+  it('returns null when controller not found or invisible', async () => {
+    vi.mocked(Controller.findOne).mockResolvedValue(null as never);
+    await expect(
+      controllerService.setMaxConcurrentWorkflows('user1', controllerId, 3),
+    ).resolves.toBeNull();
+    await expect(
+      controllerService.setMaxConcurrentWorkflows('user1', 'not-an-object-id', 3),
+    ).resolves.toBeNull();
+  });
+
+  it('saves valid value, maps normalized field and wakes scheduler', async () => {
+    const doc = makeDoc(2);
+    const wake = vi.spyOn(workflowConcurrencyScheduler, 'wake').mockImplementation(() => undefined);
+    vi.mocked(Controller.findOne).mockResolvedValue(doc as never);
+    const result = await controllerService.setMaxConcurrentWorkflows('user1', controllerId, 100);
+    expect(doc.set).toHaveBeenCalledWith('maxConcurrentWorkflows', 100);
+    expect(doc.save).toHaveBeenCalledTimes(1);
+    expect(result?.maxConcurrentWorkflows).toBe(100);
+    expect(wake).toHaveBeenCalledWith(controllerId);
+    wake.mockRestore();
+  });
+
+  it('normalizes missing/legacy invalid value to 2 in mapController', async () => {
+    vi.mocked(Controller.find).mockReturnValue({
+      sort: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([
+        {
+          _id: { toString: () => 'ctrl-legacy' },
+          name: 'Legacy',
+          hostname: 'legacy-host',
+          type: 'local',
+          status: 'online',
+          keyId: { toString: () => 'key1' },
+          version: '1.0.0',
+          maxConcurrentWorkflows: 999,
+          createdAt: new Date('2024-01-01'),
+          updatedAt: new Date('2024-01-01'),
+        },
+      ]),
+    } as never);
+    const mapped = await controllerService.findAllByUser('user1');
+    expect(mapped[0]?.maxConcurrentWorkflows).toBe(2);
   });
 });

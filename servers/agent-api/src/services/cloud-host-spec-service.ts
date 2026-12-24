@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import { logger as rootLogger } from '../observability/logger.js';
 import { CloudHostSpec } from '../models/cloud-host-spec.js';
 import { getWorkspaceContext } from '../services/workspace-context.js';
-import { billingClient, type SpecQuoteWire } from './billing-client.js';
+import { billingClient } from './billing-client.js';
+import { getCachedSpecQuote } from './cloud-host-spec-quote-cache.js';
 
 /** 前台可见规格（契约 `CloudHostSpec`）。 */
 export interface CloudHostSpecDTO {
@@ -173,7 +174,7 @@ export class CloudHostSpecService {
   }): Promise<CloudHostSpecQuoteDTO> {
     const tenantId = this.resolveTenantId();
     const [quote, account] = await Promise.allSettled([
-      billingClient.getSpecQuote({
+      getCachedSpecQuote({
         cpu: spec.cpu,
         memoryGi: spec.memoryGi,
         ephemeralStorageGi: spec.ephemeralStorageGi,
@@ -196,7 +197,7 @@ export class CloudHostSpecService {
     memoryGi: number;
     ephemeralStorageGi: number;
   }): Promise<number> {
-    const quote: SpecQuoteWire = await billingClient.getSpecQuote(spec);
+    const quote = await getCachedSpecQuote(spec);
     return quote.hourlyCredits;
   }
 }

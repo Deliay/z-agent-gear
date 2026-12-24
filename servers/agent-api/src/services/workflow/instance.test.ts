@@ -1665,7 +1665,19 @@ describe('WorkflowInstanceService.deleteInstance', () => {
     // 先标记删除（阻断引擎/兜底），再删会话
     expect(WorkflowInstance.updateOne).toHaveBeenCalledWith(
       { _id: 'inst-1' },
-      { $set: { deletedAt: expect.any(Date) } },
+      {
+        $set: expect.objectContaining({
+          deletedAt: expect.any(Date),
+          concurrencySlotHeld: false,
+          concurrencySlotAcquiredAt: null,
+          queueControllerId: null,
+          queueSeq: null,
+          queueQueuedAt: null,
+          queueClaimedAt: null,
+          queueClaimExpiresAt: null,
+          queueClaimToken: null,
+        }),
+      },
     );
     expect(vi.mocked(WorkflowInstance.updateOne).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(sessionService.delete).mock.invocationCallOrder[0],

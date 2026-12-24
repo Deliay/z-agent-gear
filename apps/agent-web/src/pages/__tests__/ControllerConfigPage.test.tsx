@@ -93,6 +93,16 @@ vi.mock('@/components/settings/McpDefaultSection', () => ({
   ),
 }));
 
+vi.mock('@/components/settings/ControllerWorkflowConcurrencySection', () => ({
+  default: ({ controllerId, controllerStatus }: { controllerId: string; controllerStatus?: string | null }) => (
+    <div
+      data-testid="controller-workflow-concurrency-section"
+      data-controller-id={controllerId}
+      data-controller-status={controllerStatus ?? ''}
+    />
+  ),
+}));
+
 vi.mock('@/components/cloud-host/RepoWorkflowSection', () => ({
   default: ({ controllerId, controllerVersion }: { controllerId: string; controllerVersion?: string | null }) => (
     <div data-testid="repo-workflow-section" data-controller-id={controllerId} data-version={controllerVersion} />
@@ -857,6 +867,8 @@ describe('ControllerConfigPage 工作组件版本区块（T-UPG-W）', () => {
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(3 * 60 * 1000 + 2000);
       expect(mockToastError).toHaveBeenCalledWith('升级超时，可重试或等待自动升级');
+      expect(mockToastError).toHaveBeenCalledTimes(1);
+      expect(mockToastSuccess).not.toHaveBeenCalled();
 
       const callsBeforeUnmount = mockClientQuery.mock.calls.length;
       unmount();
@@ -885,6 +897,335 @@ describe('ControllerConfigPage 工作组件版本区块（T-UPG-W）', () => {
       expect(mockToastError).toHaveBeenCalledWith('云容器未在线，请稍后重试或等待自动升级'),
     );
     expect(screen.getByRole('button', { name: '立即升级' })).toBeEnabled();
+  });
+
+  it('T-UIR-CTRL1 慢查询在途 ≤1：上一次结束后才排下一次，推进多个 2s 不并发', async () => {
+    vi.useFakeTimers();
+    try {
+      mockMutate.mockResolvedValue({ data: { upgradeCloudHostAgentGear: { accepted: true } } });
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const resolvers: Array<(value: unknown) => void> = [];
+      mockClientQuery.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            resolvers.push((value) => {
+              inFlight -= 1;
+              resolve(value);
+            });
+          }),
+      );
+      renderWithHost(
+        makeCloudHost({
+          agentGearVersion: {
+            currentVersion: '2.20.0',
+            latestVersion: '2.21.0',
+            upgradeAvailable: true,
+            autoUpdateIntervalMinutes: 10,
+          },
+        }),
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockClientQuery).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(mockClientQuery).toHaveBeenCalledTimes(1);
+      expect(maxInFlight).toBe(1);
+
+      resolvers.shift()?.({
+        data: {
+          cloudHost: {
+            agentGearVersion: {
+              currentVersion: '2.20.0',
+              latestVersion: '2.21.0',
+              upgradeAvailable: true,
+              autoUpdateIntervalMinutes: 10,
+            },
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(mockClientQuery).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockClientQuery).toHaveBeenCalledTimes(2);
+      expect(maxInFlight).toBe(1);
+
+      resolvers.shift()?.({
+        data: {
+          cloudHost: {
+            agentGearVersion: {
+              currentVersion: '2.21.0',
+              latestVersion: '2.21.0',
+              upgradeAvailable: false,
+              autoUpdateIntervalMinutes: 10,
+            },
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockToastSuccess).toHaveBeenCalledWith('工作组件已升级到 2.21.0');
+      expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('T-UIR-CTRL2 版本收敛成功提示仅一次，后续轮询不再触发', async () => {
+    vi.useFakeTimers();
+    try {
+      mockMutate.mockResolvedValue({ data: { upgradeCloudHostAgentGear: { accepted: true } } });
+      mockClientQuery.mockResolvedValue({
+        data: {
+          cloudHost: {
+            agentGearVersion: {
+              currentVersion: '2.21.0',
+              latestVersion: '2.21.0',
+              upgradeAvailable: false,
+              autoUpdateIntervalMinutes: 10,
+            },
+          },
+        },
+      });
+      renderWithHost(
+        makeCloudHost({
+          agentGearVersion: {
+            currentVersion: '2.20.0',
+            latestVersion: '2.21.0',
+            upgradeAvailable: true,
+            autoUpdateIntervalMinutes: 10,
+          },
+        }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+      expect(mockToastSuccess).toHaveBeenCalledWith('工作组件已升级到 2.21.0');
+      const queryCalls = mockClientQuery.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(mockClientQuery.mock.calls.length).toBe(queryCalls);
+      expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('T-UIR-CTRL4a 升级 mutation 返回前卸载：不启动旧检查、不提示、不写旧状态', async () => {
+    let resolveMutation: ((value: unknown) => void) | undefined;
+    mockMutate.mockReturnValue(
+      new Promise((resolve) => {
+        resolveMutation = resolve;
+      }),
+    );
+    const { unmount } = renderWithHost(
+      makeCloudHost({
+        agentGearVersion: {
+          currentVersion: '2.20.0',
+          latestVersion: '2.21.0',
+          upgradeAvailable: true,
+          autoUpdateIntervalMinutes: 10,
+        },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
+    await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+    unmount();
+    resolveMutation?.({ data: { upgradeCloudHostAgentGear: { accepted: true } } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockClientQuery).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it('T-UIR-CTRL4b 升级 mutation 返回前切换 cloudHost.id：不启动旧主机检查与提示，状态复位', async () => {
+    let resolveMutation: ((value: unknown) => void) | undefined;
+    mockMutate.mockReturnValue(
+      new Promise((resolve) => {
+        resolveMutation = resolve;
+      }),
+    );
+    const version = {
+      currentVersion: '2.20.0',
+      latestVersion: '2.21.0',
+      upgradeAvailable: true,
+      autoUpdateIntervalMinutes: 10,
+    };
+    mockControllers([
+      makeController({ type: 'cloud', cloudHost: makeCloudHost({ id: 'cloud-1', agentGearVersion: version }) }),
+    ]);
+    const { rerender } = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
+    await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+
+    mockControllers([
+      makeController({ type: 'cloud', cloudHost: makeCloudHost({ id: 'cloud-2', agentGearVersion: version }) }),
+    ]);
+    rerender(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    resolveMutation?.({ data: { upgradeCloudHostAgentGear: { accepted: true } } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockClientQuery).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '立即升级' })).toBeEnabled();
+  });
+
+  it('T-UIR-CTRL4c 升级 mutation 返回前切换 controllerId：不启动旧检查与提示', async () => {
+    let resolveMutation: ((value: unknown) => void) | undefined;
+    mockMutate.mockReturnValue(
+      new Promise((resolve) => {
+        resolveMutation = resolve;
+      }),
+    );
+    const version = {
+      currentVersion: '2.20.0',
+      latestVersion: '2.21.0',
+      upgradeAvailable: true,
+      autoUpdateIntervalMinutes: 10,
+    };
+    const controllers = [
+      makeController({
+        id: 'ctrl-1',
+        type: 'cloud',
+        cloudHost: makeCloudHost({ id: 'cloud-1', controllerId: 'ctrl-1', agentGearVersion: version }),
+      }),
+      makeController({
+        id: 'ctrl-2',
+        type: 'cloud',
+        cloudHost: makeCloudHost({ id: 'cloud-2', controllerId: 'ctrl-2', agentGearVersion: version }),
+      }),
+    ];
+    mockControllers(controllers);
+    const { rerender } = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
+    await waitFor(() => expect(mockMutate).toHaveBeenCalled());
+    rerender(<ControllerConfigPage controllerId="ctrl-2" onBack={vi.fn()} />);
+    resolveMutation?.({ data: { upgradeCloudHostAgentGear: { accepted: true } } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockClientQuery).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it('T-UIR-CTRL5 切换 cloudHost.id 取消旧轮询调度，不再继续请求', async () => {
+    vi.useFakeTimers();
+    try {
+      mockMutate.mockResolvedValue({ data: { upgradeCloudHostAgentGear: { accepted: true } } });
+      mockClientQuery.mockResolvedValue({
+        data: {
+          cloudHost: {
+            agentGearVersion: {
+              currentVersion: '2.20.0',
+              latestVersion: '2.21.0',
+              upgradeAvailable: true,
+              autoUpdateIntervalMinutes: 10,
+            },
+          },
+        },
+      });
+      const version = {
+        currentVersion: '2.20.0',
+        latestVersion: '2.21.0',
+        upgradeAvailable: true,
+        autoUpdateIntervalMinutes: 10,
+      };
+      mockControllers([
+        makeController({ type: 'cloud', cloudHost: makeCloudHost({ id: 'cloud-1', agentGearVersion: version }) }),
+      ]);
+      const { rerender } = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: '立即升级' }));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      const callsBeforeSwitch = mockClientQuery.mock.calls.length;
+      expect(callsBeforeSwitch).toBeGreaterThanOrEqual(2);
+
+      mockControllers([
+        makeController({ type: 'cloud', cloudHost: makeCloudHost({ id: 'cloud-2', agentGearVersion: version }) }),
+      ]);
+      rerender(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(mockClientQuery.mock.calls.length).toBe(callsBeforeSwitch);
+      expect(mockToastSuccess).not.toHaveBeenCalled();
+      expect(mockToastError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('T-UIR-CTRL6 GET_CONTROLLERS 仅在云容器 STARTING/STOPPING 且未软删时 pollInterval=3000', async () => {
+    const cases: Array<{ host: CloudHostData; expected: number }> = [
+      { host: makeCloudHost({ status: 'STARTING' }), expected: 3000 },
+      { host: makeCloudHost({ status: 'STOPPING' }), expected: 3000 },
+      { host: makeCloudHost({ status: 'RUNNING' }), expected: 0 },
+      { host: makeCloudHost({ status: 'STOPPED' }), expected: 0 },
+      { host: makeCloudHost({ status: 'FAILED' }), expected: 0 },
+      {
+        host: makeCloudHost({ status: 'STARTING', deletedAt: '2026-01-01T00:00:00Z' }),
+        expected: 0,
+      },
+    ];
+    const latestOptions = () => mockUseQuery.mock.calls.at(-1)?.[1] as { pollInterval?: number } | undefined;
+    for (const item of cases) {
+      mockControllers([
+        makeController({ type: 'cloud', cloudHost: item.host }),
+      ]);
+      const { unmount } = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+      await waitFor(() => expect(latestOptions()?.pollInterval).toBe(item.expected));
+      unmount();
+    }
+
+    // 本地控制器不轮询
+    mockControllers([
+      makeController({ type: 'local', cloudHost: makeCloudHost({ status: 'STARTING' }) }),
+    ]);
+    const local = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    await waitFor(() => expect(latestOptions()?.pollInterval).toBe(0));
+    local.unmount();
+  });
+
+  it('T-UIR-CTRL7 状态更新为稳定后条件轮询归 0 且最新数据可见', async () => {
+    const version = {
+      currentVersion: '2.21.0',
+      latestVersion: '2.21.0',
+      upgradeAvailable: false,
+      autoUpdateIntervalMinutes: 10,
+    };
+    mockControllers([
+      makeController({
+        type: 'cloud',
+        cloudHost: makeCloudHost({
+          status: 'STARTING',
+          name: '启动中云容器',
+          agentGearVersion: version,
+        }),
+      }),
+    ]);
+    const { rerender } = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    const latestOptions = () => mockUseQuery.mock.calls.at(-1)?.[1] as { pollInterval?: number } | undefined;
+    await waitFor(() => expect(latestOptions()?.pollInterval).toBe(3000));
+    expect(screen.getByTestId('cloud-host-panel')).toHaveTextContent('启动中');
+
+    mockControllers([
+      makeController({
+        type: 'cloud',
+        cloudHost: makeCloudHost({
+          status: 'RUNNING',
+          activeSessionCount: 3,
+          failureReason: null,
+          agentGearVersion: version,
+        }),
+      }),
+    ]);
+    rerender(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    await waitFor(() => expect(latestOptions()?.pollInterval).toBe(0));
+    const panel = screen.getByTestId('cloud-host-panel');
+    expect(panel).toHaveTextContent('运行中');
+    expect(panel).toHaveTextContent('3');
   });
 });
 
@@ -986,5 +1327,72 @@ describe('ControllerConfigPage 本地控制器能力开放（#613）', () => {
 
     fireEvent.click(screen.getByText('mock-workspace-created'));
     await waitFor(() => expect(mockClientQuery).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('ControllerConfigPage 工作流并发页签（T-WFQ-CONFIG）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsMobile.mockReturnValue(false);
+  });
+
+  it('本地控制器展示「工作流并发」页签，默认不挂载，切换后按需渲染并发组件', () => {
+    mockControllers([makeController({ id: 'ctrl-1', type: 'local' })]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    const tab = screen.getByTestId('config-tab-concurrency');
+    expect(tab).toHaveTextContent('工作流并发');
+    expect(screen.queryByTestId('controller-workflow-concurrency-section')).not.toBeInTheDocument();
+
+    fireEvent.click(tab);
+    const section = screen.getByTestId('controller-workflow-concurrency-section');
+    expect(section).toHaveAttribute('data-controller-id', 'ctrl-1');
+    expect(section).toHaveAttribute('data-controller-status', 'online');
+  });
+
+  it('云容器展示「工作流并发」页签并挂载并发组件', () => {
+    mockControllers([
+      makeController({
+        id: 'ctrl-cloud',
+        type: 'cloud',
+        cloudHost: makeCloudHost({ controllerId: 'ctrl-cloud' }),
+      }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-cloud" onBack={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId('config-tab-concurrency'));
+    const section = screen.getByTestId('controller-workflow-concurrency-section');
+    expect(section).toHaveAttribute('data-controller-id', 'ctrl-cloud');
+    expect(section).toHaveAttribute('data-controller-status', 'online');
+  });
+
+  it('其它控制器类型不展示「工作流并发」页签', () => {
+    mockControllers([makeController({ id: 'ctrl-1', type: 'github' })]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    expect(screen.queryByTestId('config-tab-concurrency')).not.toBeInTheDocument();
+  });
+});
+
+describe('ControllerConfigPage 并发页签透传控制器离线状态', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsMobile.mockReturnValue(false);
+  });
+
+  it('控制器离线时向并发设置组件传递 controllerStatus=offline', () => {
+    mockControllers([
+      makeController({ id: 'ctrl-1', type: 'local', status: 'offline' }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('config-tab-concurrency'));
+
+    const section = screen.getByTestId('controller-workflow-concurrency-section');
+    expect(section).toHaveAttribute('data-controller-id', 'ctrl-1');
+    expect(section).toHaveAttribute('data-controller-status', 'offline');
   });
 });

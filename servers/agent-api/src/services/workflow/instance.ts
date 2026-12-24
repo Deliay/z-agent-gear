@@ -8,6 +8,7 @@ import { legacyFindOneWorkingDirectory, workingDirectoryFieldFilter } from '../w
 import { Session } from '../../models/session.js';
 import { sessionService } from '../session.js';
 import { workflowEngine } from './engine.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import { validateTemplateGraph } from './template.js';
 import { validateAgentConfigs } from './configured.js';
 import { resolveWorkflowIsolationMode } from './isolation.js';
@@ -524,6 +525,9 @@ class WorkflowInstanceService {
     if (!node) {
       throw new Error(`工作流实例中不存在节点：${nodeId}`);
     }
+    if (node.status === 'QUEUED') {
+      throw new Error(`节点「${node.name}」排队中，不可修改（仅从未开始过的节点可编辑）`);
+    }
 
     // 入参校验（编辑入口与模板/实例化同口径，避免非法快照落库）
     if (input.name !== undefined) {
@@ -684,6 +688,9 @@ class WorkflowInstanceService {
       const curNode = cur?.nodes.find((n) => n.nodeId === nodeId);
       if (!curNode) {
         throw new Error(`工作流实例中不存在节点：${nodeId}`);
+      }
+      if (curNode.status === 'QUEUED') {
+        throw new Error(`节点「${curNode.name}」排队中，不可修改（仅从未开始过的节点可编辑）`);
       }
       throw new Error(`节点「${curNode.name}」已开始，不可修改（仅从未开始过的节点可编辑）`);
     }
@@ -1105,7 +1112,39 @@ class WorkflowInstanceService {
       if (!instance) {
         throw new Error('工作流实例不存在或无权限');
       }
-      await WorkflowInstance.updateOne({ _id: id }, { $set: { deletedAt: new Date() } });
+      const oldQueueControllerId = instance.queueControllerId ? String(instance.queueControllerId) : null;
+      const oldControllerId = instance.controllerId ? String(instance.controllerId) : null;
+      // 清理槽位/队列/预约租约及节点排队/返工上下文字段，一次性持久化；释放旧控制器名额
+      const clearedNodes = (instance.nodes ?? []).map((node) => ({
+        ...node,
+        queuedAt: null,
+        queueIntent: null,
+        queueTargetStatus: null,
+        queueReworkReason: null,
+        queueReworkFromNodeId: null,
+      }));
+      await WorkflowInstance.updateOne(
+        { _id: id },
+        {
+          $set: {
+            deletedAt: new Date(),
+            concurrencySlotHeld: false,
+            concurrencySlotAcquiredAt: null,
+            queueControllerId: null,
+            queueSeq: null,
+            queueQueuedAt: null,
+            queueClaimedAt: null,
+            queueClaimExpiresAt: null,
+            queueClaimToken: null,
+            nodes: clearedNodes,
+          },
+        },
+      );
+      // 持久化后立即异步唤醒旧控制器（不等待会话/Worktree 清理）
+      workflowConcurrencyScheduler.wake(oldControllerId);
+      if (oldQueueControllerId && oldQueueControllerId !== oldControllerId) {
+        workflowConcurrencyScheduler.wake(oldQueueControllerId);
+      }
       // 删除即解除 PR 联动
       await this.unregisterPrHandlers(id, 'DELETED');
       // 根进程域释放（平台侧递归收尾 + 控制器 scope:release），先于会话删除与 Worktree 清理；

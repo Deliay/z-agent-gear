@@ -342,7 +342,7 @@ export type CloudContainerStatus =
   | 'EXITED'
   | 'FAILED';
 
-export type CloudContainerPurpose = 'IDLE' | 'ADMIN_TASK' | 'WORKFLOW' | 'SESSION';
+export type CloudContainerPurpose = 'IDLE' | 'HARNESS' | 'ADMIN_TASK' | 'WORKFLOW' | 'SESSION';
 
 export interface CloudContainerData {
   id: string;

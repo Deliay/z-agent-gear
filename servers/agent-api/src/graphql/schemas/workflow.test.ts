@@ -256,3 +256,36 @@ describe('NodeHarnessMappingInput 接续 Mode/Model 双写守卫', () => {
     }
   });
 });
+
+describe('WorkflowNodeStatus.QUEUED 与排队字段契约双写守卫（T-WCQ-SCHEMA1）', () => {
+  it('两份 SDL 的 WorkflowNodeStatus 均含 QUEUED 且 WorkflowNode 含 queuedAt/queuePosition 可空字段', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const doc = parse(source);
+      const enumDef = doc.definitions.find(
+        (item) => item.kind === 'EnumTypeDefinition' && item.name.value === 'WorkflowNodeStatus',
+      );
+      expect(enumDef).toBeDefined();
+      const values =
+        enumDef && enumDef.kind === 'EnumTypeDefinition'
+          ? enumDef.values?.map((value) => value.name.value) ?? []
+          : [];
+      expect(values).toContain('QUEUED');
+      const node = doc.definitions.find(
+        (item) => item.kind === 'ObjectTypeDefinition' && item.name.value === 'WorkflowNode',
+      );
+      expect(node).toBeDefined();
+      const fields =
+        node && node.kind === 'ObjectTypeDefinition'
+          ? new Map(node.fields?.map((field) => [field.name.value, field]))
+          : new Map();
+      for (const name of ['queuedAt', 'queuePosition']) {
+        const field = fields.get(name);
+        expect(field, `WorkflowNode.${name}`).toBeDefined();
+        expect(field!.type.kind).toBe('NamedType');
+        if (field!.type.kind === 'NamedType') {
+          expect(field!.type.name.value).toBe(name === 'queuedAt' ? 'String' : 'Int');
+        }
+      }
+    }
+  });
+});

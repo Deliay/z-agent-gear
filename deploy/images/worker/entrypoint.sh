@@ -20,7 +20,7 @@
 #
 # 连接参数：
 #   ZAG_SERVER_ENDPOINT / ZAG_CONTROLLER_KEY（cloud-controller /worker）
-#   ZAG_HOST_ENDPOINT / ZAG_HOST_KEY（controller-api 标准连接，仅云电脑模式）
+#   ZAG_HOST_ENDPOINT / ZAG_HOST_KEY（controller-api 标准连接，仅云容器模式）
 # 可选开关：
 #   ZAG_SKIP_AGENT_GEAR_UPDATE=1  跳过全部自更新（启动与每轮），但仍保活重启
 #   ZAG_AGENT_GEAR_AUTO_UPDATE_INTERVAL_MS  周期自升级检查间隔（毫秒；默认 600000，0 禁用，非法值回退默认）
@@ -47,7 +47,7 @@
 # 镜像不再预装任何主目录工具链，PVC 挂载 /home/worker 后由入口统一重建：
 # - bootstrap_home 按「产物存在且可执行」幂等安装 nvm（内网 git 仓库）/ Node.js（归档恢复的完整主目录直接跳过）；
 # - ensure_pnpm / update_agent_gear 补齐 pnpm / agent-gear；
-# - ZAG_STORAGE_HOME=1 时任一步失败 → fail-fast（Job 失败 → 创建云电脑失败 → 存储回滚）；
+# - ZAG_STORAGE_HOME=1 时任一步失败 → fail-fast（Job 失败 → 创建云容器失败 → 存储回滚）；
 # - 未设置时失败仅告警，继续保活（自举完整时为 no-op）。
 # 所有安装命令均经 run_as_worker 以 worker 用户执行，确保 /home/worker 下产物属主为 worker。
 set -euo pipefail

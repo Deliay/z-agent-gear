@@ -53,6 +53,14 @@ export interface AppConfig {
   storagePvcPrefix: string;
   /** 归档 PVC 名称前缀（`ARCHIVE_PVC_PREFIX`，默认 `zag-archive-`）。 */
   archivePvcPrefix: string;
+  /** 生命周期回调 Outbox 轮询间隔（`CLOUD_CALLBACK_POLL_INTERVAL_MS`，默认 2000）。 */
+  callbackPollIntervalMs: number;
+  /** 回调 Outbox 租约时长（`CLOUD_CALLBACK_LEASE_MS`，默认 30000）。 */
+  callbackLeaseMs: number;
+  /** 回调可重试最大尝试次数（`CLOUD_CALLBACK_MAX_ATTEMPTS`，默认 60）。 */
+  callbackMaxAttempts: number;
+  /** 回调指数退避上限（`CLOUD_CALLBACK_BACKOFF_MAX_MS`，默认 60000）。 */
+  callbackBackoffMaxMs: number;
 }
 
 function toInt(value: string | undefined, fallback: number): number {
@@ -140,6 +148,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ),
     storagePvcPrefix: (env.STORAGE_PVC_PREFIX ?? '').trim() || 'zag-storage-',
     archivePvcPrefix: (env.ARCHIVE_PVC_PREFIX ?? '').trim() || 'zag-archive-',
+    callbackPollIntervalMs: toPositiveIntStrict(
+      env.CLOUD_CALLBACK_POLL_INTERVAL_MS,
+      'CLOUD_CALLBACK_POLL_INTERVAL_MS',
+      2000,
+    ),
+    callbackLeaseMs: toPositiveIntStrict(
+      env.CLOUD_CALLBACK_LEASE_MS,
+      'CLOUD_CALLBACK_LEASE_MS',
+      30000,
+    ),
+    callbackMaxAttempts: toPositiveIntStrict(
+      env.CLOUD_CALLBACK_MAX_ATTEMPTS,
+      'CLOUD_CALLBACK_MAX_ATTEMPTS',
+      60,
+    ),
+    callbackBackoffMaxMs: toPositiveIntStrict(
+      env.CLOUD_CALLBACK_BACKOFF_MAX_MS,
+      'CLOUD_CALLBACK_BACKOFF_MAX_MS',
+      60000,
+    ),
   };
 }
 

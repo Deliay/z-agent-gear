@@ -20,6 +20,8 @@ export const workflowTypeDefs = `#graphql
   enum WorkflowNodeStatus {
     INITIALIZING
     READY
+    # 排队中：受控执行节点等待控制器并发槽位；不创建会话，不支持人工完成/打回/立即失败/重启/编辑
+    QUEUED
     RUNNING
     DONE
     REJECT
@@ -241,6 +243,12 @@ export const workflowTypeDefs = `#graphql
     # 节点主会话（subagentId=null）最近一次 usage_update.used；
     # 仅 AI 节点、状态为 DONE 且存在 sessionId 时有值；只读派生字段，不落库。
     tokenUsage: Int
+    # 进入 QUEUED 的时间（ISO 字符串）；非排队态为 null；出队后清空
+    queuedAt: String
+    # 派生只读字段：该节点所属实例在控制器 FIFO 队列中的当前排位（1-based）；
+    # 仅 node.status=QUEUED 且有有效队列项时有值，否则为 null；不落库。
+    # 同一实例的多个 QUEUED 节点共享同一排位。
+    queuePosition: Int
   }
 
   type BlackboardEntry {

@@ -4,6 +4,7 @@ import { configuredWorkflowService } from '../../services/workflow/configured.js
 import { normalizeWorkflowIsolationPreference } from '../../models/configured-workflow.js';
 import { repoTemplateService } from '../../services/workflow/repo-templates.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
+import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { listWorkflowInstancePage } from '../../services/workflow/instance-page.js';
 import { buildWorkflowInstanceListProjection } from '../workflow-instance-projection.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
@@ -104,7 +105,29 @@ export function mapConfigured(doc: Doc) {
   };
 }
 
-function mapInstanceNode(node: Doc) {
+export interface QueueNodeContext {
+  instanceId: string;
+  queueControllerId: string | null;
+  queueSeq: number | null;
+  queueClaimedAt: Date | string | null;
+  concurrencySlotHeld: boolean;
+  queueQueuedAt: Date | string | null;
+}
+
+function buildQueueContext(doc: Doc): QueueNodeContext {
+  const queueSeq =
+    typeof doc.queueSeq === 'number' && Number.isFinite(doc.queueSeq) ? doc.queueSeq : null;
+  return {
+    instanceId: toId(doc._id) ?? toId(doc.id) ?? '',
+    queueControllerId: toId(doc.queueControllerId),
+    queueSeq,
+    queueClaimedAt: (doc.queueClaimedAt as Date | string | null | undefined) ?? null,
+    concurrencySlotHeld: doc.concurrencySlotHeld === true,
+    queueQueuedAt: (doc.queueQueuedAt as Date | string | null | undefined) ?? null,
+  };
+}
+
+function mapInstanceNode(node: Doc, queueContext?: QueueNodeContext) {
   const rejectInfo = node.rejectInfo as Doc | null | undefined;
   const failInfo = node.failInfo as Doc | null | undefined;
   const agentConfig = node.agentConfig as Doc | null | undefined;
@@ -147,6 +170,8 @@ function mapInstanceNode(node: Doc) {
     failInfo: failInfo?.reason
       ? { reason: failInfo.reason, source: failInfo.source, at: toIso(failInfo.at) }
       : null,
+    queuedAt: toIso(node.queuedAt),
+    ...(queueContext ? { __queueContext: queueContext } : {}),
   };
 }
 
@@ -181,6 +206,7 @@ function mapAdditionalPrompts(raw: unknown) {
 export function mapInstance(doc: Doc) {
   // 缺失 blackboardUpdatedAt 记录时的稳定兜底：实例 updatedAt → createdAt（不回写数据库）
   const stableFallbackIso = toIso(doc.updatedAt) ?? toIso(doc.createdAt);
+  const queueContext = buildQueueContext(doc);
   return {
     id: toId(doc._id),
     configuredWorkflowId: toId(doc.configuredWorkflowId),
@@ -198,7 +224,7 @@ export function mapInstance(doc: Doc) {
     archived: Boolean(doc.archivedAt),
     workflowWorktreePath: doc.workflowWorktreePath ?? null,
     workflowWorktreeBranch: doc.workflowWorktreeBranch ?? null,
-    nodes: ((doc.nodes as Doc[]) ?? []).map(mapInstanceNode),
+    nodes: ((doc.nodes as Doc[]) ?? []).map((node) => mapInstanceNode(node, queueContext)),
     blackboard: mapBlackboardEntries(doc.blackboard, doc.blackboardUpdatedAt, stableFallbackIso),
     blackboardTrash: mapBlackboardEntries(doc.blackboardTrash, doc.blackboardUpdatedAt, stableFallbackIso),
     additionalPrompts: mapAdditionalPrompts(doc.additionalPrompts),
@@ -232,6 +258,30 @@ async function wrap<T>(fn: () => Promise<T>): Promise<T> {
     if (err instanceof GraphQLError) throw err;
     throw new GraphQLError((err as Error).message);
   }
+}
+
+async function withQueuedNodeContext(
+  instanceId: string,
+  node: Doc,
+  fallbackInstance?: Doc,
+): Promise<Doc> {
+  const mapped = mapInstanceNode(node);
+  if (node.status !== 'QUEUED') return mapped;
+  let context: QueueNodeContext | undefined;
+  if (fallbackInstance) {
+    context = buildQueueContext(fallbackInstance);
+  } else {
+    try {
+      const doc = (await (WorkflowInstance as any)
+        .findById(instanceId)
+        .select('queueControllerId queueSeq queueQueuedAt queueClaimedAt concurrencySlotHeld')
+        .lean()) as Doc | null;
+      if (doc) context = buildQueueContext({ ...doc, _id: instanceId });
+    } catch {
+      context = undefined;
+    }
+  }
+  return context ? { ...mapped, __queueContext: context } : mapped;
 }
 
 export const workflowResolvers = {
@@ -459,13 +509,13 @@ export const workflowResolvers = {
     ) => {
       const userId = requireUser(context);
       return wrap(async () => {
-        const { node } = await workflowInstanceService.updateNode(
+        const { instance, node } = await workflowInstanceService.updateNode(
           userId,
           args.instanceId,
           args.nodeId,
           args.input as never,
         );
-        return mapInstanceNode(node as unknown as Doc);
+        return mapInstanceNode(node as unknown as Doc, buildQueueContext(instance as unknown as Doc));
       });
     },
     completeHumanNode: async (
@@ -474,11 +524,15 @@ export const workflowResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
-      return wrap(async () =>
-        mapInstanceNode(
-          (await workflowInstanceService.completeHumanNode(userId, args.instanceId, args.nodeId, args.input)) as unknown as Doc,
-        ),
-      );
+      return wrap(async () => {
+        const node = (await workflowInstanceService.completeHumanNode(
+          userId,
+          args.instanceId,
+          args.nodeId,
+          args.input,
+        )) as unknown as Doc;
+        return withQueuedNodeContext(args.instanceId, node);
+      });
     },
     rejectNode: async (
       _parent: unknown,
@@ -486,11 +540,15 @@ export const workflowResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
-      return wrap(async () =>
-        mapInstanceNode(
-          (await workflowInstanceService.rejectNode(userId, args.instanceId, args.nodeId, args.reason)) as unknown as Doc,
-        ),
-      );
+      return wrap(async () => {
+        const node = (await workflowInstanceService.rejectNode(
+          userId,
+          args.instanceId,
+          args.nodeId,
+          args.reason,
+        )) as unknown as Doc;
+        return withQueuedNodeContext(args.instanceId, node);
+      });
     },
     restartNode: async (
       _parent: unknown,
@@ -498,11 +556,15 @@ export const workflowResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
-      return wrap(async () =>
-        mapInstanceNode(
-          (await workflowInstanceService.restartNode(userId, args.instanceId, args.nodeId, args.agentConfig)) as unknown as Doc,
-        ),
-      );
+      return wrap(async () => {
+        const node = (await workflowInstanceService.restartNode(
+          userId,
+          args.instanceId,
+          args.nodeId,
+          args.agentConfig,
+        )) as unknown as Doc;
+        return withQueuedNodeContext(args.instanceId, node);
+      });
     },
     failNode: async (
       _parent: unknown,
@@ -510,11 +572,15 @@ export const workflowResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
-      return wrap(async () =>
-        mapInstanceNode(
-          (await workflowInstanceService.failNode(userId, args.instanceId, args.nodeId, args.reason)) as unknown as Doc,
-        ),
-      );
+      return wrap(async () => {
+        const node = (await workflowInstanceService.failNode(
+          userId,
+          args.instanceId,
+          args.nodeId,
+          args.reason,
+        )) as unknown as Doc;
+        return withQueuedNodeContext(args.instanceId, node);
+      });
     },
     deleteWorkflowInstance: async (_parent: unknown, args: { id: string }, context: AuthContext) => {
       const userId = requireUser(context);
@@ -694,6 +760,17 @@ export const workflowResolvers = {
       const loaders = context.loaders;
       if (!loaders) return null;
       return loaders.tokenUsage.load(String(parent.sessionId));
+    },
+    queuePosition: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (parent.status !== 'QUEUED') return null;
+      const ctx = parent.__queueContext as QueueNodeContext | undefined;
+      if (!ctx) return null;
+      if (!ctx.queueControllerId || ctx.queueSeq === null) return null;
+      if (ctx.queueClaimedAt != null || ctx.concurrencySlotHeld === true) return null;
+      const loaders = context.loaders;
+      if (!loaders?.queuePositionByInstance) return null;
+      const key = `${ctx.queueControllerId}:${ctx.instanceId}`;
+      return loaders.queuePositionByInstance.load(key);
     },
   },
 };

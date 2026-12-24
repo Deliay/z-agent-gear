@@ -25,6 +25,14 @@ vi.mock('@xyflow/react', async (importOriginal) => {
     children?: React.ReactNode
     nodesDraggable?: boolean
     fitViewOptions?: { maxZoom?: number }
+    nodes?: Array<{
+      id: string
+      data?: {
+        status?: string
+        queuePosition?: number | null
+        queuedAt?: string | null
+      }
+    }>
   }) => {
     useEffect(() => {
       props.onInit?.({
@@ -41,6 +49,17 @@ vi.mock('@xyflow/react', async (importOriginal) => {
         data-nodes-draggable={String(props.nodesDraggable)}
         data-max-zoom={String(props.fitViewOptions?.maxZoom)}
       >
+        {props.nodes?.map((node) => (
+          <div
+            key={node.id}
+            data-testid={`flow-node-${node.id}`}
+            data-status={node.data?.status ?? ''}
+            data-queue-position={
+              node.data?.queuePosition != null ? String(node.data.queuePosition) : ''
+            }
+            data-queued-at={node.data?.queuedAt ?? ''}
+          />
+        ))}
         {props.children}
       </div>
     )
@@ -58,6 +77,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
         data-testid="minimap-mock"
         data-mask-color={props.maskColor}
         data-node-color={props.nodeColor?.({ data: { status: 'READY', type: 'AI' } })}
+        data-queued-color={props.nodeColor?.({ data: { status: 'QUEUED', type: 'AI' } })}
       />
     ),
     ViewportPortal: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
@@ -91,6 +111,8 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string }): WorkflowNo
     rejectInfo: null,
     failInfo: null,
     tokenUsage: null,
+    queuedAt: null,
+    queuePosition: null,
     ...overrides,
   }
 }
@@ -245,5 +267,49 @@ describe('画布 chrome 与交互（T-GC-C13 ~ C16）', () => {
     const mini = screen.getByTestId('minimap-mock')
     expect(mini.getAttribute('data-mask-color')).toContain('70%')
     expect(mini.getAttribute('data-node-color')).toBe('var(--color-muted-foreground)')
+  })
+
+  it('T-WFQ-GRAPH QUEUED 节点不开启执行窗口定位，MiniMap 使用 --color-queued', async () => {
+    render(
+      <WorkflowGraphView
+        instance={instance([
+          node({ id: 'q1', type: 'AI', status: 'QUEUED', queuePosition: 1 }),
+          node({ id: 'r1', type: 'AI', status: 'READY', dependsOn: ['q1'] }),
+        ])}
+      />,
+    )
+    expect(screen.getByTestId('minimap-mock').getAttribute('data-queued-color')).toBe(
+      'var(--color-queued)',
+    )
+    expect(screen.getByTestId('graph-focus-active')).toBeDisabled()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(flowApi.fitView).not.toHaveBeenCalled()
+  })
+})
+
+describe('WorkflowGraphView 轮询合并排队字段（T-WFQ-GRAPH-POLL）', () => {
+  it('QUEUED 节点仅排位前移或进入排队时间刷新时，画布节点数据同步更新', async () => {
+    const t1 = new Date(2026, 11, 23, 8, 30).toISOString()
+    const t2 = new Date(2026, 11, 23, 8, 45).toISOString()
+    const makeQueuedInstance = (queuePosition: number, queuedAt: string) =>
+      instance([
+        node({ id: 'q1', type: 'AI', status: 'QUEUED', queuedAt, queuePosition }),
+        node({ id: 'q2', type: 'AI', status: 'QUEUED', queuedAt: t1, queuePosition: 4 }),
+      ])
+
+    const view = render(<WorkflowGraphView instance={makeQueuedInstance(3, t1)} />)
+    expect(screen.getByTestId('flow-node-q1')).toHaveAttribute('data-queue-position', '3')
+    expect(screen.getByTestId('flow-node-q1')).toHaveAttribute('data-queued-at', t1)
+    expect(screen.getByTestId('flow-node-q2')).toHaveAttribute('data-queue-position', '4')
+
+    // 5s 轮询：q1 排位 3 → 2，进入排队时间 t1 → t2；q2 未变化
+    view.rerender(<WorkflowGraphView instance={makeQueuedInstance(2, t2)} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('flow-node-q1')).toHaveAttribute('data-queue-position', '2')
+      expect(screen.getByTestId('flow-node-q1')).toHaveAttribute('data-queued-at', t2)
+    })
+    expect(screen.getByTestId('flow-node-q2')).toHaveAttribute('data-queue-position', '4')
+    expect(screen.getByTestId('flow-node-q2')).toHaveAttribute('data-queued-at', t1)
   })
 })

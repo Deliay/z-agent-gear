@@ -38,6 +38,10 @@ import {
   RabbitMqTransport,
 } from './services/billing-event-publisher.js';
 import { BillingOutbox } from './models/billing-outbox.js';
+import { CallbackOutbox } from './models/callback-outbox.js';
+import { MongoCallbackOutboxRepository } from './services/callback-outbox-repository.js';
+import { CallbackOutboxDispatcher } from './services/callback-outbox-dispatcher.js';
+import { buildEventId } from './services/callback-delivery.js';
 import { internalAuth } from './middleware/internal-auth.js';
 import { createInternalRouter } from './routes/internal-api.js';
 import { assembleHarnessSpecs } from './services/harness-specs.js';
@@ -46,6 +50,7 @@ import * as migration001CloudcontainersTenantId from './migrations/001-cloudcont
 import * as migration002CloudcontainersWorkspaceId from './migrations/002-cloudcontainers-workspace-id.js';
 import * as migration003CloudStorageOperations from './migrations/003-cloud-storage-operations.js';
 import * as migration004HarnessSecrets from './migrations/004-harness-secrets.js';
+import * as migration005CloudcontainersInspectionIndexes from './migrations/005-cloudcontainers-inspection-indexes.js';
 
 export interface CloudControllerApp {
   app: express.Express;
@@ -65,33 +70,6 @@ export interface CloudControllerApp {
  */
 export function harnessTerminalStatus(status: string, mustFailure = false): 'stopped' | 'failed' {
   return status === 'failed' || mustFailure ? 'failed' : 'stopped';
-}
-
-/** harness 生命周期回调重试（agent-api/admin-api 短暂不可达时退避；最终失败由外层钩子再重试并记 error）。 */
-export async function retryHarnessCallback(
-  label: string,
-  task: () => Promise<void>,
-  logger: ObservationLogger = rootLogger,
-  delays: readonly number[] = [0, 250, 1000, 3000],
-): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < delays.length; attempt += 1) {
-    if (delays[attempt]! > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-    }
-    try {
-      await task();
-      return;
-    } catch (err) {
-      lastError = err;
-      logger.warn(
-        { component: 'harness', label, attempt: attempt + 1, maxAttempts: delays.length, err },
-        'harness callback failed, will retry',
-      );
-    }
-  }
-  logger.error({ component: 'harness', label, err: lastError }, 'harness callback failed after retries');
-  throw lastError;
 }
 
 export function createCloudControllerApp(options: { logger?: PinoLogger } = {}): CloudControllerApp {
@@ -170,6 +148,14 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     );
   }
 
+  const callbackOutboxRepository = new MongoCallbackOutboxRepository();
+  const callbackOutboxDispatcher = new CallbackOutboxDispatcher({
+    repository: callbackOutboxRepository,
+    agentApiClient,
+    adminBillingClient,
+    logger: logger.child({ component: 'callback-outbox-dispatcher' }) as unknown as ObservationLogger,
+  });
+
   // 云存储编排（PVC + 归档/恢复/用量/清理）：K8s 单一事实源，agent-api 不直连集群。
   const storageManager = new K8sStorageManager(k8sClient, {
     namespace: config.k8sNamespace,
@@ -245,13 +231,16 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
           billingError = err;
         }
         let callbackError: unknown;
-        if (container.purpose === 'harness' && container.hostId) {
+        if (container.purpose === 'harness' && container.hostId && agentApiClient.configured) {
           try {
-            await retryHarnessCallback(
-              `ready callback hostId=${container.hostId}`,
-              () => agentApiClient.notifyReady(container.hostId!),
-              logger,
-            );
+            await callbackOutboxRepository.enqueue({
+              eventId: buildEventId('cloud-host.ready', container.hostId, container.id),
+              target: 'agent-api',
+              eventType: 'cloud-host.ready',
+              hostId: container.hostId,
+              containerId: container.id,
+              payload: {},
+            });
           } catch (err) {
             callbackError = err;
           }
@@ -296,29 +285,40 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
               archiveSkipped: fresh.storageArchiveSkipped ?? null,
             });
           }
-          try {
-            await retryHarnessCallback(
-              `terminal callback hostId=${container.hostId}`,
-              () =>
-                agentApiClient.notifyTerminal(
-                  container.hostId!,
-                  status,
-                  container.exitReason ?? undefined,
-                  terminalStorage,
-                ),
-              logger,
-            );
-          } catch (err) {
-            callbackError = err;
+          if (agentApiClient.configured) {
+            const payload: Record<string, unknown> = {
+              status,
+              ...(container.exitReason !== null && container.exitReason !== undefined
+                ? { reason: container.exitReason }
+                : {}),
+              ...(terminalStorage ? { storage: terminalStorage } : {}),
+            };
+            try {
+              await callbackOutboxRepository.enqueue({
+                eventId: buildEventId('cloud-host.terminal', container.hostId, container.id),
+                target: 'agent-api',
+                eventType: 'cloud-host.terminal',
+                hostId: container.hostId,
+                containerId: container.id,
+                payload,
+              });
+            } catch (err) {
+              callbackError = err;
+            }
           }
-          try {
-            await retryHarnessCallback(
-              `revoke-by-host hostId=${container.hostId}`,
-              () => adminBillingClient.revokeByHost(container.hostId!),
-              logger,
-            );
-          } catch (err) {
-            callbackError = callbackError ?? err;
+          if (adminBillingClient.configured) {
+            try {
+              await callbackOutboxRepository.enqueue({
+                eventId: buildEventId('billing.revoke-by-host', container.hostId, container.id),
+                target: 'admin-api',
+                eventType: 'billing.revoke-by-host',
+                hostId: container.hostId,
+                containerId: container.id,
+                payload: { cloudHostId: container.hostId },
+              });
+            } catch (err) {
+              callbackError = callbackError ?? err;
+            }
           }
         }
         if (billingError) throw billingError;
@@ -443,6 +443,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
         migration002CloudcontainersWorkspaceId,
         migration003CloudStorageOperations,
         migration004HarnessSecrets,
+        migration005CloudcontainersInspectionIndexes,
       ]);
     } catch (err) {
       logger.warn({ err }, 'runMigrations failed (non-fatal)');
@@ -453,6 +454,13 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
       await BillingOutbox.syncIndexes();
     } catch (err) {
       logger.warn({ component: 'billing', err }, 'billing outbox syncIndexes failed (fatal)');
+      throw err;
+    }
+    // 生命周期回调 Outbox 索引（eventId 唯一）必须可用后才启动投递器，失败 fail-fast。
+    try {
+      await CallbackOutbox.syncIndexes();
+    } catch (err) {
+      logger.warn({ component: 'callback-outbox', err }, 'callback outbox syncIndexes failed (fatal)');
       throw err;
     }
     // Issue #446：把落库的 harness secret 恢复到进程内 SecretStore（随容器创建落库、
@@ -470,6 +478,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
       logger.error({ component: 'harness', err }, 'failed to restore harness secrets');
     }
     billingPublisher.start();
+    callbackOutboxDispatcher.start();
     await statusSync.start();
     await new Promise<void>((resolve) => {
       httpServer.listen(config.port, resolve);
@@ -491,6 +500,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     await containerService.drainBillingHooks();
     await storageService.drainArchiveTasks();
     await billingPublisher.stop();
+    await callbackOutboxDispatcher.stop();
     io.close();
     await new Promise<void>((resolve) => {
       httpServer.close(() => resolve());

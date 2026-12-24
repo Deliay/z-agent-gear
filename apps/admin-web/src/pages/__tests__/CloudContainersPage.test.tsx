@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import CloudContainersPage from '@/pages/CloudContainersPage';
 
 const mocks = vi.hoisted(() => ({
@@ -7,6 +7,14 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   destroy: vi.fn(),
   refetch: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock('sonner', () => ({
+  toast: {
+    error: (...args: unknown[]) => mocks.toastError(...args),
+    success: vi.fn(),
+  },
 }));
 
 vi.mock('@apollo/client', () => ({
@@ -140,9 +148,37 @@ function setupContainers(
   });
 }
 
+const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+function setHidden(value: boolean) {
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+}
+
+function mainQueryOptions() {
+  const calls = mocks.useQuery.mock.calls.filter(
+    (call) => !String(call[0]).includes('AdminCloudContainerWorkloadLogs') && !String(call[0]).includes('AdminCloudWorkloads'),
+  );
+  return calls.at(-1)?.[1] as { pollInterval?: number } | undefined;
+}
+
+function logsQueryOptions() {
+  const calls = mocks.useQuery.mock.calls.filter((call) =>
+    String(call[0]).includes('AdminCloudContainerWorkloadLogs'),
+  );
+  return calls.at(-1)?.[1] as { pollInterval?: number; skip?: boolean } | undefined;
+}
+
 describe('CloudContainersPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setHidden(false);
+  });
+
+  afterEach(() => {
+    if (originalHidden) {
+      Object.defineProperty(document, 'hidden', originalHidden);
+    } else {
+      delete (document as unknown as Record<string, unknown>).hidden;
+    }
   });
 
   it('T-W1: lists container fields and polls every 10s', () => {
@@ -270,6 +306,7 @@ describe('CloudContainersPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(mocks.refetch).toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it('T-W6: keeps degraded data (no full-page error) when a poll fails after data loaded', () => {
@@ -286,6 +323,7 @@ describe('CloudContainersPage', () => {
 
     expect(screen.getByText('zag-worker-abc123')).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.toastError).toHaveBeenCalledWith('poll failed');
   });
 
   it('T-FW4: multi-selects workloads preserving chosen order and submits ids', async () => {
@@ -339,6 +377,7 @@ describe('CloudContainersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '启动' }));
 
     expect(screen.getByText('运行环境（standard）')).toBeDefined();
+    expect(screen.queryByText('Harness（harness）')).toBeNull();
     expect(screen.queryByText('容器运行时实例（harness）')).toBeNull();
     unmount();
   });
@@ -356,7 +395,7 @@ describe('CloudContainersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '启动' }));
 
     expect(screen.getByText('运行环境（standard）')).toBeDefined();
-    expect(screen.getByText('容器运行时实例（harness）')).toBeDefined();
+    expect(screen.getByText('Harness（harness）')).toBeDefined();
     expect(screen.getByRole('checkbox', { name: 'Docker' })).toBeDefined();
     expect(screen.getByRole('checkbox', { name: 'OpenCode' })).toBeDefined();
   });
@@ -634,4 +673,203 @@ describe('CloudContainersPage', () => {
     expect(screen.getByText('启动容器运行时实例')).toBeDefined();
     expect((screen.getByLabelText('版本') as HTMLInputElement).value).toBe('20');
   });
+
+  it('T-CCT-PAGE1: pauses 10s polling while hidden and refetches once when visible again', () => {
+    setupData({ containers: [container()] });
+    render(<CloudContainersPage />);
+    expect(mainQueryOptions()).toMatchObject({ pollInterval: 10000 });
+
+    mocks.refetch.mockClear();
+    setHidden(true);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(mainQueryOptions()).toMatchObject({ pollInterval: 0 });
+    expect(mocks.refetch).not.toHaveBeenCalled();
+
+    setHidden(false);
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(mainQueryOptions()).toMatchObject({ pollInterval: 10000 });
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-CCT-PAGE2: dedupes refresh failure toasts, allows new errors and resets after success', () => {
+    let mainState = {
+      data: {
+        adminCloudContainers: [container()],
+        adminCloudContainerControlPlane: { online: true, message: null },
+      },
+      loading: false,
+      error: new Error('poll failed') as Error | undefined,
+      refetch: mocks.refetch,
+    };
+    mocks.useQuery.mockImplementation((doc: unknown) => {
+      const source = String(doc);
+      if (source.includes('AdminCloudContainerWorkloadLogs')) {
+        return { data: { adminCloudContainerWorkloadLogs: [] }, loading: false, error: undefined, refetch: mocks.refetch };
+      }
+      if (source.includes('AdminCloudWorkloads')) {
+        return { data: { adminCloudWorkloads: [] }, loading: false, error: undefined, refetch: mocks.refetch };
+      }
+      return mainState;
+    });
+    const { rerender } = render(<CloudContainersPage />);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenLastCalledWith('poll failed');
+    expect(screen.getByText('zag-worker-abc123')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // 同一错误跨轮询刷新（新 data 引用）不重复提示
+    mainState = {
+      ...mainState,
+      data: {
+        adminCloudContainers: [container()],
+        adminCloudContainerControlPlane: { online: true, message: null },
+      },
+    };
+    rerender(<CloudContainersPage />);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+
+    // 不同错误可提示
+    mainState = { ...mainState, error: new Error('network down') };
+    rerender(<CloudContainersPage />);
+    expect(mocks.toastError).toHaveBeenCalledTimes(2);
+    expect(mocks.toastError).toHaveBeenLastCalledWith('network down');
+
+    // 成功刷新（error 清除）后重置节流
+    mainState = { ...mainState, error: undefined };
+    rerender(<CloudContainersPage />);
+    mainState = { ...mainState, error: new Error('poll failed') };
+    rerender(<CloudContainersPage />);
+    expect(mocks.toastError).toHaveBeenCalledTimes(3);
+    expect(mocks.toastError).toHaveBeenLastCalledWith('poll failed');
+  });
+
+  it('T-CCT-PAGE3: falls back to the generic refresh failure message when error.message is empty', () => {
+    mocks.useQuery.mockReturnValue({
+      data: {
+        adminCloudContainers: [container()],
+        adminCloudContainerControlPlane: { online: true, message: null },
+      },
+      loading: false,
+      error: new Error('   '),
+      refetch: mocks.refetch,
+    });
+    render(<CloudContainersPage />);
+    expect(mocks.toastError).toHaveBeenCalledWith('数据刷新失败');
+  });
+
+  it('T-CCT-PAGE4: disables force destroy for terminal containers but keeps logs accessible', () => {
+    setupData({
+      containers: [
+        container({ id: 'c-ex', name: 'exited-one', status: 'EXITED' }),
+        container({ id: 'c-fail', name: 'failed-one', status: 'FAILED' }),
+        container({ id: 'c-des', name: 'destroying-one', status: 'DESTROYING' }),
+      ],
+      logs: [workloadLog({ containerId: 'c-ex' })],
+    });
+    render(<CloudContainersPage />);
+
+    for (const name of ['exited-one', 'failed-one', 'destroying-one']) {
+      const button = screen.getByRole('button', { name: `强制销毁 ${name}` });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(screen.queryByText('强制销毁容器运行时实例')).toBeNull();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '工作负载日志 exited-one' }));
+    expect(screen.getByText('工作负载执行日志')).toBeDefined();
+  });
+
+  it('T-CCT-PAGE5: keeps force destroy available for all non-terminal statuses', async () => {
+    mocks.destroy.mockResolvedValue({});
+    for (const status of ['CREATING', 'CONNECTING', 'INITIALIZING', 'ONLINE'] as const) {
+      setupData({ containers: [container({ status })] });
+      const { unmount } = render(<CloudContainersPage />);
+      const button = screen.getByRole('button', { name: '强制销毁 zag-worker-abc123' });
+      expect(button).not.toBeDisabled();
+      fireEvent.click(button);
+      expect(screen.getByText('强制销毁容器运行时实例')).toBeDefined();
+      fireEvent.click(screen.getByRole('button', { name: '强制销毁' }));
+      await waitFor(() =>
+        expect(mocks.destroy).toHaveBeenCalledWith(expect.objectContaining({ variables: { id: 'c1' } })),
+      );
+      mocks.destroy.mockClear();
+      unmount();
+    }
+  });
+
+  it('T-CCT-PAGE6: passes the latest container status into the logs dialog so polling stops on terminal status', () => {
+    setupData({
+      containers: [container({ status: 'ONLINE' })],
+      logs: [workloadLog({ status: 'RUNNING' })],
+    });
+    const { rerender } = render(<CloudContainersPage />);
+    fireEvent.click(screen.getByRole('button', { name: '工作负载日志 zag-worker-abc123' }));
+    expect(logsQueryOptions()).toMatchObject({ pollInterval: 5000, skip: false });
+
+    setupData({
+      containers: [container({ status: 'EXITED', exitedAt: '2026-10-14T12:00:00Z' })],
+      logs: [workloadLog({ status: 'RUNNING' })],
+    });
+    rerender(<CloudContainersPage />);
+    expect(logsQueryOptions()).toMatchObject({ pollInterval: 0, skip: false });
+  });
+
+  it('T-CCT-PAGE7: closes the destroy confirmation and blocks submission when the container becomes terminal', () => {
+    setupData({ containers: [container({ status: 'ONLINE' })] });
+    const { rerender } = render(<CloudContainersPage />);
+    fireEvent.click(screen.getByRole('button', { name: '强制销毁 zag-worker-abc123' }));
+    expect(screen.getByText('强制销毁容器运行时实例')).toBeDefined();
+
+    setupData({ containers: [container({ status: 'DESTROYING' })] });
+    rerender(<CloudContainersPage />);
+    expect(screen.queryByText('强制销毁容器运行时实例')).toBeNull();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+  });
+
+  it('T-CPSA-WEB1: HARNESS 用途展示为 Harness，其余用途文案保持现状', () => {
+    setupContainers([
+      container({ id: 'c-harness', name: 'zag-worker-harness', purpose: 'HARNESS' }),
+      container({ id: 'c-idle', name: 'zag-worker-idle', purpose: 'IDLE' }),
+      container({ id: 'c-admin', name: 'zag-worker-admin', purpose: 'ADMIN_TASK' }),
+      container({ id: 'c-workflow', name: 'zag-worker-workflow', purpose: 'WORKFLOW' }),
+      container({ id: 'c-session', name: 'zag-worker-session', purpose: 'SESSION' }),
+    ]);
+    render(<CloudContainersPage />);
+
+    const harnessRow = screen.getByText('zag-worker-harness').closest('tr') as HTMLElement;
+    expect(within(harnessRow).getByText('Harness')).toBeDefined();
+    expect(within(harnessRow).queryByText('idle')).toBeNull();
+
+    expect(
+      within(screen.getByText('zag-worker-idle').closest('tr') as HTMLElement).getByText('idle'),
+    ).toBeDefined();
+    expect(
+      within(screen.getByText('zag-worker-admin').closest('tr') as HTMLElement).getByText('后台任务'),
+    ).toBeDefined();
+    expect(
+      within(screen.getByText('zag-worker-workflow').closest('tr') as HTMLElement).getByText('工作流'),
+    ).toBeDefined();
+    expect(
+      within(screen.getByText('zag-worker-session').closest('tr') as HTMLElement).getByText('独立会话'),
+    ).toBeDefined();
+  });
+
+  it('T-CPSA-WEB2: 控制面离线降级视图仍将 HARNESS 展示为 Harness 并保留离线提示', () => {
+    setupContainers(
+      [container({ id: 'c-harness', name: 'zag-worker-harness', purpose: 'HARNESS' })],
+      { online: false, message: '控制面离线' },
+    );
+    render(<CloudContainersPage />);
+
+    expect(screen.getByText(/控制面离线/)).toBeDefined();
+    const harnessRow = screen.getByText('zag-worker-harness').closest('tr') as HTMLElement;
+    expect(within(harnessRow).getByText('Harness')).toBeDefined();
+    expect(within(harnessRow).queryByText('idle')).toBeNull();
+  });
+
 });

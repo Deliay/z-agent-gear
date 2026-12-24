@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, FileText, GitPullRequest, MessageSquare, Pencil, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
+import { Ban, Check, ChevronDown, ChevronRight, Clock, ExternalLink, FileText, GitPullRequest, MessageSquare, Pencil, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import {
   Sheet,
   SheetContent,
@@ -18,9 +18,10 @@ import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow'
 import {
   NODE_TYPE_LABELS,
   failSourceText,
-  nodeStatusLabel,
+  formatQueuedAt,
   nodeStatusVisual,
   retryProgressText,
+  workflowNodeQueueText,
 } from './WorkflowNodeTreeConstants'
 import { useFailNodeAction } from '@/hooks/useFailNodeAction'
 import HumanNodeActions from './HumanNodeActions'
@@ -130,7 +131,7 @@ function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = f
           data-testid="drawer-node-status"
           className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusVisual.badge}`}
         >
-          {nodeStatusLabel(node.status, node.type)}
+          {workflowNodeQueueText(node)}
         </span>
         {node.reworkCount > 0 && (
           <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-xs tabular-nums text-warning-text">
@@ -175,6 +176,46 @@ function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = f
           </Button>
         )}
       </div>
+
+      {/* 2. 排队中节点信息（等待控制器并发名额；无人工操作入口） */}
+      {node.status === 'QUEUED' && (
+        <section
+          data-testid="drawer-queue-section"
+          className="min-w-0 space-y-2 rounded-lg border border-dashed border-info/60 bg-card p-3"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-medium text-info-text">
+            <Clock className="size-3.5 shrink-0" />
+            <span>排队中</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <MetaCard
+              label="当前排位"
+              value={
+                <span data-testid="drawer-queue-position" className="tabular-nums">
+                  {typeof node.queuePosition === 'number' && node.queuePosition > 0
+                    ? `第 ${node.queuePosition} 位`
+                    : '排队中'}
+                </span>
+              }
+            />
+            <MetaCard
+              label="进入排队时间"
+              value={
+                <span
+                  data-testid="drawer-queue-at"
+                  className="tabular-nums"
+                  title={node.queuedAt ?? undefined}
+                >
+                  {formatQueuedAt(node.queuedAt) ?? '—'}
+                </span>
+              }
+            />
+          </div>
+          <p data-testid="drawer-queue-reason" className="text-xs wrap-anywhere text-muted-foreground">
+            等待控制器并发名额
+          </p>
+        </section>
+      )}
 
       {/* 2. 人类节点审批/打回前置（Signal Amber 裁决卡片） */}
       {actionable && (
@@ -516,7 +557,7 @@ export default function NodeDetailDrawer({
   const description =
     target?.type === 'node'
       ? node
-        ? `${node.stage} · ${nodeStatusLabel(node.status, node.type)}`
+        ? `${node.stage} · ${workflowNodeQueueText(node)}`
         : '节点不存在'
       : target?.type === 'resource'
         ? target.resource.kind === 'pr'

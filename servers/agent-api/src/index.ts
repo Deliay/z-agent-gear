@@ -12,6 +12,8 @@ import { httpContext } from './observability/http-context.js';
 import { typeDefs } from './graphql/schemas/index.js';
 import { resolvers } from './graphql/resolvers/index.js';
 import { createWorkflowInstanceLoaders } from './graphql/loaders/workflow-instance-loaders.js';
+import { startWorkflowConcurrencyRuntime } from './services/workflow/workflow-concurrency-runtime.js';
+import { createCloudHostLoaders } from './graphql/loaders/cloud-host-loaders.js';
 import { authenticateUser, resolveWorkspaceAccess } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
 import { getRedisClient } from './middleware/redis.js';
@@ -75,6 +77,9 @@ import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-clou
 import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
 import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044-session-review-status-created-at-index.js';
 import * as migration045ResourceScopeIndexes from './migrations/045-resource-scope-indexes.js';
+import * as migration049CloudHostCloudStorageQueryIndexes from './migrations/049-cloud-host-cloud-storage-query-indexes.js';
+import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-cloud-host-setup-github-running-index.js';
+import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -85,6 +90,7 @@ import { usePatNoStore } from './graphql/plugins/pat-no-store.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
 import { scheduleTenantSelfCheck } from './services/tenant-self-check.js';
 import { scheduleCloudStorageReconcile } from './services/cloud-storage-service.js';
+import { startCloudHostReconciler } from './services/cloud-host-reconciler.js';
 import { startAgentGearVersionRefresh } from './services/agent-gear-version.js';
 import { startSessionReviewSweeper } from './services/session-review-sweeper.js';
 import { valutService } from './services/valut-service.js';
@@ -151,6 +157,9 @@ const yoga = createYoga({
         loaders: requestAuth.user?.id
           ? createWorkflowInstanceLoaders({ userId: requestAuth.user.id })
           : undefined,
+        cloudHostLoaders: requestAuth.user?.id
+          ? createCloudHostLoaders({ userId: requestAuth.user.id })
+          : undefined,
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
@@ -167,6 +176,7 @@ const yoga = createYoga({
       workspaceAccess: workspace ?? null,
       userAgent: request.headers.get('user-agent'),
       loaders: createWorkflowInstanceLoaders({ userId: currentUser.id }),
+      cloudHostLoaders: createCloudHostLoaders({ userId: currentUser.id }),
     };
   },
   graphiql: true,
@@ -298,9 +308,19 @@ async function start() {
       migration043WorkgroupWorktreeModes,
       migration044SessionReviewStatusCreatedAtIndex,
       migration045ResourceScopeIndexes,
+      migration049CloudHostCloudStorageQueryIndexes,
+      migration050CloudHostSetupGithubRunningIndex,
+      migration051WorkflowConcurrencyIndexes,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
+  }
+
+  // 工作流并发调度运行时：启动对账（无条件回收残留预约/修复异常/补调度）→ 周期对账定时器
+  try {
+    await startWorkflowConcurrencyRuntime();
+  } catch (err) {
+    logger.warn({ component: 'workflow-concurrency-runtime', err }, 'workflow concurrency runtime start failed');
   }
 
   // 第三方登录配置自检（D1/D14）：存在启用中的 provider 且加密键/对外地址为缺省值时仅告警，不阻塞启动。
@@ -429,6 +449,8 @@ async function start() {
     scheduleTenantSelfCheck();
     // 云存储 ARCHIVING 对账（回调最终丢失兜底；定时器 unref，不阻塞退出）
     scheduleCloudStorageReconcile(config.cloudStorageReconcileMs);
+    // 中间态云容器定期对账（证据驱动收敛；interval<=0 不启动；timer unref）
+    startCloudHostReconciler(config.cloudHostReconcileIntervalMs);
     // agent-gear 最新版本刷新（启动即抓一次 + 周期刷新；interval=0 时仅启动一次）
     startAgentGearVersionRefresh();
     // Review 过期单后台兜底扫描（重启后遗留 PENDING 的权威收敛通道；interval=0 仅启动扫一次）

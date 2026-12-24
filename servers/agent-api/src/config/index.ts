@@ -22,8 +22,33 @@ function toOptionalBooleanWithWarn(name: string, value: string | undefined, fall
 }
 
 function toPositiveInt(value: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(value ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  if (value === undefined) return fallback;
+  const trimmed = value.trim();
+  if (trimmed === '') return fallback;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * 严格正整数解析（新增配置项）：缺省/空白取默认；显式非法（非数字/<=0/小数）fail-fast。
+ */
+function toPositiveIntStrict(value: string | undefined, envName: string, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${envName}: expected a positive integer, got "${value}"`);
+  }
+  return parsed;
+}
+
+/** 严格整数解析（允许 <=0 关闭语义；非数字/小数显式值 fail-fast）。 */
+function toIntegerStrict(value: string | undefined, envName: string, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+    throw new Error(`Invalid ${envName}: expected an integer, got "${value}"`);
+  }
+  return parsed;
 }
 
 /**
@@ -90,6 +115,11 @@ export const config = {
   harnessContainerTtlSeconds: toPositiveInt(process.env.HARNESS_CONTAINER_TTL_SECONDS, 86400),
   // cloud-controller 内部 API
   cloudControllerUrl: process.env.CLOUD_CONTROLLER_URL || '',
+  // 云容器销毁请求独立长超时（默认 180s，覆盖 post/停机/删 Job 重试；非法/缺省回落 180000）
+  cloudControllerDestroyTimeoutMs: toPositiveInt(
+    process.env.CLOUD_CONTROLLER_DESTROY_TIMEOUT_MS,
+    180_000,
+  ),
   // 容器内标准连接地址与模型网关地址（随创建请求下发，不落库）
   // PUBLIC：浏览器可达地址（如 PTY endpoint 下发）；INTERNAL：云容器/容器内可达地址，
   // 未配置时回退 PUBLIC（单地址部署保持既有行为）。
@@ -144,5 +174,58 @@ export const config = {
   controlPlaneMcpRateLimitPerMin: toPositiveInt(
     process.env.CONTROL_PLANE_MCP_RATE_LIMIT_PER_MIN,
     60,
+  ),
+  // 中间态云容器定期对账（<=0 关闭；周期 60s，陈旧阈值 120s，批次 50）
+  cloudHostReconcileIntervalMs: toIntegerStrict(
+    process.env.CLOUD_HOST_RECONCILE_INTERVAL_MS,
+    'CLOUD_HOST_RECONCILE_INTERVAL_MS',
+    60_000,
+  ),
+  cloudHostReconcileAfterMs: toPositiveIntStrict(
+    process.env.CLOUD_HOST_RECONCILE_AFTER_MS,
+    'CLOUD_HOST_RECONCILE_AFTER_MS',
+    120_000,
+  ),
+  cloudHostReconcileBatchSize: toPositiveIntStrict(
+    process.env.CLOUD_HOST_RECONCILE_BATCH_SIZE,
+    'CLOUD_HOST_RECONCILE_BATCH_SIZE',
+    50,
+  ),
+  // 分布式锁与模型刷新跨副本 single-flight
+  distributedLockTtlMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_TTL_MS,
+    'DISTRIBUTED_LOCK_TTL_MS',
+    30_000,
+  ),
+  distributedLockRenewIntervalMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_RENEW_INTERVAL_MS,
+    'DISTRIBUTED_LOCK_RENEW_INTERVAL_MS',
+    10_000,
+  ),
+  distributedLockWaitMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_WAIT_MS,
+    'DISTRIBUTED_LOCK_WAIT_MS',
+    30_000,
+  ),
+  distributedLockCallbackWaitMs: toPositiveIntStrict(
+    process.env.DISTRIBUTED_LOCK_CALLBACK_WAIT_MS,
+    'DISTRIBUTED_LOCK_CALLBACK_WAIT_MS',
+    4_000,
+  ),
+  modelRefreshPendingTtlMs: toPositiveIntStrict(
+    process.env.MODEL_REFRESH_PENDING_TTL_MS,
+    'MODEL_REFRESH_PENDING_TTL_MS',
+    300_000,
+  ),
+  // 工作流并发出队预约租约与周期对账（Issue #882；严格正整数，非法 fail-fast）
+  workflowDequeueClaimLeaseMs: toPositiveIntStrict(
+    process.env.WORKFLOW_DEQUEUE_CLAIM_LEASE_MS,
+    'WORKFLOW_DEQUEUE_CLAIM_LEASE_MS',
+    120_000,
+  ),
+  workflowConcurrencyReconcileIntervalMs: toPositiveIntStrict(
+    process.env.WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS,
+    'WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS',
+    10_000,
   ),
 };

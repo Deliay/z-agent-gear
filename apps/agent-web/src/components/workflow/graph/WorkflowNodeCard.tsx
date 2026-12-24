@@ -12,7 +12,12 @@ import {
   ShieldAlert,
   User,
 } from 'lucide-react'
-import { nodeStatusLabel, nodeStatusVisual } from '../WorkflowNodeTreeConstants'
+import {
+  formatQueuedAt,
+  nodeStatusLabel,
+  nodeStatusVisual,
+  workflowNodeQueueText,
+} from '../WorkflowNodeTreeConstants'
 import { useNodeSessionActivity, type NodeLiveActivity } from '@/hooks/useNodeSessionActivity'
 import { ResourceChips } from './ResourceChip'
 import { nodeDurationText } from './node-duration'
@@ -73,6 +78,12 @@ function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
     data.status === 'REJECT' ||
     data.status === 'REWORK'
   const startedTime = formatStartedTime(data.startedAt)
+  const queueText = workflowNodeQueueText({
+    status: data.status,
+    type: data.type,
+    queuePosition: data.queuePosition,
+  })
+  const queuedAtText = data.status === 'QUEUED' ? formatQueuedAt(data.queuedAt) : null
   // 运行中耗时为实时派生：1s 心跳仅在执行中节点上开启，结束时立即停表
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -212,6 +223,33 @@ function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
             >
               <Clock className="size-3 shrink-0" />
               {rightValue}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* 3. 按需底栏：排队中状态（静态视觉，不建连/无审批入口） */}
+      {data.status === 'QUEUED' && (
+        <div
+          data-testid={`node-queue-row-${data.nodeId}`}
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs"
+        >
+          <span
+            data-testid={`node-queue-text-${data.nodeId}`}
+            className="inline-flex min-w-0 max-w-full items-center gap-1 text-info-text"
+          >
+            <Clock className="size-3 shrink-0" />
+            <span className="min-w-0 truncate" title={queueText}>
+              {queueText}
+            </span>
+          </span>
+          {queuedAtText && (
+            <span
+              data-testid={`node-queue-at-${data.nodeId}`}
+              className="shrink-0 tabular-nums text-muted-foreground"
+              title={data.queuedAt ?? undefined}
+            >
+              进入排队 {queuedAtText}
             </span>
           )}
         </div>

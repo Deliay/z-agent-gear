@@ -311,6 +311,7 @@ export type CloudContainerInstalledWorkload = {
 
 export type CloudContainerPurpose =
   | 'ADMIN_TASK'
+  | 'HARNESS'
   | 'IDLE'
   | 'SESSION'
   | 'WORKFLOW';
