@@ -31,7 +31,7 @@ type: Permanent
 | G1 | 多窗格自由分屏工作台 | 会话级布局状态机支持对话 + 最多 2 个预览窗格（水平三列 / 右侧上下 / 对话与单预览块左右或上下）、标签跨窗格拖拽与右键移动/拆分、比例拖拽、预设模板（编码/前端调试/Review）、`localStorage` 版本化持久化与视口变化时的无损折叠恢复；终端/应用预览等有状态内容跨窗格移动不重建 |
 | G2 | 全局快速跳转 `Cmd/Ctrl+K` | `contracts/home.graphql` 新增 `quickJumpSearch(query, limit)` 只读检索（7 类实体），`MainLayout` 挂载唯一全局 `CommandPalette` 替代原 `QuickCreatePanel` 快捷键；服务端并行分源、模糊匹配、严格可见性复用、p95 检索预算 ≤200ms；客户端防抖、过期结果丢弃、快捷键捕获优先于 Monaco/xterm、IME 安全与焦点恢复；快捷动作复用既有对话框与当前会话命令注册表 |
 | G3 | 移动端 Web「Needs You」聚合收件箱 | `contracts/home.graphql` 新增 `needsYouInbox(limit)` 与 `HomeOverview.needsYouCount` 只读聚合查询；严格复用 5 个来源既有可见性/归属过滤；统一按截止时间与紧迫度排序；卡片内动作全部复用既有 GraphQL mutation（不新增写入口/持久化聚合）；成功/已处理/过期即时消解并刷新；轮询 + 既有用户 SSE + 页面可见性控制；语音听写复用现有能力 |
-| G4 | Web Push 深链联动 | 保留 Outbox 既有 `deepLink` 与 Webhook 语义；`NeedsYouItem.key` 约定稳定键，待办类通知追加可选 `data.needsYouKey`；Web Push 载荷携带 `needsYouKey` 时 Service Worker 打开 `/needs-you?focus=<key>`；原上下文深链继续可用；既有通知类别/事件/偏好不新增 |
+| G4 | Web Push 深链联动 | 保留 Outbox 既有 `deepLink` 与 Webhook 语义；`NeedsYouItem.key` 约定稳定键，待办类通知追加可选 `data.needsYouKey`；Web Push 载荷携带 `needsYouKey`（并在 `workspaceId` 非空时附带）时 Service Worker 打开 `/needs-you?focus=<key>&workspaceId=<id>`；原上下文深链继续可用；既有通知类别/事件/偏好/Webhook 白名单不新增 |
 | G5 | 协同与零回归 | 兼容 P0-3 `app`、P0-4 `pr`、P1-5 TUI 标签（未知 `kind` 可扩展）；既有 Review 自动打开、文件跟踪、终端上限、移动 Review/语音、新建会话/实例化工作流、首页/侧边栏轮询与只读/多租户边界保持 |
 
 ### 1.3 范围
@@ -170,8 +170,10 @@ type QuickJumpItem {
   subtitle: String
   # 站内路由（以 `/` 开头，不含外链/协议）；前端跳转前仍校验仅站内相对路径
   route: String!
-  # 当前请求工作区 id（用于前端丢弃切换工作区前的在途结果）
-  workspaceId: ID!
+  # 当前请求工作区 id（用于前端丢弃切换工作区前的在途结果）。
+  # 可空：有 WorkspaceContext 时返回当前工作区 id；无上下文（半迁移/无头单测）为 null，
+  # 前端仅在当前未确定工作区时接受该回退响应，否则丢弃。
+  workspaceId: ID
   # ISO 字符串；按实体最近更新时间（KB 文档语义见下），可能 null
   updatedAt: String
 }
@@ -195,8 +197,12 @@ enum NeedsYouKind {
 
 type NeedsYouPermissionPayload {
   requestId: String!
-  # 复用 contracts/agent-session.graphql 既有类型
+  # 复用 contracts/agent-session.graphql 既有类型；Mongo Mixed 映射前必须清洗：
+  # 仅当 toolCall 为对象且含非空字符串 toolCallId 时返回（字段按类型截取，缺失/畸形返回 null），
+  # 否则 toolCall=null（不导致非空字段序列化崩溃）。
   toolCall: PermissionToolCall
+  # 清洗后的合法选项：仅保留 optionId/name 为非空字符串且 kind ∈ PermissionOptionKind 的项，
+  # 丢弃畸形/未知 kind、按 optionId 去重，兜底为 []；不伪造选项。
   options: [PermissionOption!]!
 }
 
@@ -251,7 +257,10 @@ type NeedsYouItem {
   # workgroup:<workgroupId>:<memberSlug>
   key: ID!
   kind: NeedsYouKind!
-  # 来源实体主键（交互 id / review id / workflow node id / workgroup member id）
+  # 来源实体主键：PERMISSION/ELICITATION 取 SessionInteraction._id（不是 interactionId；
+  # requestId 幂等键在 payload.requestId 与 key 中使用）；SESSION_REVIEW 取 SessionReview._id；
+  # WORKFLOW_HUMAN_NODE 取 WorkflowNode.nodeId（与 GraphQL WorkflowNode.id 同值）；
+  # WORKGROUP_STALLED 取 WorkgroupMember._id。
   sourceId: ID!
   title: String!
   subtitle: String
@@ -284,22 +293,31 @@ type NeedsYouInbox {
   partial: Boolean!
 }
 
-extend type HomeOverview {
-  # 与 needsYouInbox.totalCount 同口径的当前工作区待处理数（供导航徽标/首页聚合卡）
-  needsYouCount: Int!
-}
+# 注意：HomeOverview 已定义于 contracts/home.graphql 同一文件，直接在其已有的 type HomeOverview
+# 体内追加字段（不是 extend type），既有字段保持不变：
+#   type HomeOverview {
+#     ...既有字段保持不变
+#     needsYouCount: Int!   # 与 needsYouInbox.totalCount 同口径（当前工作区需求待处理数）
+#   }
+# homeOverview resolver 将其作为并行分支接入既有 degrade<number>(() => needsYouInboxService.count(...), 0, 'needsYouCount')。
 
 extend type Query {
   # 当前工作区可见实体的全局快速跳转只读检索。
   # - query：trim 后为空返回空 items（不扫描全量）；长度上限 100，超限 BAD_USER_INPUT；
   # - limit：缺省 20，允许 1..50，越界 BAD_USER_INPUT；
-  # - 未登录：Not authenticated；无 workspace 上下文回退既有个人全局工作区语义；
+  # - 未登录：Not authenticated；
+  # - 有 WorkspaceContext：按当前工作区返回，workspaceId=context.id；
+  # - 无 WorkspaceContext（半迁移/单测无头场景）：按既有 actorFilter(userId) 一期回退运行，
+  #   workspaceId=null；需要工作区上下文的 Bot/知识库来源安全跳过（不报 workspace not found），
+  #   且 partial=true；
   # - 任何来源错误不阻断其他来源，置 partial=true 并记结构化日志。
   quickJumpSearch(query: String!, limit: Int = 20): QuickJumpResult!
 
   # 当前工作区 Needs You 聚合收件箱（五类待处理只读聚合）。
   # - limit：缺省 50，允许 1..100，越界 BAD_USER_INPUT；
-  # - 未登录：Not authenticated；无 workspace 上下文回退既有个人全局工作区语义；
+  # - 未登录：Not authenticated；
+  # - 有 WorkspaceContext：按当前工作区过滤；无上下文（半迁移/单测无头场景）沿用
+  #   userOwnedFilter(userId)/actorFilter(userId) 一期回退，不涉及需要工作区上下文的 KB/Bot 服务；
   # - 任何来源错误不阻断其他来源，置 partial=true 并记结构化日志。
   needsYouInbox(limit: Int = 50): NeedsYouInbox!
 }
@@ -312,13 +330,13 @@ extend type Query {
 
 | kind | 来源与可见性口径（复用既有服务） | 可检索字段 | `title` / `subtitle` | `route` |
 |---|---|---|---|---|
-| `SESSION` | 当前工作区、当前用户归属/可见、未归档、非工作流节点会话（与侧边栏 `sessions` 默认口径一致，含 Bot 会话） | `title`、`cwd`、`worktreePath`、`worktreeBranch` | 会话标题 / 控制器名或运行目录 | `/sessions/:id` |
-| `BOT` | 当前工作区可见 Bot（`bots` workspace-scope、未删除；含工作区 Bot/项目 Bot） | `name`、`slug`、`description`（不检索人设/记忆正文） | Bot 名称 / 形态与 `slug` | `/bots/:id` |
+| `SESSION` | 当前工作区、当前用户归属/可见、未归档（`archivedAt:null`），且与 `sessionService.findAllByUser(userId, { includeWorkflowSessions: false, archived: false })` **唯一口径一致**：同时满足 `workflowInstanceId: null`、`workgroupInstanceId: null`，以及 Bot 会话个人归属过滤 `$and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId }] }]`（普通会话按既有 `actorFilter(userId)` 工作区可见性，Bot 会话严格仅归属当前 `userId`，不得返回同工作区他人的 Bot 会话）；优先直接复用 `findAllByUser` | `title`、`cwd`、`worktreePath`、`worktreeBranch` | 会话标题 / 控制器名或运行目录 | `/sessions/:id` |
+| `BOT` | 当前工作区可见 Bot（`bots` 挂 workspace-scope；Bot 为硬删除、无 `deletedAt` 字段，删除即 `deleteOne`，列表查询默认只返回存在行；含工作区 Bot/项目 Bot）；需 `WorkspaceContext`（`botService.list` 的 `requireContext`），无上下文安全跳过 | `name`、`slug`、`description`（不检索人设/记忆正文） | Bot 名称 / 形态与 `slug` | `/bots/:id` |
 | `CONTROLLER` | 当前工作区可见且 `status === 'online'` 的控制器（复用既有控制器查询口径；离线/注册中/未绑定不返回） | `name`、`hostname` | 控制器名称 / 类型与在线 | `/settings?controllerId=<id>` |
 | `WORKING_DIRECTORY` | 当前工作区可见工作目录（复用 `workingDirectoryService.findAllByUser` 既有口径：已删除/离线控制器下的目录不返回） | `name`、`path`、所属控制器名 | 目录名称 / `控制器名 · path` | `/sessions?workingDirectoryId=<id>` |
 | `WORKFLOW_INSTANCE` | 当前工作区可见、未归档、未删除且未完成（`finishedAt` 为空）的运行中工作流实例（复用既有列表可见性） | `name`、当前/最后节点名 | 实例名 / 当前节点或最后节点 | `/workflows/:id` |
-| `WORKGROUP` | 当前工作区可见、未软删的活跃工作群组（`archived === false`，复用既有工作组可见性） | `name`、`goal`（轻量投影，不装配成员/消息明细） | 工作组名 / 成员规模/状态等轻量副信息 | `/workgroups/:id` |
-| `KNOWLEDGE_BASE_DOCUMENT` | 可见知识库（按 `knowledge-base-access`：当前工作区 ∪ 本租户全局工作区，且 `resolveKnowledgeBaseAccess().visible && canRead`）下的平台托管文档；**不含仓库只读知识库** | `title`、`path`、`tags`、`description` | 文档标题或路径末段 / `知识库名 · path` | `/knowledge-bases/:knowledgeBaseId/:encodedPath`（按既有路由编码工具） |
+| `WORKGROUP` | 当前工作区可见、未软删的活跃工作群组（模型字段 `status='ACTIVE'` 且 `deletedAt: null`，对应 GraphQL `archived: false`；复用既有工作组可见性） | `name`、`goal`（轻量投影，不装配成员/消息明细） | 工作组名 / 成员规模/状态等轻量副信息 | `/workgroups/:id` |
+| `KNOWLEDGE_BASE_DOCUMENT` | 可见知识库（按 `knowledge-base-access`：当前工作区 ∪ 本租户全局工作区，且 `resolveKnowledgeBaseAccess().visible && canRead`）下的平台托管文档；**不含仓库只读知识库**；需 `WorkspaceContext`（`knowledgeBaseService.listTree` 的 `requireContext`），无上下文安全跳过且不调用该服务 | `title`、`path`、`tags`、`description` | 文档标题或路径末段 / `知识库名 · path` | `/knowledge-bases/:knowledgeBaseId/:encodedPath`（按既有路由编码工具） |
 
 - **匹配评分（每项）**：全字段精确匹配 > 前缀匹配 > token 边界匹配 > 子串匹配；多 token/多字段命中取组合分；排序固定为 score 降序 → kind 固定顺序（`SESSION`、`BOT`、`CONTROLLER`、`WORKING_DIRECTORY`、`WORKFLOW_INSTANCE`、`WORKGROUP`、`KNOWLEDGE_BASE_DOCUMENT`）→ `updatedAt` 降序（空值末尾）→ `id` 升序，保证同输入稳定可预测。
 - **候选与限制**：各来源按“token 最严格字段优先 + 候选上限 `min(max(limit*3, 30), 60)`”取候选并在内存合并评分；总计取前 `limit` 条。`truncated = 任一来源达到候选上限 || 合并命中数 > limit`。各来源之间并行执行，总服务预算控制在 150ms 内（单源超过预算按失败降级为空并在 `partial` 标记），以满足端到端 200ms 目标（客户端防抖 ≤ 80ms + 渲染预算）。无结果时返回空数组而非错误。
@@ -346,20 +364,23 @@ extend type Query {
 |---|---|---|---|
 | 允许一次 / 始终允许 / 拒绝 | `respondPermission`（`outcome='selected'` + `optionId`；无选项/取消时沿用既有 `cancelled` 口径；选项来自 `permission.options`，不伪造） | 既有 `Todo/Interaction` 归属校验（`userId`、租户、会话可见）；CAS `PENDING→终态` | 成功：本地移除该 key + 失效刷新 + 计数收敛；抛 `Todo item not found or already handled`：按已消解移除并刷新；其他错误：保留卡片+行内错误 |
 | 问询接受/拒绝 | `respondElicitation`（表单值由既有 `elicitation-form` helper 收集；链接模式先校验 http/https 并按既有行为） | 同上 | 同上 |
-| Review 通过/驳回/仅评论 | `submitSessionReview`（`fileReviews={}`；驳回/仅评论要求非空 `comment`，沿用服务端校验与长度上限） | 既有 `userId` 归属 + 当前租户；CAS `PENDING→终态` | 成功移除；`Review not found or already resolved` 按已消解；`BAD_USER_INPUT` 保留卡片并展示可读原因 |
-| 工作流人类节点通过/打回 | `completeHumanNode(instanceId,nodeId,input)` / `rejectNode(instanceId,nodeId,reason)` | 既有实例归属 `actorFilter` + 工作区写入校验 + 实例可用性校验（控制器离线/已删除拒绝） | 成功移除并刷新；状态已变化/实例不可用按服务端错误提示（不可用卡片提前禁用提交）；成功/冲突后失效刷新 |
-| 工作群组停滞成员催促 | `nudgeWorkgroupMember(id,memberId,note)` | 既有组归属/成员归属、ACTIVE/idling 校验与只读校验 | 成功移除并刷新；已恢复/归档/销毁等 `INVALID_STATE`/`NOT_FOUND` 按已消解刷新；其他错误提示 |
+| Review 通过/驳回/仅评论 | `submitSessionReview`（`fileReviews={}`；驳回/仅评论的非空 `comment` 为**前端用户体验校验**，与既有 `MobileReviewView`/`ReviewPanel` 一致；服务端 `validateReviewSubmission` 只校验结构/键域/数量/文本长度 ≤10,000/类型，不强制 `reject`/`comment` 的 `comment` 非空，本方案不改变该服务行为） | 既有 `userId` 归属 + 当前租户；CAS `PENDING→终态` | 成功移除；`Review not found or already resolved` 按已消解；`BAD_USER_INPUT` 保留卡片并展示可读原因 |
+| 工作流人类节点通过/打回 | `completeHumanNode(instanceId,nodeId,input)` / `rejectNode(instanceId,nodeId,reason)` | 既有实例归属 `actorFilter` + 工作区写入校验 + 实例可用性校验（控制器离线/已删除拒绝）；全局工作区只读角色（`useWorkspaceAccess().readOnly`）前端提前禁用并说明 | 成功移除并刷新；状态已变化/实例不可用按服务端错误提示（不可用卡片提前禁用提交）；成功/冲突后失效刷新 |
+| 工作群组停滞成员催促 | `nudgeWorkgroupMember(id,memberId,note)` | 既有组归属/成员归属、ACTIVE/idling 校验与只读校验；全局工作区只读角色（`useWorkspaceAccess().readOnly`）前端提前禁用并说明 | 成功移除并刷新；已恢复/归档/销毁等 `INVALID_STATE`/`NOT_FOUND` 按已消解刷新；其他错误提示 |
 
 - **无新业务错误码**：查询入参错误使用既有 `BAD_USER_INPUT`；未登录使用既有 `Not authenticated`；动作错误逐字沿用既有 mutation 错误文案/`extensions.code`。前端仅对“已处理/已消解/状态已变化”集合做“移除+刷新+提示已消解”，其他错误保留输入与卡片。
+- **搜索/映射容错（防单条畸形数据拖垮整次查询）**：`NeedsYouItem` 由 Mongo `Mixed` 字段装配的 payload 必须先按契约类型清洗——权限 `toolCall` 仅当为对象且 `toolCallId` 为非空字符串时构造（否则 `null`），`options` 只保留 `optionId`/`name` 非空字符串且 `kind ∈ {allow_once,allow_always,reject_once,reject_always}` 的项（按 `optionId` 去重，兜底 `[]`）；问询 `mode` 仅 `form`/`url` 否则 `null`，`message`/`url` 非字符串则 `null`，`requestedSchema` 非 plain JSON 则 `null`；Review `files` 仅保留非空字符串路径；人类节点/工作组成员必填字符串缺失时跳过该条并 `warn` 日志（不记正文）。每条 item 装配独立容错（单条失败跳过，不影响整表）。
 
 ### 3.3 鉴权与多租户边界
 
 - 所有查询/mutation 走既有 GraphQL 鉴权（登录态 + 请求工作区上下文 `x-workspace-id` / 既有 fallback 个人全局工作区）；**不新增接收 `userId` / `tenantId` / `workspaceId` 的入参**，归属一律取请求上下文，防止越权枚举。
 - `quickJumpSearch` 每一类来源必须复用该领域既有可见性入口，不得新写更宽的条件：
   - `actorFilter(userId)` + `tenant-scope` + `workspace-scope`（会话、WorkflowInstance、Workgroup、Controller/WorkingDirectory、Bot）；
+  - `SESSION` 来源必须与 `sessionService.findAllByUser(userId, { includeWorkflowSessions: false, archived: false })` 口径完全一致：`archivedAt: null`、`workflowInstanceId: null`、`workgroupInstanceId: null`，并叠加 Bot 会话个人归属过滤 `$and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId }] }]`；普通会话遵循既有工作区可见性，Bot 会话严格仅当前 `userId` 可见（禁止同工作区成员互见）；若自建查询必须以该服务为唯一口径来源，不得遗漏任一条件；
   - 控制器 `online` 与工作目录“控制器在线且未删除”既有过滤；
-  - 知识库唯一判定源 `resolveKnowledgeBaseAccess`（`visible && canRead`），可见集 = 当前工作区 ∪ 本租户全局工作区；
+  - 知识库唯一判定源 `resolveKnowledgeBaseAccess`（`visible && canRead`），可见集 = 当前工作区 ∪ 本租户全局工作区；仅平台托管知识库；
   - 归档/软删/已完成过滤沿用各领域既有口径。
+- **无 `WorkspaceContext` 的回退边界（半迁移/无头单测场景）**：`getWorkspaceContext()` 缺失时，`quickJumpSearch` 按既有 `actorFilter(userId)` 一期回退（普通会话/控制器/工作目录/运行中工作流/活跃工作组），`workspaceId` 返回 `null`；需要请求工作区上下文的服务（Bot 的 `requireContext`、知识库 `requireContext`）**安全跳过**并返回空，不调用服务、不抛 `workspace not found`，结果置 `partial=true`；`needsYouInbox`/`needsYouCount` 在无上下文时仅走用户自有/既有 `userOwnedFilter(userId)`/`actorFilter(userId)` 回退，不涉及 KB/Bot 服务。前端对 `workspaceId === null` 的响应只在当前尚未确定工作区时接受，有明确当前工作区时丢弃。
 - `needsYouInbox` / `needsYouCount` 五类来源复用既有归属：`SessionInteraction`、`SessionReview` 为用户所有（Review 不放宽为同工作区互见），并叠加“所属会话在当前工作区可见”；`WorkflowInstance`、`Workgroup` 走既有工作区资源可见性；不汇总他人私有交互/Review；不新增租户级共享可见性。
 - 卡片动作全部复用既有写服务：`respondPermission`/`respondElicitation`/`submitSessionReview` 既有归属与 CAS；`completeHumanNode`/`rejectNode` 既有 `actorFilter`、只读/控制器可用性校验；`nudgeWorkgroupMember` 既有组 ACTIVE、成员 ACTIVE/idling 与写权限校验。聚合查询本身只读、不改变任何状态。
 - 组装结果时只投影展示所需字段；跨工作区/无权限/不存在统一不返回，不在 `partial/truncated/totalCount` 中隐式泄露存在性（失败来源只标 `partial`）。
@@ -367,10 +388,10 @@ extend type Query {
 ### 3.4 通知与 Web Push 深链增量（非新增 GraphQL 类型）
 
 - **稳定键约定**与 `NeedsYouItem.key` 同源：`permission:<interactionId>`、`elicitation:<interactionId>`、`review:<reviewId>`、`workgroup:<workgroupId>:<memberSlug>`；工作流人类节点为 `workflow:<instanceId>:<nodeId>`（当前无独立推送事件，预留给后续推送共用）。
-- **Outbox `data` 增量**：`NotificationEventEnvelope.data` 追加可选 `needsYouKey?: string`；现有 `deepLink` 不变（Webhook 出站内容与既有字段保持兼容）。待办类既有事件（permission/elicitation todo、`session.review.requested`、`workgroup.idle.escalated`）在入站时按已有引用 id 拼装 `needsYouKey`；`workflow_intervention`（AI 节点停滞干预）不属于 Needs You 五类，不新增该键/不改变其深链。
-- **Web Push 载荷增量**：`WebPushChannelAdapter` 在 `payload` 中追加 `needsYouKey`（若有）并将 `url` 设为 `${frontendOrigin}/needs-you?focus=<encodeURIComponent(needsYouKey)>`；无 `needsYouKey`（其他通知）沿用既有 `event.deepLink`。载荷总大小仍受 ≤4KB 限制（`needsYouKey` 很短，不突破）。Outbox 持久化信封保留原 `deepLink` 与原 `data` 语义 + 新增键。
-- **Service Worker 行为**：`push` 将 `needsYouKey` 存入通知 `data`；`notificationclick` 优先使用同源 `needsYouUrl`/按 `needsYouKey` 构造 `/needs-you?focus=`（仅站内相对/同源 URL），否则使用既有 `url`；已有同源窗口先 `focus()` 再 `navigate()`，无则 `openWindow()`；不增加离线缓存。
-- **前端 `/needs-you` 解析**：读取 `focus` 参数；命中当前列表项则滚动并高亮聚焦；未命中（已消解/过期/不可见）以 `replace` 清除 `focus`、提示「已处理或已过期」并聚焦当前第一条；焦点项正在提交/刷新时等待本次加载完成后判定；不因深链改变任何权限范围。
+- **Outbox `data` 增量**：`NotificationEventEnvelope.data` 追加可选 `needsYouKey?: string`；现有 `deepLink` 不变，**Webhook 出站内容与既有字段保持完全不变**。待办类既有事件（permission/elicitation todo、`session.review.requested`、`workgroup.idle.escalated`）在入站时按已有引用 id 拼装 `needsYouKey`；`workflow_intervention`（AI 节点停滞干预）不属于 Needs You 五类，不新增该键/不改变其深链。**`WebhookChannelAdapter.buildWebhookPayload` 的显式字段白名单与 `contracts/notification-webhook.md` 保持完全不变，Webhook 出站 `data` 不携带 `needsYouKey`。**
+- **Web Push 载荷增量**：`WebPushChannelAdapter` 在 `payload` 中追加 `needsYouKey`（若有）并将 `url` 设为 `${frontendOrigin}/needs-you?focus=<encodeURIComponent(needsYouKey)>`（若 `event.workspaceId` 非空追加 `&workspaceId=<encodeURIComponent(workspaceId)>`，便于多工作区自动切换聚焦）；无 `needsYouKey`（其他通知）沿用既有 `event.deepLink`。载荷总大小仍受 ≤4KB 限制（两个参数都很短，不突破）。Outbox 持久化信封保留原 `deepLink` 与原 `data` 语义 + 新增键；`needsYouKey` 仅由 WEB_PUSH 适配器消费。
+- **Service Worker 行为**：`push` 将 `needsYouKey` 存入通知 `data`；`notificationclick` 优先使用同源 `needsYouUrl`/按 `needsYouKey` + `workspaceId` 构造 `/needs-you?focus=...&workspaceId=...`（仅站内相对/同源 URL），否则使用既有 `url`；已有同源窗口先 `focus()` 再 `navigate()`，无则 `openWindow()`；不增加离线缓存。
+- **前端 `/needs-you` 解析**：读取 `focus` 与可选 `workspaceId`；若 `workspaceId` 存在且不同于当前工作区，先在用户可见的 `myWorkspaces`（`useWorkspaceStore`）中查找，命中则通过既有 `selectWorkspace` 切换并等待上下文同步后加载 `needsYouInbox` 再定位；不在 `myWorkspaces` 中/无权限/不存在时**不切换、不泄露存在性**，按「当前工作区未找到该待办（可能已处理、已过期或位于其他工作区）」提示并聚焦当前第一条；无 `workspaceId` 时在当前工作区匹配；命中当前列表项则滚动并高亮聚焦；未命中提示已消解并聚焦首项；`focus` 变化时重新定位；不因深链改变任何权限范围。
 - **不新增**：通知类别、通知偏好开关、事件类型、Outbox 集合字段（`data` 为既有 JSON 字段的扩展键，不新增数据库列/索引）、Webhook 契约字段或 Redis 通道。
 
 ## 4. 数据模型
@@ -387,7 +408,7 @@ extend type Query {
 | kind | QuickJumpKind | 7 类之一 |
 | title / subtitle | String / String? | 展示标题与副信息（服务端按可见来源拼装） |
 | route | String | 站内路由（由实体主键派生） |
-| workspaceId | ID | 当前请求工作区，供客户端丢弃陈旧响应 |
+| workspaceId | ID? | 有 `WorkspaceContext` 时为当前工作区 id；无上下文（半迁移/无头场景）为 null，供客户端丢弃陈旧响应 |
 | updatedAt | String? | 实体最近更新时间（ISO） |
 
 #### `NeedsYouItem`（派生读模型，不落库）
@@ -396,7 +417,7 @@ extend type Query {
 |---|---|---|
 | key | ID | 五类稳定键（见 §3.1/§3.4，用于列表 key、深链 focus 与本地消解匹配） |
 | kind | NeedsYouKind | 5 类之一 |
-| sourceId | ID | 来源实体主键 |
+| sourceId | ID | 来源实体主键：交互=`SessionInteraction._id`（请求幂等键 `interactionId` 仅用于 `key`/`payload.requestId`）；Review=`SessionReview._id`；人类节点=`nodeId`；工作组成员=`member._id` |
 | title / subtitle | String / String? | 来源上下文展示 |
 | route | String | 来源页面路由（会话/Review 深链、工作流实例、工作组） |
 | createdAt | String | 等待开始近似时间（见 §3.1.2） |
@@ -409,10 +430,10 @@ extend type Query {
 | 集合 | 变更 | 用途 |
 |---|---|---|
 | `sessioninteractions` | 新增复合索引 `{ tenantId: 1, userId: 1, status: 1, expiresAt: 1 }`（幂等迁移创建，生产 `autoIndex=false`） | Needs You 按当前用户/租户查 PENDING 且未过期交互，避免跨集合全表扫描；既有 `{sessionId,status,expiresAt}` 保持不变 |
-| `sessionreviews` | 不新增（复用既有 `{userId,status,createdAt}`；既有 tenant 插件注入） | PENDING 个人 Review 候选 |
+| `sessionreviews` | 不新增（复用既有 `{userId,status,createdAt}`；既有 tenant 插件注入） | 收件箱直接以既有索引查询 `userOwnedFilter(userId)+status=PENDING+createdAt>cutoff` 的全部候选，不走 `listByUser` 的 20/50 条展示上限 |
 | `workflowinstances` | 不新增（复用既有 `{tenantId,resourceWorkspaceId,archivedAt,createdAt,_id}` 等分页归属索引 + workspace scope 过滤活跃实例；服务层对候选实例做 `nodes` 中 HUMAN 状态筛选，候选规模受活跃实例数约束并有上限保护） | 工作流人类节点待办投影 |
 | `workgroups` / `workgroupmembers` | 不新增（复用既有工作区作用域与 `deletedAt` 查询索引；先取工作区活跃组，再按 `idleActionCount >= 2` 候选与成员会话状态批量判定） | 停滞升级投影 |
-| `knowledgebasedocuments` / `knowledgebases` | 不新增（复用 `{knowledgeBaseId,path}` 唯一索引前缀与库级可见集列表） | KB 文档检索按可见 KB id 范围限定，子串 regex 在限定集内候选化 |
+| `knowledgebasedocuments` / `knowledgebases` | 不新增（复用 `{knowledgeBaseId,path}` 唯一索引前缀与库级可见集列表） | KB 文档检索按可见 KB id 范围限定，子串 regex 在限定集内候选化；无 `WorkspaceContext` 时该分支直接跳过、不调用服务 |
 
 > 不引入外部搜索索引/Redis 缓存；权限随时可变，不做跨请求缓存，避免陈旧权限泄露。
 
@@ -532,7 +553,7 @@ interface WorkbenchLayoutState {
 #### 5.2.2 搜索状态机与查询策略
 
 - 状态：`query`（受控、最大 100 字符）、`mode`（`idle` 空查询 → 最近访问 + 快捷动作；`searching` 查询实体 + 本地过滤快捷动作；`error` 可重试）、`results`、`selectedIndex`、`recent`、`actions`、`partial/truncated`。
-- 输入变化：`< 80ms` 防抖后 trim；空查询不调用后端（直接展示本地最近 + 动作）；非空以 `network-only`/`no-cache` 调 `quickJumpSearch({query, limit:20})`，携带递增 `requestSeq`；响应回来若与当前 query/seq/工作区不匹配则丢弃（防陈旧覆盖）；支持取消订阅/组件卸载忽略（Apollo 请求不可真正 abort 时以忽略结果保证正确）。
+- 输入变化：`< 80ms` 防抖后 trim；空查询不调用后端（直接展示本地最近 + 动作）；非空以 `network-only`/`no-cache` 调 `quickJumpSearch({query, limit:20})`，携带递增 `requestSeq`；响应回来若与当前 query/seq/工作区不匹配则丢弃（防陈旧覆盖）：`workspaceId` 非空时必须等于当前工作区 id，`workspaceId === null` 仅在客户端尚未确定当前工作区（无上下文初始回退）时接受，否则丢弃；支持取消订阅/组件卸载忽略（Apollo 请求不可真正 abort 时以忽略结果保证正确）。
 - 本地输入 `AbortController` 仅用于组件 unmount 清理；错误展示内联重试且保留最近/动作；`partial` 展示轻提示。
 - 工作区切换：订阅 `useWorkspaceStore` 当前工作区 id；变化时关闭结果/清空 query、清空本地内存 recent 并重新读取新工作区最近键（或空），若面板开启保持开启且聚焦输入框；在途响应因 `workspaceId` 不一致/seq 重置被丢弃。
 - 最近访问：key 规则见 §4.3；写入时机为（a）命令面板选中实体成功导航（携带结果 `title/subtitle/kind/id/route`）；（b）MainLayout 对可识别详情路由（`/sessions/:id`、`/bots/:id`、`/workflows/:id`、`/workgroups/:id`、`/knowledge-bases/:kbId/*`）的访问在能获取到标题（Apollo 缓存/页面数据）时补记；（c）未知标题不写入，避免脏条目。最多 10 条按 `visitedAt` 降序，去重按 `kind:id`；读取时仅接受已知 kind 与站内 route 且工作区匹配。
@@ -548,8 +569,10 @@ interface WorkbenchLayoutState {
 #### 5.2.3 服务端 quickJumpSearch 实现设计（只读）
 
 - 并行调用 7 类来源的既有可见性查询（见 §3.1.1 表），仅投影检索/展示必需字段（Mongo `.select()`/lean；不加载消息、记忆正文、KB 文档正文、`WorkflowInstance.blackboard`/`prompts` 等重字段；`WorkflowInstance` 轻量字段/节点名按既有投影口径避免 N+1）。
+- **`SESSION` 来源唯一口径**：优先直接复用 `sessionService.findAllByUser(userId, { includeWorkflowSessions: false, archived: false })`（或抽取同一过滤构造器并保持完全一致）；其查询条件必须同时含 `actorFilter(userId)`、`archivedAt: null`、`workflowInstanceId: null`、`workgroupInstanceId: null`，并把 Bot 个人归属过滤放入 `$and`：`{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId }] }`（与 `sessionService` 现有实现逐字一致，避免与 workspace-scope 顶层 `$or` 冲突；普通会话在工作区内共享可见，Bot 会话仅本人可见）。不得仅过滤 `archivedAt`/`workflowInstanceId` 而漏掉工作组角色会话或他人 Bot 会话。
+- **`BOT` / `KNOWLEDGE_BASE_DOCUMENT` 无上下文边界**：读取 `const ws = getWorkspaceContext()`；`ws` 缺失时直接跳过这两个来源（不调用 `botService.list`/`knowledgeBaseService.listTree`，避免 `requireContext` 抛 `workspace not found`），该分支空结果并置 `partial=true`；`ws` 存在时 Bot 复用 `botService.list(userId)`（Bot 为硬删除，无 `deletedAt` 过滤），知识库复用 `knowledgeBaseService.listTree(userId)` + `resolveKnowledgeBaseAccess` 可见集与 `canRead`，只检索平台托管文档。
 - 每类来源：先构造当前工作区/归属过滤条件，再按字段 OR regex（转义、`i` 不区分大小写）或（KB）路径/标题/标签条件匹配；多 token 在服务层对候选内存过滤/评分（避免复杂 regex 组合爆炸），候选 capped；来源内部按既有排序取候选上限；对超时/异常使用 `Promise.race`/timer 包装降级为空（`partial` 标记、结构化 `warn` 日志，不含 query 原文可选；不记录敏感字段）。
-- 结果 `route` 拼装按既有前端路由规则（KB 路径编码与 `knowledgeBaseDocHref` 同口径；工作目录/控制器 query 参数在客户端路由中可解析）；`workspaceId` 取当前请求 workspace context id。
+- 结果 `route` 拼装按既有前端路由规则（KB 路径编码与 `knowledgeBaseDocHref` 同口径；工作目录/控制器 query 参数在客户端路由中可解析）；`workspaceId` 取 `getWorkspaceContext()?.id ?? null`（无上下文为 null）。
 - 不写 GraphQL cache 服务端转换；不新增数据库触发器或后台索引任务。
 - 性能预算：并行、字段投影、候选上限、单源 150ms 预算、总 150ms 目标；在验收范围内常规数据量以端到端 `MutationObserver/Performance` 断言 200ms 目标（具体测试用例由下游实现方案展开）。
 
@@ -565,12 +588,12 @@ interface WorkbenchLayoutState {
 #### 5.3.1 后端聚合（只读）
 
 - `NeedsYouInboxService.list(userId, context, limit)` 并行读取 5 个来源：
-  1. **SessionInteraction**：复用交互查询/归属逻辑；先按 `{tenantId, userId, status:PENDING, expiresAt:{$gt:now}}`（新索引）取候选，批量加载所属 Session（workspace-scope + 可见性）并过滤当前工作区；批量补会话标题；映射 `PERMISSION`/`ELICITATION` payload（只投影既有展示字段，`requestedSchema` 可能较大但契约上限内）。
-  2. **SessionReview**：复用 `listByUser`/现有 PENDING 查询（不复制归属规则）；批量取所属会话校验当前工作区与标题；过滤 `createdAt + getMcpReviewTimeoutMs() > now`；派生 `expiresAt`；映射 `files/summary`。
-  3. **Workflow 人类节点**：复用既有工作流实例活跃列表/工作区过滤（未归档、未删除、未完成）；对 `nodes` 筛 `type=HUMAN` 且 `status ∈ {READY, RUNNING, REWORK}`；批量解析实例不可用原因（控制器状态/存在性，与 `WorkflowInstance.unavailableReason` 同源）；`canReject = (node.dependsOn ?? []).length > 0`；`createdAt = node.startedAt ?? node.createdAt`（作为等待开始近似）；映射 payload。
-  4. **Workgroup 停滞**：复用工作组活跃/工作区可见列表（不装配消息/未读明细）；筛选含 `state=ACTIVE && idleActionCount >= 2` 成员的组；批量加载这些成员会话的 `status`（同 `member-runtime` 既有批量 2 查询口径，避免逐成员 N+1）；仅保留 `sessionStatus === 'idling'`（与 `idleStalled` 派生一致，常量 `MEMBER_RUNTIME_MAX_IDLE_ACTIONS` 服务端单一来源）；映射 `idleActionAt/lastSessionActivityAt/status*`。
-- 每来源使用 `Promise.allSettled` + 超时降级（单源失败仅 `partial=true` 并记录结构日志）；合并全部项、按 §3.1.2 规则排序、过滤过期/无效、计数 `totalCount`、截取 `limit`。
-- `needsYouCount` 复用同一服务（只计数/不组装大 payload）或在同一加载方法提供 `countOnly` 返回总数；分支失败时按可用来源计数并记录日志（`HomeOverview` 既有每 15s 轮询与 SSE 触发刷新）。
+  1. **SessionInteraction**：复用交互查询/归属逻辑；先按 `{tenantId, userId, status:PENDING, expiresAt:{$gt:now}}`（新索引）取候选，批量加载所属 Session（workspace-scope + 可见性，与 Review 同口径）并过滤当前工作区；批量补会话标题；映射 `PERMISSION`/`ELICITATION` payload（只投影既有展示字段，`requestedSchema` 可能较大但契约上限内）。**Mongo Mixed 容错清洗（必做）**：`permission.toolCall` 仅当为对象且 `toolCallId` 为非空字符串时按白名单字段构造（`title`/`kind` 仅字符串；`rawInput`/`locations` 仅 JSON-safe 值否则 null），否则 `toolCall=null`；`permission.options` 对数组逐项过滤，仅保留 `optionId`/`name` 非空字符串且 `kind` ∈ 既有 `PermissionOptionKind` 枚举（`allow_once`/`allow_always`/`reject_once`/`reject_always`）的项，按 `optionId` 去重、兜底 `[]`；`elicitation.mode` 仅 `form`/`url` 否则 null，`message`/`url` 非字符串则 null，`requestedSchema` 非 plain JSON 则 null；每条 item 装配独立 `try/catch`，异常记录 `warn`（不含正文）并跳过该条，不得因单条畸形 Mixed 数据导致整次 `needsYouInbox` 崩溃；`sourceId = String(SessionInteraction._id)`（`interactionId` 仅用于 `key` 与 `payload.requestId`）。
+  2. **SessionReview**：**不调用 `listByUser`**（其 `status=PENDING` 上限 20 / `statuses` 上限 50 且在跨工作区过滤前截断，会漏项/失真）；直接以 `userOwnedFilter(userId) + { status:'PENDING', createdAt: { $gt: new Date(now - getMcpReviewTimeoutMs()) } }` 查询 `SessionReview`（走既有 `{userId,status,createdAt}` 索引，不设展示上限截断），再批量加载所属会话按当前工作区可见性过滤（会话查询在当前工作区上下文下走 workspace-scope，不额外排除工作流/工作组节点会话；无上下文按既有 `actorFilter(userId)` 回退）并补标题；派生 `expiresAt = createdAt + getMcpReviewTimeoutMs()`；映射 `files/summary`（`files` 仅保留非空字符串路径，`summary` 非字符串为空）；`sourceId = String(SessionReview._id)`。
+  3. **Workflow 人类节点**：复用既有工作流实例活跃列表/工作区过滤（未归档、未删除、未完成）；对 `nodes` 筛 `type=HUMAN` 且 `status ∈ {READY, RUNNING, REWORK}`；批量解析实例不可用原因（控制器状态/存在性，与 `WorkflowInstance.unavailableReason` 同源）；`canReject = (node.dependsOn ?? []).length > 0`；`createdAt = node.startedAt ?? node.createdAt`（作为等待开始近似）；`sourceId = node.nodeId`（与 GraphQL `WorkflowNode.id` 同值）；映射 payload。
+  4. **Workgroup 停滞**：复用工作组活跃/工作区可见列表（不装配消息/未读明细）；筛选含 `state=ACTIVE && idleActionCount >= 2` 成员的组；批量加载这些成员会话的 `status`（同 `member-runtime` 既有批量 2 查询口径，避免逐成员 N+1）；仅保留 `sessionStatus === 'idling'`（与 `idleStalled` 派生一致，常量 `MEMBER_RUNTIME_MAX_IDLE_ACTIONS` 服务端单一来源）；映射 `idleActionAt/lastSessionActivityAt/status*`；`sourceId = String(member._id)`。
+- 每来源使用 `Promise.allSettled` + 超时降级（单源失败仅 `partial=true` 并记录结构日志）；合并全部项、按 §3.1.2 规则排序、过滤过期/无效、计数 `totalCount`、截取 `limit`。逐条装配容错（异常项跳过 + warn），确保单条畸形数据不拖垮整表。
+- `needsYouCount` 复用同一服务（只计数/不组装大 payload）或在同一加载方法提供 `countOnly` 返回总数；分支失败时按可用来源计数并记录日志。`homeOverview` resolver 将其作为并行分支接入既有 `degrade<number>(() => needsYouInboxService.count(...), 0, 'needsYouCount')`，与 `HOME_OVERVIEW` 既有 15s 轮询/SSE 刷新一致，失败不拖垮首页其他字段。
 - 展示上下文补充批量进行（session 标题/工作流名称已在文档内；工作组名在组文档内），不 N+1。
 
 #### 5.3.2 前端数据流、轮询与即时消解
@@ -579,7 +602,7 @@ interface WorkbenchLayoutState {
   - 既有用户 SSE：MainLayout 收到 `session_interaction` 与 `session_review_*` 时 `refetch(HOME_OVERVIEW)`（当前 Review 已触发；交互补齐）+ 发布前端失效事件通知 `needsYouInbox` refetch；`NeedsYouPage` 同时订阅既有 `user-event-bus` 的 interaction/review 事件与 `subscribeSessionReviewRefresh` 局部刷新；
   - 卡片动作成功/冲突按已消解：用 Apollo `updateQuery`/本地状态从当前列表移除该 key、`totalCount-1`、高亮/焦点移到下一条，同时触发后台 `refetch` 校正（如列表为空展示空态）；同步更新 `HOME_OVERVIEW` 的 `needsYouCount`（`cache.modify` 或 `refetchQueries` 受控避免整页 loading；不卸载输入）；
   - 页面重新可见/获得焦点/路由进入 `/needs-you`：`refetch`；
-  - 深链 `focus`：加载完成后按 key 匹配，命中滚动高亮；未命中提示已消解并聚焦首项；`focus` 更新时重新定位。
+  - 深链 `focus`：加载完成后按 key 匹配，命中滚动高亮；若同时带 `workspaceId` 且不同于当前工作区：仅在 `useWorkspaceStore().myWorkspaces` 命中时经既有 `selectWorkspace` 切换并等待 workspace 同步后重查、再定位（不泄露不可见工作区存在性）；未命中（已消解/过期/不可见/跨工作区无权限）提示「当前工作区未找到该待办（可能已处理、已过期或位于其他工作区）」并聚焦首项；`focus` 更新时重新定位。
 - 卡片状态机（每项独立，key 稳定）：`idle → submitting（禁用按钮/展示进度，防连点）→ removed（成功后消解动画）| error（保留卡片、行内错误与重试，草稿不丢）`；服务端返回“已处理/已过期/状态变化”映射为 `already_resolved` → 与成功相同的消解流程 + toast 说明；网络错误 `error` 可重试。乐观更新只在服务端成功响应后发生（可先标记 submitting；不对未确认写做视觉消失，避免回滚闪烁）。
 - 输入草稿与轮询零卸载：卡片组件以 `key` 挂载；表单值/意见/理由保存在卡片自身 state（或按 key 的页面级 draft Map）；列表刷新仅替换 props，不卸载同 key 组件；已处于 `submitting` 的卡片即使刷新后被服务端状态移除，也按已消解收敛并清理；不因 5s 轮询清空用户已输入内容。
 - 连续消解动效：`removed` 卡片先折叠高度/淡出（≤180ms，`prefers-reduced-motion` 直接移除），后平滑更新列表；焦点移动到下一条卡片的主操作（或列表容器 `tabindex=-1`）并通过 `aria-live="polite"` 播报「已处理，下一条…/已全部处理」；避免焦点落在已卸载节点。
@@ -588,9 +611,9 @@ interface WorkbenchLayoutState {
   - Permission：复用权限选项收敛逻辑（`allow_once` / `allow_always` / `reject*`；无选项时引导前往会话）；展示工具调用摘要（复用 `summarizeToolCall` 思路/表单）；`允许一次` `始终允许`（仅存在 `allow_always` 时）`拒绝`。
   - Elicitation：表单模式复用 `ElicitationFields` / `buildElicitationDefaults` / `collectElicitationValues` / `missingRequiredFields` 既有 helper 与 schema 种植；复杂 schema/未知字段降级为「前往会话处理」；URL 模式校验 http/https 后按既有窗口打开+accept 语义（安全 `noopener,noreferrer`）；语音听写复用 `useDictation`（与 `InputBox` 同一 hook），将识别文本填入当前聚焦/最后一个文本字段，仅追加可编辑文本、不自动提交；录音状态条复用 `DictationStatusBar`；不支持/权限失败沿用既有降级。
   - SessionReview：展示 `summary`、文件数、展开的简化 Diff 摘要（复用既有 `SessionGitStatus`/文件 diff 摘要读取能力或评审文件列表；摘要只读、按需懒加载、超长内部滚动，不加载 Monaco/逐行批注）与总体意见输入（复用语音听写）；通过/驳回/仅评论校验同既有 `MobileReviewView`；「查看完整评审」路由到既有 `MobileReviewView`（`/sessions/:id?review=...`）；提交复用 `submitSessionReview`（`fileReviews={}`）。
-  - Workflow 人类节点：展示实例/节点名与描述、节点状态；产物输入可选；「通过」`completeHumanNode`；「打回」需理由二次确认（或行内理由必填，复用 `useHumanNodeActions` 校验语义）；`canReject=false` 时禁用打回并说明首节点无上游；`unavailableReason` 非空禁用提交并提示控制器离线/已删除，提供前往 `/workflows/:id`。
-  - Workgroup 停滞：展示组名/成员角色/状态描述/最后活动与升级时间；「催促成员」复用 `nudgeWorkgroupMember`（默认提示语或可选用户输入 note，注意长度限制沿用服务端 schema）；成功后服务端复位停滞周期，卡片消解；「前往工作组」路由 `/workgroups/:id`。
-- 移动端入口：`MainLayout` 底部导航 4 项不变；在 `概览` 项显示 `needsYouCount` 徽标（>99 → `99+`，0 隐藏，`aria-label` 含数量）；`HomePage` 移动端置顶卡（总数、最紧迫前 2~3 条截断摘要、查看全部按钮 → `/needs-you`）；桌面端首页同步聚合卡入口（复用同一查询/count）。`/needs-you` 挂载在 `MainLayout` 内容区，移动端隐藏底部导航规则沿用（`showBottomNav` 路径列表加入 `/needs-you` 或沿用列表页显示底栏，二选一并明确：`/needs-you` 显示底部导航以保持 4 Tab 可达，详情内先不跳转；实现方案裁决）。页面顶部返回/标题 + 计数/刷新状态；空态；`360px` 单列、`min-w-0`、文本 `break-words`/长 Diff 内部 `overflow-x-auto`、触控热区 ≥44px、安全区底部 padding。
+  - Workflow 人类节点：展示实例/节点名与描述、节点状态；产物输入可选；「通过」`completeHumanNode`；「打回」需理由二次确认（或行内理由必填，复用 `useHumanNodeActions` 校验语义）；`canReject=false` 时禁用打回并说明首节点无上游；`unavailableReason` 非空禁用提交并提示控制器离线/已删除，提供前往 `/workflows/:id`；全局工作区只读角色（`useWorkspaceAccess().readOnly=true`）提前禁用通过/打回并展示只读原因（后端写服务仍为第二道防线）。
+  - Workgroup 停滞：展示组名/成员角色/状态描述/最后活动与升级时间；「催促成员」复用 `nudgeWorkgroupMember`（默认提示语或可选用户输入 note，注意长度限制沿用服务端 schema）；成功后服务端复位停滞周期，卡片消解；「前往工作组」路由 `/workgroups/:id`；全局工作区只读角色（`useWorkspaceAccess().readOnly=true`）提前禁用催促按钮并说明原因。
+- 移动端入口：`MainLayout` 底部导航 4 项不变；在 `概览` 项显示 `needsYouCount` 徽标（>99 → `99+`，0 隐藏，`aria-label` 含数量）；`HomePage` 移动端置顶卡（总数、最紧迫前 2~3 条截断摘要、查看全部按钮 → `/needs-you`）；桌面端首页同步聚合卡入口（复用同一查询/count）。**最终裁决**：`/needs-you` 作为顶层聚合页在移动端显示底部 4 项导航（`showBottomNav` 路径列表加入 `/needs-you`），与列表页一致便于随时切换 Tab，不新增第 5 个 Tab；深链进入同样保留底部导航。页面顶部返回/标题 + 计数/刷新状态；空态；`360px` 单列、`min-w-0`、文本 `break-words`/长 Diff 内部 `overflow-x-auto`、触控热区 ≥44px、安全区底部 padding。
 - 可观测：结构化日志组件 `quick-jump`、`needs-you-inbox`、`workbench-layout`（前端仅本地诊断日志可选）；字段含 `userId/workspaceId/branch/result/durationMs/partial/truncated/totalCount/kind`，错误进 `err`；**禁止记录**查询正文中的用户输入原文、Diff 内容、语音转写文本、令牌、Schema 表单值与待办正文；span：`quickjump.search`、`needsyou.inbox`（每个来源一个子 span 或属性 `branchCounts`，不逐条高基数）。
 
 ### 5.4 Web Push 深链联动时序
@@ -604,13 +627,14 @@ sequenceDiagram
     participant OB as NotificationOutbox / Worker
     participant Src as 既有待办事件源
 
-    Src->>OB: enqueue 既有 todo.created / review.requested / workgroup.idle.escalated（data 追加 needsYouKey，deepLink 不变）
-    OB->>SW: Web Push payload（needsYouKey → url=/needs-you?focus=key）
+    Src->>OB: enqueue 既有 todo.created / review.requested / workgroup.idle.escalated（data 追加 needsYouKey，deepLink 不变；Webhook 载荷不变）
+    OB->>SW: Web Push payload（needsYouKey + workspaceId → url=/needs-you?focus=key&workspaceId=wid）
     U->>SW: 点击通知
     SW->>App: focus 现有窗口 + navigate(url) 或 openWindow(url)
-    App->>API: needsYouInbox(limit=50)（当前工作区）
+    App->>App: 若 workspaceId 在 myWorkspaces 且不同于当前工作区 → 经既有切换接口切换；否则不切换
+    App->>API: needsYouInbox(limit=50)（当前/已切换工作区）
     API-->>App: 有序待办列表
-    App->>App: 按 focus key 匹配高亮；未命中（已消解/过期）提示并聚焦首项
+    App->>App: 按 focus key 匹配高亮；未命中（已消解/过期/无权限/跨工作区未切换）提示并聚焦首项
     U->>App: 卡片内一键处理（复用既有 mutation）
     App->>API: respondPermission / respondElicitation / submitSessionReview / completeHumanNode / nudgeWorkgroupMember
     API-->>App: 成功 / 已处理冲突 / 可读错误
@@ -618,7 +642,7 @@ sequenceDiagram
     App-->>U: 聚焦下一条 / 全部处理空态
 ```
 
-- 既有实体深链（`/sessions/:id#interaction-...`、`/sessions/:id?review=...`、`/workflows/:id`、`/workgroups/:id`）仍可用：详情页处理后的 mutation 通过既有 Apollo 缓存/本地事件与 `needsYouInbox` 失效刷新保持一致（返回收件箱或重新进入时不重复出现）；Push 点击优先进 `/needs-you?focus=` 实现离席一屏批复，深链参数缺失/非法时安全回退 `/needs-you` 或既有 URL，不开放任意外跳。
+- 既有实体深链（`/sessions/:id#interaction-...`、`/sessions/:id?review=...`、`/workflows/:id`、`/workgroups/:id`）仍可用：详情页处理后的 mutation 通过既有 Apollo 缓存/本地事件与 `needsYouInbox` 失效刷新保持一致（返回收件箱或重新进入时不重复出现）；Push 点击优先进 `/needs-you?focus=&workspaceId=` 实现离席一屏批复，深链参数缺失/非法时安全回退 `/needs-you` 或既有 URL，不开放任意外跳；`workspaceId` 不在用户可见工作区列表时不切换、不泄露存在性。
 - 不新增通知事件/类别；工作流人类节点当前无推送源，若后续新增事件按 §3.4 稳定键与 `needsYouKey` 约定接入即可（本期不实现）。
 
 ## 6. 技术决策与依赖约束
@@ -633,8 +657,8 @@ sequenceDiagram
 | 快速跳转检索位置 | 前端一次性拉全量再本地过滤 | 后端只读聚合 `quickJumpSearch` | 选 B | 避免前端持有不可见实体数据，严格复用多租户/权限过滤；可按来源降级与排序；不引入外部搜索引擎 |
 | Needs You 数据来源 | 新建持久化 Inbox 集合/状态机 | 跨上下文只读聚合 + 复用既有 mutation（TodoItem 保留通知层） | 选 B | 单一事实源在各原聚合；不产生双写/状态漂移；TodoItem 5min TTL 不适合作为权威待办；动作自动继承既有权限/CAS/超时语义 |
 | 待办排序与时限口径 | 前端按本地规则排序/复制 15/30min 常量 | 服务端统一过滤排序并复用既有超时常量；前端只按 `expiresAt` 显示倒计时 | 选 B | 多端一致、避免常量漂移；Review 截止时间派生不落库；已过期/已消解不返回到客户端 |
-| Web Push 深链改造范围 | 直接把所有通知 `deepLink` 改为 `/needs-you` | 保留 Outbox `deepLink` 与 Webhook，仅 Web Push 载荷追加 `needsYouKey` 并优先指向 `/needs-you?focus=` | 选 B | 不破坏 Webhook 集成/既有深链契约与兼容测试；移动 PWA 点击直接进入一屏批复；其他渠道可按需后续接入 |
-| 移动端入口形态 | 新增第 5 个底部 Tab | 保持 4 Tab，概览 Tab 徽标 + 首页置顶卡 + `/needs-you` 路由 | 选 B | 遵守移动端极简核心规范唯一 4 Tab；徽标突出待处理；专用路由保持一屏聚合 |
+| Web Push 深链改造范围 | 直接把所有通知 `deepLink` 改为 `/needs-you` | 保留 Outbox `deepLink` 与 Webhook，仅 Web Push 载荷追加 `needsYouKey`（及可选 `workspaceId`）并优先指向 `/needs-you?focus=&workspaceId=` | 选 B | 不破坏 Webhook 字段白名单/集成与既有深链契约；移动 PWA 点击直接进入一屏批复；多工作区推送可自动切到用户可见工作区且不泄露不可见工作区 |
+| 移动端入口形态 | 新增第 5 个底部 Tab | 保持 4 Tab，概览 Tab 徽标 + 首页置顶卡 + `/needs-you` 路由（作为顶层页展示底部导航） | 选 B | 遵守移动端极简核心规范唯一 4 Tab；徽标突出待处理；专用页保持一屏聚合与 Tab 可切换，无需实现层再裁决 |
 | 交互式拖拽实现 | 引入第三方拖拽库 | 原生 Pointer/Drag/Pointer 事件 + 可键盘访问右键菜单/分隔条 | 选 B | 不增加依赖；桌面专属；键盘/无障碍替代路径同等可达；真实浏览器测试可验证 |
 | 知识库检索范围 | 含仓库只读知识库（需扫描控制器/维护索引） | 仅平台托管知识库文档（可见集 + canRead） | 选 B | 仓库知识库零持久化、扫描依赖在线控制器与 300s 缓存，不满足 200ms/离线安全；明确写入契约与领域模型边界 |
 
@@ -707,12 +731,12 @@ docs/
 
 ## 9. 验收标准
 
-- [ ] 契约：`contracts/home.graphql` 新增 `quickJumpSearch`、`needsYouInbox`、`HomeOverview.needsYouCount` 及配套类型/枚举；无新增 mutation、无新增持久化集合/字段、无破坏性变更；既有 mutation 动作全部复用。
+- [ ] 契约：`contracts/home.graphql` 新增 `quickJumpSearch`、`needsYouInbox`、`HomeOverview.needsYouCount`（直接在既有 `type HomeOverview` 体内追加，不写 `extend`；resolver 经 `degrade(..., 0, 'needsYouCount')` 降级）及配套类型/枚举；无新增 mutation、无新增持久化集合/字段、无破坏性变更；既有 mutation 动作全部复用；`NeedsYouPermissionPayload` 对 Mixed 畸形数据清洗容错（`toolCall=null`/`options=[]` 兜底）；无 `WorkspaceContext` 时 `workspaceId=null`、Bot/KB 分支安全跳过并 `partial`。
 - [ ] 多窗格工作台：桌面宽屏支持对话 + 最多 2 个预览窗格（水平三列/右侧上下）；标签拖拽与右键移动/向右向下拆分；分割线拖拽与键盘调整；编码/前端调试/Review/专注对话预设可切换且不丢标签；布局/比例/常规标签刷新后恢复；终端不恢复旧连接；窄屏/移动端自动无损折叠并在拉宽后恢复；终端/应用预览跨窗格移动不重建连接；单例标签/终端上限零回归。
-- [ ] 快速跳转：`Cmd/Ctrl+K` 在任意登录页和 Monaco/xterm/输入框中可呼出并阻断本地按键，IME 组合不误触发，关闭恢复焦点；空查询展示最近访问与快捷动作；模糊检索 7 类当前工作区可见实体，性能预算 p95 ≤200ms；方向键/回车/Esc 可用；快捷动作（新建会话、实例化工作流、打开终端、打开应用预览、切换工作区、切换深浅色）复用既有链路；跨工作区/无权限零泄露、切换工作区清空旧结果。
-- [ ] Needs You 聚合：`needsYouInbox` 五类来源严格复用既有可见性过滤/归属与工作区边界；按统一紧迫度/截止时间排序并过滤已过期/已消解；`needsYouCount` 与列表/徽标同口径；移动端 4 Tab 不变且概览徽标 + 首页置顶卡 + `/needs-you` 可用；`360px` 无横向溢出、触控 ≥44px、减少动效适配。
-- [ ] 卡片内处理：权限允许一次/始终允许（仅存在时）/拒绝；问询常用表单/链接 + 语音听写；Review 简化 Diff 摘要 + 通过/驳回/仅评论；工作流人类节点通过/打回（不可用/首节点禁用规则）；工作组停滞催促；成功/已处理/过期/状态变化即时消解并平滑切至下一条，失败保留可重试且不丢草稿；轮询/SSE 不卸载输入。
-- [ ] Web Push 深链：Outbox `deepLink`/Webhook 兼容不变；既有待办类推送的 Web Push 载荷携带 `needsYouKey` 并打开 `/needs-you?focus=`，命中高亮/未命中回退首项提示；既有实体深链继续可用；跨入口处理后收件箱与徽标同步收敛。
+- [ ] 快速跳转：`Cmd/Ctrl+K` 在任意登录页和 Monaco/xterm/输入框中可呼出并阻断本地按键，IME 组合不误触发，关闭恢复焦点；空查询展示最近访问与快捷动作；模糊检索 7 类当前工作区可见实体，性能预算 p95 ≤200ms；方向键/回车/Esc 可用；快捷动作（新建会话、实例化工作流、打开终端、打开应用预览、切换工作区、切换深浅色）复用既有链路；跨工作区/无权限零泄露、切换工作区清空旧结果；`SESSION` 检索严格排除 `workflowInstanceId != null`、`workgroupInstanceId != null` 并按 `{ $or: [{botId:null},{botId:{$exists:false}},{userId}] }` 隔离他人 Bot 会话（与 `sessionService.findAllByUser` 同口径）。
+- [ ] Needs You 聚合：`needsYouInbox` 五类来源严格复用既有可见性过滤/归属与工作区边界；Review 候选直查 `userOwnedFilter(userId)+PENDING+createdAt>cutoff` 不受 `listByUser` 20/50 上限截断；单条畸形 Mixed 数据清洗容错不拖垮整表；按统一紧迫度/截止时间排序并过滤已过期/已消解；`needsYouCount` 与列表/徽标同口径；移动端 4 Tab 不变且概览徽标 + 首页置顶卡 + `/needs-you`（显示底部 4 Tab）可用；`360px` 无横向溢出、触控 ≥44px、减少动效适配。
+- [ ] 卡片内处理：权限允许一次/始终允许（仅存在时）/拒绝；问询常用表单/链接 + 语音听写；Review 简化 Diff 摘要 + 通过/驳回/仅评论（前端按既有口径校验驳回/仅评论意见非空）；工作流人类节点通过/打回（不可用/首节点禁用规则/全局只读角色提前禁用）；工作组停滞催促（全局只读角色提前禁用）；成功/已处理/过期/状态变化即时消解并平滑切至下一条，失败保留可重试且不丢草稿；轮询/SSE 不卸载输入。
+- [ ] Web Push 深链：Outbox `deepLink`/Webhook 字段白名单及 `contracts/notification-webhook.md` 兼容不变；既有待办类推送的 Web Push 载荷携带 `needsYouKey`（及非空 `workspaceId`）并打开 `/needs-you?focus=&workspaceId=`，目标工作区可见时自动切换并定位、不可见时不切换并通用提示，命中高亮/未命中回退首项提示；既有实体深链继续可用；跨入口处理后收件箱与徽标同步收敛。
 - [ ] 领域模型：`docs/knowledges/domain/**` 已同步读模型术语/契约/归属与索引/上下文地图更新，且不新增持久化聚合/状态机；`sessioninteractions` 索引迁移与方案同 PR。
 - [ ] 可观测性与安全：新增服务有结构化日志/span 且不含正文/转写/凭据；聚合查询与动作权限边界经 L3 集成测试覆盖；L1/L2/L3（及下游计划的精简 L4）验证边界达成。
 
