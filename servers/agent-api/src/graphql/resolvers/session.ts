@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql';
 import path from 'path';
+import { normalizeSessionRuntimeKind } from '../../models/session.js';
 import { sessionService } from '../../services/session.js';
 import { sessionHandoffService } from '../../services/session-handoff.js';
 import { sessionImportService } from '../../services/session-import.js';
@@ -29,6 +30,7 @@ import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
+import { isBotSessionOwnedBy } from '../../services/bot/session-ownership.js';
 import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
 import { resolveSessionScopeForPty } from '../../services/resource-scope/session-gate.js';
 import { config } from '../../config/index.js';
@@ -204,12 +206,17 @@ async function loadSessionPlans(
 
 export const sessionResolvers = {
   Session: {
+    runtimeKind: (parent: Doc) => normalizeSessionRuntimeKind(parent.runtimeKind),
+    botId: (parent: Doc) => (parent.botId != null ? String(parent.botId) : null),
     workingDirectoryId: (parent: Doc) =>
       (parent.workingDirectoryId ?? parent.controllerWorkspaceId) != null
         ? String(parent.workingDirectoryId ?? parent.controllerWorkspaceId)
         : null,
     /** D-1：只读判定不依赖 controllers 列表命中（软删除后列表会过滤该 Controller）。 */
     controllerType: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP' || !parent.controllerId) {
+        return null;
+      }
       const userId = context.currentUser?.id;
       if (!userId) return null;
       // 工作区上下文内按工作区可见集查询（团队租户可查看他人创建的控制器）；
@@ -221,6 +228,9 @@ export const sessionResolvers = {
       return controller?.type ?? null;
     },
     cloudHost: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP' || !parent.controllerId) {
+        return null;
+      }
       const userId = context.currentUser?.id;
       if (!userId) return null;
       const controller = await Controller.findOne({
@@ -264,6 +274,9 @@ export const sessionResolvers = {
      * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
      */
     ptyAvailable: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP' || !parent.controllerId) {
+        return false;
+      }
       const userId = context.currentUser?.id;
       if (!userId) return false;
       if (!config.controllerApiPublicEndpoint) return false;
@@ -616,7 +629,7 @@ export const sessionResolvers = {
       const userId = context.currentUser.id;
       // 归属校验（非归属 Session not found）；只读会话允许读取（预览场景）
       const session = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
-      if (!session) {
+      if (!session || !isBotSessionOwnedBy(session as Record<string, unknown>, userId)) {
         throw new GraphQLError('Session not found');
       }
       return fetchSessionFileContent(session as unknown as Doc, args.path);
@@ -910,6 +923,13 @@ export const sessionResolvers = {
         const message = (err as Error).message;
         if (message === SESSION_MESSAGE_ERRORS.notFound || message === SESSION_MESSAGE_ERRORS.ended) {
           throw new GraphQLError(message);
+        }
+        if (
+          message === SESSION_MESSAGE_ERRORS.controllerOffline ||
+          message === SESSION_MESSAGE_ERRORS.cloudHostWakeInProgress ||
+          message === SESSION_MESSAGE_ERRORS.cloudHostWakeFailed
+        ) {
+          throw new GraphQLError(message, { extensions: { code: message } });
         }
         if (message === SESSION_MESSAGE_ERRORS.revertInProgress) {
           throw new GraphQLError(message, { extensions: { code: 'REVERT_IN_PROGRESS' } });

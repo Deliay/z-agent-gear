@@ -119,6 +119,9 @@ vi.mock('../../models/cloud-host.js', () => ({
 }));
 
 vi.mock('../../models/session.js', () => ({
+  SESSION_RUNTIME_KINDS: ['ACP_CONTROLLER', 'HOSTED_TOOL_LOOP'],
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
   Session: { find: vi.fn(), findOne: vi.fn() },
 }));
 
@@ -662,7 +665,11 @@ describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
       context,
     );
 
-    expect(sessionService.addMessage).toHaveBeenCalledWith('sess-1', expect.objectContaining({ attachments }));
+    expect(sessionService.addMessage).toHaveBeenCalledWith(
+      'sess-1',
+      expect.objectContaining({ attachments }),
+      { workspaceId: null, runtimeKind: 'ACP_CONTROLLER' },
+    );
   });
 
   it('T-CKS3b sendSessionMessage 在回滚在途时拒 REVERT_IN_PROGRESS（G7）', async () => {
@@ -1281,5 +1288,24 @@ describe('submitSessionReview 错误映射（T-RLH30）', () => {
       'Review not found or already resolved',
     );
     expect((notFoundError as GraphQLError).extensions?.code).toBeUndefined();
+  });
+});
+
+describe('Query.sessionFileContent Bot 归属校验', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('同工作区非本人 Bot 会话返回 Session not found 且不读取文件', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      chain({ _id: 'sess-1', botId: 'bot-1', userId: 'other-user', controllerId: 'ctrl-1' }),
+    );
+    await expect(
+      sessionResolvers.Query.sessionFileContent(
+        {},
+        { sessionId: 'sess-1', path: 'src/a.ts' },
+        context,
+      ),
+    ).rejects.toThrow('Session not found');
   });
 });

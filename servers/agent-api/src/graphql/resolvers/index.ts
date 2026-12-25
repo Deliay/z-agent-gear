@@ -20,6 +20,7 @@ import { valutResolvers } from './valut.js';
 import { customMcpResolvers } from './custom-mcp.js';
 import { customToolResolvers } from './custom-tool.js';
 import { knowledgeBaseResolvers } from './knowledge-base.js';
+import { botResolvers } from './bot.js';
 import { workgroupResolvers } from './workgroup.js';
 import { notificationResolvers } from './notification.js';
 import { patResolvers } from './pat.js';
@@ -50,6 +51,7 @@ export const resolvers = {
     ...customMcpResolvers.Query,
     ...customToolResolvers.Query,
     ...knowledgeBaseResolvers.Query,
+    ...botResolvers.Query,
     ...workgroupResolvers.Query,
     ...notificationResolvers.Query,
     ...patResolvers.Query,
@@ -75,6 +77,7 @@ export const resolvers = {
     ...customMcpResolvers.Mutation,
     ...customToolResolvers.Mutation,
     ...knowledgeBaseResolvers.Mutation,
+    ...botResolvers.Mutation,
     ...workgroupResolvers.Mutation,
     ...notificationResolvers.Mutation,
     ...patResolvers.Mutation,
@@ -151,5 +154,8 @@ export const resolvers = {
   },
   WorkspaceMember: {
     ...workspaceResolvers.WorkspaceMember,
+  },
+  Bot: {
+    ...botResolvers.Bot,
   },
 };

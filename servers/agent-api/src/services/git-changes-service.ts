@@ -11,6 +11,7 @@ import { config } from '../config/index.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { actorFilter } from './workspace-context.js';
+import { isBotSessionOwnedBy } from './bot/session-ownership.js';
 import { isGitWriteTargetShared } from './git-root.js';
 import { logger as rootLogger } from '../observability/logger.js';
 
@@ -868,7 +869,12 @@ export class GitChangesService {
       _id: sessionId,
       ...actorFilter(userId),
     }).lean()) as unknown as SessionDoc | null;
-    if (!session) throw new GitChangesError('Session not found', 'NOT_FOUND');
+    if (
+      !session ||
+      !isBotSessionOwnedBy(session as unknown as Record<string, unknown>, userId)
+    ) {
+      throw new GitChangesError('Session not found', 'NOT_FOUND');
+    }
     return session;
   }
 

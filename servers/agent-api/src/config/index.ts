@@ -248,4 +248,10 @@ export const config = {
     'AUTOMATION_CRON_CONCURRENCY',
     5,
   ),
+  // 常驻项目 Bot 休眠云电脑唤醒等待上限（Issue #889；严格正整数，默认 180s）
+  botCloudHostWakeTimeoutMs: toPositiveIntStrict(
+    process.env.BOT_CLOUD_HOST_WAKE_TIMEOUT_MS,
+    'BOT_CLOUD_HOST_WAKE_TIMEOUT_MS',
+    180_000,
+  ),
 };

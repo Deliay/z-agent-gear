@@ -134,7 +134,7 @@
 | `modelId` | `string` | 否 | 初始 LLM 模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `systemPrompt` | `SystemPrompt` | 否 | 系统提示词（canonical `{ mode: 'append', content: [{ type: 'text', text }] }`；仅 Agent 声明 `session.systemPrompt` 时携带） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
-| `context` | `{ handoffPack?: string }` | 否 | 跨 Harness 会话接力交接包（Issue #726）。agent-api 不预判能力位：agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执。非交接启动不携带 |
+| `context` | `{ handoffPack?: string; botContext?: string }` | 否 | 上下文注入载荷：`handoffPack` 为跨 Harness 会话接力交接包（Issue #726）；`botContext` 为常驻 Bot 人设与长期记忆摘要（Issue #889，单通道下发，不再重复塞入 `systemPrompt`）。agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执 |
 | `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略；已声明但本地无元数据时返回 `SPAWN_FAILED` 不静默脱离） |
 
 **ProvidersSyncPayload 结构：**
@@ -504,6 +504,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 | `modelId` | `string` | 否 | 初始模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（结构同 §2.4） |
 | `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略） |
+| `context` | `{ botContext?: string }` | 否 | 可选 Bot 上下文（Issue #889）；与 `acp:start.context.botContext` 同语义，按 `system_prompt` / `first_message` / `failed` 注入 |
 
 **客户端行为：**
 
@@ -3062,3 +3063,30 @@ controller-api Socket.IO 服务端接受握手 `auth.traceparent`（W3C `tracepa
 
 - 控制器（`agent-gear`）在 `io(url, { auth: { token, traceparent } })` 中携带当前活跃 span 的 `traceparent`；重连时重新注入。
 - 服务端在握手 middleware 提取并作为服务端连接 span 的父上下文；缺失 / 非法时按无父上下文处理，不影响鉴权与连接建立。
+
+---
+
+## 8. 常驻 Bot 文件命令协议（Issue #889）
+
+### 8.1 事件总览
+
+| 方向 | 事件名 | 说明 |
+|------|--------|------|
+| Server → Controller | `bot:memory:read` | 读取 `<workingDirectoryPath>/.zag/bots/<slug>/<file>` |
+| Controller → Server | `bot:memory:read:result` | 读取回执 |
+| Server → Controller | `bot:memory:write` | 原子写入 `<workingDirectoryPath>/.zag/bots/<slug>/<file>`（支持 `expectedSha256`） |
+| Controller → Server | `bot:memory:write:result` | 写入回执 |
+
+### 8.2 载荷与回执
+
+- **`bot:memory:read`**：`{ requestId, controllerId, workingDirectoryId, workingDirectoryPath, slug, file: 'SOUL.md' | 'MEMORY.md' }`
+- **`bot:memory:read:result`**：`{ requestId, success, content?, sha256?, path, error? }`
+- **`bot:memory:write`**：`{ requestId, controllerId, workingDirectoryId, workingDirectoryPath, slug, file: 'SOUL.md' | 'MEMORY.md', content, expectedSha256? }`
+- **`bot:memory:write:result`**：`{ requestId, success, sha256?, path, error? }`
+
+### 8.3 结果键与执行侧不变量
+
+- `controller-api` 收到 `bot:memory:read:result` / `bot:memory:write:result` 后写入 Redis `bot:memory:{requestId}`（`EX 60`），`agent-api` 轮询 500ms × 30 消费（与 `fs:read-file` 同型）；控制器离线/不存在时 `controller-api` 直接写失败结果避免空等。
+- `agent-gear` 路径锁定：`slug` 匹配 `^[a-z0-9][a-z0-9-]{0,63}$`、`file` 仅允许 `SOUL.md` / `MEMORY.md`，目标固定 `<workingDirectoryPath>/.zag/bots/<slug>/<file>`；逐级 `realpath` 校验防符号链接逃逸；原子写（同目录临时文件 + rename）；单文件 ≤ 1 MiB（UTF-8）；提供 `expectedSha256` 且文件存在时先校验不匹配返回 `sha256_mismatch`。
+- 失败文案白名单：`invalid slug` / `invalid file` / `path out of bounds` / `file too large` / `sha256_mismatch` / `permission denied` / `not found`。
+- 托管会话隔离：`controller-api` 的 `session:message` input 订阅对 `runtimeKind === 'HOSTED_TOOL_LOOP'` 或无 `controllerId` 的会话直接忽略，不转发至控制器。

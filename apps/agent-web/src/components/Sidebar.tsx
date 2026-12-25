@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Cloud, Plus } from 'lucide-react';
+import { Bot, Cloud, Plus } from 'lucide-react';
 import type {
   CloudHostCapabilitiesData,
   GetCloudHostCapabilitiesQuery,
@@ -22,6 +22,7 @@ import WorkflowsPanel from './sidebar/WorkflowsPanel';
 import KnowledgeBasesPanel from './sidebar/KnowledgeBasesPanel';
 import WorkgroupsPanel from './sidebar/WorkgroupsPanel';
 import HostsPanel from './sidebar/HostsPanel';
+import BotsPanel from './sidebar/BotsPanel';
 import {
   isContextDomainKey,
   persistActiveDomain,
@@ -239,6 +240,10 @@ export default function Sidebar({
         <span>新建</span>
       </button>
     );
+  } else if (activeDomain === 'bots') {
+    headerTitle = 'Bot';
+    headerCount = undefined;
+    showFilter = false;
   } else if (activeDomain === 'workflows') {
     headerTitle = '工作流';
     headerCount = workflowInstances.length;
@@ -326,6 +331,25 @@ export default function Sidebar({
           mobile={mobile}
         />
       )}
+
+      {mobile && activeDomain === 'sessions' && (
+        <div className="border-b border-sidebar-border px-3 py-2">
+          <button
+            type="button"
+            data-testid="mobile-bots-entry"
+            onClick={() => navigate('/bots')}
+            className="flex w-full items-center gap-2 rounded-md border border-sidebar-border bg-card px-2.5 py-2 text-left text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Bot className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">Bot</span>
+              <span className="block text-xs text-muted-foreground">常驻 Bot 列表与对话</span>
+            </span>
+          </button>
+        </div>
+      )}
+
+      {activeDomain === 'bots' && <BotsPanel mobile={mobile} />}
 
       {activeDomain === 'workflows' && (
         <WorkflowsPanel

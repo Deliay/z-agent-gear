@@ -1116,6 +1116,7 @@ describe('Workgroup 优化（T-WGO*）', () => {
           type: 'text',
           content: expect.stringContaining(`消息 ID：${created.messageId}`),
         }),
+        { workspaceId: null, runtimeKind: 'ACP_CONTROLLER' },
       );
     });
     // 普通投递不打断（QUEUE 语义）；sender 自身与 @人类 不参与投递

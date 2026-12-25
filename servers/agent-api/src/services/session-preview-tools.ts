@@ -3,6 +3,7 @@ import path from 'path';
 import { McpServer } from '../models/mcp-server.js';
 import { Session } from '../models/session.js';
 import { actorFilter } from './workspace-context.js';
+import { isBotSessionOwnedBy } from './bot/session-ownership.js';
 import {
   sessionReviewService,
   getMcpReviewTimeoutMs,
@@ -266,7 +267,7 @@ export async function handleSessionPreviewToolRequest(
           _id: caller.sessionId,
           ...actorFilter(caller.userId),
         }).lean();
-        if (!session) {
+        if (!session || !isBotSessionOwnedBy(session as Record<string, unknown>, caller.userId)) {
           return { error: { code: 'UNAVAILABLE', message: 'Session not found' } };
         }
         const sessionRoot = String(session.worktreePath ?? session.cwd ?? '');
