@@ -494,6 +494,52 @@ export async function createBotMockModelProvider(
   };
 }
 
+const DELETE_BOT_MODEL_PROVIDER = `
+  mutation DeleteBotModelProvider($id: ID!) {
+    deleteProvider(id: $id)
+  }
+`;
+
+/**
+ * 清理 createBotMockModelProvider 创建的 provider/model，并可选清理用例额外插入的模型 ids。
+ * 优先走 GraphQL deleteProvider（含 model 级联与审计），DB 兜底按 _id 幂等删除。
+ */
+export async function cleanupBotMockModelProvider(
+  provider: { providerId: string; modelId?: string } | null | undefined,
+  opts?: {
+    token?: string;
+    extraHeaders?: Record<string, string>;
+    modelIds?: string[];
+  },
+): Promise<void> {
+  const providerId = provider?.providerId;
+  if (opts?.token && providerId) {
+    try {
+      await gql(DELETE_BOT_MODEL_PROVIDER, { id: providerId }, opts.token, opts.extraHeaders);
+    } catch {
+      // 清理失败不掩盖主断言失败；下方 DB 兜底仍会尝试
+    }
+  }
+  if (!HAS_MONGO) return;
+  try {
+    const db = await getDb();
+    const extraIds = (opts?.modelIds ?? []).map((id) => oid(id));
+    if (extraIds.length > 0) {
+      await db.collection('models').deleteMany({ _id: { $in: extraIds } });
+    }
+    if (providerId) {
+      const providerObjectId = oid(providerId);
+      await db.collection('models').deleteMany({
+        providerId: providerObjectId,
+        scope: { $ne: 'global' },
+      });
+      await db.collection('providers').deleteOne({ _id: providerObjectId });
+    }
+  } catch {
+    // best-effort cleanup
+  }
+}
+
 export function assertExactError(
   errors: Array<{ message: string; extensions?: { code?: string } }> | undefined,
   expected: string,

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import mongoose from 'mongoose';
 import {
   API_URL,
   HAS_MONGO,
@@ -51,6 +52,7 @@ import {
   cleanupBotById,
   sha256Hex,
   createBotMockModelProvider,
+  cleanupBotMockModelProvider,
 } from './workspace-project-bot-support.js';
 
 const SSE_BASE = API_URL.replace(/\/graphql\/?$/, '');
@@ -483,44 +485,52 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
 
   it.skipIf(!LOCAL_MODEL_BASE || !HAS_MONGO)('API-BOT3b: 默认模型确定性优先级 scope=global → sortOrder 升序', async () => {
     const user = await createFrontUser();
-    const provider = await createBotMockModelProvider(user.token);
-    const db = await getDb();
-    const baseModel = await db.collection('models').findOne({ _id: oid(provider.modelId) });
-    expect(baseModel).toBeTruthy();
-    const now = new Date();
-    // 夹具：用户模型 sortOrder 更小，但 global 作用域优先；两个 global 中 sortOrder 更小者胜出
-    await db.collection('models').updateOne(
-      { _id: oid(provider.modelId) },
-      { $set: { name: 'model-user-low', scope: 'user', sortOrder: 0, isEnabled: true } },
-    );
-    await db.collection('models').insertMany([
-      {
-        _id: oid('507f1f77bcf86cd7994390a1'),
-        providerId: baseModel!.providerId,
-        name: 'model-global-sort-high',
-        scope: 'global',
-        sortOrder: 50,
-        isEnabled: true,
-        tenantId: null,
-        workspaceId: null,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        _id: oid('507f1f77bcf86cd7994390a2'),
-        providerId: baseModel!.providerId,
-        name: 'model-global-sort-low',
-        scope: 'global',
-        sortOrder: 5,
-        isEnabled: true,
-        tenantId: null,
-        workspaceId: null,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ]);
+    let provider: Awaited<ReturnType<typeof createBotMockModelProvider>> | null = null;
     let botId = '';
+    const insertedModelIds: string[] = [];
     try {
+      provider = await createBotMockModelProvider(user.token);
+      const db = await getDb();
+      const baseModel = await db.collection('models').findOne({ _id: oid(provider.modelId) });
+      expect(baseModel).toBeTruthy();
+      const now = new Date();
+      // 本用例内随机 ObjectId，避免固定主键在多轮/重跑时 E11000；finally 按记录 ids 清理
+      const highId = new mongoose.Types.ObjectId();
+      const lowId = new mongoose.Types.ObjectId();
+      const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const lowName = `model-global-sort-low-${suffix}`;
+      insertedModelIds.push(String(highId), String(lowId));
+      // 夹具：用户模型 sortOrder 更小，但 global 作用域优先；两个 global 中 sortOrder 更小者胜出
+      await db.collection('models').updateOne(
+        { _id: oid(provider.modelId) },
+        { $set: { name: `model-user-low-${suffix}`, scope: 'user', sortOrder: 0, isEnabled: true } },
+      );
+      await db.collection('models').insertMany([
+        {
+          _id: highId,
+          providerId: baseModel!.providerId,
+          name: `model-global-sort-high-${suffix}`,
+          scope: 'global',
+          sortOrder: 50,
+          isEnabled: true,
+          tenantId: null,
+          workspaceId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          _id: lowId,
+          providerId: baseModel!.providerId,
+          name: lowName,
+          scope: 'global',
+          sortOrder: 5,
+          isEnabled: true,
+          tenantId: null,
+          workspaceId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]);
       const created = await gql<{ createBot: { id: string; defaultModelId: string | null } }>(
         CREATE_BOT,
         { input: { scope: 'WORKSPACE', slug: `dmodel-${Date.now().toString(36)}`, name: '默认模型' } },
@@ -546,10 +556,28 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         20_000,
         'mock model request captured',
       );
-      expect(modelMock?.requests[0]?.model).toBe('model-global-sort-low');
+      expect(modelMock?.requests[0]?.model).toBe(lowName);
     } finally {
       modelMock?.reset();
       if (botId) await cleanupBotById(botId);
+      await cleanupBotMockModelProvider(provider, {
+        token: user.token,
+        modelIds: insertedModelIds,
+      });
+    }
+    if (HAS_MONGO) {
+      const db = await getDb();
+      expect(
+        await db.collection('models').countDocuments({ _id: { $in: insertedModelIds.map((id) => oid(id)) } }),
+      ).toBe(0);
+      if (provider) {
+        expect(
+          await db.collection('providers').countDocuments({ _id: oid(provider.providerId) }),
+        ).toBe(0);
+        expect(
+          await db.collection('models').countDocuments({ providerId: oid(provider.providerId) }),
+        ).toBe(0);
+      }
     }
   });
 
@@ -884,12 +912,16 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
 
   it.skipIf(!LOCAL_MODEL_BASE)('API-BOT8/9/10: 提炼预览与应用、自动沉淀与记忆工具 (需 CLOUD_HOST_MODEL_BASE_URL)', async () => {
     const user = await createFrontUser();
-    await createBotMockModelProvider(user.token);
+    let provider: Awaited<ReturnType<typeof createBotMockModelProvider>> | null = null;
+    let roProvider: Awaited<ReturnType<typeof createBotMockModelProvider>> | null = null;
+    let globalAdmin: Awaited<ReturnType<typeof createFrontUser>> | null = null;
+    let globalHdr: Record<string, string> | undefined;
     const slug = `distill-${Date.now().toString(36)}`;
     let botId = '';
     let toolBotId = '';
     let roBotId = '';
     try {
+      provider = await createBotMockModelProvider(user.token);
       modelMock?.reset();
       modelMock?.setReply('沉淀后的长期记忆');
       const created = await gql<{ createBot: { id: string } }>(
@@ -1057,12 +1089,12 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       expect(toolNames).not.toContain('knowledge_base_list');
 
       // 全局只读 developer 调用 bot_memory_append 被 READ_ONLY_WORKSPACE 拦截且记忆零变化
-      const globalAdmin = await createFrontUser();
+      globalAdmin = await createFrontUser();
       const globalDev = await createFrontUser();
       const fixture = await createTeamWorkspaceFixture(globalAdmin.token, `bot10-${Date.now()}`);
       await addTeamMember(fixture.tenantId, globalDev.username, 'developer');
-      const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
-      await createBotMockModelProvider(globalAdmin.token, globalHdr);
+      globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
+      roProvider = await createBotMockModelProvider(globalAdmin.token, globalHdr);
       const roBot = await gql<{ createBot: { id: string } }>(
         CREATE_BOT,
         { input: { scope: 'WORKSPACE', slug: `ro-tool-${Date.now().toString(36)}`, name: '只读工具 Bot' } },
@@ -1125,6 +1157,13 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       if (botId) await cleanupBotById(botId);
       if (toolBotId) await cleanupBotById(toolBotId);
       if (roBotId) await cleanupBotById(roBotId);
+      await cleanupBotMockModelProvider(provider, { token: user.token });
+      if (roProvider && globalAdmin) {
+        await cleanupBotMockModelProvider(roProvider, {
+          token: globalAdmin.token,
+          extraHeaders: globalHdr,
+        });
+      }
     }
   });
 
@@ -1234,7 +1273,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
 
   it.skipIf(!LOCAL_MODEL_BASE)('API-BOT12/13/14/15: 托管流式回复、16步上限、错误、取消与队列 (需 CLOUD_HOST_MODEL_BASE_URL)', async () => {
     const user = await createFrontUser();
-    await createBotMockModelProvider(user.token);
+    let provider: Awaited<ReturnType<typeof createBotMockModelProvider>> | null = null;
     let botId = '';
     const activeBillingKeys = async (sid: string) => {
       if (!HAS_MONGO) return 0;
@@ -1254,6 +1293,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         label,
       );
     try {
+      provider = await createBotMockModelProvider(user.token);
       modelMock?.reset();
       const created = await gql<{ createBot: { id: string } }>(
         CREATE_BOT,
@@ -1386,6 +1426,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     } finally {
       modelMock?.reset();
       if (botId) await cleanupBotById(botId);
+      await cleanupBotMockModelProvider(provider, { token: user.token });
     }
   });
 
