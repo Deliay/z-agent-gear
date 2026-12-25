@@ -1,3 +1,4 @@
+import type { MouseEvent as ReactMouseEvent, DragEvent as ReactDragEvent } from 'react';
 import type { PreviewTab } from '../../../stores/preview';
 import type { SessionReviewStatus } from '../../../graphql/preview';
 import { AppWindow, GitBranch, GitPullRequest } from 'lucide-react';
@@ -21,6 +22,14 @@ export interface PreviewTabBarProps {
   onNewTerminal?: () => void;
   /** 已达单会话 2 个终端上限 */
   terminalLimitReached?: boolean;
+  /** 所属预览窗格 id（多窗格上下文） */
+  paneId?: string;
+  /** 标签右键菜单（移动/拆分/关闭） */
+  onTabContextMenu?: (tab: PreviewTab, event: ReactMouseEvent) => void;
+  /** 标签拖拽开始（跨窗格移动） */
+  onTabDragStart?: (tab: PreviewTab, event: ReactDragEvent) => void;
+  /** 窗格为空时也渲染标签栏（供拖放目标/新建终端） */
+  alwaysRender?: boolean;
 }
 
 function tabLabel(tab: PreviewTab): string {
@@ -35,12 +44,30 @@ function tabLabel(tab: PreviewTab): string {
   return name;
 }
 
-export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, onClose, onNewTerminal, terminalLimitReached }: PreviewTabBarProps) {
-  if (tabs.length === 0) return null;
+export function PreviewTabBar({
+  tabs,
+  activeTabId,
+  reviewStatuses,
+  onActivate,
+  onClose,
+  onNewTerminal,
+  terminalLimitReached,
+  paneId,
+  onTabContextMenu,
+  onTabDragStart,
+  alwaysRender = false,
+}: PreviewTabBarProps) {
+  if (tabs.length === 0 && !alwaysRender) return null;
   const hasTerminalTab = tabs.some((tab) => tab.kind === 'terminal');
   const newTerminalDisabledReason = terminalLimitReached ? '当前会话最多同时开启 2 个终端' : undefined;
   return (
-    <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-card/50 px-2 py-1.5" data-testid="preview-tab-bar">
+    <div
+      className="flex min-w-0 items-center gap-1 overflow-x-auto border-b border-border bg-card/50 px-2 py-1.5"
+      data-testid="preview-tab-bar"
+      data-pane-id={paneId}
+      role="tablist"
+      aria-label="预览标签"
+    >
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
         return (
@@ -50,8 +77,28 @@ export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, o
             data-testid="preview-tab"
             data-active={isActive}
             data-tab-kind={tab.kind}
+            data-tab-id={tab.id}
+            data-pane-id={paneId}
+            role="tab"
+            aria-selected={isActive}
+            draggable={Boolean(onTabDragStart)}
+            onDragStart={(event) => {
+              if (!onTabDragStart) return;
+              try {
+                event.dataTransfer?.setData('text/plain', tab.id);
+                if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+              } catch {
+                // 测试环境/旧浏览器忽略 dataTransfer 写入异常
+              }
+              onTabDragStart(tab, event);
+            }}
+            onContextMenu={(event) => {
+              if (!onTabContextMenu) return;
+              event.preventDefault();
+              onTabContextMenu(tab, event);
+            }}
           >
-            <button type="button" className="inline-flex min-w-0 items-center gap-1.5 truncate" onClick={() => onActivate(tab.id)}>
+            <button type="button" className="inline-flex min-w-0 items-center gap-1.5 truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onActivate(tab.id)}>
               {tab.kind === 'file' && isActive && (
                 <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
               )}
@@ -73,7 +120,7 @@ export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, o
             </button>
             <button
               type="button"
-              className="text-muted-foreground transition-colors hover:text-destructive-text"
+              className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-destructive-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => onClose(tab.id)}
               data-testid="preview-tab-close"
               aria-label={`关闭${tabLabel(tab)}`}
@@ -86,7 +133,7 @@ export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, o
       {onNewTerminal && hasTerminalTab && (
         <button
           type="button"
-          className={`flex size-6 shrink-0 items-center justify-center rounded-md text-sm transition-colors ${
+          className={`flex size-7 shrink-0 items-center justify-center rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
             terminalLimitReached
               ? 'cursor-not-allowed text-muted-foreground/50'
               : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'

@@ -86,7 +86,7 @@ function resolveActiveRailKey(
 /**
  * 三层工作区架构之一级导航轨（Activity Rail，56px 纯图标精密轨，Surface-0 `bg-rail`）：
  * - 顶部：AgentGearLogo + 工作台概览（Home）与五大核心工作域（会话 / 工作流 / 工作组 / 知识库 / 主机）
- * - 底部：快速新建（⌘K）、在线主机绿点计数、侧边栏折叠（⌘B）、费用（$）、设置、主题切换、待办铃铛与用户头像
+ * - 底部：全局快速跳转（⌘K）、在线主机绿点计数、侧边栏折叠（⌘B）、费用（$）、设置、主题切换、待办铃铛与用户头像
  */
 export default function ActivityRail({
   activeRailKey,
@@ -183,11 +183,11 @@ export default function ActivityRail({
       </div>
 
       <div className="flex w-full flex-col items-center gap-1 border-t border-sidebar-border px-2 pt-2.5">
-        <Tooltip content="快速新建" shortcut="⌘K" side="right">
+        <Tooltip content="全局快速跳转" shortcut="⌘K" side="right">
           <button
             type="button"
             data-testid="rail-quick-create"
-            aria-label="快速新建"
+            aria-label="全局快速跳转"
             onClick={handleOpenQuickCreate}
             className="flex h-9 w-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >

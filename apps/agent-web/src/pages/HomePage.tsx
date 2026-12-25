@@ -15,6 +15,7 @@ import { Button } from '../components/ui/button';
 import { EmptyState } from '../components/ui/empty-state';
 import { Skeleton } from '../components/ui/skeleton';
 import { StatusBadge, StatusDot } from '../components/ui/status-badge';
+import { NeedsYouHomeCard } from '../components/needs-you/NeedsYouHomeCard';
 
 export default function HomePage() {
   const navigate = useNavigate();
@@ -70,6 +71,8 @@ export default function HomePage() {
           </Button>
         </div>
       </header>
+
+      <NeedsYouHomeCard />
 
       {/* 3 列 KPI 指标卡 */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3" data-testid="home-kpi-grid">

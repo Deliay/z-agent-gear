@@ -24,6 +24,7 @@ import BotsPage from './pages/BotsPage'
 import BotFormPage from './pages/BotFormPage'
 import BotDetailPage from './pages/BotDetailPage'
 import BotChatPage from './pages/BotChatPage'
+import NeedsYouPage from './pages/NeedsYouPage'
 
 const basename = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
 
@@ -59,6 +60,7 @@ function App() {
                 <Route path="workflows" element={<WorkflowsIndexPage />} />
                 <Route path="workflows/automations" element={<AutomationsPage />} />
                 <Route path="workflows/:id" element={<WorkflowInstancePage />} />
+                <Route path="needs-you" element={<NeedsYouPage />} />
                 <Route path="workgroups/:id" element={<WorkgroupPage />} />
                 <Route path="knowledge-bases/:kbId/*" element={<KnowledgeBasePage />} />
                 <Route path="github" element={<GitHubTrackerPage />} />

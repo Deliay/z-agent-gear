@@ -12,6 +12,36 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function sameOriginUrl(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return null;
+  try {
+    const parsed = new URL(candidate, self.location.origin);
+    if (parsed.origin !== self.location.origin) return null;
+    return parsed.href;
+  } catch (error) {
+    return null;
+  }
+}
+
+function needsYouUrl(needsYouKey, workspaceId) {
+  if (typeof needsYouKey !== 'string' || !needsYouKey) return null;
+  let url = `/needs-you?focus=${encodeURIComponent(needsYouKey)}`;
+  if (typeof workspaceId === 'string' && workspaceId) {
+    url += `&workspaceId=${encodeURIComponent(workspaceId)}`;
+  }
+  return url;
+}
+
+function resolveClickUrl(data) {
+  const serverUrl = sameOriginUrl(data && data.url);
+  if (serverUrl) return serverUrl;
+  const constructed = sameOriginUrl(
+    needsYouUrl(data && data.needsYouKey, data && data.workspaceId),
+  );
+  if (constructed) return constructed;
+  return sameOriginUrl('/');
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   try {
@@ -32,6 +62,8 @@ self.addEventListener('push', (event) => {
       badge: '/pwa/icon-192.png',
       data: {
         url,
+        needsYouKey: typeof payload.needsYouKey === 'string' ? payload.needsYouKey : null,
+        workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : null,
         eventId: payload.eventId,
         category: payload.category,
       },
@@ -42,7 +74,7 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const url = typeof data.url === 'string' && data.url ? data.url : '/';
+  const url = resolveClickUrl(data);
 
   event.waitUntil(
     (async () => {

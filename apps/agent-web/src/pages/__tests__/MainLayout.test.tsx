@@ -544,4 +544,67 @@ describe('MainLayout · 用户级 SSE 收口（T-RXP-WEB17）', () => {
     expect(screen.getByTestId('outlet')).toBeInTheDocument();
     expect(screen.queryByTestId('mobile-bottom-nav')).not.toBeInTheDocument();
   });
+
+  it('SSE interaction 事件触发 HOME_OVERVIEW refetch 并广播 needs-you-invalidate', () => {
+    mockUseQuery.mockReturnValue({ data: homeData, loading: false, error: undefined, refetch: mockRefetch });
+    const invalidations: unknown[] = [];
+    const unsubscribe = subscribeUserEvent('needs-you-invalidate', (payload) => invalidations.push(payload));
+    render(<MainLayout />);
+    mockRefetch.mockClear();
+    act(() => {
+      sseOptions.onSessionInteraction?.({
+        sessionId: 'sess-1',
+        interactionId: 'req-1',
+        kind: 'PERMISSION',
+        status: 'PENDING',
+      });
+    });
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(invalidations).toContainEqual({ reason: 'interaction' });
+    invalidations.length = 0;
+    act(() => {
+      sseOptions.onSessionReview?.({ review: { id: 'rev-1', sessionId: 's', status: 'PENDING', files: [] } });
+    });
+    expect(invalidations).toContainEqual({ reason: 'review' });
+    unsubscribe();
+  });
+
+  it('移动端 /needs-you 保持四项底部导航并显示概览待处理徽标（>99 显示 99+，aria-label 含数量）', () => {
+    mockIsMobile.value = true;
+    mockPathname.value = '/needs-you';
+    mockUseQuery.mockReturnValue({
+      data: { homeOverview: { ...homeData.homeOverview, needsYouCount: 120 } },
+      loading: false,
+      error: undefined,
+      refetch: mockRefetch,
+    });
+    render(<MainLayout />);
+    const bottomNav = screen.getByTestId('mobile-bottom-nav');
+    expect(bottomNav.querySelectorAll('svg').length).toBe(4);
+    expect(screen.getByTestId('mobile-nav-home')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('mobile-nav-home')).toHaveAttribute('aria-label', '概览，120 项待处理');
+    expect(screen.getByTestId('mobile-nav-needs-you-badge')).toHaveTextContent('99+');
+    expect(screen.getByTestId('mobile-nav-needs-you-badge').className).toContain('tabular-nums');
+  });
+
+  it('移动端待处理数为 0 时隐藏徽标；桌面端首页聚合包含 needsYouCount 字段', () => {
+    mockIsMobile.value = true;
+    mockPathname.value = '/';
+    mockUseQuery.mockReturnValue({
+      data: { homeOverview: { ...homeData.homeOverview, needsYouCount: 0 } },
+      loading: false,
+      error: undefined,
+      refetch: mockRefetch,
+    });
+    const { rerender } = render(<MainLayout />);
+    expect(screen.queryByTestId('mobile-nav-needs-you-badge')).toBeNull();
+    expect(screen.getByTestId('mobile-nav-home')).toHaveAttribute('aria-label', '概览');
+    mockIsMobile.value = false;
+    mockPathname.value = '/';
+    mockUseQuery.mockReturnValue({ data: homeData, loading: false, error: undefined, refetch: mockRefetch });
+    rerender(<MainLayout />);
+    expect(screen.getByTestId('activity-rail')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-bottom-nav')).toBeNull();
+  });
+
 });

@@ -68,6 +68,10 @@ vi.mock('../preview/PreviewPane', () => ({
     previewProps.value = props;
     return <div data-testid="preview-stub" />;
   },
+  PreviewTabContent: (props: Record<string, unknown>) => {
+    previewProps.value = props;
+    return <div data-testid="preview-stub" />;
+  },
 }));
 vi.mock('../QueuedPromptBar', () => ({ default: () => null }));
 vi.mock('../QueuedPromptEditDialog', () => ({ default: () => null }));

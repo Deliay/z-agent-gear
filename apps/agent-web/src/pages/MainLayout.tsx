@@ -10,7 +10,7 @@ import { useNotificationPresence } from '../hooks/useNotificationPresence';
 import Sidebar from '../components/Sidebar';
 import SidebarResizer from '../components/SidebarResizer';
 import ActivityRail, { type RailKey } from '../components/layout/ActivityRail';
-import QuickCreatePanel from '../components/layout/QuickCreatePanel';
+import GlobalCommandPalette from '../components/command-palette/GlobalCommandPalette';
 import { readSidebarWidth } from '../lib/sidebar-width';
 import {
   domainFromPathname,
@@ -32,6 +32,7 @@ import { HomeOverviewContext } from '../stores/homeOverview';
 import { useWorkspaceContextSync } from '../hooks/useWorkspaceContextSync';
 import { emitSessionReviewRefresh } from '../components/sidebar/review-refresh';
 import { emitUserEvent, type UserSessionReviewEvent } from '../lib/user-event-bus';
+import { MOBILE_COUNT_LABEL } from '../lib/needs-you';
 
 /** 工作区上下文同步桥：必须在 HomeOverviewContext.Provider 内（消费聚合数据）。 */
 function WorkspaceContextSyncBridge() {
@@ -137,6 +138,7 @@ export default function MainLayout() {
     // Review 创建/终态：刷新侧边栏 Review 收纳行（可见性经聚合 + 展开面板经刷新信号）
     onSessionReview: (data) => {
       void refetch();
+      emitUserEvent('needs-you-invalidate', { reason: 'review' });
       const review = data?.review;
       if (review?.id) {
         emitSessionReviewRefresh({
@@ -154,6 +156,8 @@ export default function MainLayout() {
     },
     // 会话交互创建/终态：广播给会话页 / 工作流页订阅方（不再各自建 SSE）
     onSessionInteraction: (event) => {
+      void refetch();
+      emitUserEvent('needs-you-invalidate', { reason: 'interaction' });
       emitUserEvent('session-interaction', event);
     },
   });
@@ -216,9 +220,11 @@ export default function MainLayout() {
 
   const onlineControllerCount = (homeData?.controllers ?? []).filter((controller) => controller.status === 'online').length;
 
+  const needsYouCount = homeData?.needsYouCount ?? 0;
   const hasPendingAttention =
     (homeData?.unreadTodoCount ?? 0) > 0 ||
-    (homeData?.sessionReviews ?? []).some((review) => review.status === 'PENDING');
+    (homeData?.sessionReviews ?? []).some((review) => review.status === 'PENDING') ||
+    needsYouCount > 0;
 
   const handleSelectRailDomain = (domain: ContextDomainKey) => {
     setSidebarCollapsed(false);
@@ -281,7 +287,12 @@ export default function MainLayout() {
     const isSessionsListRoute = path === '/sessions';
     const isBotListRoute = path === '/bots';
     const showBottomNav =
-      path === '/' || path === '/sessions' || path === '/bots' || path === '/workflows' || path === '/settings';
+      path === '/' ||
+      path === '/needs-you' ||
+      path === '/sessions' ||
+      path === '/bots' ||
+      path === '/workflows' ||
+      path === '/settings';
 
     const content = isSessionsListRoute ? (
       <main id="main-content" className="h-full min-w-0">
@@ -312,7 +323,7 @@ export default function MainLayout() {
         key: 'home',
         label: '概览',
         icon: LayoutDashboard,
-        active: path === '/',
+        active: path === '/' || path === '/needs-you',
         onClick: () => navigate('/'),
       },
       {
@@ -361,13 +372,27 @@ export default function MainLayout() {
                   type="button"
                   data-testid={`mobile-nav-${item.key}`}
                   aria-current={item.active ? 'page' : undefined}
+                  aria-label={
+                    item.key === 'home' && needsYouCount > 0
+                      ? `概览，${needsYouCount} 项待处理`
+                      : item.label
+                  }
                   onClick={item.onClick}
-                  className={`flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  className={`relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     item.active
                       ? 'bg-accent text-primary'
                       : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                   }`}
                 >
+                  {item.key === 'home' && needsYouCount > 0 && (
+                    <span
+                      data-testid="mobile-nav-needs-you-badge"
+                      aria-hidden="true"
+                      className="absolute right-[calc(50%-1.85rem)] top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-warning px-1 text-xs font-medium tabular-nums text-warning-foreground"
+                    >
+                      {MOBILE_COUNT_LABEL(needsYouCount)}
+                    </span>
+                  )}
                   <Icon className="size-4 shrink-0" strokeWidth={item.active ? 2 : 1.75} aria-hidden="true" />
                   <span className="truncate leading-none">{item.label}</span>
                 </button>
@@ -385,8 +410,8 @@ export default function MainLayout() {
       {layout}
       {/* 全站单例：登录引导弹窗挂在最高层级，不受 Sidebar / NewSessionDialog 挂载影响 */}
       <HarnessLoginDialog />
-      {/* ⌘K / Ctrl+K 全局快速新建（D6） */}
-      <QuickCreatePanel />
+      {/* ⌘K / Ctrl+K 全局快速跳转（唯一全局命令面板） */}
+      <GlobalCommandPalette />
     </HomeOverviewContext.Provider>
   );
 }

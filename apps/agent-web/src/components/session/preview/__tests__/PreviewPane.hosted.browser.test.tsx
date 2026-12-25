@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { render } from 'vitest-browser-react';
-import { setViewport, expectNoHorizontalOverflow } from '@/test/browser';
+import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import { PreviewPane } from '../PreviewPane';
 import { destroyPreviewStore, getPreviewStore } from '../../../../stores/preview';
+import { GET_GITHUB_ACCOUNTS } from '../../../../graphql/queries';
 
 describe('PreviewPane 托管会话评审可见性（L2 browser）', () => {
   beforeEach(async () => {
@@ -16,7 +16,7 @@ describe('PreviewPane 托管会话评审可见性（L2 browser）', () => {
     store.openFile({ filePath: 'src/secret-controller-only.ts', pinned: true });
     store.openGit();
     store.openReview('rev-hosted');
-    render(
+    await renderWithProviders(
       <div className="h-[600px] w-full min-w-0">
         <PreviewPane
           sessionId="hosted-sess"
@@ -25,6 +25,15 @@ describe('PreviewPane 托管会话评审可见性（L2 browser）', () => {
           renderReview={() => <div data-testid="hosted-review-panel">评审面板可见</div>}
         />
       </div>,
+      {
+        mocks: [
+          {
+            request: { query: GET_GITHUB_ACCOUNTS },
+            result: { data: { githubAccounts: [] } },
+            maxUsageCount: 5,
+          },
+        ],
+      },
     );
     await expect.element(page.getByTestId('hosted-review-panel')).toBeVisible();
     await expect.element(page.getByTestId('preview-review-tab')).toBeVisible();

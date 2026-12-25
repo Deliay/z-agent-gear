@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Monitor } from 'lucide-react';
 import { useQuery } from '@apollo/client/react';
+import { ExternalLink, Monitor } from 'lucide-react';
 import { usePreviewStore } from '../../../stores/preview';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { PreviewTabBar } from './PreviewTabBar';
@@ -13,7 +13,7 @@ import { type GatewayData, type SessionPtyTokenData, type SessionReadOnlyReason,
 import { GET_GITHUB_ACCOUNTS } from '../../../graphql/queries';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
-import type { PreviewAppTab, PreviewTerminalTab } from '../../../stores/preview';
+import type { PreviewAppTab, PreviewTab, PreviewTerminalTab } from '../../../stores/preview';
 import type { AppPreviewProps } from './AppPreview';
 import type { InteractiveTerminalPanelProps } from '../InteractiveTerminalPanel';
 import { useWorkspaceAccess } from '../../../stores/workspace';
@@ -155,19 +155,7 @@ export function PreviewPane({
     visibleTabs.find((tab) => tab.id === store.activeTabId) ??
     visibleTabs[visibleTabs.length - 1] ??
     null;
-  // 真实会话路径兜底：未显式传入 managementUrlFallback 时从既有 githubAccounts 安装信息取授权管理地址
-  const { data: githubAccountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
-    fetchPolicy: 'cache-and-network',
-  });
-  const derivedManagementUrlFallback = useMemo(() => {
-    for (const account of githubAccountsData?.githubAccounts ?? []) {
-      for (const installation of account.installations ?? []) {
-        if (installation.managementUrl) return installation.managementUrl;
-      }
-    }
-    return null;
-  }, [githubAccountsData]);
-  const effectiveManagementUrlFallback = managementUrlFallback ?? derivedManagementUrlFallback;
+  const effectiveManagementUrlFallback = managementUrlFallback;
 
   if (isMobile) {
     const openGateways = (activeGateways ?? []).filter((gateway) => Boolean(gateway.endpoint));
@@ -223,124 +211,91 @@ export function PreviewPane({
             暂无预览内容
           </div>
         )}
-        {active && active.kind === 'file' && (
-          <FileTabContent
-            key={`${active.filePath}:${active.nonce ?? 0}`}
-            sessionId={sessionId}
-            filePath={active.filePath}
-            diff={active.diff}
-            focusLine={active.focusLine}
-            onAnnotation={onAnnotation}
+        {active && active.kind !== 'app' && active.kind !== 'terminal' && (
+          <PreviewTabContent
+            {...{
+              sessionId,
+              onAnnotation,
+              reviewStatuses,
+              onReviewStatusChange,
+              onBackToSession,
+              renderReview,
+              readOnly,
+              readOnlyReason,
+              sessionStatus,
+              workspaceReadOnly: effectiveWorkspaceReadOnly,
+              managementUrlFallback: effectiveManagementUrlFallback,
+              sessionControllerId,
+              sessionWorkingDirectoryId,
+              gitStatus,
+              gitStatusLoading,
+              gitStatusError,
+              onRefreshGitStatus,
+              terminalAccess,
+              renderTerminal,
+              controllerId,
+              controllerOnline,
+              activeGateways,
+              gatewaysLoading,
+              onGatewaysChanged,
+              imageBlocked,
+              insertDisabled,
+              insertDisabledReason,
+              newGatewayDisabledReason,
+              hosted,
+            }}
+            tab={active}
+            active
+            hidden={false}
+            onUpdateAppPreview={(patch) => store.updateAppPreview(patch)}
+            onOpenPrDetails={() => store.openPr()}
           />
         )}
-        {active && active.kind === 'review' && (
-          <div className="h-full min-h-0" data-testid="preview-review-tab">
-            {renderReview ? (
-              <div key={active.reviewId} className="h-full min-h-0">
-                {renderReview(active.reviewId, onReviewStatusChange)}
-              </div>
-            ) : (
-              <ReviewPanelLazy
-                key={active.reviewId}
-                reviewId={active.reviewId}
-                sessionId={sessionId}
-                onStatusChange={onReviewStatusChange}
-                onBackToSession={onBackToSession}
-              />
-            )}
-          </div>
-        )}
-        {active && active.kind === 'git' && (
-          <div className="h-full min-h-0" data-testid="preview-git-tab">
-            <GitChangesPanelLazy
-              sessionId={sessionId}
-              status={gitStatus ?? null}
-              statusLoading={gitStatusLoading}
-              statusError={gitStatusError}
-              readOnly={readOnly}
-              onRefreshStatus={onRefreshGitStatus}
-              onOpenPrDetails={() => store.openPr()}
-              managementUrlFallback={effectiveManagementUrlFallback}
-              controllerId={sessionControllerId}
-              workingDirectoryId={sessionWorkingDirectoryId}
-            />
-          </div>
-        )}
-        {active && active.kind === 'pr' && (
-          <div className="h-full min-h-0" data-testid="preview-pr-tab">
-            <PrDetailPanelLazy
-              key="tab-pr"
-              sessionId={sessionId}
-              readOnlyReason={readOnlyReason}
-              sessionStatus={sessionStatus}
-              workspaceReadOnly={effectiveWorkspaceReadOnly}
-              managementUrlFallback={effectiveManagementUrlFallback}
-              controllerId={sessionControllerId}
-              workingDirectoryId={sessionWorkingDirectoryId}
-            />
-          </div>
-        )}
-        {/* 应用预览 Tab 常驻挂载（切走只隐藏）：iframe 运行态 / 选区 / 未插入批注不丢失 */}
+        {/* 应用预览 / 终端 Tab 常驻挂载：单实例内容由 PreviewTabContent 承载 */}
         {visibleTabs
-          .filter((tab): tab is PreviewAppTab => tab.kind === 'app')
+          .filter((tab): tab is PreviewAppTab | PreviewTerminalTab => tab.kind === 'app' || tab.kind === 'terminal')
           .map((tab) => (
-            <div
+            <PreviewTabContent
               key={tab.id}
-              className={tab.id === store.activeTabId ? 'h-full min-h-0' : 'hidden'}
-              data-testid="preview-app-tab"
-              data-active={tab.id === store.activeTabId}
-            >
-              <AppPreviewLazy
-                sessionId={sessionId}
-                controllerId={controllerId ?? tab.controllerId}
-                tab={tab}
-                controllerOnline={controllerOnline}
-                activeGateways={activeGateways}
-                gatewaysLoading={gatewaysLoading}
-                onGatewaysChanged={onGatewaysChanged}
-                onUpdateTab={(patch) => store.updateAppPreview(patch)}
-                onInsert={onAnnotation}
-                readOnly={readOnly}
-                imageBlocked={imageBlocked}
-                insertDisabled={insertDisabled}
-                insertDisabledReason={insertDisabledReason}
-                newGatewayDisabledReason={newGatewayDisabledReason}
-              />
-            </div>
+              {...{
+                sessionId,
+                onAnnotation,
+                reviewStatuses,
+                onReviewStatusChange,
+                onBackToSession,
+                renderReview,
+                readOnly,
+                readOnlyReason,
+                sessionStatus,
+                workspaceReadOnly: effectiveWorkspaceReadOnly,
+                managementUrlFallback: effectiveManagementUrlFallback,
+                sessionControllerId,
+                sessionWorkingDirectoryId,
+                gitStatus,
+                gitStatusLoading,
+                gitStatusError,
+                onRefreshGitStatus,
+                terminalAccess,
+                renderTerminal,
+                onTerminalPtyIdChange,
+                controllerId,
+                controllerOnline,
+                activeGateways,
+                gatewaysLoading,
+                onGatewaysChanged,
+                imageBlocked,
+                insertDisabled,
+                insertDisabledReason,
+                newGatewayDisabledReason,
+                hosted,
+              }}
+              tab={tab}
+              active={tab.id === active?.id}
+              hidden={tab.id !== active?.id}
+              onUpdateAppPreview={(patch) => store.updateAppPreview(patch)}
+              onOpenPrDetails={() => store.openPr()}
+            />
           ))}
-        {/* 终端 Tab 常驻挂载（切走只隐藏），切回时连接不重建、终端不被回收 */}
-        {visibleTabs
-          .filter((tab): tab is PreviewTerminalTab => tab.kind === 'terminal')
-          .map((tab) => {
-            const access = terminalAccess?.(tab.ptyId);
-            return (
-              <div
-                key={tab.id}
-                className={tab.id === store.activeTabId ? 'h-full min-h-0' : 'hidden'}
-                data-testid="preview-terminal-tab"
-              >
-                {access ? (
-                  renderTerminal ? (
-                    renderTerminal(tab.ptyId, access)
-                  ) : (
-                    <InteractiveTerminalPanelLazy
-                      sessionId={sessionId}
-                      ptyId={tab.ptyId}
-                      token={access.token}
-                      endpoint={access.endpoint}
-                      cwd={access.cwd}
-                      onRequestToken={access.onRequestToken}
-                      onPtyIdChange={(nextPtyId) => onTerminalPtyIdChange?.(tab.id, nextPtyId)}
-                    />
-                  )
-                ) : (
-                  <div className="p-4 text-sm text-muted-foreground" data-testid="preview-terminal-unavailable">
-                    终端凭证已失效，请关闭后重新开启
-                  </div>
-                )}
-              </div>
-            );
-          })}
       </div>
       {active && active.kind === 'file' && (
         <div
@@ -351,6 +306,203 @@ export function PreviewPane({
           <span>{active.focusLine ? `Ln ${active.focusLine}` : '只读预览'}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+export interface PreviewTabContentProps extends PreviewPaneProps {
+  tab: PreviewTab;
+  /** 非激活标签/隐藏窗格保活（隐藏态不卸载组件实例） */
+  hidden?: boolean;
+  active?: boolean;
+  onUpdateAppPreview?: (patch: { gatewayName?: string | null; path?: string }) => void;
+  onOpenPrDetails?: () => void;
+}
+
+/**
+ * 单标签内容渲染（F10）：不含标签栏与 store 订阅，由 PreviewPane（单栏/移动端兼容）
+ * 与多窗格 TabContentHost Portal 宿主共同复用，保证跨窗格移动不重建内容实例。
+ */
+export function PreviewTabContent({
+  tab,
+  hidden = false,
+  active = !hidden,
+  onUpdateAppPreview,
+  onOpenPrDetails,
+  sessionId,
+  onAnnotation,
+  onReviewStatusChange,
+  onBackToSession,
+  renderReview,
+  readOnly,
+  readOnlyReason = null,
+  sessionStatus = '',
+  workspaceReadOnly,
+  managementUrlFallback = null,
+  sessionControllerId = null,
+  sessionWorkingDirectoryId = null,
+  gitStatus,
+  gitStatusLoading,
+  gitStatusError,
+  onRefreshGitStatus,
+  terminalAccess,
+  renderTerminal,
+  onTerminalPtyIdChange,
+  controllerId,
+  controllerOnline,
+  activeGateways = [],
+  gatewaysLoading,
+  onGatewaysChanged,
+  imageBlocked,
+  insertDisabled,
+  insertDisabledReason,
+  newGatewayDisabledReason,
+}: PreviewTabContentProps) {
+  const workspaceAccess = useWorkspaceAccess();
+  const effectiveWorkspaceReadOnly = workspaceReadOnly ?? workspaceAccess.readOnly;
+  // 真实会话路径兜底：未显式传入 managementUrlFallback 时从既有 githubAccounts 安装信息取授权管理地址
+  const { data: githubAccountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
+    fetchPolicy: 'cache-and-network',
+  });
+  const derivedManagementUrlFallback = useMemo(() => {
+    for (const account of githubAccountsData?.githubAccounts ?? []) {
+      for (const installation of account.installations ?? []) {
+        if (installation.managementUrl) return installation.managementUrl;
+      }
+    }
+    return null;
+  }, [githubAccountsData]);
+  const effectiveManagementUrlFallback = managementUrlFallback ?? derivedManagementUrlFallback;
+  const wrapClass = hidden ? 'hidden' : 'h-full min-h-0';
+
+  if (tab.kind === 'file') {
+    return (
+      <div className={wrapClass} data-testid="preview-file-tab" data-tab-id={tab.id}>
+        <FileTabContent
+          key={`${tab.filePath}:${tab.nonce ?? 0}`}
+          sessionId={sessionId}
+          filePath={tab.filePath}
+          diff={tab.diff}
+          focusLine={tab.focusLine}
+          onAnnotation={onAnnotation}
+        />
+      </div>
+    );
+  }
+  if (tab.kind === 'review') {
+    return (
+      <div className={wrapClass} data-testid="preview-review-tab" data-tab-id={tab.id}>
+        {renderReview ? (
+          <div key={tab.reviewId} className="h-full min-h-0">
+            {renderReview(tab.reviewId, onReviewStatusChange)}
+          </div>
+        ) : (
+          <ReviewPanelLazy
+            key={tab.reviewId}
+            reviewId={tab.reviewId}
+            sessionId={sessionId}
+            onStatusChange={onReviewStatusChange}
+            onBackToSession={onBackToSession}
+          />
+        )}
+      </div>
+    );
+  }
+  if (tab.kind === 'git') {
+    return (
+      <div className={wrapClass} data-testid="preview-git-tab" data-tab-id={tab.id}>
+        <GitChangesPanelLazy
+          sessionId={sessionId}
+          status={gitStatus ?? null}
+          statusLoading={gitStatusLoading}
+          statusError={gitStatusError}
+          readOnly={readOnly}
+          onRefreshStatus={onRefreshGitStatus}
+          onOpenPrDetails={onOpenPrDetails}
+          managementUrlFallback={effectiveManagementUrlFallback}
+          controllerId={sessionControllerId}
+          workingDirectoryId={sessionWorkingDirectoryId}
+        />
+      </div>
+    );
+  }
+  if (tab.kind === 'pr') {
+    return (
+      <div className={wrapClass} data-testid="preview-pr-tab" data-tab-id={tab.id}>
+        <PrDetailPanelLazy
+          key="tab-pr"
+          sessionId={sessionId}
+          readOnlyReason={readOnlyReason}
+          sessionStatus={sessionStatus}
+          workspaceReadOnly={effectiveWorkspaceReadOnly}
+          managementUrlFallback={effectiveManagementUrlFallback}
+          controllerId={sessionControllerId}
+          workingDirectoryId={sessionWorkingDirectoryId}
+        />
+      </div>
+    );
+  }
+  if (tab.kind === 'app') {
+    return (
+      <div
+        className={wrapClass}
+        data-testid="preview-app-tab"
+        data-active={active}
+        data-tab-id={tab.id}
+      >
+        <AppPreviewLazy
+          sessionId={sessionId}
+          controllerId={controllerId ?? tab.controllerId}
+          tab={tab}
+          controllerOnline={controllerOnline}
+          activeGateways={activeGateways}
+          gatewaysLoading={gatewaysLoading}
+          onGatewaysChanged={onGatewaysChanged}
+          onUpdateTab={onUpdateAppPreview ?? (() => undefined)}
+          onInsert={onAnnotation}
+          readOnly={readOnly}
+          imageBlocked={imageBlocked}
+          insertDisabled={insertDisabled}
+          insertDisabledReason={insertDisabledReason}
+          newGatewayDisabledReason={newGatewayDisabledReason}
+        />
+      </div>
+    );
+  }
+  if (tab.kind === 'terminal') {
+    const access = terminalAccess?.(tab.ptyId);
+    return (
+      <div
+        className={wrapClass}
+        data-testid="preview-terminal-tab"
+        data-active={active}
+        data-tab-id={tab.id}
+      >
+        {access ? (
+          renderTerminal ? (
+            renderTerminal(tab.ptyId, access)
+          ) : (
+            <InteractiveTerminalPanelLazy
+              sessionId={sessionId}
+              ptyId={tab.ptyId}
+              token={access.token}
+              endpoint={access.endpoint}
+              cwd={access.cwd}
+              onRequestToken={access.onRequestToken}
+              onPtyIdChange={(nextPtyId) => onTerminalPtyIdChange?.(tab.id, nextPtyId)}
+            />
+          )
+        ) : (
+          <div className="p-4 text-sm text-muted-foreground" data-testid="preview-terminal-unavailable">
+            终端凭证已失效，请关闭后重新开启
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className={`${wrapClass} p-4 text-sm text-muted-foreground`} data-testid="preview-unknown-tab">
+      当前预览标签类型暂不受支持，请升级客户端。
     </div>
   );
 }

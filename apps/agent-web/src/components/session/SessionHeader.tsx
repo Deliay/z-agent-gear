@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { AppWindow, GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight } from 'lucide-react';
+import { AppWindow, GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight, Code2, MonitorPlay, FileCheck2, Focus } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
@@ -21,6 +21,7 @@ import type { SessionData, AuthMethodInfoData, SessionReadOnlyReason } from '../
 import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
+import type { PresetId } from '../../lib/workbench-layout';
 
 interface Session {
   id: string;
@@ -95,6 +96,10 @@ interface SessionHeaderProps {
   /** 分屏布局模式（chat/horizontal/vertical；偏好按会话记忆） */
   splitMode?: SplitMode;
   onSplitModeChange?: (mode: SplitMode) => void;
+  /** 当前布局预设（编码/前端调试/Review/专注对话） */
+  presetId?: PresetId | null;
+  /** 应用布局预设（保留既有标签，不丢标签） */
+  onApplyPreset?: (presetId: PresetId) => void;
   /** 实况跟随开关（仅非 chat 渲染） */
   live?: boolean;
   onLiveChange?: (live: boolean) => void;
@@ -155,7 +160,7 @@ interface SessionHeaderProps {
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions' }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, presetId, onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions' }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const isHosted = hosted || session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const [capabilityOpen, setCapabilityOpen] = useState(false);
@@ -557,6 +562,27 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                   <Rows2 className="size-4" />
                   上下分栏
                 </DropdownMenuItem>
+                {onApplyPreset && (
+                  <>
+                    <DropdownMenuSeparator />
+                    {([
+                      { id: 'coding' as const, label: '编码', icon: Code2 },
+                      { id: 'frontend' as const, label: '前端调试', icon: MonitorPlay },
+                      { id: 'review' as const, label: 'Review', icon: FileCheck2 },
+                      { id: 'focus' as const, label: '专注对话', icon: Focus },
+                    ]).map(({ id, label, icon: Icon }) => (
+                      <DropdownMenuItem
+                        key={id}
+                        data-testid={`overflow-preset-${id}`}
+                        onClick={() => onApplyPreset(id)}
+                        className={cn(presetId === id && 'bg-secondary font-medium text-secondary-foreground')}
+                      >
+                        <Icon className="size-4" />
+                        {label}
+                      </DropdownMenuItem>
+                    ))}
+                  </>
+                )}
                 {splitMode !== 'chat' && onLiveChange && (
                   <DropdownMenuItem
                     data-testid="overflow-live-toggle"
@@ -829,6 +855,35 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 <Activity className="size-3.5" />
               </Button>
             )}
+          </div>
+        )}
+        {!isMobile && onApplyPreset && wideEnoughForHorizontal !== false && (
+          <div className="flex items-center gap-1" data-testid="session-presets" aria-label="布局预设">
+            {([
+              { id: 'coding' as const, label: '编码', icon: Code2 },
+              { id: 'frontend' as const, label: '前端调试', icon: MonitorPlay },
+              { id: 'review' as const, label: 'Review', icon: FileCheck2 },
+              { id: 'focus' as const, label: '专注对话', icon: Focus },
+            ]).map(({ id, label, icon: Icon }) => (
+              <Button
+                key={id}
+                variant="ghost"
+                size="icon"
+                onClick={() => onApplyPreset(id)}
+                aria-label={`布局预设：${label}`}
+                aria-pressed={presetId === id}
+                title={label}
+                data-testid={`session-preset-${id}`}
+                className={cn(
+                  'size-7',
+                  presetId === id
+                    ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Icon className="size-3.5" />
+              </Button>
+            ))}
           </div>
         )}
         {onExport && (
