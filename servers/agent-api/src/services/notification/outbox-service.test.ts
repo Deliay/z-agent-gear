@@ -359,3 +359,38 @@ describe('NotificationOutboxService', () => {
     expect(options).toMatchObject({ new: true, sort: { nextRetryAt: 1 } });
   });
 });
+
+
+describe('Outbox payload.data.needsYouKey 回归（#894）', () => {
+  it('JSON 扩展键保留且引用消解判定不变（PENDING ok → ACCEPTED not-pending）', async () => {
+    const service = new NotificationOutboxService();
+    const doc = outbox();
+    doc.payload.data = { ...doc.payload.data, needsYouKey: 'permission:req-1' };
+    const first = await service.planDeliveries(doc, {
+      preferences: prefs(),
+      subscriptions: [subscription],
+      webhooks: [],
+      webActive: false,
+      sendPush: vi.fn(),
+      sendWebhook: vi.fn(),
+      now: NOW,
+    });
+    expect(first[0]).toMatchObject({ status: 'PENDING', channel: 'WEB_PUSH' });
+    expect(doc.payload.data.needsYouKey).toBe('permission:req-1');
+
+    refs.interactionStatus = 'ACCEPTED';
+    const second = await service.planDeliveries(doc, {
+      preferences: prefs(),
+      subscriptions: [subscription],
+      webhooks: [],
+      webActive: false,
+      sendPush: vi.fn(),
+      sendWebhook: vi.fn(),
+      now: NOW,
+    });
+    expect(second[0]).toMatchObject({
+      status: 'SKIPPED',
+      lastError: DELIVERY_REASONS.notPending,
+    });
+  });
+});

@@ -719,3 +719,44 @@ describe('knowledge-base-service 移动（T-KBS-M，真库）', () => {
     expect(newEvents[0].title).toBe('orphan');
   });
 });
+
+
+describe('knowledgeBaseService.listTreeForQuickJump（QuickJump 轻量投影）', () => {
+  it('复用可见集与 canRead，仅 select 文档元信息（不含 content）', async () => {
+    const ownNone = await inCtx(adminA, () => knowledgeBaseService.create(ADMIN, 'A-NONE'));
+    await createDoc(adminA, ownNone.id, '/docs/own.md', input({ title: 'OwnDoc', content: 'SECRET_CONTENT_TOKEN' }));
+    const globalKb = await inCtx(adminGlobal, () => knowledgeBaseService.create(ADMIN, 'G-READ'));
+    await createDoc(adminGlobal, globalKb.id, '/docs/global.md', input({ title: 'GlobalDoc', content: 'SECRET_CONTENT_TOKEN' }));
+    const foreignKb = await inCtx(adminB, () => knowledgeBaseService.create(ADMIN, 'B-ONLY'));
+    await createDoc(adminB, foreignKb.id, '/docs/foreign.md', input({ title: 'ForeignDoc' }));
+
+    const captured: string[] = [];
+    const originalFind = KnowledgeBaseDocument.find.bind(KnowledgeBaseDocument);
+    const findSpy = vi.spyOn(KnowledgeBaseDocument, 'find').mockImplementation(((...args: unknown[]) => {
+      const query = (originalFind as (...a: unknown[]) => any)(...args);
+      const originalSelect = query.select.bind(query);
+      query.select = (fields: string) => {
+        captured.push(String(fields));
+        return originalSelect(fields);
+      };
+      return query;
+    }) as never);
+
+    const devRows = await inCtx(devA, () => knowledgeBaseService.listTreeForQuickJump(DEV));
+    expect(captured).toEqual(['_id knowledgeBaseId path title tags description createdAt updatedAt']);
+    expect(devRows.map((row) => row.title).sort()).toEqual(['GlobalDoc']);
+    expect(devRows[0]).toMatchObject({
+      knowledgeBaseId: globalKb.id,
+      knowledgeBaseName: 'G-READ',
+      path: '/docs/global.md',
+      title: 'GlobalDoc',
+    });
+    expect(devRows[0]).not.toHaveProperty('content');
+    expect(JSON.stringify(devRows)).not.toContain('SECRET_CONTENT_TOKEN');
+
+    const adminRows = await inCtx(adminA, () => knowledgeBaseService.listTreeForQuickJump(ADMIN));
+    expect(adminRows.map((row) => row.title).sort()).toEqual(['GlobalDoc', 'OwnDoc']);
+    expect(adminRows.some((row) => row.title === 'ForeignDoc')).toBe(false);
+    findSpy.mockRestore();
+  });
+});

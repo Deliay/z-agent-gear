@@ -157,3 +157,89 @@ export async function listWorkgroupSummaries(
   );
   return summaries;
 }
+
+
+export interface ActiveGroupForInbox {
+  id: string;
+  name: string;
+  status: 'ACTIVE';
+}
+
+export interface ActiveGroupForQuickJump extends ActiveGroupForInbox {
+  goal: string;
+  updatedAt: string;
+  memberCount: number;
+}
+
+/**
+ * Needs You 专用轻量投影：仅 `_id name status`，不读取 32KB `goal` / 成员 / 消息。
+ * 过滤源与列表同口径：`actorFilter(userId)` + `deletedAt:null` + `status:'ACTIVE'`。
+ */
+export async function listActiveGroupsForInbox(userId: string): Promise<ActiveGroupForInbox[]> {
+  const groups = (await Workgroup.find({
+    ...actorFilter(userId),
+    deletedAt: null,
+    status: 'ACTIVE',
+  })
+    .select('_id name status')
+    .sort({ createdAt: -1, _id: 1 })
+    .lean()) as unknown as Array<{ _id: unknown; name: string; status: 'ACTIVE' }>;
+  return groups.map((group) => ({
+    id: String(group._id),
+    name: String(group.name),
+    status: 'ACTIVE',
+  }));
+}
+
+/**
+ * QuickJump 专用轻量投影：读取 `goal` + 一次非 HUMAN 成员计数聚合（不查未读/消息）。
+ * `.select()` 含 `tenantId` 供聚合 match 使用（与 listWorkgroupSummaries 同口径，D28）。
+ */
+export async function listActiveGroupsForQuickJump(
+  userId: string,
+): Promise<ActiveGroupForQuickJump[]> {
+  const groups = (await Workgroup.find({
+    ...actorFilter(userId),
+    deletedAt: null,
+    status: 'ACTIVE',
+  })
+    .select('_id name goal status tenantId updatedAt')
+    .sort({ createdAt: -1, _id: 1 })
+    .lean()) as unknown as Array<{
+      _id: unknown;
+      name: string;
+      goal?: string;
+      status: 'ACTIVE';
+      tenantId?: unknown;
+      updatedAt?: unknown;
+    }>;
+  if (groups.length === 0) return [];
+
+  const groupIds = groups.map((group) => group._id);
+  const tenantIds = Array.from(
+    new Map(
+      groups
+        .filter((group) => group.tenantId !== undefined && group.tenantId !== null)
+        .map((group) => [String(group.tenantId), group.tenantId]),
+    ).values(),
+  );
+  const counts = await WorkgroupMember.aggregate<CountRow>([
+    {
+      $match: {
+        tenantId: { $in: tenantIds },
+        workgroupId: { $in: groupIds },
+        kind: { $ne: 'HUMAN' },
+      },
+    },
+    { $group: { _id: '$workgroupId', count: { $sum: 1 } } },
+  ]);
+  const countByGroup = new Map(counts.map((row) => [String(row._id), Number(row.count) || 0]));
+  return groups.map((group) => ({
+    id: String(group._id),
+    name: String(group.name),
+    goal: typeof group.goal === 'string' ? group.goal : '',
+    status: 'ACTIVE',
+    updatedAt: iso(group.updatedAt),
+    memberCount: countByGroup.get(String(group._id)) ?? 0,
+  }));
+}

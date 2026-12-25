@@ -172,6 +172,38 @@ class WorkflowInstanceService {
       .lean();
   }
 
+  /**
+   * 轻量列表投影（QuickJump / Needs You）：同源可见性过滤，仅 select 节点展示/状态字段，
+   * 不加载 blackboard / blackboardTrash / additionalPrompts / nodes[].prompts / agentConfig。
+   */
+  async listLight(
+    userId: string,
+    options: {
+      workingDirectoryId?: string | null;
+      /** @deprecated 兼容别名 */
+      workspaceId?: string | null;
+      controllerId?: string | null;
+      archived?: boolean;
+    } = {},
+  ) {
+    const filter: Record<string, unknown> = {
+      ...actorFilter(userId),
+      deletedAt: null,
+      archivedAt: options.archived ? { $ne: null } : null,
+    };
+    const directoryId = options.workingDirectoryId ?? options.workspaceId;
+    if (directoryId) {
+      Object.assign(filter, workingDirectoryFieldFilter(directoryId, 'workspaceId'));
+    }
+    if (options.controllerId) filter.controllerId = options.controllerId;
+    return WorkflowInstance.find(filter)
+      .select(
+        '_id name controllerId workingDirectoryId resourceWorkspaceId nodes.nodeId nodes.name nodes.type nodes.status nodes.description nodes.dependsOn nodes.startedAt nodes.createdAt nodes.sessionId finishedAt deletedAt archivedAt lastNodeName currentNodeNames createdAt updatedAt',
+      )
+      .sort({ createdAt: -1 })
+      .lean();
+  }
+
   /** 兼容旧调用：按工作目录列举（委托 list，语义不变） */
   async listForWorkspace(userId: string, workspaceId: string, archived = false) {
     return this.list(userId, { workingDirectoryId: workspaceId, archived });
@@ -878,6 +910,8 @@ class WorkflowInstanceService {
    *  REWORK（被 AI 打回）时走 completeRework 重新提交：重置旧产物入垃圾桶、复工下游 REJECT 节点
    *  两步流转在同一实例锁内原子执行，避免中间被接续/删除/其他转移插入。 */
   async completeHumanNode(userId: string, instanceId: string, nodeId: string, input?: string | null) {
+    // 全局工作区只读角色（developer）写操作在读取/状态机校验前拒绝且零副作用（第二道防线）
+    assertWorkspaceWritable(getWorkspaceContext());
     const instance = await WorkflowInstance.findOne({ _id: instanceId, ...actorFilter(userId), deletedAt: null }).lean();
     if (!instance) {
       throw new Error('工作流实例不存在或无权限');
@@ -918,6 +952,8 @@ class WorkflowInstanceService {
   /** 人类打回：READY 先补 start；RUNNING/REWORK→REJECT 并触发上游 REWORK（引擎校验）。
    *  首节点无上游时在改状态前拒绝，避免 READY 被误置 RUNNING 后锁死编辑。 */
   async rejectNode(userId: string, instanceId: string, nodeId: string, reason: string) {
+    // 全局工作区只读角色（developer）写操作在读取/状态机校验前拒绝且零副作用（第二道防线）
+    assertWorkspaceWritable(getWorkspaceContext());
     const instance = await WorkflowInstance.findOne({ _id: instanceId, ...actorFilter(userId), deletedAt: null }).lean();
     if (!instance) {
       throw new Error('工作流实例不存在或无权限');

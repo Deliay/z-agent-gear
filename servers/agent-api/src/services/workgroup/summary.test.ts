@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { listWorkgroupSummaries } from './summary.js';
+import {
+  listActiveGroupsForInbox,
+  listActiveGroupsForQuickJump,
+  listWorkgroupSummaries,
+} from './summary.js';
 import { Workgroup } from '../../models/workgroup.js';
 import { WorkgroupMember } from '../../models/workgroup-member.js';
 import { WorkgroupMessage } from '../../models/workgroup-message.js';
@@ -198,5 +202,88 @@ describe('summary（T-WGSTB19~21）', () => {
     };
     expect(messageMatch.$match.tenantId.$in[0]).toBeInstanceOf(mongoose.Types.ObjectId);
     expect(messageMatch.$match.senderSlug).toEqual({ $ne: 'human' });
+  });
+});
+
+
+describe('summary 轻量投影分离（NeedsYou / QuickJump）', () => {
+  it('listActiveGroupsForInbox 仅 select _id name status，不读 goal/成员/消息', async () => {
+    const groupId = await createGroup('InboxGroup', { goal: 'secret-goal' });
+    await createMember(groupId, 'orchestrator', 'ORCHESTRATOR');
+    const captured: string[] = [];
+    const originalFind = Workgroup.find.bind(Workgroup);
+    const findSpy = vi.spyOn(Workgroup, 'find').mockImplementation(((...args: unknown[]) => {
+      const query = (originalFind as (...a: unknown[]) => any)(...args);
+      const originalSelect = query.select.bind(query);
+      query.select = (fields: string) => {
+        captured.push(String(fields));
+        return originalSelect(fields);
+      };
+      return query;
+    }) as never);
+    const aggregateMember = vi.spyOn(WorkgroupMember, 'aggregate');
+    const messageFind = vi.spyOn(WorkgroupMessage, 'find');
+
+    const rows = await listActiveGroupsForInbox(USER_ID);
+
+    expect(rows).toEqual([{ id: String(groupId), name: 'InboxGroup', status: 'ACTIVE' }]);
+    expect(captured).toEqual(['_id name status']);
+    expect(Object.keys(rows[0]).sort()).toEqual(['id', 'name', 'status']);
+    expect(aggregateMember).not.toHaveBeenCalled();
+    expect(messageFind).not.toHaveBeenCalled();
+    findSpy.mockRestore();
+  });
+
+  it('listActiveGroupsForQuickJump select 含 goal/tenantId/updatedAt + 一次非 HUMAN 成员计数聚合', async () => {
+    const active = await createGroup('QuickGroup', {
+      goal: '构建搜索功能',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    });
+    const archived = await createGroup('ArchivedGroup', { status: 'ARCHIVED' });
+    const deleted = await createGroup('DeletedGroup', { deletedAt: new Date() });
+    for (const groupId of [active, archived, deleted]) {
+      await createMember(groupId, 'orchestrator', 'ORCHESTRATOR');
+      await createMember(groupId, 'worker', 'MEMBER');
+      await createMember(groupId, 'human', 'HUMAN');
+    }
+
+    const captured: string[] = [];
+    const originalFind = Workgroup.find.bind(Workgroup);
+    const findSpy = vi.spyOn(Workgroup, 'find').mockImplementation(((...args: unknown[]) => {
+      const query = (originalFind as (...a: unknown[]) => any)(...args);
+      const originalSelect = query.select.bind(query);
+      query.select = (fields: string) => {
+        captured.push(String(fields));
+        return originalSelect(fields);
+      };
+      return query;
+    }) as never);
+    const aggregateMember = vi.spyOn(WorkgroupMember, 'aggregate');
+    const messageFind = vi.spyOn(WorkgroupMessage, 'find');
+
+    const rows = await listActiveGroupsForQuickJump(USER_ID);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: String(active),
+      name: 'QuickGroup',
+      goal: '构建搜索功能',
+      status: 'ACTIVE',
+      memberCount: 2,
+    });
+    expect(typeof rows[0].updatedAt).toBe('string');
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toContain('goal');
+    expect(captured[0]).toContain('tenantId');
+    expect(captured[0]).toContain('updatedAt');
+    expect(aggregateMember).toHaveBeenCalledTimes(1);
+    expect(messageFind).not.toHaveBeenCalled();
+    const match = aggregateMember.mock.calls[0]![0][0] as {
+      $match: { tenantId: { $in: unknown[] }; workgroupId: { $in: unknown[] }; kind: { $ne: string } };
+    };
+    expect(match.$match.kind).toEqual({ $ne: 'HUMAN' });
+    expect(match.$match.workgroupId.$in).toHaveLength(1);
+    expect(match.$match.tenantId.$in).toHaveLength(1);
+    findSpy.mockRestore();
   });
 });

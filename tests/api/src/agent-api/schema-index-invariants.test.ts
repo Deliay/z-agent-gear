@@ -20,6 +20,7 @@ interface IndexInfo {
   name?: string;
   key: Record<string, unknown>;
   unique?: boolean;
+  sparse?: boolean;
 }
 
 function keySignature(keys: Record<string, unknown>): string {
@@ -115,5 +116,42 @@ describe.skipIf(!HAS_MONGO)('多租户上线回归：索引与 workspaceId 类�
         .countDocuments({ workspaceId: { $type: 'objectId' } });
       expect(count, `${collection}.workspaceId 仍有 ${count} 条 ObjectId 行`).toBe(0);
     }
+  });
+});
+
+
+describe.skipIf(!HAS_MONGO)('工作台多窗格与 Needs You 索引不变量（API-WB-32 / #894）', () => {
+  it('T-IDX-WB32: sessioninteractions 新增收件箱索引且既有四索引/选项保持；sessionreviews 无新增', async () => {
+    const interactions = await listIndexes('sessioninteractions');
+    const inbox = interactions.find(
+      (index) => index.name === 'session_interaction_user_status_expires',
+    );
+    expect(
+      inbox,
+      `期望 session_interaction_user_status_expires，实际：${JSON.stringify(interactions)}`,
+    ).toBeTruthy();
+    expect(inbox!.key).toEqual({ tenantId: 1, userId: 1, status: 1, expiresAt: 1 });
+    expect(inbox!.unique).toBeFalsy();
+    for (const name of [
+      'uniq_session_interaction_id',
+      'session_interaction_session_created',
+      'session_interaction_session_status_expires',
+      'session_interaction_elicitation',
+    ]) {
+      expect(
+        interactions.some((index) => index.name === name),
+        `既有索引缺失：${name}`,
+      ).toBe(true);
+    }
+    const unique = interactions.find((index) => index.name === 'uniq_session_interaction_id');
+    expect(unique?.unique).toBe(true);
+    const sparse = interactions.find((index) => index.name === 'session_interaction_elicitation');
+    expect(sparse?.sparse).toBe(true);
+
+    const reviews = await listIndexes('sessionreviews');
+    expect(reviews.some((index) => index.name === 'session_review_status_created')).toBe(true);
+    expect(
+      reviews.some((index) => index.name === 'session_interaction_user_status_expires'),
+    ).toBe(false);
   });
 });
