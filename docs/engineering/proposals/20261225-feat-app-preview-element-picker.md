@@ -37,9 +37,9 @@ type: Permanent
 
 | 编号 | 目标 | 可验证结果 |
 |---|---|---|
-| G1 | 端口网关代理多租户与工作区隔离 | `/api/gateway/:controllerId/:name/*`、WebSocket Upgrade 与 `/api/gateway-assets/zag-inspector.js` 均执行用户鉴权（`401`）+ 目标 `Controller` 租户/工作区权限裁决（`403`），跨工作区/跨租户请求在暴露网关存在性前即被拒绝 |
-| G2 | 按需同源预览脚本注入与普通访问零侵入 | 仅在携带合法签发且匹配当前用户/工作区/网关的预览凭证时，对 `text/html` 响应在 `</body>` 前注入 `/api/gateway-assets/zag-inspector.js` 并定向放宽 `X-Frame-Options` / `CSP frame-ancestors 'self'`；普通新标签页访问零注入、零改写 |
-| G3 | Dev Server 静态资源并发代理与 WebSocket / HMR 透传 | 保留完整路径与查询字符串、按 `requestId` 并发独立代理本地 HTTP 请求、支持多值响应头与二进制流，并支持 `/api/gateway/:controllerId/:name/*` WebSocket Upgrade 透传（旧版 `agent-gear` 优雅降级） |
+| G1 | 端口网关代理多租户与工作区隔离 | `/api/gateway/:controllerId/:name/*`（HTTP + WebSocket Upgrade）执行登录态鉴权（`401`）+ 目标 `Controller` 租户/工作区权限裁决（`403`），跨工作区/跨租户请求在暴露网关存在性前即被拒绝；`/api/gateway-assets/zag-inspector.js` 执行平台登录态鉴权（`401`）；`gateways` / `createGateway` / `deleteGateway` 补齐工作区读写边界与只读工作区拦截 |
+| G2 | 按需同源预览脚本注入与普通访问零侵入 | 仅在携带合法签发且匹配当前用户/工作区/网关的预览凭证时，对 `text/html` 响应在 `</body>` 前注入 `/api/gateway-assets/zag-inspector.js`、定向放宽 `X-Frame-Options` / `CSP frame-ancestors 'self'`、设置 `Referrer-Policy: same-origin` 与 `Cache-Control: private, no-store`，脚本初始化后 `replaceState` 清洗内部 query；普通新标签页访问零注入、零改写 |
+| G3 | Dev Server 静态资源并发代理、WebSocket / HMR 透传与旧版兼容 | 保留完整路径与查询字符串、无尾斜杠根路径按需 302 归一、规避 `express.json()` 消费被代理 JSON 请求体；新版 `agent-gear` 按 `requestId` 并发独立代理本地 HTTP 请求并支持 `port-forward:ws:*` 透传（单向 Redis 频道防回环、多副本静默忽略非持有连接）；旧版 `agent-gear` 经按需补建隧道 + 串行队列向后兼容 HTTP 预览并即时降级 WS |
 | G4 | 同源 `zag:` 元素拾取桥接协议 | 严格校验 `event.origin === window.location.origin`、`event.source` 与会话级随机 `previewNonce`；支持 `zag:setInspectMode` 零重载切换、Shadow DOM 悬停高亮浮层、SPA 路由同步与完整元素元数据采集 |
 | G5 | 会话内 `AppPreview` 分屏页签与视口仿真 | `PreviewTab` 扩展 `kind: 'app'`；`SessionHeader` 新增「应用预览」入口与活跃网关角标；`AppPreview` 提供网关切换/新建、路由导航、刷新、桌面/平板(`768px`)/手机(`390px`) 视口切换、新窗口打开与多页签常驻保活 |
 | G6 | 可选元素局部截图与结构化 Prompt Composer 注入 | 复用于父窗口按需懒加载的同源 DOM 局部快照（≤ 1MB），跨域 tainted 自动优雅降级为纯文本；复用 `AnnotationPopup`/`AnnotationList` 与 `prompt-composer.ts` 一键注入结构化文本 + 可选图片片段至 `InputBox` |
@@ -49,15 +49,17 @@ type: Permanent
 
 **在范围**
 
-- `agent-api` 网关代理与预览服务：
-  - 新增 `createGatewayPreviewToken` GraphQL Mutation，按当前 `WorkspaceContext` 校验会话/控制器/网关归属并签发短时预览令牌（HMAC-SHA256）；
-  - 强化 `/api/gateway/:controllerId/:name/*`（HTTP + WS Upgrade）的鉴权与多租户/工作区访问控制；
-  - 新增鉴权受控的静态桥接脚本端点 `GET /api/gateway-assets/zag-inspector.js`；
-  - 在认证预览模式下对 `text/html` 响应执行按需脚本注入、压缩解包/禁压协商、安全响应头定向放宽与禁缓存防串流；
-  - 修复代理路由对根路径与查询字符串的透传。
+- `agent-api` 网关代理、CRUD 权限与预览服务：
+  - 新增 `createGatewayPreviewToken` GraphQL Mutation，按当前 `WorkspaceContext` 校验可选 `sessionId`、控制器与网关归属（含个人租户 `controller.workspaceId == null` 存量兜底）并签发短时预览令牌（HMAC-SHA256）；
+  - 补齐 `gateways` / `createGateway` / `deleteGateway` 的工作区读写权限与只读拦截改造（显式接入 `assertWorkspaceWritable` 拦截全局工作区 `developer` 写操作，对齐团队工作区共享控制器下的列表、上限计数与删除权限口径）；
+  - 强化 `/api/gateway/:controllerId/:name/*`（HTTP + WS Upgrade）的登录态鉴权（`401`）与多租户/工作区访问控制（`403`），保证 `X-Workspace-Id` 与预览令牌校验串行正交、无互斥漏检；
+  - 新增鉴权受控的静态桥接脚本端点 `GET /api/gateway-assets/zag-inspector.js`（登录态 `401` 门控）；
+  - 在认证预览模式下对 `text/html` 响应执行按需脚本注入、压缩解包/禁压协商、安全响应头定向放宽、`Referrer-Policy: same-origin` 与禁缓存防串流；
+  - 补齐代理路由无尾斜杠根路径 302 归一、查询字符串透传及 `gatewayProxyRouter` 避开全局 `express.json()` 流消费约束；
+  - 同步更新平台 MCP `agent-gateway-tools` 暴露指引（`gateway-exposure-guidance`），反映多租户/工作区访问控制与 WS/HMR 透传及旧版 `agent-gear` 降级口径。
 - `controller-api` 与 `agent-controller` 端口转发增强：
-  - 升级 HTTP 端口代理为按 `requestId` 并发独立请求（替代单 TCP socket 复用）与按需直达在线控制器 socket；
-  - 新增 WebSocket / HMR 透传通道（`port-forward:ws:*`），并对未实现该事件的旧版 `agent-gear` 优雅降级。
+  - 基于控制器 `register` 连接级能力声明区分新旧 `agent-gear`：新版采用独立并发 HTTP Socket.IO 事件（`port-forward:http:request` / `response`）按 `requestId` 并发直达在线控制器；旧版通过按需自动补建隧道 + 每隧道串行队列向后兼容既有 `port-forward:create` / `data` / `close`；
+  - 新增 WebSocket / HMR 透传通道（Redis 侧严格拆分单向频道 `port-forward:ws:c2s` 与 `port-forward:ws:s2c` 防自我回环，多副本 `controller-api` 对非持有连接静默忽略），对不支持 WS 的旧版 `agent-gear` 即时返回 `501` 优雅降级。
 - `agent-web` 会话预览区与交互闭环：
   - 扩展 `PreviewTab` 状态机支持 `kind: 'app'`、`openAppPreview` 与页签常驻挂载；
   - 扩展 `html-protocol.ts`（或独立同源协议模块）以兼容既有 v1 信封并新增 `zag:setInspectMode`、`zag:element-picked`、`zag:route-change`；
@@ -117,7 +119,7 @@ flowchart TB
 
     subgraph Infra["基础设施"]
         MONGO[("MongoDB<br/>gateways / controllers / workspaces / members")]
-        REDIS[("Redis Pub/Sub<br/>port-forward:command · response · ws:*")]
+        REDIS[("Redis Pub/Sub<br/>port-forward:command · response<br/>port-forward:ws:c2s · ws:s2c")]
     end
 
     subgraph ControllerAPI["controller-api"]
@@ -233,8 +235,19 @@ extend type Mutation {
 }
 ```
 
-**查询口径补充（`Query.gateways`）**：
-- `gateways(controllerId)` 在工作区上下文下需与控制器可见性对齐（支持团队工作区成员查看同工作区控制器上的活跃网关，防止团队成员打开同工作区会话时看不到已暴露的网关；`createGateway` / `deleteGateway` 遵循既有写权限与 `assertWorkspaceWritable` 只读拦截口径）。
+**`createGatewayPreviewToken` 入参校验与边界口径**：
+- `sessionId`（可选）：
+  - **传入 `sessionId` 时**（会话内 `AppPreview` 标准路径）：按 `Session.findOne({ _id: sessionId, ...actorFilter(userId) })` 校验会话在当前租户与工作区上下文内存在且可见，缺失/无权抛出 `Session not found`（`NOT_FOUND`）；进一步校验 `String(session.controllerId) === controllerId`，不一致抛出 `Session controller mismatch`（`BAD_USER_INPUT`）；校验通过后将 `sessionId` 写入令牌用于审计。只读会话（如已结束会话、全局工作区 `developer`）允许签发只读预览令牌以浏览活跃网关。
+  - **省略 `sessionId` 时**（控制器级直接预览或集成 API 场景）：跳过会话查询，令牌中 `sessionId: null`，仍强制执行目标 `Controller` 可见性、在线态与活跃 `Gateway` 校验。
+- `controllerId` 与 `gatewayName`：
+  - 通过 `Controller.findOne({ _id: controllerId, ...actorFilter(userId) })` 校验可见性（不存在/无权 → `Controller not found`）；校验 `controller.status === 'online'`（离线 → `Controller is not online`）；校验存在 `{ controllerId, name: gatewayName, status: 'active' }`（不存在 → `Gateway not found or not active`）。
+  - **个人租户存量 `controller.workspaceId == null` 兜底**：仅当 `String(controller.userId) === currentUser.id` 且当前 `WorkspaceContext` 缺失或为该用户个人租户的 `global` 工作区时放行，签发令牌内 `workspaceId` 固定置为 `null`。
+
+**既有 Gateway CRUD 权限与只读工作区改造口径（纳入本期范围）**：
+- 现状核查：`Gateway` 模型仅挂 `applyTenantScope` 未挂 `applyWorkspaceScope`，当前 `gatewayService.create` / `delete` 未调用 `assertWorkspaceWritable`，且列表/上限计数/删除仍按个人 `userId` 过滤。本期统一收敛如下：
+  - **`Query.gateways(controllerId)`**：在 `WorkspaceContext` 下先经 `Controller.findOne({ _id: controllerId, ...actorFilter(userId) })` 校验控制器可见性（不可见抛 `Controller not found`），再返回 `{ controllerId, tenantId }` 下的网关列表，使团队工作区成员可查看并预览同工作区共享控制器上的活跃网关；无 `WorkspaceContext`（如 MCP 内部调用无 ALS 时）保留 `{ controllerId, userId }` 个人兜底。
+  - **`Mutation.createGateway`**：入口显式调用 `assertWorkspaceWritable(getWorkspaceContext())`（全局工作区 `developer` 统一拒绝 `global workspace is read-only`）；校验控制器可见且在线；每控制器网关数量上限改为控制器级计数 `countDocuments({ controllerId })`（与 `{ controllerId, name }` 控制器内唯一约束对齐，避免团队成员重复超额创建）。
+  - **`Mutation.deleteGateway`**：入口显式调用 `assertWorkspaceWritable(getWorkspaceContext())`（全局工作区 `developer` 拒绝 `global workspace is read-only`）；在 `WorkspaceContext` 下先校验 `Controller` 可见性后按 `{ controllerId, name, tenantId }` 删除（允许团队工作区有写权限成员协同清理同工作区控制器上的网关）；无 `WorkspaceContext` 时保留 `{ controllerId, userId, name }` 个人归属过滤。
 
 ### 3.2 OpenAPI 代理与脚本端点契约（`contracts/gateway-proxy.openapi.yaml`）
 
@@ -253,16 +266,18 @@ extend type Mutation {
 | `X-Workspace-Id` | header | 否 | 可选显式工作区上下文；存在时与目标控制器工作区强一致校验 |
 
 **响应行为契约**：
+- **无尾斜杠根路径归一**：对于 `GET` / `HEAD /api/gateway/{controllerId}/{name}`（不含尾斜杠），在通过登录鉴权（`401`）、租户/工作区授权（`403`）与活跃网关检查（`404`）后，返回 `302 Found` 跳转至 `/api/gateway/{controllerId}/{name}/`（完整保留原查询参数，含 `__zag_*`），避免浏览器将相对静态资源解析到 `/api/gateway/{controllerId}/` 导致 404；非 `GET`/`HEAD` 方法（如 `POST`）直接按 `/` 转发上游不重定向。
 - **普通访问**（无 `__zag_preview` 且无 `X-Zag-Preview`）：
   - 执行鉴权（`401`）与租户/工作区授权（`403`）及活跃网关查询（`404`）；
   - 透传上游状态码、响应头与响应体，**零脚本注入、零安全头改写**。
 - **鉴权预览模式**（携带 `__zag_preview=1` + `__zag_pt` 或对应头）：
-  - 除上述基础鉴权外，强校验 `__zag_pt` 签名、有效期、`sub === currentUser.id`、`controllerId`、`gatewayName`、`workspaceId`；任一失败返回 `403`（`Invalid preview token`）；
+  - 除上述基础鉴权外，强校验 `__zag_pt` 签名、有效期、`typ === 'gateway-preview'`、`sub === currentUser.id`、`tenantId`、`controllerId`、`gatewayName`、`workspaceId`；任一失败返回 `403`（`Invalid preview token`）；
   - 当上游响应为 `Content-Type: text/html*` 且状态码为非 `204`/`304` 的有体 HTML 文档时：
     - 在最后一个 `</body>` 前（若无则 `</html>` 前，否则文末）注入：
       `<script src="/api/gateway-assets/zag-inspector.js?v=1" data-zag-inspector="1" data-zag-token="{previewNonce}" data-zag-base-path="{basePath}"></script>`；
     - 仅在响应头中移除 `X-Frame-Options`，若存在 `Content-Security-Policy` 则定向放宽 `frame-ancestors 'self'` 且确保 `script-src` 允许 `'self'`，其余安全头原样透传；
-    - 设置 `Cache-Control: private, no-store`、移除 `ETag` 与过期的 `Content-Length`（重新按注入后字节长输出），防止预览 HTML 串入缓存污染普通访问；
+    - 设置 `Referrer-Policy: same-origin` 与 `Cache-Control: private, no-store`、移除 `ETag` 与过期的 `Content-Length`（重新按注入后字节长输出），防止预览令牌经外部 `Referer` 外泄或预览 HTML 串入缓存污染普通访问；
+    - `zag-inspector.js` 初始化后立即调用 `history.replaceState` 从 `iframe.contentWindow.location.search` 中剥离 `__zag_preview` 与 `__zag_pt`，避免干扰目标应用自身 query 解析或随子请求 `Referer` 传递；工具栏「刷新」与「重新连接预览」均基于 `{basePath}{currentRoutePath}` 重新拼接有效预览参数加载（不调用裸 `location.reload()`）；
   - 对非 HTML 资源（JS/CSS/JSON/图片/字体等），直接透传不改写。
 
 #### 2. `GET /api/gateway-assets/zag-inspector.js`
@@ -281,23 +296,46 @@ extend type Mutation {
 
 ### 3.3 跨服务事件契约（Redis Pub/Sub 与 Socket.IO）
 
-#### HTTP 代理增强（兼容既有 `port-forward:command` / `port-forward:response`）
+#### 1. 控制器连接级能力协商（向后兼容旧版 `agent-gear` 基线）
 
-- `port-forward:command`（`type: 'proxy:request'`）：
-  - `path` 明确包含上游路径与原始查询字符串（如 `/src/main.tsx?t=1700000`），已剥离 `__zag_*`；
-  - `headers` 为规范化对象（剥离 `host`、内部预览头，预览 HTML 请求移除 `accept-encoding` 或固定 `identity` 避免压缩开销）；
-  - `body` 为 base64 编码的原始字节（二进制安全）。
-- `port-forward:response`：
-  - `{ requestId, statusCode, headers: Record<string, string | string[]>, body: string (base64), _meta }`，支持 `set-cookie` 等多值响应头透传与大响应体上限保护（单响应上限 `20 MiB`，超限返回 `502`）。
+- `agent-gear` 在向 `controller-api` 发送 `register` 时，新版可选附带 `gatewayCapabilities: { concurrentHttp: boolean; wsProxy: boolean }`；`controller-api` 仅按当前活跃 Socket.IO 连接保存在进程内存映射中（不落库，断连即清理）。
+- 旧版 `agent-gear` 未携带该字段时，默认视为 `{ concurrentHttp: false, wsProxy: false }`。
 
-#### WebSocket / HMR 中继通道（新增，独立于高频消息与 ACP）
+#### 2. HTTP 代理通道（Redis 侧与 Socket.IO 侧）
 
-| 通道 / 事件 | 方向 | 载荷摘要 | 说明 |
-|---|---|---|---|
-| `port-forward:ws:open` | `agent-api` → Redis → `controller-api` → Socket.IO → `agent-gear` | `{ streamId, controllerId, port, path, headers, protocols? }` | 建立本地 WS 握手 |
-| `port-forward:ws:opened` | `agent-gear` → `controller-api` → Redis → `agent-api` | `{ streamId, accepted: boolean, statusCode?, headers?, error? }` | 握手结果回执 |
-| `port-forward:ws:data` | 双向（经 Redis / Socket.IO） | `{ streamId, data: base64, isBinary?: boolean }` | 双向透传原始帧/TCP 字节流（高频通道不逐条开 span） |
-| `port-forward:ws:close` | 双向 | `{ streamId, code?, reason? }` | 任一端断开即对称关闭另一端并释放资源 |
+- **Redis 侧（兼容既有 `port-forward:command` / `port-forward:response`）**：
+  - `port-forward:command`（仅 `agent-api` 发布、`controller-api` 订阅；`type: 'proxy:request'`）：
+    - `path` 完整包含上游路径与原始查询字符串（如 `/src/main.tsx?t=1700000`），已剥离 `__zag_*`；
+    - `headers` 为规范化对象（剥离 `host` 与内部预览头，预览 HTML 请求设置 `accept-encoding: identity` 避免压缩开销）；
+    - `body` 为 base64 编码原始字节（二进制安全）。
+    - **多副本静默忽略不变量**：`controller-api` 收到 `proxy:request` 时，仅持有目标 `controllerId` 活跃 Socket.IO 连接的副本负责处理；未持有该连接的副本必须**静默忽略**（不得发布错误回包提前终结请求）。
+  - `port-forward:response`（仅 `controller-api` 发布、`agent-api` 订阅）：
+    - `{ requestId, statusCode, headers: Record<string, string | string[]>, body: string (base64), _meta }`，支持 `set-cookie` 等多值响应头与二进制响应体（单响应上限 `20 MiB`，超限返回 `502`）。
+- **Socket.IO 侧（`controller-api ↔ agent-gear` 双路径兼容）**：
+  - **并发快路径（`concurrentHttp === true`，新版 `agent-gear`）**：
+    - `controller-api → agent-gear`：`port-forward:http:request` `{ requestId, port, method, path, headers, body?, _meta }`（无须预先建隧道，直接路由至在线控制器 socket，`agent-gear` 按 `requestId` 发起独立 `http.request` 至 `127.0.0.1:{port}`，自动处理分块传输解码、二进制与多值头）；
+    - `agent-gear → controller-api`：`port-forward:http:response` `{ requestId, statusCode, headers: Record<string, string | string[]>, body: base64, error?, _meta }`，`controller-api` 直接发布至 `port-forward:response`。
+  - **旧版回退路径（`concurrentHttp === false`，存量 `agent-gear`）**：
+    - 复用既有 `port-forward:create` / `port-forward:created` / `port-forward:data` / `port-forward:close` 事件；
+    - 当 `controller-api` 内存中缺失 `(controllerId, port)` 隧道记录（如服务重启或控制器重连后）时，自动按需补发 `port-forward:create` 等待 `port-forward:created`（5s 超时）后再发送既有 `port-forward:data`；
+    - `controller-api` 对同一旧版 `(controllerId, port)` 隧道实施 **per-tunnel FIFO 串行排队**，避免浏览器并行请求覆盖旧版 `agent-gear` 单一 `pendingRequestId` 导致响应串包，从而保障旧版 `agent-gear` 下 HTTP 应用预览与元素拾取保持完整可用。
+
+#### 3. WebSocket / HMR 中继通道（严格单向 Redis 频道 + 多副本规则）
+
+为彻底避免 Redis Pub/Sub 同一频道同时发布与订阅引发的自我回环风暴，Redis 侧强制拆分为两个单向频道：
+
+| 层级 | 通道 / 事件 | 唯一发布方 → 唯一订阅方 | 载荷摘要 | 说明 |
+|---|---|---|---|---|
+| Redis | `port-forward:ws:c2s` | `agent-api` → `controller-api` | `type='open'`: `{ type, streamId, controllerId, port, path, headers, protocols?, _meta }`<br/>`type='data'`: `{ type, streamId, controllerId, data: base64, isBinary? }`<br/>`type='close'`: `{ type, streamId, controllerId, code?, reason? }` | 仅由 `agent-api` 发布；`controller-api` 仅订阅不向本频道发布 |
+| Redis | `port-forward:ws:s2c` | `controller-api` → `agent-api` | `type='opened'`: `{ type, streamId, accepted, statusCode?, headers?, error?, _meta? }`<br/>`type='data'`: `{ type, streamId, data: base64, isBinary? }`<br/>`type='close'`: `{ type, streamId, code?, reason? }` | 仅由 `controller-api` 发布；`agent-api` 仅订阅不向本频道发布 |
+| Socket.IO | `port-forward:ws:open` / `data` / `close` | `controller-api` → `agent-gear` | `{ streamId, port, path, headers, protocols? }` / `{ streamId, data, isBinary? }` / `{ streamId, code?, reason? }` | 点对点定向发送至目标控制器 socket |
+| Socket.IO | `port-forward:ws:opened` / `data` / `close` | `agent-gear` → `controller-api` | `{ streamId, accepted, statusCode?, headers?, error? }` / `{ streamId, data, isBinary? }` / `{ streamId, code?, reason? }` | 本地 WS 握手回执与帧回传 |
+
+**多副本与旧版降级不变量**：
+1. **非持有副本静默忽略**：多副本 `controller-api` 收到 `port-forward:ws:c2s` 的 `open` 时，先检查本副本是否持有目标 `controllerId` 的活跃 Socket.IO 连接；**未持有时必须静默忽略，严禁发布 `opened { accepted: false }`**，防止误杀另一副本上的合法握手。`data`/`close` 对未知 `streamId` 同理静默忽略。
+2. **旧版 `agent-gear` 即时降级**：持有目标连接的副本若判定该连接 `wsProxy === false`，立即向 `port-forward:ws:s2c` 发布 `opened { streamId, accepted: false, statusCode: 501, error: 'WS_PROXY_UNSUPPORTED' }`，`agent-api` 即时关闭 WS Upgrade，不空等 5s 超时且不阻塞 HTTP 预览。
+3. **无在线副本兜底**：若控制器全网离线，无任何 `controller-api` 副本响应，`agent-api` 在 5s 握手超时后回 `502 Bad Gateway` 关闭连接。
+4. **高频通道观测豁免**：`port-forward:ws:data` 高频帧流不逐条开 span、不打 info 日志（与 `acp:message` / `pty:data` 同口径）。
 
 ### 3.4 同源前端 `postMessage` 桥接协议（扩展 `html-protocol.ts` v1）
 
@@ -330,8 +368,12 @@ extend type Mutation {
 | 预览令牌缺失、签名非法、过期或与用户/工作区/网关不匹配 | HTTP 代理（带预览标记） | HTTP `403` | `{ error: 'Invalid preview token' }` |
 | 网关不存在、已删除或控制器不存在 | HTTP 代理 / WS Upgrade | HTTP `404` | `{ error: 'Gateway not found or not active' }` |
 | 上游本地端口未监听、连接拒绝、控制器离线或 30s 超时 | HTTP 代理 | HTTP `502` | `{ error: 'Proxy timeout' }` 或 `{ error: 'Bad gateway' }` |
-| 签发预览令牌时控制器不可见或无权限 | GraphQL `createGatewayPreviewToken` | `FORBIDDEN` / `NOT_FOUND` | `Controller not found` / `Gateway not found or not active` |
+| 签发预览令牌时会话不存在或无权限 | GraphQL `createGatewayPreviewToken` | `NOT_FOUND` | `Session not found` |
+| 签发预览令牌时会话所属控制器与入参不一致 | GraphQL `createGatewayPreviewToken` | `BAD_USER_INPUT` | `Session controller mismatch` |
+| 签发预览令牌时控制器不可见或无权限 | GraphQL `createGatewayPreviewToken` | `NOT_FOUND` | `Controller not found` / `Gateway not found or not active` |
 | 签发预览令牌时控制器离线 | GraphQL `createGatewayPreviewToken` | `BAD_USER_INPUT` | `Controller is not online` |
+| 全局工作区 `developer` 尝试创建/删除网关 | GraphQL `createGateway` / `deleteGateway` | `FORBIDDEN` | `global workspace is read-only` |
+| 旧版 `agent-gear` 不支持 WS/HMR 透传 | WS Upgrade | HTTP `501` | `WS_PROXY_UNSUPPORTED`（前端平滑降级，不阻塞 HTTP 预览） |
 | 前端同源局部截图触发跨域 canvas tainted | 前端运行态（非阻断） | 内部降级态 `tainted` | 降级为纯文本上下文并温和提示 |
 | 局部截图压缩后仍超过 `1 MB` 上限 | 前端运行态（非阻断） | 内部降级态 `too-large` | 降级为纯文本上下文并温和提示 |
 
@@ -343,27 +385,30 @@ flowchart TD
     A1 -->|否| E401[401 Not authenticated]
     A1 -->|是| A2{controllerId 合法且 Controller 存在？}
     A2 -->|否| E404[404 Gateway not found or not active]
-    A2 -->|是| A3{用户是 controller.tenantId 成员？<br/>含个人租户存量兜底}
+    A2 -->|是| A3{用户属于 controller.tenantId？<br/>含个人租户存量兜底}
     A3 -->|否| E403[403 Forbidden]
-    A3 -->|是| A4{租户角色为 admin 或<br/>controller 所在工作区对用户可见？}
+    A3 -->|是| A4{controller.workspaceId 校验：<br/>非空=admin或工作区成员/global；<br/>为空=仅 controller.userId 本人}
     A4 -->|否| E403
-    A4 -->|是| A5{请求携带 X-Workspace-Id 或预览标记？}
-    A5 -->|带 X-Workspace-Id| A6{该工作区与 controller.workspaceId 匹配？}
+    A4 -->|是| A5{正交校验 A：是否携带 X-Workspace-Id？}
+    A5 -->|否| A7
+    A5 -->|是| A6{解析工作区有效且与 controller 归属匹配？<br/>workspaceId==null 仅匹配个人 global 工作区}
     A6 -->|否| E403
-    A6 -->|是| A7[校验 Gateway active]
-    A5 -->|带 __zag_preview=1| A8{__zag_pt 有效且绑定<br/>userId + workspaceId + controllerId + name？}
+    A6 -->|是| A7{正交校验 B：是否携带预览标记？<br/>__zag_preview=1 或 X-Zag-Preview: 1}
+    A7 -->|否（普通访问）| A9[查询 Gateway active]
+    A7 -->|是（预览模式）| A8{__zag_pt / X-Zag-Preview-Token 验签有效<br/>且 sub/tenantId/controllerId/name/workspaceId 全匹配？}
     A8 -->|否| E403P[403 Invalid preview token]
-    A8 -->|是| A7
-    A5 -->|普通无额外标记| A7
-    A7 -->|未找到| E404
-    A7 -->|命中| FWD[转发至目标控制器代理]
+    A8 -->|是| A9
+    A9 -->|未找到| E404
+    A9 -->|命中| FWD[转发至目标控制器代理<br/>仅 A8 通过且 text/html 注入脚本]
 ```
 
 **边界不变量**：
-1. **禁止存在性探测**：跨租户、跨工作区用户在 `Controller` 归属判定阶段即返回 `403`，不因网关名是否存在而出现 `403`/`404` 差异。
-2. **预览令牌绑定四元组**：令牌内嵌 `{ sub: userId, tenantId, workspaceId, controllerId, gatewayName, sessionId?, previewNonce }`；即使同工作区另一名用户拿到他人的 `__zag_pt` URL，也因 `sub !== currentUser.id` 立即 `403` 拒绝。
-3. **脚本端点同样受控**：`/api/gateway-assets/zag-inspector.js` 必须校验平台用户登录态，拒绝匿名拉取。
-4. **只读工作区语义**：全局工作区 `developer`（`readOnly=true`）允许只读预览已可见控制器的活跃网关，但「新建端口映射」仍由 `createGateway` 既有 `assertWorkspaceWritable` 拒绝。
+1. **串行正交校验（无互斥漏检）**：`X-Workspace-Id` 校验（A5/A6）与预览模式令牌校验（A7/A8）严格串行执行，互不短路；同时携带 `X-Workspace-Id` 与预览标记/令牌时必须两者全部通过，任一不匹配一律 `403`。
+2. **禁止存在性探测**：跨租户、跨工作区用户在 `Controller` 归属判定阶段（A3/A4）即返回 `403`，不因网关名是否存在而出现 `403`/`404` 差异。
+3. **存量 `controller.workspaceId == null` 兜底**：个人租户历史未回填 `workspaceId` 的控制器，A4 仅允许 `String(controller.userId) === currentUser.id`；A6 仅允许匹配该用户个人租户的 `global` 工作区；A8 要求令牌内 `claims.workspaceId === null && String(controller.userId) === currentUser.id`。
+4. **预览令牌绑定四元组**：令牌内嵌 `{ typ: 'gateway-preview', sub: userId, tenantId, workspaceId, controllerId, gatewayName, sessionId?, previewNonce }`；即使同工作区另一名用户拿到他人的 `__zag_pt` URL，也因 `sub !== currentUser.id` 立即 `403` 拒绝。
+5. **静态脚本端点鉴权口径**：`/api/gateway-assets/zag-inspector.js` 不含 `controllerId` 参数且为通用无敏感数据的只读脚本资产，仅执行平台登录态鉴权（`200` / `401`），拒绝匿名拉取。
+6. **只读工作区语义**：全局工作区 `developer`（`readOnly=true`）允许只读预览可见控制器的活跃网关（含 `createGatewayPreviewToken`），但 `createGateway` / `deleteGateway` 通过显式接入 `assertWorkspaceWritable` 一律以 `global workspace is read-only` 拒绝。
 
 ---
 
@@ -401,11 +446,11 @@ flowchart TD
 
 | 编号 | 决策主题 | 选定方案 | 放弃方案及取舍理由 |
 |---|---|---|---|
-| TD1 | 预览模式触发机制与零侵入保障 | **显式按请求携带 `__zag_preview=1&__zag_pt=<signedToken>`（或等价头）**，转发上游前剥离；不写任何预览 Cookie | **放弃「在网关路径下种 Preview Cookie」**：同浏览器内打开的新标签页会共享路径 Cookie，必然导致普通新标签页访问被误注入脚本，直接违反「零侵入」硬红线 |
+| TD1 | 预览模式触发、参数清洗与零侵入保障 | **显式按请求携带 `__zag_preview=1&__zag_pt=<signedToken>`（或等价头）**，上游转发前剥离；代理对预览 HTML 设 `Referrer-Policy: same-origin` 与 `Cache-Control: private, no-store`；`zag-inspector.js` 初始化后 `history.replaceState` 清洗浏览器 URL 内部参数；工具栏刷新/重连显式重拼带令牌 URL；不写任何预览 Cookie | **放弃「在网关路径下种 Preview Cookie」与「保留浏览器 query 不清洗」**：前者同浏览器新标签页会共享 Cookie 导致误注入；后者可能干扰目标前端应用 query 解析并增加 `Referer` 泄露风险 |
 | TD2 | 同源 iframe URL 构造与 `Gateway.endpoint` 单一来源兼容 | 服务端 `createGatewayPreviewToken` 同时返回同源相对 `basePath`（复用 `buildGatewayBasePath`）与完整 `endpoint`（复用 `buildGatewayEndpoint`）；`<iframe src>` 消费服务端下发的 `basePath`，「新窗口打开」消费 `endpoint` | **放弃「前端硬拼 `/api/gateway/...`」与「iframe 直接加载 `PUBLIC_BASE_URL` 绝对地址」**：前者违反禁止前端拼接网关路径约束；后者在本地开发/多域名反代场景下易触发跨源导致 `postMessage` 源校验、Cookie 与同源截图全部失效 |
 | TD3 | 桥接脚本注入形态与上游 CSP / 压缩兼容 | 注入外部同源 `<script src="/api/gateway-assets/zag-inspector.js?v=1" data-zag-*>`；仅预览模式对上游请求去压缩协商（`identity`）并对 HTML 响应定向放宽 `X-Frame-Options` 与 `CSP frame-ancestors 'self'` / `script-src 'self'`；悬停浮层使用 Shadow DOM 隔离样式 | **放弃「内联 `<script>` 注入」与「全量剥离上游 CSP」**：内联脚本会被严格 `script-src 'self'` 拦截；全量剥离 CSP 会削弱安全防护；使用外部同源脚本 + 最小化 CSP 调整兼顾兼容性与安全性 |
 | TD4 | 元素局部截图执行位置与降级策略 | **在同源父窗口（`agent-web`）按需动态懒加载轻量渲染器**，直接读取同源 `iframe.contentDocument.querySelector(selector)` 生成快照（PNG 优先，>1MB 转 JPEG/降比例重试，仍超限或触发 `SecurityError` tainted 自动降级纯文本） | **放弃「把截图库打包进 `zag-inspector.js`」与「服务端启动无头浏览器截图」**：前者让每次页面加载多背数十 KB 注入体积且受目标页 CSP 干扰；后者成本高、丢用户当前页面交互态且引入重型基础设施 |
-| TD5 | Dev Server 静态资源并发代理与 WebSocket / HMR 透传 | 1）`agent-gear` HTTP 代理改为按 `requestId` 使用独立 `http.request` 并发请求并正确处理分块/二进制/query；`controller-api` 支持按需路由至在线控制器 socket；2）`agent-api` 监听 HTTP Server `upgrade` 经 `port-forward:ws:*` 透传本地 WS，旧版 `agent-gear` 握手超时返回 502 不影响 HTTP 预览 | **放弃「保留单 TCP socket 复用 + 禁用 HMR」**：单 socket 复用在 Vite/Next.js 首屏并行加载数十个 ESM 模块时必然串包/超时；支持 WS 透传可满足 Dev Server HMR 与实时自验体验，同时保留对旧版控制器的平滑降级 |
+| TD5 | Dev Server 静态资源并发代理、WebSocket / HMR 透传与旧版兼容 | 1）经 `register` 连接级 `gatewayCapabilities` 区分新旧 `agent-gear`：新版走独立并发 `port-forward:http:request`/`response`（`http.request` 按 `requestId` 并发）；旧版走既有 `port-forward:create`/`data`/`close` 并由 `controller-api` 按需补建隧道 + per-tunnel FIFO 串行排队；2）Redis WS 拆分为单向频道 `port-forward:ws:c2s` / `port-forward:ws:s2c` 杜绝回环，多副本非持有者静默忽略，旧版 `agent-gear` 即时返回 `501` 平滑降级 | **放弃「共用双向 Redis 频道」与「破坏性放弃旧版 `agent-gear` 兼容」**：前者在双端订阅时必然触发自我回环风暴；后者会导致存量未升级控制器无法使用应用预览 |
 | TD6 | `AppPreview` 页签切换保活策略 | 参照现有 `terminal` 页签模式，在 `PreviewPane` 内对已打开的 `AppPreview` 页签保持挂载（非激活时 `hidden` 隐藏） | **放弃「切走即卸载 iframe」**：开发者频繁在「应用预览」与「代码/Git」页签间对照，切走卸载会导致页面状态、表单输入与未回传批注全部丢失 |
 | TD7 | 预览令牌签发密钥隔离 | 从现有 `JWT_SECRET` 经 HKDF/SHA-256 派生专用子密钥（或独立可选环境变量 `GATEWAY_PREVIEW_SECRET`）并强校验 `typ: 'gateway-preview'` | **放弃「直接复签普通用户登录 JWT 载荷」**：防止预览令牌被误当作登录 Bearer Token 使用，实现凭据用途最小权限隔离 |
 
@@ -415,7 +460,9 @@ flowchart TD
 |---|---|
 | **反向代理 / 开发代理同源性** | 生产 Ingress / 反向代理与开发期 `apps/agent-web/vite.config.ts` 均需将 `/api` 代理至 `agent-api` 且启用 WebSocket Upgrade（`ws: true`），确保 `agent-web` 与 `/api/gateway/*` 同源 |
 | **前端依赖体量控制** | 元素局部截图依赖（如选用 `html-to-image`）必须通过动态 `import()` 独立分包懒加载，严禁进入首屏主 bundle |
-| **控制器版本兼容** | 旧版 `agent-gear`（未升级支持 `port-forward:ws:*`）下，HTTP 预览与元素拾取保持完整可用，仅 HMR WebSocket 优雅降级并可手动刷新 |
+| **Express 中间件挂载顺序约束** | 现状 `servers/agent-api/src/index.ts` 将全局 `express.json({ limit: '20mb' })` 挂载于 `gatewayProxyRouter` 之前，会提前消费被代理 `POST/PUT/PATCH application/json` 请求体流导致上游收到空体；必须将 `gatewayProxyRouter` 挂载于全局 `express.json()` 之前（与 `eventCallbackRouter`/`githubWebhookRouter` 同口径）或在代理路由绕过 body 预解析，确保应用内表单/API JSON 请求完整透传 |
+| **控制器版本兼容** | 旧版 `agent-gear`（未声明 `gatewayCapabilities`）下，由 `controller-api` 自动按需补建隧道 + per-tunnel 串行排队保证 HTTP 预览与元素拾取完整可用；WS/HMR 握手即时返回 `501` 优雅降级并可手动刷新 |
+| **平台 MCP 暴露指引同步** | 本期同步更新 `servers/agent-api/src/services/gateway-prompts.ts`（`gateway-exposure-guidance` 资源正文与防漂移测试）：补充租户/工作区访问控制说明，将原「不支持 WebSocket upgrade」更新为「支持 WebSocket / HMR 透传（旧版控制器不支持时仍可配置 `server.hmr: false` 回退手动刷新）」，同时保留 `base` / `allowedHosts` 与禁止自行拼接地址约束 |
 | **目标应用前缀适配** | Dev Server 需按既有 `gateway-exposure-guidance` 配置 `base` / `basePath` 以确保静态资源路径命中 `/api/gateway/{controllerId}/{name}/`；非同源外链资源受浏览器 CORS 同源策略限制时自动走截图降级 |
 | **工作区与只读约束** | 遵守 `docs/engineering/common-rules.md` 与 `apps/agent-web/AGENTS.md`：前端不得自行拼接网关地址、不得绕过 `HOME_OVERVIEW` 滥建高频轮询（活跃网关列表仅在会话所属控制器场景下按需加载与事件刷新）、严格遵守 `ui-ux-standards.md`（禁止 `<12px` 字号、禁止硬编码色值、禁止原生 Emoji） |
 
@@ -435,11 +482,11 @@ flowchart TD
 
 ### 6.2 安全边界与防御清单
 
-1. **认证与越权隔离**：全路径（HTTP / WS Upgrade / 静态脚本）强认证；控制器级租户 + 工作区成员校验，跨租户/跨工作区一律 `403` 且不泄露网关名存在性。
+1. **认证与越权隔离**：全路径强认证（`401`）；代理路由（HTTP / WS Upgrade）叠加控制器级租户 + 工作区成员与显式工作区/预览令牌串行正交校验，跨租户/跨工作区一律 `403` 且不泄露网关名存在性；静态脚本端点 `/api/gateway-assets/zag-inspector.js` 执行登录态鉴权（`401`）。
 2. **预览模式防滥用与防伪造**：预览模式仅认服务端签发、带短 TTL 且绑定 `{userId, tenantId, workspaceId, controllerId, gatewayName, previewNonce}` 的签名令牌；禁止仅靠明文 `?__zag_preview=1` 触发注入。
 3. **`postMessage` 防跨源劫持**：父子双向严格校验 `event.origin === window.location.origin`、`event.source` 引用一致、信封版本 `v === 1` 与随机 `previewNonce` 匹配，任何非法消息静默丢弃并记轻量客户端调试事件。
 4. **防 XSS / 注入污染**：注入脚本标签属性值（`data-zag-token`、`data-zag-base-path`）严格受限于白名单字符集（十六进制/Base64URL 与已编码路径）并经 HTML 属性转义；注入文本不包含任何用户输入原文；拾取回传的 `outerHtmlSnippet` 仅作为代码文本注入提示词，前端展示区绝不以 `dangerouslySetInnerHTML` 渲染。
-5. **缓存隔离与零侵入**：预览 HTML 响应强制 `Cache-Control: private, no-store` 且移除 `ETag`；普通访问请求与响应不经过任何注入与头改写路径。
+5. **缓存隔离、Referer 防护与零侵入**：预览 HTML 响应强制 `Cache-Control: private, no-store`、`Referrer-Policy: same-origin` 且移除 `ETag`，桥接脚本初始化后 `history.replaceState` 清洗浏览器 URL 内部参数；普通访问请求与响应不经过任何注入与头改写路径。
 
 ### 6.3 可观测性与结构化日志
 
@@ -452,7 +499,7 @@ flowchart TD
   - 网关访问拒绝（`warn`）：`{ userId, controllerId, gatewayName, reason: 'unauthenticated' | 'tenant_mismatch' | 'workspace_denied' | 'invalid_preview_token', statusCode }`；
   - 预览 HTML 注入（`debug`）：`{ controllerId, gatewayName, injected: boolean, skipReason?, durationMs }`；
   - WS 代理生命周期（`info`）：仅在连接建立/关闭/失败时记 `{ controllerId, gatewayName, streamId, durationMs, closeReason }`；高频 `port-forward:ws:data` 帧流**不逐条开 span、不打 info 日志**（与 `acp:message` / `pty:data` 同口径）。
-- **分布式追踪**：HTTP 代理延续既有 `port-forward:command` / `port-forward:response` 的 `_meta.traceparent` 双向传播；WS 代理仅在 `port-forward:ws:open` 握手阶段传播一次链路上下文。
+- **分布式追踪**：HTTP 代理延续既有 `port-forward:command` / `port-forward:response` 的 `_meta.traceparent` 双向传播；WS 代理仅在 `port-forward:ws:c2s`（`type: 'open'`）握手阶段传播一次链路上下文。
 
 ---
 
