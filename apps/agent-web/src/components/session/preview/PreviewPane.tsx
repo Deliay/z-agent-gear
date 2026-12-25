@@ -51,6 +51,8 @@ export interface PreviewPaneProps {
   terminalLimitReached?: boolean;
   /** 令牌自动补签/重开后回写 Tab 的 ptyId（单一事实源） */
   onTerminalPtyIdChange?: (tabId: string, ptyId: string) => void;
+  /** 托管会话（HOSTED_TOOL_LOOP）：仅展示评审类标签，隐藏文件/Git/终端等控制器能力 */
+  hosted?: boolean;
 }
 
 /** 终端访问凭据（令牌只在内存中流转，不落到 tab 状态） */
@@ -98,10 +100,15 @@ export function PreviewPane({
   onNewTerminal,
   terminalLimitReached,
   onTerminalPtyIdChange,
+  hosted = false,
 }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
-  const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
+  const visibleTabs = hosted ? store.tabs.filter((tab) => tab.kind === 'review') : store.tabs;
+  const active =
+    visibleTabs.find((tab) => tab.id === store.activeTabId) ??
+    visibleTabs[visibleTabs.length - 1] ??
+    null;
 
   if (isMobile) {
     return (
@@ -120,16 +127,16 @@ export function PreviewPane({
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col" data-testid="preview-pane">
       <PreviewTabBar
-        tabs={store.tabs}
-        activeTabId={store.activeTabId}
+        tabs={visibleTabs}
+        activeTabId={active?.id ?? null}
         reviewStatuses={reviewStatuses}
         onActivate={store.setActive}
         onClose={store.closeTab}
-        onNewTerminal={onNewTerminal}
+        onNewTerminal={hosted ? undefined : onNewTerminal}
         terminalLimitReached={terminalLimitReached}
       />
       <div className="min-h-0 flex-1 overflow-auto">
-        {store.tabs.length === 0 && (
+        {visibleTabs.length === 0 && (
           <div className="flex h-full items-center justify-center text-sm text-muted-foreground" data-testid="preview-empty">
             暂无预览内容
           </div>
@@ -174,7 +181,7 @@ export function PreviewPane({
           </div>
         )}
         {/* 终端 Tab 常驻挂载（切走只隐藏），切回时连接不重建、终端不被回收 */}
-        {store.tabs
+        {visibleTabs
           .filter((tab): tab is PreviewTerminalTab => tab.kind === 'terminal')
           .map((tab) => {
             const access = terminalAccess?.(tab.ptyId);

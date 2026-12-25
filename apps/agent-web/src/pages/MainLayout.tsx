@@ -276,11 +276,12 @@ export default function MainLayout() {
       </div>
     );
   } else {
-    // Mobile: /sessions 渲染会话/工作组列表；/ 渲染 HomePage；/workflows 渲染工作流列表；其余路由渲染 <Outlet />
+    // Mobile: /sessions 渲染会话/工作组列表；/bots 渲染 Bot 列表（Sidebar+BotsPanel）；/ 渲染 HomePage；/workflows 渲染工作流列表；其余路由渲染 <Outlet />
     const path = location.pathname;
     const isSessionsListRoute = path === '/sessions';
+    const isBotListRoute = path === '/bots';
     const showBottomNav =
-      path === '/' || path === '/sessions' || path === '/workflows' || path === '/settings';
+      path === '/' || path === '/sessions' || path === '/bots' || path === '/workflows' || path === '/settings';
 
     const content = isSessionsListRoute ? (
       <main id="main-content" className="h-full min-w-0">
@@ -288,6 +289,15 @@ export default function MainLayout() {
           name={user?.name ?? ''}
           mobile
           activeDomain={activeDomain === 'workgroups' ? 'workgroups' : 'sessions'}
+          onSelectDomain={handleSelectRailDomain}
+        />
+      </main>
+    ) : isBotListRoute ? (
+      <main id="main-content" className="h-full min-w-0" data-testid="mobile-bots-list-route">
+        <Sidebar
+          name={user?.name ?? ''}
+          mobile
+          activeDomain="bots"
           onSelectDomain={handleSelectRailDomain}
         />
       </main>
@@ -309,7 +319,7 @@ export default function MainLayout() {
         key: 'sessions',
         label: '会话',
         icon: MessageSquare,
-        active: path === '/sessions' || path.startsWith('/sessions/') || path.startsWith('/workgroups/'),
+        active: path === '/sessions' || path.startsWith('/sessions/') || path.startsWith('/workgroups/') || path === '/bots' || path.startsWith('/bots/'),
         onClick: () => {
           handleSelectRailDomain('sessions');
           navigate('/sessions');

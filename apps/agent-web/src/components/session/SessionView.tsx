@@ -12,6 +12,7 @@ import {
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
   SESSION_GIT_STATUS,
+  GET_MODELS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -72,6 +73,7 @@ import type {
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
   SessionPtyTokenData,
+  GetModelsQuery,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
@@ -116,6 +118,10 @@ import ReviewRecordsDialog from './ReviewRecordsDialog';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
 import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
 import { TerminalStreamContext } from './terminal-stream-context';
+import BotSessionControls from '../bot/BotSessionControls';
+import { GET_BOT } from '../../graphql/bot';
+import type { BotData, GetBotQuery } from '../../graphql/types';
+import { useWorkspaceAccess } from '../../stores/workspace';
 
 interface AcpMessage {
   id: string;
@@ -236,9 +242,24 @@ interface SessionViewProps {
    * 重拉 `GET_SESSION` 刷新服务端 `readOnlyReason`，**不重建 EventSource**、不重挂载。
    */
   readOnlySyncToken?: string;
+  /** Bot 对话传入的 Bot 数据（/sessions/:id 无 props 时按 session.botId 自动查询） */
+  bot?: BotData | null;
+  /** 发送前钩子：返回实际发送目标会话 id；返回 null 表示前置检查失败（保留输入并中止） */
+  onBeforeSend?: (sessionId: string) => Promise<string | null>;
+  /** Bot 对话「新建会话」 */
+  onNewSession?: () => void;
+  newSessionStarting?: boolean;
+  /** 发送失败文案映射（Bot 域错误码） */
+  mapSendError?: (error: unknown) => string;
+  /** 发送前准备/唤醒进度（BotChatPage 注入；托管/项目 Bot 发送前 openBotSession 等待期间展示） */
+  sessionPreparing?: boolean;
+  sessionPreparingLabel?: string | null;
+  /** 移动端返回目标（Bot 对话传 /bots） */
+  mobileBackTo?: string;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken, bot: botProp = null, onBeforeSend, onNewSession, newSessionStarting = false, mapSendError, sessionPreparing = false, sessionPreparingLabel = null, mobileBackTo }: SessionViewProps) {
+  const { readOnly: workspaceReadOnly } = useWorkspaceAccess();
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
@@ -833,6 +854,27 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     pollInterval: 10000,
   });
 
+  // Bot 会话在通用会话页同样展示 Bot 顶栏与记忆入口（/bots/:id/chat 已注入 props 时跳过查询）
+  const sessionBotId = sessionData?.session?.botId ?? null;
+  const { data: botData } = useQuery<GetBotQuery>(GET_BOT, {
+    variables: { id: sessionBotId ?? '' },
+    skip: !sessionBotId || Boolean(botProp),
+    fetchPolicy: 'cache-and-network',
+  });
+  const resolvedBot = botProp ?? botData?.bot ?? null;
+  const isHostedSession = sessionData?.session?.runtimeKind === 'HOSTED_TOOL_LOOP';
+  const sessionModelName =
+    sessionData?.session?.currentModel?.name ??
+    sessionData?.session?.currentModelId ??
+    null;
+  const { data: hostedModelsData } = useQuery<GetModelsQuery>(GET_MODELS, {
+    skip: !isHostedSession || Boolean(sessionModelName) || !resolvedBot?.defaultModelId,
+    fetchPolicy: 'cache-and-network',
+  });
+  const botDefaultModel = hostedModelsData?.models?.find(
+    (model) => model.id === resolvedBot?.defaultModelId,
+  ) ?? null;
+
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
 
@@ -977,11 +1019,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     try {
       lastMessageIsSettingUpdateRef.current = false;
       setSending(true);
+      // Bot 会话发送前就绪检查（唤醒云电脑/重建已结束会话）；失败保留输入并中止
+      const targetSessionId = onBeforeSend ? await onBeforeSend(id) : id;
+      if (!targetSessionId) {
+        setSending(false);
+        return false;
+      }
       // 裁决 6：content=合并文本（非空文本 \n\n 连接，兼容旧渲染与标题提取），parts 透传契约参数
       const content = mergeText(parts);
       await sendMessage({
         variables: {
-          sessionId: id,
+          sessionId: targetSessionId,
           content,
           type: 'text',
           parts: parts.map(({ id: _partId, origin: _origin, ...part }) => part),
@@ -992,10 +1040,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       logger.error({ err }, 'Failed to send message');
       setSending(false);
       // 回滚在途（G7）等发送失败必须提示并保留输入；返回 false 让 InputBox 恢复本次文本与片段
-      toast.error(queueErrorMessage(err));
+      toast.error(mapSendError ? mapSendError(err) : queueErrorMessage(err));
       return false;
     }
-  }, [id, sendMessage]);
+  }, [id, sendMessage, onBeforeSend, mapSendError]);
 
   /** 队列操作公共 parts 投影：去掉前端本地 id/origin，仅保留契约字段 */
   const toPromptPartInputs = useCallback((parts: PromptPart[]): PromptPartInput[] => (
@@ -1906,10 +1954,27 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     }
   };
 
+  const isHosted = sessionData?.session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const sessionController = controllersData?.controllers.find(
     (c) => c.id === sessionData?.session?.controllerId,
   );
   const controllerOnline = sessionController?.status === 'online';
+  const hostedModelLabel = isHosted
+    ? (sessionModelName ?? botDefaultModel?.name ?? (resolvedBot ? '默认模型' : null))
+    : null;
+  const preparingText = sessionPreparing
+    ? (sessionPreparingLabel ?? '正在准备 Bot 会话…')
+    : null;
+  const botHeader = resolvedBot ? (
+    <BotSessionControls
+      bot={resolvedBot}
+      sessionId={id}
+      readOnly={workspaceReadOnly}
+      onNewSession={onNewSession}
+      newSessionStarting={newSessionStarting}
+      preparingLabel={preparingText}
+    />
+  ) : undefined;
   // 只读判定收敛为服务端 readOnlyReason（D5：规则集中后端，前端零规则重复）：
   // 控制器缺失 / 工作目录缺失 / 云容器终态三场景统一由字段 resolver 实时计算。
   const serverReadOnlyReason = sessionData?.session?.readOnlyReason ?? null;
@@ -2143,6 +2208,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           controllerName: sessionData.session.controllerName,
           title: sessionData.session.title,
           acpServerType: sessionData.session.acpServerType,
+          runtimeKind: sessionData.session.runtimeKind,
+          botId: sessionData.session.botId,
           status: sessionData.session.status,
           externalSessionId: sessionData.session.externalSessionId,
           cwd: sessionData.session.cwd,
@@ -2157,11 +2224,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         status={status}
         onClose={handleCloseSession}
         onDelete={handleDeleteSession}
-        onContinue={handleContinueClick}
-        resuming={resuming}
+        onContinue={isHosted ? undefined : handleContinueClick}
+        resuming={isHosted ? false : resuming}
         closing={closing}
         deleting={deleting}
-        controllerOnline={controllerOnline}
+        controllerOnline={isHosted ? true : controllerOnline}
         capabilities={capabilities}
         capabilitySession={sessionData?.session ?? null}
         readOnly={readOnly}
@@ -2175,13 +2242,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         authError={authError}
         onAuthenticate={handleAuthenticate}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
+        botHeader={botHeader}
+        hosted={isHosted}
+        modelLabel={hostedModelLabel}
+        mobileBackTo={mobileBackTo}
         archiving={archiving}
         onRenameTitle={readOnly ? undefined : handleRenameTitle}
-        onFork={readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
+        onFork={isHosted || readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
         forking={forking}
         forkedFromSessionId={forkedFromSessionId}
         forkedFromTitle={forkedFromTitle}
-        onHandoff={readOnly || isWorkflowNodeSession || isWorkgroupSession ? undefined : () => setHandoffOpen(true)}
+        onHandoff={isHosted || readOnly || isWorkflowNodeSession || isWorkgroupSession ? undefined : () => setHandoffOpen(true)}
         handoffing={handoffing}
         handedOffFromSessionId={handedOffFromSessionId}
         handedOffFromTitle={handedOffFromTitle}
@@ -2191,13 +2262,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         live={live}
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
-        gitChanges={gitStatus}
-        onOpenGitChanges={handleOpenGitChanges}
+        gitChanges={isHosted ? null : gitStatus}
+        onOpenGitChanges={isHosted ? undefined : handleOpenGitChanges}
         reviewRecords={reviewRecords}
         onOpenReviewRecords={() => setReviewRecordsOpen(true)}
-        ptyAvailable={ptyAvailable}
-        onOpenTerminal={handleOpenTerminal}
-        terminalOpening={openingTerminal}
+        ptyAvailable={isHosted ? undefined : ptyAvailable}
+        onOpenTerminal={isHosted ? undefined : handleOpenTerminal}
+        terminalOpening={isHosted ? false : openingTerminal}
       />
       <ReviewRecordsDialog
         open={reviewRecordsOpen}
@@ -2205,11 +2276,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         sessionId={id}
         onOpenReview={handleOpenReviewFromRecords}
       />
-      {handoffOpen && sessionData?.session && (
+      {!isHosted && handoffOpen && sessionData?.session && (
         <HandoffSessionDialog
-          controllerId={sessionData.session.controllerId}
+          controllerId={sessionData.session.controllerId ?? ''}
           sourceSessionId={id}
-          sourceAcpServerType={sessionData.session.acpServerType}
+          sourceAcpServerType={sessionData.session.acpServerType ?? ''}
           sourceModeId={sessionData.session.currentModeId}
           sourceModelId={sessionData.session.currentModelId}
           submitting={handoffing}
@@ -2220,10 +2291,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         />
       )}
       <PendingElicitationBanner sessionId={id} />
-      <HarnessLoginNudge
-        controllerId={sessionData?.session?.controllerId}
-        acpServerType={sessionData?.session?.acpServerType}
-      />
+      {!isHosted && (
+        <HarnessLoginNudge
+          controllerId={sessionData?.session?.controllerId}
+          acpServerType={sessionData?.session?.acpServerType}
+        />
+      )}
       {readOnly && readOnlyReason && (
         <div
           className="border-b border-border bg-muted/50 px-4 py-2 text-sm text-muted-foreground"
@@ -2235,6 +2308,19 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           ) : (
             READ_ONLY_NOTICES[readOnlyReason]
           )}
+        </div>
+      )}
+      {preparingText && (
+        <div
+          role="status"
+          data-testid="bot-session-preparing"
+          className="flex min-w-0 items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm text-warning-text"
+        >
+          <span
+            aria-hidden="true"
+            className="size-4 shrink-0 rounded-full border-2 border-warning/40 border-t-warning motion-safe:animate-spin"
+          />
+          <span className="min-w-0 wrap-anywhere">{preparingText}</span>
         </div>
       )}
       {/* 当前会话评审引导条（桌面/移动共用；单条 dismiss 不丢入口） */}
@@ -2290,7 +2376,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               hasMore={hasMore}
               onLoadMore={handleLoadMore}
               loadingMore={loadingMore}
-              onRevertTurn={readOnly ? undefined : handleRevertTurn}
+              onRevertTurn={readOnly || isHosted ? undefined : handleRevertTurn}
             />
           </TerminalStreamContext.Provider>
           <QueuedPromptBar
@@ -2316,16 +2402,16 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               disabled={status !== 'idling' && status !== 'running'}
               sending={sending}
               isWorking={isWorking}
-              modes={modes}
-              currentModeId={currentModeId}
-              onSetMode={handleSetMode}
+              modes={isHosted ? [] : modes}
+              currentModeId={isHosted ? null : currentModeId}
+              onSetMode={isHosted ? undefined : handleSetMode}
               status={status}
-              availableModels={availableModels}
-              currentModelId={currentModelId}
-              onSetModel={handleSetModel}
-              availableCommands={availableCommands}
-              configOptions={configOptions}
-              onSetConfigOption={handleSetConfigOption}
+              availableModels={isHosted ? [] : availableModels}
+              currentModelId={isHosted ? null : currentModelId}
+              onSetModel={isHosted ? undefined : handleSetModel}
+              availableCommands={isHosted ? [] : availableCommands}
+              configOptions={isHosted ? [] : configOptions}
+              onSetConfigOption={isHosted ? undefined : handleSetConfigOption}
               configOptionError={configOptionError}
               capabilities={capabilities}
             />
@@ -2350,16 +2436,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             onReviewStatusChange={handleReviewStatusChange}
             onBackToSession={handleBackToSessionFromReview}
             readOnly={isGitWriteDisabled(readOnly, status)}
-            gitStatus={gitStatus}
-            gitStatusLoading={gitStatusLoading && !gitStatus}
-            gitStatusError={gitStatusError}
-            onRefreshGitStatus={() => {
+            gitStatus={isHosted ? null : gitStatus}
+            gitStatusLoading={!isHosted && gitStatusLoading && !gitStatus}
+            gitStatusError={isHosted ? null : gitStatusError}
+            onRefreshGitStatus={isHosted ? undefined : () => {
               if (refetchGitStatus) void refetchGitStatus();
             }}
-            terminalAccess={getTerminalAccess}
-            onNewTerminal={handleNewTerminal}
+            terminalAccess={isHosted ? undefined : getTerminalAccess}
+            onNewTerminal={isHosted ? undefined : handleNewTerminal}
             terminalLimitReached={terminalTabCount >= 2}
-            onTerminalPtyIdChange={(tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+            onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+            hosted={isHosted}
           />
         </div>
       </div>

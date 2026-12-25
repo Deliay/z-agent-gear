@@ -825,13 +825,20 @@ export interface DispatchQueuedPromptMutation {
 export interface SessionData {
   id: string
   userId: string
-  controllerId: string
-  controllerName: string
+  /** 托管会话（HOSTED_TOOL_LOOP）为 null */
+  controllerId: string | null
+  /** 托管会话（HOSTED_TOOL_LOOP）为 null */
+  controllerName: string | null
   /** 控制器类型；云容器软删除后 controller 可能不在列表结果中，以此判定只读 */
   controllerType?: string | null
   /** 会话所属云容器（含软删除留档）；普通主机为 null */
   cloudHost?: CloudHostData | null
-  acpServerType: string
+  /** 托管会话（HOSTED_TOOL_LOOP）为 null */
+  acpServerType: string | null
+  /** 运行时类型（存量会话读侧归一 ACP_CONTROLLER） */
+  runtimeKind?: SessionRuntimeKindValue
+  /** 归属 Bot（Bot 会话才有；普通会话为 null） */
+  botId?: string | null
   status: string
   title: string | null
   externalSessionId: string | null
@@ -2324,4 +2331,211 @@ export interface NotificationPreferencesInputData {
   categories: NotificationCategorySettingInputData[]
   quietHours: QuietHoursData
   webActiveSuppression: WebActiveSuppressionData
+}
+
+// ---------- 常驻 Bot（contracts/bot.graphql） ----------
+
+export type SessionRuntimeKindValue = 'ACP_CONTROLLER' | 'HOSTED_TOOL_LOOP'
+
+export type BotScopeValue = 'WORKSPACE' | 'PROJECT'
+
+export type BotRuntimeModeValue = 'HOSTED' | 'CONTROLLER'
+
+export type WorkspaceBotMemoryEventActionValue = 'CREATE' | 'UPDATE' | 'APPEND' | 'REVERT' | 'DISTILL'
+
+export interface BotData {
+  id: string
+  workspaceId: string
+  scope: BotScopeValue
+  slug: string
+  name: string
+  description: string | null
+  avatar: string | null
+  soulMarkdown: string
+  runtimeMode: BotRuntimeModeValue
+  controllerId: string | null
+  workingDirectoryId: string | null
+  controllerName: string | null
+  workingDirectoryName: string | null
+  controllerOnline: boolean | null
+  soulSyncedAt: string | null
+  memorySyncedAt: string | null
+  defaultHarnessKey: string | null
+  defaultModelId: string | null
+  defaultModeId: string | null
+  enabledToolGroups: string[]
+  autoDistillMemory: boolean
+  autoWakeCloudHost: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BotToolGroupMetaData {
+  key: string
+  label: string
+  description: string
+  defaultEnabled: boolean
+  reserved: boolean
+}
+
+export interface WorkspaceBotMemoryData {
+  botId: string
+  contentMarkdown: string
+  version: number
+  updatedAt: string
+}
+
+export interface WorkspaceBotMemoryEventData {
+  id: string
+  botId: string
+  version: number
+  action: WorkspaceBotMemoryEventActionValue
+  contentMarkdown: string
+  actorName: string
+  summary: string | null
+  sourceSessionId: string | null
+  createdAt: string
+}
+
+export interface ProjectBotMemoryData {
+  botId: string
+  contentMarkdown: string
+  sha256: string | null
+  syncedAt: string | null
+  isOfflineSnapshot: boolean
+  notice: string | null
+}
+
+export type BotOpenSessionErrorCodeValue =
+  | 'CONTROLLER_OFFLINE'
+  | 'CLOUD_HOST_WAKE_IN_PROGRESS'
+  | 'CLOUD_HOST_WAKE_FAILED'
+  | 'CONTROLLER_NOT_FOUND'
+  | 'WORKING_DIRECTORY_NOT_FOUND'
+  | 'HARNESS_NOT_AVAILABLE'
+  | 'WORKSPACE_READ_ONLY'
+
+export interface BotSessionSummaryData {
+  id: string
+  title: string | null
+  status: string
+  runtimeKind: SessionRuntimeKindValue
+  botId: string | null
+  controllerId: string | null
+  controllerName: string | null
+  acpServerType: string | null
+  archived: boolean
+  createdAt: string
+  updatedAt: string
+  endedAt: string | null
+}
+
+export interface OpenBotSessionPayloadData {
+  session: BotSessionSummaryData | null
+  reused: boolean
+  errorCode: BotOpenSessionErrorCodeValue | null
+  errorMessage: string | null
+}
+
+export interface DistillBotMemoryPayloadData {
+  proposalId: string | null
+  previewOnly: boolean
+  applied: boolean
+  target: BotScopeValue
+  baseVersion: number | null
+  proposedContentMarkdown: string | null
+  diff: string | null
+  notice: string | null
+}
+
+export interface CreateBotInputData {
+  scope: BotScopeValue
+  slug: string
+  name: string
+  description?: string | null
+  avatar?: string | null
+  soulMarkdown?: string | null
+  runtimeMode?: BotRuntimeModeValue | null
+  controllerId?: string | null
+  workingDirectoryId?: string | null
+  defaultHarnessKey?: string | null
+  defaultModelId?: string | null
+  defaultModeId?: string | null
+  enabledToolGroups?: string[] | null
+  autoDistillMemory?: boolean
+  autoWakeCloudHost?: boolean
+  repoWriteAcknowledged?: boolean
+}
+
+export interface UpdateBotInputData {
+  name?: string | null
+  description?: string | null
+  avatar?: string | null
+  soulMarkdown?: string | null
+  runtimeMode?: BotRuntimeModeValue | null
+  controllerId?: string | null
+  workingDirectoryId?: string | null
+  defaultHarnessKey?: string | null
+  defaultModelId?: string | null
+  defaultModeId?: string | null
+  enabledToolGroups?: string[] | null
+  autoDistillMemory?: boolean
+  autoWakeCloudHost?: boolean
+  repoWriteAcknowledged?: boolean
+}
+
+export interface GetBotsQuery {
+  bots: BotData[]
+}
+
+export interface GetBotQuery {
+  bot: BotData | null
+}
+
+export interface GetBotToolGroupsQuery {
+  botToolGroups: BotToolGroupMetaData[]
+}
+
+export interface GetWorkspaceBotMemoryQuery {
+  workspaceBotMemory: WorkspaceBotMemoryData | null
+}
+
+export interface GetWorkspaceBotMemoryEventsQuery {
+  workspaceBotMemoryEvents: WorkspaceBotMemoryEventData[]
+}
+
+export interface GetProjectBotMemoryQuery {
+  projectBotMemory: ProjectBotMemoryData
+}
+
+export interface CreateBotMutation {
+  createBot: BotData
+}
+
+export interface UpdateBotMutation {
+  updateBot: BotData
+}
+
+export interface DeleteBotMutation {
+  deleteBot: boolean
+}
+
+export interface OpenBotSessionMutation {
+  openBotSession: OpenBotSessionPayloadData
+}
+
+export interface UpdateWorkspaceBotMemoryMutation {
+  updateWorkspaceBotMemory: WorkspaceBotMemoryData
+}
+
+export interface RevertWorkspaceBotMemoryMutation {
+  revertWorkspaceBotMemory: WorkspaceBotMemoryData
+}
+
+export interface UpdateProjectBotMemoryMutation {
+  updateProjectBotMemory: ProjectBotMemoryData
+}
+
+export interface DistillBotMemoryMutation {
+  distillBotMemory: DistillBotMemoryPayloadData
 }
