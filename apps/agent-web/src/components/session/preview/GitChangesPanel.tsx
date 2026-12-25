@@ -44,6 +44,13 @@ import type {
   StageSessionGitFilesMutationVariables,
 } from '../../../graphql/generated/operations';
 import { gitErrorMessage, gitGraphQLErrorMessage } from '../../../lib/git-error-messages';
+import {
+  countUnresolvedReviewThreads,
+  formatCiSummary,
+} from '../../../lib/github-tracker';
+import { extractGitHubTrackerError } from '../../../lib/github-tracker-errors';
+import { SESSION_PULL_REQUEST_DETAILS } from '../../../graphql/github-tracker';
+import type { SessionPullRequestDetailsQuery } from '../../../graphql/generated/operations';
 import CreatePrDialog from './CreatePrDialog';
 
 export type GitStatusData = SessionGitStatusQuery['sessionGitStatus'];
@@ -61,6 +68,8 @@ export interface GitChangesPanelProps {
   readOnly?: boolean;
   /** 刷新状态（父级查询 refetch） */
   onRefreshStatus?: () => void | Promise<unknown>;
+  /** 打开预览区 PR 详情页签（单例） */
+  onOpenPrDetails?: () => void;
 }
 
 interface GitSelection {
@@ -155,6 +164,7 @@ export default function GitChangesPanel({
   statusError = null,
   readOnly = false,
   onRefreshStatus,
+  onOpenPrDetails,
 }: GitChangesPanelProps) {
   const client = useApolloClient();
   const [statusOverride, setStatusOverride] = useState<GitStatusData | null>(null);
@@ -202,6 +212,20 @@ export default function GitChangesPanel({
   // 幂等只认 open PR：closed/merged 不阻断再次创建（契约 :1106-1108 / 提案 §5.4）
   const openPullRequest = pullRequest?.state === 'open' ? pullRequest : null;
   const historyPullRequest = pullRequest && pullRequest.state !== 'open' ? pullRequest : null;
+
+  // PR 详情汇总（CI / Review）：无 PR 不请求，失败不阻塞 Git 面板其余区域
+  const {
+    data: prDetailData,
+    error: prDetailError,
+    refetch: refetchPrDetail,
+  } = useQuery<SessionPullRequestDetailsQuery>(SESSION_PULL_REQUEST_DETAILS, {
+    variables: { sessionId },
+    skip: !pullRequest,
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  });
+  const prDetail = prDetailData?.sessionPullRequestDetails ?? null;
+  const prDetailErrorMessage = prDetailError ? extractGitHubTrackerError(prDetailError).message : null;
 
   // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前运行目录
   const selectedCheckpointIndex = checkpointId ? checkpoints.findIndex((item) => item.id === checkpointId) : -1;
@@ -567,6 +591,51 @@ export default function GitChangesPanel({
           <span className="min-w-0 flex-1 break-words">{inlineError}</span>
           <button type="button" className="shrink-0 underline-offset-2 hover:underline" onClick={() => setInlineError(null)}>
             关闭
+          </button>
+        </div>
+      )}
+
+      {pullRequest && (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border bg-card/40 px-3 py-2 text-xs"
+          data-testid="git-pr-summary"
+        >
+          {prDetail ? (
+            <>
+              <span className="text-foreground tabular-nums" data-testid="git-pr-ci-summary">
+                {formatCiSummary(prDetail.checkRuns)}
+              </span>
+              <span aria-hidden className="text-muted-foreground">·</span>
+              <span className="text-muted-foreground tabular-nums" data-testid="git-pr-review-summary">
+                未解决评论：{countUnresolvedReviewThreads(prDetail.reviewThreads)}
+              </span>
+            </>
+          ) : prDetailErrorMessage ? (
+            <span className="min-w-0 text-destructive-text" data-testid="git-pr-summary-error">
+              CI 与 Review 汇总加载失败：{prDetailErrorMessage}
+            </span>
+          ) : (
+            <span className="text-muted-foreground" data-testid="git-pr-summary-loading">正在读取 CI 与 Review 汇总…</span>
+          )}
+          {prDetailErrorMessage && (
+            <button
+              type="button"
+              className="shrink-0 text-info-text underline"
+              onClick={() => void refetchPrDetail()}
+              data-testid="git-pr-summary-retry"
+            >
+              重试
+            </button>
+          )}
+          <button
+            type="button"
+            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+            onClick={() => onOpenPrDetails?.()}
+            disabled={!onOpenPrDetails}
+            data-testid="git-open-pr-details"
+          >
+            <GitPullRequest className="size-3.5" aria-hidden />
+            查看 PR 详情
           </button>
         </div>
       )}

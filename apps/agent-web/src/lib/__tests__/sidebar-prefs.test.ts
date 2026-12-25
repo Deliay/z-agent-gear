@@ -17,4 +17,9 @@ describe('sidebar-prefs：工作组领域', () => {
     expect(domainFromPathname('/knowledge-bases/kb/doc')).toBe('knowledgeBases');
     expect(domainFromPathname('/billing')).toBeNull();
   });
+
+  it('/github 与 /github?... 归属 hosts 领域高亮（不新增一级导航项）', () => {
+    expect(domainFromPathname('/github')).toBe('hosts');
+    expect(domainFromPathname('/github?controllerId=ctrl-1&workingDirectoryId=wd-1')).toBe('hosts');
+  });
 });

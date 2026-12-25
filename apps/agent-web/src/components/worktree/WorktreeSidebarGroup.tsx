@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { NavLink } from 'react-router-dom'
+import { NavLink, useNavigate } from 'react-router-dom'
 import type { WorkingDirectoryWorktreeData, ControllerData, SessionData } from '@/graphql/types'
 import {
   DropdownMenu,
@@ -15,9 +15,43 @@ import {
   ChevronDown,
   ChevronRight,
   GitFork,
+  GitPullRequest,
   Plus,
   Trash2,
 } from 'lucide-react'
+
+function githubTrackerPath(controllerId: string, workingDirectoryId: string): string {
+  const params = new URLSearchParams({ controllerId, workingDirectoryId })
+  return `/github?${params.toString()}`
+}
+
+/** 每个启用工作目录/项目行的 Issues & PRs 入口（携带 controllerId/workingDirectoryId） */
+function GitHubEntryButton({
+  controllerId,
+  workingDirectoryId,
+  testId,
+}: {
+  controllerId: string
+  workingDirectoryId: string
+  testId: string
+}) {
+  const navigate = useNavigate()
+  return (
+    <button
+      type="button"
+      aria-label="Issues & PRs"
+      title="Issues & PRs"
+      data-testid={testId}
+      onClick={(event) => {
+        event.stopPropagation()
+        navigate(githubTrackerPath(controllerId, workingDirectoryId))
+      }}
+      className="shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+    >
+      <GitPullRequest className="size-3.5" aria-hidden />
+    </button>
+  )
+}
 
 interface WorktreeSidebarGroupProps {
   workingDirectoryId: string
@@ -108,6 +142,11 @@ export default function WorktreeSidebarGroup({
                   </span>
                 </button>
 
+                <GitHubEntryButton
+                  controllerId={controllerId}
+                  workingDirectoryId={workingDirectoryId}
+                  testId={`worktree-github-entry-${wt.path}`}
+                />
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
@@ -224,9 +263,14 @@ export default function WorktreeSidebarGroup({
       <li>
         <div className="flex items-center gap-2 rounded px-3 py-1.5 text-sm">
           <GitFork className="size-3 shrink-0 text-muted-foreground" />
-          <span className="truncate text-left text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">
             {workingDirectoryName}（默认）
           </span>
+          <GitHubEntryButton
+            controllerId={controllerId}
+            workingDirectoryId={workingDirectoryId}
+            testId="worktree-github-entry-default"
+          />
         </div>
       </li>
       {fallbackSessions.map((session) => (

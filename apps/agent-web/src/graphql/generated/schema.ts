@@ -983,6 +983,16 @@ export type CreatePrPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+export type CreateSessionFromIssueInput = {
+  acpServerType?: Scalars['String']['input'];
+  controllerId: Scalars['ID']['input'];
+  issueNumber: Scalars['Int']['input'];
+  modeId?: InputMaybe<Scalars['ID']['input']>;
+  modelId?: InputMaybe<Scalars['ID']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId: Scalars['ID']['input'];
+};
+
 export type CreateSessionInput = {
   acpServerType: Scalars['String']['input'];
   additionalDirectories?: InputMaybe<Array<Scalars['String']['input']>>;
@@ -1002,6 +1012,10 @@ export type CreateSessionInput = {
 
 export type CreateSessionPayload = {
   __typename?: 'CreateSessionPayload';
+  code?: Maybe<GitHubTrackerErrorCode>;
+  contextAccepted?: Maybe<Scalars['Boolean']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  queuedPrompt?: Maybe<QueuedPrompt>;
   session: Session;
 };
 
@@ -1190,6 +1204,15 @@ export type DeleteWorktreeResult = {
   error?: Maybe<Scalars['String']['output']>;
   failures: Array<WorktreeDeleteFailure>;
   success: Scalars['Boolean']['output'];
+};
+
+export type DispatchPrFeedbackInput = {
+  checkRunIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  customInstruction?: InputMaybe<Scalars['String']['input']>;
+  deliveryMode?: InputMaybe<PrFeedbackDeliveryMode>;
+  pullRequestNumber: Scalars['Int']['input'];
+  repoFullName: Scalars['String']['input'];
+  reviewThreadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
 };
 
 export type ElicitationAction =
@@ -1397,6 +1420,27 @@ export type GitHubRepoPermissions = {
   read: Scalars['Boolean']['output'];
   write: Scalars['Boolean']['output'];
 };
+
+export type GitHubTrackerErrorCode =
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'GITHUB_FEEDBACK_EMPTY'
+  | 'GITHUB_FEEDBACK_STALE'
+  | 'GITHUB_GH_UNAVAILABLE'
+  | 'GITHUB_ISSUE_CONTEXT_QUEUE_FAILED'
+  | 'GITHUB_ISSUE_NOT_FOUND'
+  | 'GITHUB_NOT_BOUND'
+  | 'GITHUB_PR_NOT_FOUND'
+  | 'GITHUB_RATE_LIMITED'
+  | 'GITHUB_REPO_NOT_AUTHORIZED'
+  | 'GITHUB_SCOPE_INSUFFICIENT'
+  | 'GITHUB_UPSTREAM_ERROR'
+  | 'GITHUB_VALIDATION_ERROR'
+  | 'PR_SESSION_MISMATCH'
+  | 'SESSION_NOT_WRITABLE';
+
+export type GitHubTrackerSource =
+  | 'GH_CLI'
+  | 'GITHUB_APP';
 
 export type GitRepoInfo = {
   __typename?: 'GitRepoInfo';
@@ -1769,6 +1813,7 @@ export type Mutation = {
   createPersonalAccessToken: CreatePersonalAccessTokenPayload;
   createProvider: Provider;
   createSession: CreateSessionPayload;
+  createSessionFromIssue: CreateSessionPayload;
   createSessionPtyToken: SessionPtyToken;
   createSessionPullRequest: CreatePrPayload;
   createTenantWorkspace: Workspace;
@@ -1807,6 +1852,7 @@ export type Mutation = {
   destroyWorkgroupSharedWorktree: WorkgroupSharedWorktreeDestroyResult;
   destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
   destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
+  dispatchPrFeedbackToSession: QueuedPrompt;
   dispatchQueuedPrompt?: Maybe<QueuedPrompt>;
   enqueueSessionPrompt: QueuedPrompt;
   exchangeLoginTicket: AuthPayload;
@@ -2161,6 +2207,11 @@ export type MutationCreateSessionArgs = {
 };
 
 
+export type MutationCreateSessionFromIssueArgs = {
+  input: CreateSessionFromIssueInput;
+};
+
+
 export type MutationCreateSessionPtyTokenArgs = {
   sessionId: Scalars['ID']['input'];
 };
@@ -2346,6 +2397,12 @@ export type MutationDestroyWorkgroupWorktreeArgs = {
 
 export type MutationDestroyWorkgroupWorktreesArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationDispatchPrFeedbackToSessionArgs = {
+  input: DispatchPrFeedbackInput;
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3082,6 +3139,10 @@ export type PersonalAccessToken = {
   workspaceIds: Array<Scalars['ID']['output']>;
 };
 
+export type PrFeedbackDeliveryMode =
+  | 'QUEUE'
+  | 'STEER';
+
 export type PromptCapabilities = {
   __typename?: 'PromptCapabilities';
   audio: Scalars['Boolean']['output'];
@@ -3268,10 +3329,14 @@ export type Query = {
   providerModelOptions: Array<ProviderModelOption>;
   providers: Array<Provider>;
   queuedPrompt?: Maybe<QueuedPrompt>;
+  repoIssueDetail: RepoIssueDetail;
+  repoIssues: RepoIssueConnection;
   repoKnowledgeBaseDocument?: Maybe<RepoKnowledgeBaseDocument>;
   repoKnowledgeBaseDocumentChildren: Array<RepoKnowledgeBaseNode>;
   repoKnowledgeBaseHosts: Array<RepoKnowledgeBaseHost>;
   repoKnowledgeBases: Array<RepoKnowledgeBase>;
+  repoPullRequestDetail: RepoPullRequestDetail;
+  repoPullRequests: RepoPullRequestConnection;
   repoWorkflowTemplates: Array<RepoWorkflowTemplate>;
   searchAccounts: Array<AccountSummary>;
   session?: Maybe<Session>;
@@ -3282,6 +3347,7 @@ export type Query = {
   sessionInteractions: Array<SessionInteraction>;
   sessionMessages: Array<AcpMessage>;
   sessionPullRequest?: Maybe<SessionPullRequest>;
+  sessionPullRequestDetails?: Maybe<RepoPullRequestDetail>;
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
   sessionSubagents: Array<SubagentNode>;
@@ -3303,6 +3369,7 @@ export type Query = {
   workgroupWorktrees: Array<WorkgroupWorktree>;
   workgroups: Array<Workgroup>;
   workingDirectories: Array<WorkingDirectory>;
+  workingDirectoryGitHubRepo: WorkingDirectoryGitHubRepo;
   workingDirectoryWorktrees: Array<WorkingDirectoryWorktree>;
   workspaceMembers: Array<WorkspaceMember>;
   /** @deprecated use workingDirectoryWorktrees */
@@ -3524,6 +3591,27 @@ export type QueryQueuedPromptArgs = {
 };
 
 
+export type QueryRepoIssueDetailArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  number: Scalars['Int']['input'];
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoIssuesArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  labels?: InputMaybe<Array<Scalars['String']['input']>>;
+  page?: InputMaybe<Scalars['Int']['input']>;
+  perPage?: InputMaybe<Scalars['Int']['input']>;
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  state?: InputMaybe<RepoListState>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
 export type QueryRepoKnowledgeBaseDocumentArgs = {
   id: Scalars['ID']['input'];
   path: Scalars['String']['input'];
@@ -3540,6 +3628,26 @@ export type QueryRepoKnowledgeBasesArgs = {
   refresh?: InputMaybe<Scalars['Boolean']['input']>;
   workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoPullRequestDetailArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  number: Scalars['Int']['input'];
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoPullRequestsArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<Scalars['Int']['input']>;
+  perPage?: InputMaybe<Scalars['Int']['input']>;
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  state?: InputMaybe<RepoListState>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3600,6 +3708,11 @@ export type QuerySessionMessagesArgs = {
 
 
 export type QuerySessionPullRequestArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionPullRequestDetailsArgs = {
   sessionId: Scalars['ID']['input'];
 };
 
@@ -3693,6 +3806,12 @@ export type QueryWorkingDirectoriesArgs = {
 };
 
 
+export type QueryWorkingDirectoryGitHubRepoArgs = {
+  controllerId: Scalars['ID']['input'];
+  workingDirectoryId: Scalars['ID']['input'];
+};
+
+
 export type QueryWorkingDirectoryWorktreesArgs = {
   controllerId: Scalars['ID']['input'];
   workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
@@ -3763,6 +3882,94 @@ export type RenameInput = {
   name: Scalars['String']['input'];
 };
 
+export type RepoCheckConclusion =
+  | 'ACTION_REQUIRED'
+  | 'CANCELLED'
+  | 'FAILURE'
+  | 'NEUTRAL'
+  | 'SKIPPED'
+  | 'STALE'
+  | 'STARTUP_FAILURE'
+  | 'SUCCESS'
+  | 'TIMED_OUT';
+
+export type RepoCheckRun = {
+  __typename?: 'RepoCheckRun';
+  completedAt?: Maybe<Scalars['String']['output']>;
+  conclusion?: Maybe<RepoCheckConclusion>;
+  failureExcerpt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  startedAt?: Maybe<Scalars['String']['output']>;
+  status: RepoCheckStatus;
+  summary?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type RepoCheckStatus =
+  | 'COMPLETED'
+  | 'IN_PROGRESS'
+  | 'QUEUED';
+
+export type RepoIssueComment = {
+  __typename?: 'RepoIssueComment';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  body: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  updatedAt: Scalars['String']['output'];
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type RepoIssueConnection = {
+  __typename?: 'RepoIssueConnection';
+  fetchedAt: Scalars['String']['output'];
+  hasMore: Scalars['Boolean']['output'];
+  items: Array<RepoIssueSummary>;
+  page: Scalars['Int']['output'];
+  perPage: Scalars['Int']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoIssueDetail = {
+  __typename?: 'RepoIssueDetail';
+  body: Scalars['String']['output'];
+  comments: Array<RepoIssueComment>;
+  commentsTruncated: Scalars['Boolean']['output'];
+  fetchedAt: Scalars['String']['output'];
+  issue: RepoIssueSummary;
+  repoFullName: Scalars['String']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoIssueLabel = {
+  __typename?: 'RepoIssueLabel';
+  color?: Maybe<Scalars['String']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+};
+
+export type RepoIssueState =
+  | 'CLOSED'
+  | 'OPEN';
+
+export type RepoIssueSummary = {
+  __typename?: 'RepoIssueSummary';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  commentCount: Scalars['Int']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  labels: Array<RepoIssueLabel>;
+  number: Scalars['Int']['output'];
+  repoFullName: Scalars['String']['output'];
+  state: RepoIssueState;
+  title: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
+
 export type RepoKnowledgeBase = {
   __typename?: 'RepoKnowledgeBase';
   /** @deprecated use controllerId */
@@ -3826,6 +4033,86 @@ export type RepoKnowledgeBaseSource =
   | 'DOCS'
   | 'DOCS_ROOT'
   | 'ZAG';
+
+export type RepoListState =
+  | 'ALL'
+  | 'CLOSED'
+  | 'OPEN';
+
+export type RepoPullRequestConnection = {
+  __typename?: 'RepoPullRequestConnection';
+  fetchedAt: Scalars['String']['output'];
+  hasMore: Scalars['Boolean']['output'];
+  items: Array<RepoPullRequestSummary>;
+  page: Scalars['Int']['output'];
+  perPage: Scalars['Int']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoPullRequestDetail = {
+  __typename?: 'RepoPullRequestDetail';
+  additions: Scalars['Int']['output'];
+  body: Scalars['String']['output'];
+  changedFiles: Scalars['Int']['output'];
+  checkRuns: Array<RepoCheckRun>;
+  checkRunsTruncated: Scalars['Boolean']['output'];
+  comments: Array<RepoIssueComment>;
+  commits: Scalars['Int']['output'];
+  deletions: Scalars['Int']['output'];
+  fetchedAt: Scalars['String']['output'];
+  pullRequest: RepoPullRequestSummary;
+  repoFullName: Scalars['String']['output'];
+  reviewThreads: Array<RepoReviewThread>;
+  reviewThreadsTruncated: Scalars['Boolean']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoPullRequestState =
+  | 'CLOSED'
+  | 'MERGED'
+  | 'OPEN';
+
+export type RepoPullRequestSummary = {
+  __typename?: 'RepoPullRequestSummary';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  baseBranch: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  draft: Scalars['Boolean']['output'];
+  headBranch: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  number: Scalars['Int']['output'];
+  repoFullName: Scalars['String']['output'];
+  state: RepoPullRequestState;
+  title: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
+
+export type RepoReviewComment = {
+  __typename?: 'RepoReviewComment';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  body: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type RepoReviewThread = {
+  __typename?: 'RepoReviewThread';
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  body: Scalars['String']['output'];
+  comments: Array<RepoReviewComment>;
+  diffHunk: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  isOutdated: Scalars['Boolean']['output'];
+  isResolved: Scalars['Boolean']['output'];
+  line?: Maybe<Scalars['Int']['output']>;
+  path: Scalars['String']['output'];
+  side?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
 
 export type RepoWorkflowTemplate = {
   __typename?: 'RepoWorkflowTemplate';
@@ -4974,6 +5261,14 @@ export type WorkingDirectory = {
 export type WorkingDirectoryArchiveImpact = {
   __typename?: 'WorkingDirectoryArchiveImpact';
   sessionCount: Scalars['Int']['output'];
+};
+
+export type WorkingDirectoryGitHubRepo = {
+  __typename?: 'WorkingDirectoryGitHubRepo';
+  canBrowse: Scalars['Boolean']['output'];
+  code?: Maybe<GitHubTrackerErrorCode>;
+  repoFullName?: Maybe<Scalars['String']['output']>;
+  source?: Maybe<GitHubTrackerSource>;
 };
 
 export type WorkingDirectoryWorktree = {

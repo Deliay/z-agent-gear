@@ -18,6 +18,7 @@ import TenantMembersPage from './pages/TenantMembersPage'
 import ProtectedRoute from './components/ProtectedRoute'
 import { TooltipProvider } from './components/ui/tooltip'
 import WorkflowsIndexPage from './pages/WorkflowsIndexPage'
+import GitHubTrackerPage from './pages/GitHubTrackerPage'
 
 const basename = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
 
@@ -49,6 +50,7 @@ function App() {
                 <Route path="workflows/:id" element={<WorkflowInstancePage />} />
                 <Route path="workgroups/:id" element={<WorkgroupPage />} />
                 <Route path="knowledge-bases/:kbId/*" element={<KnowledgeBasePage />} />
+                <Route path="github" element={<GitHubTrackerPage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="billing" element={<BillingPage />} />
                 <Route path="workspaces" element={<WorkspacePage />} />

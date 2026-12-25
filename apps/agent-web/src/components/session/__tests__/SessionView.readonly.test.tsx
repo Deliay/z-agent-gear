@@ -3,7 +3,24 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import SessionView from '../SessionView';
 import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
 import { RESUME_SESSION } from '../../../graphql/mutations';
+import { SESSION_PULL_REQUEST_DETAILS } from '../../../graphql/github-tracker';
+import { destroyPreviewStore, getPreviewStore } from '../../../stores/preview';
 import type { ControllerData, SessionData, SessionReadOnlyReason } from '../../../graphql/types';
+
+const mockWorkspaceAccess = vi.hoisted(() => ({ readOnly: false }));
+vi.mock('@/stores/workspace', () => ({
+  useWorkspaceAccess: () => ({
+    workspace: null,
+    tenant: null,
+    role: null,
+    isAdmin: false,
+    isDeveloper: false,
+    isGlobal: false,
+    isTeamTenant: false,
+    readOnly: mockWorkspaceAccess.readOnly,
+    tenantId: null,
+  }),
+}));
 
 const mockUseQuery = vi.fn();
 const mockRefetchSession = vi.fn();
@@ -134,6 +151,8 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
     MockEventSource.instances = [];
     mockRefetchSession.mockReset().mockResolvedValue({ data: null });
     resumeMutationMock.mockReset().mockResolvedValue({ data: { resumeSession: { success: true } } });
+    mockWorkspaceAccess.readOnly = false;
+    destroyPreviewStore('session-1');
   });
 
   it.each(READ_ONLY_CASES)(
@@ -339,5 +358,72 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
     await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(2));
     emitStatus('ended');
     await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(3));
+  });
+
+  it('T-PR-READONLY SessionView → PreviewPane → PrDetailPanel → 反馈选择器透传只读原因与状态', async () => {
+    const prDetail = {
+      repoFullName: 'owner/repo',
+      source: 'GITHUB_APP',
+      fetchedAt: '2026-12-24T03:00:00.000Z',
+      body: '',
+      additions: 0,
+      deletions: 0,
+      changedFiles: 0,
+      commits: 0,
+      reviewThreadsTruncated: false,
+      checkRunsTruncated: false,
+      pullRequest: {
+        id: 'pr-1',
+        repoFullName: 'owner/repo',
+        number: 42,
+        title: '会话 PR',
+        state: 'OPEN',
+        draft: false,
+        authorLogin: 'alice',
+        authorAvatarUrl: null,
+        headBranch: 'feat/x',
+        baseBranch: 'main',
+        createdAt: '2026-12-23T01:00:00.000Z',
+        updatedAt: '2026-12-24T01:00:00.000Z',
+        url: 'https://github.com/owner/repo/pull/42',
+      },
+      comments: [],
+      reviewThreads: [],
+      checkRuns: [],
+    };
+    const setup = (session: SessionData, workspaceReadOnly: boolean) => {
+      mockWorkspaceAccess.readOnly = workspaceReadOnly;
+      mockUseQuery.mockImplementation((query: unknown) => {
+        if (query === GET_SESSION) return { data: { session }, loading: false, refetch: mockRefetchSession };
+        if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
+        if (query === SESSION_PULL_REQUEST_DETAILS) {
+          return { data: { sessionPullRequestDetails: prDetail }, loading: false, refetch: vi.fn() };
+        }
+        return { data: null, loading: false };
+      });
+    };
+
+    getPreviewStore('session-1').openPr();
+    setup(makeSession({ readOnlyReason: 'WORKSPACE_MISSING', status: 'running' }), false);
+    const first = render(<SessionView sessionId="session-1" />);
+    expect(await screen.findByTestId('pr-detail-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('pr-feedback-readonly-reason')).toHaveTextContent('工作目录已不存在');
+    expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled();
+    first.unmount();
+
+    destroyPreviewStore('session-1');
+    getPreviewStore('session-1').openPr();
+    setup(makeSession({ readOnlyReason: null, status: 'ended' }), false);
+    const second = render(<SessionView sessionId="session-1" />);
+    expect(await screen.findByTestId('pr-feedback-readonly-reason')).toHaveTextContent('会话已结束');
+    expect(screen.getByTestId('pr-feedback-steer')).toBeDisabled();
+    second.unmount();
+
+    destroyPreviewStore('session-1');
+    getPreviewStore('session-1').openPr();
+    setup(makeSession({ readOnlyReason: null, status: 'running' }), true);
+    render(<SessionView sessionId="session-1" />);
+    expect(await screen.findByTestId('pr-feedback-readonly-reason')).toHaveTextContent('当前工作区只读');
+    expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled();
   });
 });

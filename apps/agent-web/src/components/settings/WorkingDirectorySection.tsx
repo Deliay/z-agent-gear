@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { GET_WORKING_DIRECTORIES, GET_SESSIONS, GET_VISIBLE_WORKING_DIRECTORIES, GET_ACP_CAPABILITIES } from '../../graphql/queries';
 import { CREATE_WORKING_DIRECTORY, DELETE_WORKING_DIRECTORY, CLEAR_WORKING_DIRECTORIES, TOGGLE_WORKING_DIRECTORY, INIT_GIT_REPO, SET_WORKING_DIRECTORY_DEFAULT_BRANCH, SET_CONTROLLER_WORKTREE_DIR, WORKING_DIRECTORY_ARCHIVE_IMPACT } from '../../graphql/mutations';
@@ -8,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import HistorySessionDialog from './HistorySessionDialog';
 import AddWorkingDirectoryDialog from './AddWorkingDirectoryDialog';
 import DirectoryPicker from '@/components/ui/DirectoryPicker';
-import { ChevronDownIcon, ChevronRightIcon, GitBranchIcon, GitForkIcon, LoaderIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, GitBranchIcon, GitForkIcon, GitPullRequestIcon, LoaderIcon } from 'lucide-react';
 import {
   Select,
   SelectTrigger,
@@ -29,6 +30,55 @@ interface WorkingDirectorySectionProps {
 /** 会话/工作目录列表刷新（纯常量，供各操作的 refetchQueries 复用） */
 const refetchSessions = () => ({ query: GET_SESSIONS });
 const refetchWorkingDirectories = () => ({ query: GET_VISIBLE_WORKING_DIRECTORIES });
+
+function githubTrackerPath(controllerId: string, workingDirectoryId: string): string {
+  const params = new URLSearchParams({ controllerId, workingDirectoryId });
+  return `/github?${params.toString()}`;
+}
+
+function GitHubEntryView({
+  controllerId,
+  workingDirectoryId,
+  onNavigate,
+}: {
+  controllerId: string;
+  workingDirectoryId: string;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      aria-label="Issues & PRs"
+      title="Issues & PRs"
+      data-testid={`working-directory-github-entry-${workingDirectoryId}`}
+      onClick={() => onNavigate(githubTrackerPath(controllerId, workingDirectoryId))}
+    >
+      <GitPullRequestIcon className="size-3.5" aria-hidden />
+      <span className="hidden xl:inline">Issues &amp; PRs</span>
+    </Button>
+  );
+}
+
+function RouteGitHubEntry(props: { controllerId: string; workingDirectoryId: string }) {
+  const navigate = useNavigate();
+  return <GitHubEntryView {...props} onNavigate={(path) => navigate(path)} />;
+}
+
+/** 每个已启用 Git 工作目录行快捷入口；控制器离线不阻断（App 授权仓库仍可读）。 */
+function GitHubDirectoryEntry({ controllerId, workingDirectoryId }: { controllerId: string; workingDirectoryId: string }) {
+  const inRouter = useInRouterContext();
+  if (inRouter) return <RouteGitHubEntry controllerId={controllerId} workingDirectoryId={workingDirectoryId} />;
+  return (
+    <GitHubEntryView
+      controllerId={controllerId}
+      workingDirectoryId={workingDirectoryId}
+      onNavigate={(path) => {
+        window.location.assign(path);
+      }}
+    />
+  );
+}
 
 export default function WorkingDirectorySection({ controllerId, controllerOnline = false, onWorkingDirectoryCreated }: WorkingDirectorySectionProps) {
   const [showAddDialog, setShowAddDialog] = useState(false);
@@ -359,6 +409,9 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
                   <div className="truncate font-medium">{workingDirectory.name}</div>
                   <div className="truncate text-xs text-muted-foreground">{workingDirectory.path}</div>
                 </div>
+                {workingDirectory.isEnabled === true && workingDirectory.isGitRepo !== false && (
+                  <GitHubDirectoryEntry controllerId={controllerId} workingDirectoryId={workingDirectory.id} />
+                )}
                 <Button
                   variant="outline"
                   size="sm"
