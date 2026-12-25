@@ -149,6 +149,40 @@ describe('WorkspaceService（T-WSP，真库）', () => {
     expect(await workspaceService.deleteWorkspace(String(user._id), workspace.id)).toBe(true);
   });
 
+  it('T-WSP-AT: 删除保护包含未软删 AutomationTrigger（活跃阻断、软删放行）', async () => {
+    const tenant = await createTeam('team-at');
+    const user = await createUser('at-owner');
+    await TenantMember.create({ tenantId: tenant._id, userId: user._id, role: 'admin' });
+    const workspace = await workspaceService.createWorkspace(
+      String(user._id),
+      String(tenant._id),
+      'automation-ws',
+    );
+    const triggerId = new mongoose.Types.ObjectId();
+    await mongoose.connection.collection('automationtriggers').insertOne({
+      _id: triggerId,
+      tenantId: tenant._id,
+      workspaceId: new mongoose.Types.ObjectId(workspace.id),
+      createdByUserId: user._id,
+      name: 'active-trigger',
+      kind: 'WEBHOOK',
+      enabled: true,
+      targetKind: 'BOT',
+      targetConfig: {},
+      deletedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await expect(workspaceService.deleteWorkspace(String(user._id), workspace.id)).rejects.toThrow(
+      WORKSPACE_ERRORS.notEmpty,
+    );
+    await mongoose.connection.collection('automationtriggers').updateOne(
+      { _id: triggerId },
+      { $set: { deletedAt: new Date(), enabled: false, nextRunAt: null } },
+    );
+    expect(await workspaceService.deleteWorkspace(String(user._id), workspace.id)).toBe(true);
+  });
+
   it('T-WSP-CS1: 删除保护包含未销毁云存储（资源集合 10→11）；已销毁不阻塞', async () => {
     const tenant = await createTeam('team-cs');
     const user = await createUser('cs-owner');

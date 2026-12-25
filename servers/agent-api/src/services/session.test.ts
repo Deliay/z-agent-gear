@@ -4268,7 +4268,7 @@ describe('SessionService.addMessage 托管会话标题窄写边界', () => {
     const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
       .mockResolvedValue(systemWorkspaceContext());
     const readOnlyFlags: boolean[] = [];
-    vi.mocked(Session.findByIdAndUpdate).mockReturnValue(
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue(
       lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
     );
 
@@ -4281,14 +4281,25 @@ describe('SessionService.addMessage 托管会话标题窄写边界', () => {
     );
 
     expect(spy).toHaveBeenCalledWith('ws-global');
-    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: '只读工作区对话' });
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: '只读工作区对话' } },
+    );
     expect(readOnlyFlags).toEqual([false]);
     spy.mockRestore();
   });
 
   it('T-BOT-MSG2: 普通会话标题更新不进入 SessionStoreContext（保持既有无额外查询/写回到请求上下文）', async () => {
     const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext');
-    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({} as never);
 
     await sessionService.addMessage('sess-1', {
       direction: 'input',
@@ -4297,7 +4308,18 @@ describe('SessionService.addMessage 托管会话标题窄写边界', () => {
     });
 
     expect(spy).not.toHaveBeenCalled();
-    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: '普通会话' });
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: '普通会话' } },
+    );
     spy.mockRestore();
   });
 
@@ -4364,7 +4386,7 @@ describe('SessionService.addMessage parts', () => {
       toObject: () => ({ _id: 'msg-1', createdAt: new Date(), ...(doc as Record<string, unknown>) }),
     }) as never);
     vi.mocked(AcpMessage.countDocuments).mockResolvedValue(0 as never);
-    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({} as never);
   });
 
   it('T-PARTS1 parts 过滤：trim 空文本片段被滤；全空抛 BAD_USER_INPUT(empty prompt)', async () => {
@@ -4416,7 +4438,18 @@ describe('SessionService.addMessage parts', () => {
         { type: 'text', text: 'b' },
       ],
     });
-    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: 'a\n\nb' });
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: 'a\n\nb' } },
+    );
   });
 
   it('T-PARTS3 发布：Redis session:message 载荷带 parts', async () => {

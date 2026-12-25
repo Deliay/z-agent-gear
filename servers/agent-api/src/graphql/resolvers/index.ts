@@ -25,6 +25,7 @@ import { workgroupResolvers } from './workgroup.js';
 import { notificationResolvers } from './notification.js';
 import { patResolvers } from './pat.js';
 import { resourceScopeResolvers } from './resource-scope.js';
+import { automationResolvers } from './automation.js';
 
 export const resolvers = {
   JSON: GraphQLJSON,
@@ -54,6 +55,7 @@ export const resolvers = {
     ...workgroupResolvers.Query,
     ...notificationResolvers.Query,
     ...patResolvers.Query,
+    ...automationResolvers.Query,
   },
   Mutation: {
     ...authResolvers.Mutation,
@@ -80,6 +82,7 @@ export const resolvers = {
     ...notificationResolvers.Mutation,
     ...patResolvers.Mutation,
     ...resourceScopeResolvers.Mutation,
+    ...automationResolvers.Mutation,
   },
   User: {
     ...authResolvers.User,

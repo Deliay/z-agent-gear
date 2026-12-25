@@ -14,6 +14,7 @@ import { CloudStorage } from '../models/cloud-storage.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { WorkflowInstance } from '../models/workflow-instance.js';
 import { WorkflowTemplate } from '../models/workflow-template.js';
+import { AutomationTrigger } from '../models/automation-trigger.js';
 import { Provider } from '../models/provider.js';
 import { Model } from '../models/model.js';
 import { GitHubAccount } from '../models/github-account.js';
@@ -271,7 +272,7 @@ export class WorkspaceService {
     return result.deletedCount > 0;
   }
 
-  /** 删除保护：11 集合任一持有资源即拒绝（接受与资源创建的既有 TOCTOU 窗口）。
+  /** 删除保护：13 项资源任一持有即拒绝（含未软删 AutomationTrigger 与 Bot；接受与资源创建的既有 TOCTOU 窗口）。
    *  注：Commit 设置自本需求起为成员级（键 userId、无 workspaceId 维度），不再计入工作区资源。 */
   async hasResources(workspaceId: string): Promise<boolean> {
     const objectId = new mongoose.Types.ObjectId(workspaceId);
@@ -287,6 +288,7 @@ export class WorkspaceService {
       Provider.countDocuments({ workspaceId: objectId }),
       Model.countDocuments({ workspaceId: objectId }),
       GitHubAccount.countDocuments({ workspaceId }),
+      AutomationTrigger.countDocuments({ workspaceId: objectId, deletedAt: null }),
       Bot.countDocuments({ workspaceId: objectId }),
     ]);
     return counts.some((count) => count > 0);

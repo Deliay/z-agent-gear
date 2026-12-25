@@ -48,6 +48,7 @@ export const INTERACTION_WINDOWS_MS: Record<NotificationCategory, number> = {
   SESSION_FAILED: 5 * 60 * 1000,
   SESSION_DISCONNECTED: 5 * 60 * 1000,
   SESSION_REVIEW_REQUESTED: 30 * 60 * 1000,
+  AUTOMATION_FAILED: 5 * 60 * 1000,
 };
 
 /** 交互类事件（Push urgency=high） */
@@ -65,6 +66,7 @@ export const NOTIFICATION_EVENT_TYPES = {
   sessionStatus: 'session.status',
   reviewRequested: 'session.review.requested',
   workgroupIdleEscalated: 'workgroup.idle.escalated',
+  automationRunFailed: 'automation.run.failed',
 } as const;
 
 export type NotificationEventType =
@@ -90,6 +92,9 @@ export interface NotificationEventEnvelope {
     /** 工作组干预事件（workgroup.idle.escalated）元数据 */
     workgroupId?: string | null;
     memberSlug?: string | null;
+    /** 自动化触发失败事件（automation.run.failed）元数据 */
+    automationTriggerId?: string | null;
+    automationRunId?: string | null;
   };
 }
 

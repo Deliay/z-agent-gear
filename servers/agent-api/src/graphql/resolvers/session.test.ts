@@ -665,7 +665,11 @@ describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
       context,
     );
 
-    expect(sessionService.addMessage).toHaveBeenCalledWith('sess-1', expect.objectContaining({ attachments }));
+    expect(sessionService.addMessage).toHaveBeenCalledWith(
+      'sess-1',
+      expect.objectContaining({ attachments }),
+      { workspaceId: null, runtimeKind: 'ACP_CONTROLLER' },
+    );
   });
 
   it('T-CKS3b sendSessionMessage 在回滚在途时拒 REVERT_IN_PROGRESS（G7）', async () => {

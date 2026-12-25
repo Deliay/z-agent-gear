@@ -152,6 +152,13 @@ var acpProvidersSyncEnabled = builder.AddParameter(
 var sessionReviewSweepIntervalMs = builder.AddParameter(
     "session-review-sweep-interval-ms",
     value: builder.Configuration["Parameters:session-review-sweep-interval-ms"] ?? "60000");
+// 自动化 Cron 调度周期（ms；0=禁用）与停机恢复宽限窗口（ms）
+var automationCronPollIntervalMs = builder.AddParameter(
+    "automation-cron-poll-interval-ms",
+    value: builder.Configuration["Parameters:automation-cron-poll-interval-ms"] ?? "30000");
+var automationCronMisfireGraceMs = builder.AddParameter(
+    "automation-cron-misfire-grace-ms",
+    value: builder.Configuration["Parameters:automation-cron-misfire-grace-ms"] ?? "120000");
 // AddParameter 的显式 value 不读取配置，QA/本地需用 `Parameters__vapid-public-key` /
 // `Parameters__vapid-private-key` 注入真实密钥跑 API-NT10~13，故此处显式回读配置。
 var vapidPublicKey = builder.AddParameter(
@@ -293,6 +300,8 @@ agentApi
         string.IsNullOrWhiteSpace(cloudHostModelBaseUrl) ? $"{adminApi.GetEndpoint("http")}/v1" : cloudHostModelBaseUrl!)
     .WithEnvironment("ACP_PROVIDERS_SYNC_ENABLED", acpProvidersSyncEnabled)
     .WithEnvironment("SESSION_REVIEW_SWEEP_INTERVAL_MS", sessionReviewSweepIntervalMs)
+    .WithEnvironment("AUTOMATION_CRON_POLL_INTERVAL_MS", automationCronPollIntervalMs)
+    .WithEnvironment("AUTOMATION_CRON_MISFIRE_GRACE_MS", automationCronMisfireGraceMs)
     .WithEnvironment("CLOUD_HOST_DEFAULT_WORKSPACE", "/home/worker/workspace")
     .WithEnvironment("HARNESS_CONTAINER_TTL_SECONDS", "86400");
 
