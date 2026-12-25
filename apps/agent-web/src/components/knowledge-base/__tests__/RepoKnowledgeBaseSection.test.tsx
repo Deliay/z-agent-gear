@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import RepoKnowledgeBaseSection from '../RepoKnowledgeBaseSection';
 import type {
   RepoKnowledgeBaseData,
@@ -380,5 +380,33 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     expect(screen.getAllByTestId('repo-kb-upgrade-hint')[0]).toHaveTextContent(
       '升级本地控制器 agent-gear 后可加载',
     );
+  });
+
+  it('ZAG_BOTS 来源展示 .zag/bots 只读提示与 bots 徽标', () => {
+    setup([host()]);
+    queryResults.GetRepoKnowledgeBases = {
+      data: {
+        repoKnowledgeBases: [
+          kb({
+            id: 'repo:ws-1:zag-bots:ops-bot',
+            name: 'ops-bot',
+            source: 'ZAG_BOTS',
+            folder: 'ops-bot',
+            documentCount: 2,
+          }),
+        ],
+      },
+      refetch: mockRefetchBases,
+    };
+    renderSection();
+    fireEvent.click(screen.getByRole('button', { name: /云容器一/ }));
+    const item = screen.getByTestId('repo-kb-item-repo:ws-1:zag-bots:ops-bot');
+    const badge = within(item).getByTestId('repo-kb-source-badge');
+    expect(badge).toHaveTextContent('bots');
+    expect(badge).toHaveAttribute('title', '.zag/bots');
+    expect(within(item).getByTestId('repo-kb-zag-bots-hint')).toHaveTextContent(
+      '内容由项目 Bot 管理，修改请通过 Bot 或 Git',
+    );
+    expect(within(item).queryByRole('button', { name: /编辑|删除/ })).toBeNull();
   });
 });

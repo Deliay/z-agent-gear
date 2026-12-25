@@ -18,6 +18,10 @@ import TenantMembersPage from './pages/TenantMembersPage'
 import ProtectedRoute from './components/ProtectedRoute'
 import { TooltipProvider } from './components/ui/tooltip'
 import WorkflowsIndexPage from './pages/WorkflowsIndexPage'
+import BotsPage from './pages/BotsPage'
+import BotFormPage from './pages/BotFormPage'
+import BotDetailPage from './pages/BotDetailPage'
+import BotChatPage from './pages/BotChatPage'
 
 const basename = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
 
@@ -45,6 +49,11 @@ function App() {
                 <Route index element={<HomePage />} />
                 <Route path="sessions" element={<SessionPageRoute />} />
                 <Route path="sessions/:id" element={<SessionPageRoute />} />
+                <Route path="bots" element={<BotsPage />} />
+                <Route path="bots/new" element={<BotFormPage />} />
+                <Route path="bots/:id" element={<BotDetailPage />} />
+                <Route path="bots/:id/edit" element={<BotFormPage />} />
+                <Route path="bots/:id/chat" element={<BotChatPage />} />
                 <Route path="workflows" element={<WorkflowsIndexPage />} />
                 <Route path="workflows/:id" element={<WorkflowInstancePage />} />
                 <Route path="workgroups/:id" element={<WorkgroupPage />} />

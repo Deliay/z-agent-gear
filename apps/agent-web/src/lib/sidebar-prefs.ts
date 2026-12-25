@@ -3,7 +3,7 @@
 export type SidebarSectionKey = 'hosts' | 'workflows' | 'sessions' | 'knowledgeBases' | 'gateways'
 
 /** 一级导航轨对应的五大聚焦工作域 */
-export type ContextDomainKey = 'sessions' | 'workflows' | 'workgroups' | 'knowledgeBases' | 'hosts'
+export type ContextDomainKey = 'sessions' | 'bots' | 'workflows' | 'workgroups' | 'knowledgeBases' | 'hosts'
 
 export const SIDEBAR_ACTIVE_DOMAIN_KEY = 'sidebar-active-domain'
 export const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed'
@@ -11,6 +11,7 @@ export const SIDEBAR_SECTIONS_KEY = 'sidebar-sections-expanded'
 
 const VALID_DOMAINS: ReadonlySet<string> = new Set<ContextDomainKey>([
   'sessions',
+  'bots',
   'workflows',
   'workgroups',
   'knowledgeBases',
@@ -58,6 +59,7 @@ export function persistSidebarCollapsed(collapsed: boolean): void {
 /** 根据路由前缀推导应聚焦的领域（概览/费用/设置页返回 null，保持既有领域） */
 export function domainFromPathname(pathname: string): ContextDomainKey | null {
   if (pathname.startsWith('/sessions')) return 'sessions'
+  if (pathname.startsWith('/bots')) return 'bots'
   if (pathname.startsWith('/workflows')) return 'workflows'
   if (pathname.startsWith('/workgroups')) return 'workgroups'
   if (pathname.startsWith('/knowledge-bases')) return 'knowledgeBases'

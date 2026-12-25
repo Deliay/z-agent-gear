@@ -167,7 +167,9 @@ function KnowledgeBaseItem({ knowledgeBase }: { knowledgeBase: RepoKnowledgeBase
       ? 'zag'
       : knowledgeBase.source === 'DOCS'
         ? 'docs'
-        : 'docs/';
+        : knowledgeBase.source === 'ZAG_BOTS'
+          ? 'bots'
+          : 'docs/';
 
   return (
     <li data-testid={`repo-kb-item-${knowledgeBase.id}`}>
@@ -220,6 +222,14 @@ function KnowledgeBaseItem({ knowledgeBase }: { knowledgeBase: RepoKnowledgeBase
       {!knowledgeBase.valid && knowledgeBase.errors[0] && (
         <p className="px-6 pb-1 text-xs text-destructive-text" data-testid="repo-kb-error">
           {knowledgeBase.errors[0]}
+        </p>
+      )}
+      {knowledgeBase.source === 'ZAG_BOTS' && (
+        <p
+          className="px-6 pb-1 text-xs text-muted-foreground"
+          data-testid="repo-kb-zag-bots-hint"
+        >
+          内容由项目 Bot 管理，修改请通过 Bot 或 Git
         </p>
       )}
       {knowledgeBase.valid && expanded && (

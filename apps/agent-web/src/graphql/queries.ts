@@ -111,6 +111,8 @@ export const GET_SESSIONS = gql`
       controllerId
       controllerName
       acpServerType
+      runtimeKind
+      botId
       status
       title
       externalSessionId
@@ -133,6 +135,8 @@ export const GET_ARCHIVED_SESSIONS = gql`
       controllerId
       controllerName
       acpServerType
+      runtimeKind
+      botId
       status
       title
       externalSessionId
@@ -166,6 +170,8 @@ export const GET_SESSION = gql`
         deletedAt
       }
       acpServerType
+      runtimeKind
+      botId
       status
       title
       externalSessionId

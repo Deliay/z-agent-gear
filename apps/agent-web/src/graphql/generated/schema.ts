@@ -333,6 +333,60 @@ export type BlackboardEntry = {
   value: Scalars['String']['output'];
 };
 
+export type Bot = {
+  __typename?: 'Bot';
+  autoDistillMemory: Scalars['Boolean']['output'];
+  autoWakeCloudHost: Scalars['Boolean']['output'];
+  avatar?: Maybe<Scalars['String']['output']>;
+  controllerId?: Maybe<Scalars['ID']['output']>;
+  controllerName?: Maybe<Scalars['String']['output']>;
+  controllerOnline?: Maybe<Scalars['Boolean']['output']>;
+  createdAt: Scalars['String']['output'];
+  defaultHarnessKey?: Maybe<Scalars['String']['output']>;
+  defaultModeId?: Maybe<Scalars['String']['output']>;
+  defaultModelId?: Maybe<Scalars['ID']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  enabledToolGroups: Array<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  memorySyncedAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  runtimeMode: BotRuntimeMode;
+  scope: BotScope;
+  slug: Scalars['String']['output'];
+  soulMarkdown: Scalars['String']['output'];
+  soulSyncedAt?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+  workingDirectoryId?: Maybe<Scalars['ID']['output']>;
+  workingDirectoryName?: Maybe<Scalars['String']['output']>;
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type BotOpenSessionErrorCode =
+  | 'CLOUD_HOST_WAKE_FAILED'
+  | 'CLOUD_HOST_WAKE_IN_PROGRESS'
+  | 'CONTROLLER_NOT_FOUND'
+  | 'CONTROLLER_OFFLINE'
+  | 'HARNESS_NOT_AVAILABLE'
+  | 'WORKING_DIRECTORY_NOT_FOUND'
+  | 'WORKSPACE_READ_ONLY';
+
+export type BotRuntimeMode =
+  | 'CONTROLLER'
+  | 'HOSTED';
+
+export type BotScope =
+  | 'PROJECT'
+  | 'WORKSPACE';
+
+export type BotToolGroupMeta = {
+  __typename?: 'BotToolGroupMeta';
+  defaultEnabled: Scalars['Boolean']['output'];
+  description: Scalars['String']['output'];
+  key: Scalars['String']['output'];
+  label: Scalars['String']['output'];
+  reserved: Scalars['Boolean']['output'];
+};
+
 export type CancelSessionTerminalPayload = {
   __typename?: 'CancelSessionTerminalPayload';
   errorCode?: Maybe<SessionTerminalCancelErrorCode>;
@@ -910,6 +964,25 @@ export type ControllerWorkspace = {
   worktrees: Array<WorkspaceWorktree>;
 };
 
+export type CreateBotInput = {
+  autoDistillMemory?: InputMaybe<Scalars['Boolean']['input']>;
+  autoWakeCloudHost?: InputMaybe<Scalars['Boolean']['input']>;
+  avatar?: InputMaybe<Scalars['String']['input']>;
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  defaultHarnessKey?: InputMaybe<Scalars['String']['input']>;
+  defaultModeId?: InputMaybe<Scalars['String']['input']>;
+  defaultModelId?: InputMaybe<Scalars['ID']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  enabledToolGroups?: InputMaybe<Array<Scalars['String']['input']>>;
+  name: Scalars['String']['input'];
+  repoWriteAcknowledged?: InputMaybe<Scalars['Boolean']['input']>;
+  runtimeMode?: InputMaybe<BotRuntimeMode>;
+  scope: BotScope;
+  slug: Scalars['String']['input'];
+  soulMarkdown?: InputMaybe<Scalars['String']['input']>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
+
 export type CreateCloudHostInput = {
   createDefaultSession?: InputMaybe<Scalars['Boolean']['input']>;
   githubAccountId?: InputMaybe<Scalars['ID']['input']>;
@@ -1190,6 +1263,18 @@ export type DeleteWorktreeResult = {
   error?: Maybe<Scalars['String']['output']>;
   failures: Array<WorktreeDeleteFailure>;
   success: Scalars['Boolean']['output'];
+};
+
+export type DistillBotMemoryPayload = {
+  __typename?: 'DistillBotMemoryPayload';
+  applied: Scalars['Boolean']['output'];
+  baseVersion?: Maybe<Scalars['Int']['output']>;
+  diff?: Maybe<Scalars['String']['output']>;
+  notice?: Maybe<Scalars['String']['output']>;
+  previewOnly: Scalars['Boolean']['output'];
+  proposalId?: Maybe<Scalars['ID']['output']>;
+  proposedContentMarkdown?: Maybe<Scalars['String']['output']>;
+  target: BotScope;
 };
 
 export type ElicitationAction =
@@ -1752,6 +1837,7 @@ export type Mutation = {
   configureRepoWorkflow: ConfiguredWorkflow;
   configureWorkflow: ConfiguredWorkflow;
   continueWorkflowInstance: WorkflowInstance;
+  createBot: Bot;
   createCloudHost: CloudHost;
   createCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   createCloudStorage: CloudStorage;
@@ -1780,6 +1866,7 @@ export type Mutation = {
   createWorkingDirectory: WorkingDirectory;
   /** @deprecated use createWorkingDirectory */
   createWorkspace: ControllerWorkspace;
+  deleteBot: Scalars['Boolean']['output'];
   deleteCloudHost: Scalars['Boolean']['output'];
   deleteCloudHostIssuesLinkage: Scalars['Boolean']['output'];
   deleteConfiguredWorkflow: Scalars['Boolean']['output'];
@@ -1808,6 +1895,7 @@ export type Mutation = {
   destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
   destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
   dispatchQueuedPrompt?: Maybe<QueuedPrompt>;
+  distillBotMemory: DistillBotMemoryPayload;
   enqueueSessionPrompt: QueuedPrompt;
   exchangeLoginTicket: AuthPayload;
   failNode: WorkflowNode;
@@ -1826,6 +1914,7 @@ export type Mutation = {
   markTodoRead: Scalars['Boolean']['output'];
   markWorkgroupMessagesRead: WorkgroupMessagesReadResult;
   nudgeWorkgroupMember: WorkgroupMessage;
+  openBotSession: OpenBotSessionPayload;
   provisionExternalLogin: AuthPayload;
   pushSessionBranch: PushBranchPayload;
   refreshAcpCapabilities: Array<AcpCapability>;
@@ -1857,6 +1946,7 @@ export type Mutation = {
   retryReleaseResourceScope: ResourceScope;
   retryWorkgroupMember: WorkgroupMember;
   revertSessionToCheckpoint: RevertCheckpointPayload;
+  revertWorkspaceBotMemory: WorkspaceBotMemory;
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
   revokePersonalAccessToken: PersonalAccessToken;
@@ -1898,6 +1988,7 @@ export type Mutation = {
   undoCheckpointRevert: Scalars['Boolean']['output'];
   /** 注销推送订阅（按 endpoint 归属校验） */
   unregisterPushSubscription: Scalars['Boolean']['output'];
+  updateBot: Bot;
   updateCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   /** 保存当前成员的提交人设置；非法输入返回白名单错误文案 */
   updateCommitSettings: CommitSettings;
@@ -1912,6 +2003,7 @@ export type Mutation = {
   /** 全量更新通知偏好（事件开关 / 免打扰时段 / 在线抑制） */
   updateNotificationPreferences: NotificationPreferences;
   updatePermissionTimeout: Scalars['Boolean']['output'];
+  updateProjectBotMemory: ProjectBotMemory;
   updateProvider: Provider;
   updateQueuedPrompt: QueuedPrompt;
   updateSessionTitle: UpdateSessionTitlePayload;
@@ -1919,6 +2011,7 @@ export type Mutation = {
   updateWebhookEndpoint: WebhookEndpoint;
   updateWorkflowNode: WorkflowNode;
   updateWorkflowTemplate: WorkflowTemplate;
+  updateWorkspaceBotMemory: WorkspaceBotMemory;
   upgradeCloudHostAgentGear: CloudHostAgentGearUpgradeResult;
   workingDirectoryArchiveImpact: WorkingDirectoryArchiveImpact;
   /** @deprecated use workingDirectoryArchiveImpact */
@@ -2070,6 +2163,11 @@ export type MutationContinueWorkflowInstanceArgs = {
 };
 
 
+export type MutationCreateBotArgs = {
+  input: CreateBotInput;
+};
+
+
 export type MutationCreateCloudHostArgs = {
   input: CreateCloudHostInput;
 };
@@ -2207,6 +2305,11 @@ export type MutationCreateWorkingDirectoryArgs = {
 
 export type MutationCreateWorkspaceArgs = {
   input: CreateWorkspaceInput;
+};
+
+
+export type MutationDeleteBotArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2354,6 +2457,15 @@ export type MutationDispatchQueuedPromptArgs = {
 };
 
 
+export type MutationDistillBotMemoryArgs = {
+  botId: Scalars['ID']['input'];
+  previewOnly?: InputMaybe<Scalars['Boolean']['input']>;
+  proposalId?: InputMaybe<Scalars['ID']['input']>;
+  sessionId: Scalars['ID']['input'];
+  summary?: InputMaybe<Scalars['String']['input']>;
+};
+
+
 export type MutationEnqueueSessionPromptArgs = {
   attachments?: InputMaybe<Array<MessageAttachmentInput>>;
   content: Scalars['String']['input'];
@@ -2453,6 +2565,12 @@ export type MutationNudgeWorkgroupMemberArgs = {
   id: Scalars['ID']['input'];
   memberId: Scalars['ID']['input'];
   note?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type MutationOpenBotSessionArgs = {
+  botId: Scalars['ID']['input'];
+  forceNew?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 
@@ -2626,6 +2744,12 @@ export type MutationRevertSessionToCheckpointArgs = {
   checkpointId: Scalars['ID']['input'];
   mode: CheckpointRevertMode;
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationRevertWorkspaceBotMemoryArgs = {
+  botId: Scalars['ID']['input'];
+  targetVersion: Scalars['Int']['input'];
 };
 
 
@@ -2832,6 +2956,12 @@ export type MutationUnregisterPushSubscriptionArgs = {
 };
 
 
+export type MutationUpdateBotArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateBotInput;
+};
+
+
 export type MutationUpdateCloudHostIssuesLinkageArgs = {
   id: Scalars['ID']['input'];
   input: CloudHostIssuesLinkageInput;
@@ -2902,6 +3032,13 @@ export type MutationUpdatePermissionTimeoutArgs = {
 };
 
 
+export type MutationUpdateProjectBotMemoryArgs = {
+  botId: Scalars['ID']['input'];
+  contentMarkdown: Scalars['String']['input'];
+  expectedSha256?: InputMaybe<Scalars['String']['input']>;
+};
+
+
 export type MutationUpdateProviderArgs = {
   id: Scalars['ID']['input'];
   input: ProviderInput;
@@ -2943,6 +3080,14 @@ export type MutationUpdateWorkflowNodeArgs = {
 export type MutationUpdateWorkflowTemplateArgs = {
   id: Scalars['ID']['input'];
   input: WorkflowTemplateInput;
+};
+
+
+export type MutationUpdateWorkspaceBotMemoryArgs = {
+  botId: Scalars['ID']['input'];
+  contentMarkdown: Scalars['String']['input'];
+  expectedVersion?: InputMaybe<Scalars['Int']['input']>;
+  summary?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -3013,6 +3158,14 @@ export type NotificationSettings = {
   webhooks: Array<WebhookEndpoint>;
 };
 
+export type OpenBotSessionPayload = {
+  __typename?: 'OpenBotSessionPayload';
+  errorCode?: Maybe<BotOpenSessionErrorCode>;
+  errorMessage?: Maybe<Scalars['String']['output']>;
+  reused: Scalars['Boolean']['output'];
+  session?: Maybe<Session>;
+};
+
 export type PatScope =
   | 'SESSIONS_READ'
   | 'SESSIONS_WRITE'
@@ -3080,6 +3233,16 @@ export type PersonalAccessToken = {
   status: PatStatus;
   tokenPrefix: Scalars['String']['output'];
   workspaceIds: Array<Scalars['ID']['output']>;
+};
+
+export type ProjectBotMemory = {
+  __typename?: 'ProjectBotMemory';
+  botId: Scalars['ID']['output'];
+  contentMarkdown: Scalars['String']['output'];
+  isOfflineSnapshot: Scalars['Boolean']['output'];
+  notice?: Maybe<Scalars['String']['output']>;
+  sha256?: Maybe<Scalars['String']['output']>;
+  syncedAt?: Maybe<Scalars['String']['output']>;
 };
 
 export type PromptCapabilities = {
@@ -3198,6 +3361,9 @@ export type Query = {
   acpCapabilities: Array<AcpCapability>;
   acpServerOptions: AcpServerOptions;
   authProviders: Array<AuthProviderInfo>;
+  bot?: Maybe<Bot>;
+  botToolGroups: Array<BotToolGroupMeta>;
+  bots: Array<Bot>;
   browseFolder: Array<FolderEntry>;
   cloudHost?: Maybe<CloudHost>;
   cloudHostBillingQuote: CloudHostBillingQuote;
@@ -3265,6 +3431,7 @@ export type Query = {
   /** 当前账户对应的个人租户绑定的全部 GitHub 帐号（「导入Github帐号信息」弹窗数据源） */
   personalGithubAccounts: Array<GitHubAccount>;
   previewCheckpointRevert: CheckpointRevertPreview;
+  projectBotMemory: ProjectBotMemory;
   providerModelOptions: Array<ProviderModelOption>;
   providers: Array<Provider>;
   queuedPrompt?: Maybe<QueuedPrompt>;
@@ -3304,6 +3471,8 @@ export type Query = {
   workgroups: Array<Workgroup>;
   workingDirectories: Array<WorkingDirectory>;
   workingDirectoryWorktrees: Array<WorkingDirectoryWorktree>;
+  workspaceBotMemory?: Maybe<WorkspaceBotMemory>;
+  workspaceBotMemoryEvents: Array<WorkspaceBotMemoryEvent>;
   workspaceMembers: Array<WorkspaceMember>;
   /** @deprecated use workingDirectoryWorktrees */
   workspaceWorktrees: Array<WorkspaceWorktree>;
@@ -3320,6 +3489,17 @@ export type QueryAcpCapabilitiesArgs = {
 export type QueryAcpServerOptionsArgs = {
   acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryBotArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryBotsArgs = {
+  scope?: InputMaybe<BotScope>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3513,6 +3693,11 @@ export type QueryPreviewCheckpointRevertArgs = {
 };
 
 
+export type QueryProjectBotMemoryArgs = {
+  botId: Scalars['ID']['input'];
+};
+
+
 export type QueryProviderModelOptionsArgs = {
   providerId: Scalars['ID']['input'];
 };
@@ -3700,6 +3885,18 @@ export type QueryWorkingDirectoryWorktreesArgs = {
 };
 
 
+export type QueryWorkspaceBotMemoryArgs = {
+  botId: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkspaceBotMemoryEventsArgs = {
+  before?: InputMaybe<Scalars['ID']['input']>;
+  botId: Scalars['ID']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
 export type QueryWorkspaceMembersArgs = {
   workspaceId: Scalars['ID']['input'];
 };
@@ -3825,7 +4022,8 @@ export type RepoKnowledgeBaseNodeKind =
 export type RepoKnowledgeBaseSource =
   | 'DOCS'
   | 'DOCS_ROOT'
-  | 'ZAG';
+  | 'ZAG'
+  | 'ZAG_BOTS';
 
 export type RepoWorkflowTemplate = {
   __typename?: 'RepoWorkflowTemplate';
@@ -3930,17 +4128,18 @@ export type RevertCheckpointPayload = {
 
 export type Session = {
   __typename?: 'Session';
-  acpServerType: Scalars['String']['output'];
+  acpServerType?: Maybe<Scalars['String']['output']>;
   agentCapabilities?: Maybe<AgentCapabilitySnapshot>;
   agentInfo?: Maybe<AgentInfo>;
   archived: Scalars['Boolean']['output'];
   authMethods?: Maybe<Array<AuthMethodInfo>>;
   authRequired: Scalars['Boolean']['output'];
   availableModels?: Maybe<Array<AgentModelInfo>>;
+  botId?: Maybe<Scalars['ID']['output']>;
   cloudHost?: Maybe<CloudHost>;
   configOptions?: Maybe<Array<SessionConfigOption>>;
-  controllerId: Scalars['ID']['output'];
-  controllerName: Scalars['String']['output'];
+  controllerId?: Maybe<Scalars['ID']['output']>;
+  controllerName?: Maybe<Scalars['String']['output']>;
   controllerType?: Maybe<ControllerType>;
   createdAt: Scalars['String']['output'];
   currentModeId?: Maybe<Scalars['String']['output']>;
@@ -3961,6 +4160,7 @@ export type Session = {
   ptyAvailable: Scalars['Boolean']['output'];
   queuedPrompts: Array<QueuedPrompt>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
+  runtimeKind: SessionRuntimeKind;
   status: SessionStatus;
   supportsAdditionalDirectories: Scalars['Boolean']['output'];
   systemPrompt?: Maybe<Scalars['String']['output']>;
@@ -4184,6 +4384,10 @@ export type SessionReviewStatus =
   | 'PENDING'
   | 'REJECTED';
 
+export type SessionRuntimeKind =
+  | 'ACP_CONTROLLER'
+  | 'HOSTED_TOOL_LOOP';
+
 export type SessionStatus =
   | 'connecting'
   | 'creating'
@@ -4364,6 +4568,23 @@ export type TodoType =
   | 'elicitation_request'
   | 'harness_login_request'
   | 'permission_request';
+
+export type UpdateBotInput = {
+  autoDistillMemory?: InputMaybe<Scalars['Boolean']['input']>;
+  autoWakeCloudHost?: InputMaybe<Scalars['Boolean']['input']>;
+  avatar?: InputMaybe<Scalars['String']['input']>;
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  defaultHarnessKey?: InputMaybe<Scalars['String']['input']>;
+  defaultModeId?: InputMaybe<Scalars['String']['input']>;
+  defaultModelId?: InputMaybe<Scalars['ID']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  enabledToolGroups?: InputMaybe<Array<Scalars['String']['input']>>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  repoWriteAcknowledged?: InputMaybe<Scalars['Boolean']['input']>;
+  runtimeMode?: InputMaybe<BotRuntimeMode>;
+  soulMarkdown?: InputMaybe<Scalars['String']['input']>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
 
 export type UpdateCustomMcpServerInput = {
   auth?: InputMaybe<CustomMcpAuthInput>;
@@ -5000,6 +5221,34 @@ export type WorkspaceArchiveImpact = {
   __typename?: 'WorkspaceArchiveImpact';
   sessionCount: Scalars['Int']['output'];
 };
+
+export type WorkspaceBotMemory = {
+  __typename?: 'WorkspaceBotMemory';
+  botId: Scalars['ID']['output'];
+  contentMarkdown: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  version: Scalars['Int']['output'];
+};
+
+export type WorkspaceBotMemoryEvent = {
+  __typename?: 'WorkspaceBotMemoryEvent';
+  action: WorkspaceBotMemoryEventAction;
+  actorName: Scalars['String']['output'];
+  botId: Scalars['ID']['output'];
+  contentMarkdown: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  sourceSessionId?: Maybe<Scalars['ID']['output']>;
+  summary?: Maybe<Scalars['String']['output']>;
+  version: Scalars['Int']['output'];
+};
+
+export type WorkspaceBotMemoryEventAction =
+  | 'APPEND'
+  | 'CREATE'
+  | 'DISTILL'
+  | 'REVERT'
+  | 'UPDATE';
 
 export type WorkspaceContext = {
   __typename?: 'WorkspaceContext';

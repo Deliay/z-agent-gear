@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import BotFormPage from '../BotFormPage';
+import type { BotData } from '@/graphql/types';
+
+const { mockNavigate, mockParams, mockSearchParams, access, capturedForm } = vi.hoisted(() => ({
+  mockNavigate: vi.fn(),
+  mockParams: { id: undefined as string | undefined },
+  mockSearchParams: { value: 'WORKSPACE' },
+  access: { readOnly: false },
+  capturedForm: { props: null as null | Record<string, unknown> },
+}));
+
+vi.mock('react-router-dom', () => ({
+  useParams: () => ({ id: mockParams.id }),
+  useSearchParams: () => [new URLSearchParams(`scope=${mockSearchParams.value}`)],
+  useNavigate: () => mockNavigate,
+}));
+vi.mock('@/stores/workspace', () => ({
+  useWorkspaceAccess: () => ({ readOnly: access.readOnly }),
+}));
+vi.mock('@/components/bot/BotForm', () => ({
+  default: (props: Record<string, unknown>) => {
+    capturedForm.props = props;
+    return <div data-testid="bot-form-stub" />;
+  },
+}));
+
+const queryState: Record<string, { data?: unknown; loading?: boolean; error?: unknown }> = {};
+const mutationState: Record<string, ReturnType<typeof vi.fn>> = {};
+function docName(doc: unknown): string {
+  return (doc as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value ?? 'unknown';
+}
+vi.mock('@apollo/client/react', () => ({
+  useQuery: (doc: unknown) => {
+    const state = queryState[docName(doc)] ?? {};
+    return { data: state.data, loading: state.loading ?? false, error: state.error };
+  },
+  useMutation: (doc: unknown) => [mutationState[docName(doc)] ?? vi.fn(), { loading: false }],
+}));
+
+function bot(overrides: Partial<BotData> = {}): BotData {
+  return {
+    id: 'bot-1',
+    workspaceId: 'ws-1',
+    scope: 'WORKSPACE',
+    slug: 'ops-bot',
+    name: '运维助手',
+    description: '管家',
+    avatar: null,
+    soulMarkdown: '人设',
+    runtimeMode: 'HOSTED',
+    controllerId: null,
+    workingDirectoryId: null,
+    controllerName: null,
+    workingDirectoryName: null,
+    controllerOnline: null,
+    soulSyncedAt: null,
+    memorySyncedAt: null,
+    defaultHarnessKey: null,
+    defaultModelId: null,
+    defaultModeId: null,
+    enabledToolGroups: ['control_plane'],
+    autoDistillMemory: true,
+    autoWakeCloudHost: false,
+    createdAt: '2026-12-24T00:00:00Z',
+    updatedAt: '2026-12-24T00:00:00Z',
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockParams.id = undefined;
+  mockSearchParams.value = 'WORKSPACE';
+  access.readOnly = false;
+  capturedForm.props = null;
+  for (const key of Object.keys(queryState)) delete queryState[key];
+  for (const key of Object.keys(mutationState)) delete mutationState[key];
+  queryState.GetBotToolGroups = {
+    data: { botToolGroups: [{ key: 'control_plane', label: '平台控制面', description: '说明', defaultEnabled: true, reserved: false }] },
+  };
+  queryState.GetControllers = { data: { controllers: [] } };
+  queryState.GetVisibleWorkingDirectories = { data: { visibleWorkingDirectories: [] } };
+  queryState.GetModels = { data: { models: [] } };
+  mutationState.CreateBot = vi.fn().mockResolvedValue({ data: { createBot: { id: 'bot-new' } } });
+  mutationState.UpdateBot = vi.fn().mockResolvedValue({ data: { updateBot: { id: 'bot-1' } } });
+});
+
+describe('BotFormPage', () => {
+  it('创建模式按 query scope 预填并提交 createBot 后跳转详情', async () => {
+    mockSearchParams.value = 'PROJECT';
+    render(<BotFormPage />);
+    await waitFor(() => expect(capturedForm.props).not.toBeNull());
+    expect(capturedForm.props?.mode).toBe('create');
+    expect(capturedForm.props?.initialValues).toMatchObject({ scope: 'PROJECT' });
+    await (capturedForm.props?.onSubmit as (input: unknown) => Promise<void>)({
+      scope: 'PROJECT',
+      slug: 'p',
+      name: 'n',
+      repoWriteAcknowledged: true,
+    });
+    expect(mutationState.CreateBot).toHaveBeenCalledWith({
+      variables: { input: { scope: 'PROJECT', slug: 'p', name: 'n', repoWriteAcknowledged: true } },
+      refetchQueries: expect.any(Array),
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/bots/bot-new');
+  });
+
+  it('编辑模式加载 bot(id) 并提交 updateBot 后返回详情', async () => {
+    mockParams.id = 'bot-1';
+    queryState.GetBot = {
+      data: { bot: bot() },
+      loading: false,
+    };
+    render(<BotFormPage />);
+    await waitFor(() => expect(capturedForm.props).not.toBeNull());
+    expect(capturedForm.props?.mode).toBe('edit');
+    expect(capturedForm.props?.initialValues).toMatchObject({
+      id: 'bot-1',
+      slug: 'ops-bot',
+      soulMarkdown: '人设',
+      enabledToolGroups: ['control_plane'],
+    });
+    await (capturedForm.props?.onSubmit as (input: unknown) => Promise<void>)({
+      name: '新名称',
+      soulMarkdown: '新人设',
+      repoWriteAcknowledged: false,
+    });
+    expect(mutationState.UpdateBot).toHaveBeenCalledWith({
+      variables: { id: 'bot-1', input: { name: '新名称', soulMarkdown: '新人设', repoWriteAcknowledged: false } },
+      refetchQueries: expect.any(Array),
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/bots/bot-1');
+  });
+
+  it('编辑加载失败/不存在展示友好错误且不泄露存在性', () => {
+    mockParams.id = 'missing';
+    queryState.GetBot = { data: { bot: null }, loading: false };
+    render(<BotFormPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Bot 不存在或无权访问');
+  });
+
+  it('只读态透传 readOnly 给表单且加载分支使用 loading && !data', () => {
+    mockParams.id = 'bot-1';
+    access.readOnly = true;
+    queryState.GetBot = { data: undefined, loading: true };
+    render(<BotFormPage />);
+    expect(screen.getByText('加载中…')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-form-stub')).toBeNull();
+  });
+});

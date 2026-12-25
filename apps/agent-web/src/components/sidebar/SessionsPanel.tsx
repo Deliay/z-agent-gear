@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { NavLink } from 'react-router-dom';
-import { ShieldAlert } from 'lucide-react';
+import { Bot as BotIcon, ShieldAlert } from 'lucide-react';
 import type {
   HomeOverviewControllerData,
   SessionData,
@@ -68,6 +68,16 @@ export function SessionListEntry({
         <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
+            {session.botId && (
+              <span
+                data-testid="session-bot-badge"
+                title="Bot 会话"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info/25 bg-info/12 px-1.5 py-0.5 text-xs font-medium text-info-text"
+              >
+                <BotIcon className="size-3" aria-hidden="true" />
+                Bot
+              </span>
+            )}
             <span className="min-w-0 flex-1 truncate text-sm leading-snug">{displayTitle}</span>
             {pendingApproval && (
               <span

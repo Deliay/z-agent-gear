@@ -68,6 +68,8 @@ function makeSession(): SessionData {
     controllerType: 'local',
     cloudHost: null,
     acpServerType: 'opencode',
+    runtimeKind: 'ACP_CONTROLLER',
+    botId: null,
     status: 'running',
     title: '会话一',
     externalSessionId: null,

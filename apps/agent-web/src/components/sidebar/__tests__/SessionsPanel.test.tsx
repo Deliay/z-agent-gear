@@ -103,6 +103,15 @@ function renderPanel(overrides: {
 }
 
 describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）', () => {
+  it('Bot 会话展示 Bot 标识并可进入会话详情（含历史回看）', () => {
+    renderPanel({
+      sessions: [makeSession({ id: 'sess-bot', botId: 'bot-1', runtimeKind: 'HOSTED_TOOL_LOOP' })],
+    });
+    const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
+    expect(within(card).getByTestId('session-bot-badge')).toHaveTextContent('Bot');
+    expect(card.querySelector('a')).toHaveAttribute('href', '/sessions/sess-bot');
+  });
+
   it('T-D01：移动端会话卡行 1 渲染 SESSION_STATUS_MATRIX 状态徽标', () => {
     renderPanel({ mobile: true, sessions: [makeSession({ status: 'running' })] });
     const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;

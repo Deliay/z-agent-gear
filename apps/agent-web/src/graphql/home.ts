@@ -92,6 +92,8 @@ export const HOME_OVERVIEW = gql`
         controllerId
         controllerName
         acpServerType
+        runtimeKind
+        botId
         status
         title
         externalSessionId
