@@ -65,16 +65,31 @@ export default function BotFormPage() {
     fetchPolicy: 'cache-and-network',
   });
 
-  const { data: toolGroupsData, loading: toolGroupsLoading } = useQuery<GetBotToolGroupsQuery>(
-    GET_BOT_TOOL_GROUPS,
-    { fetchPolicy: 'cache-and-network' },
-  );
-  const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS);
-  const { data: dirsData } = useQuery<GetVisibleWorkingDirectoriesQuery>(
-    GET_VISIBLE_WORKING_DIRECTORIES,
-    { fetchPolicy: 'cache-and-network' },
-  );
-  const { data: modelsData } = useQuery<GetModelsQuery>(GET_MODELS);
+  const {
+    data: toolGroupsData,
+    loading: toolGroupsLoading,
+    error: toolGroupsError,
+    refetch: refetchToolGroups,
+  } = useQuery<GetBotToolGroupsQuery>(GET_BOT_TOOL_GROUPS, {
+    fetchPolicy: 'cache-and-network',
+  });
+  const {
+    data: controllersData,
+    error: controllersError,
+    refetch: refetchControllers,
+  } = useQuery<GetControllersQuery>(GET_CONTROLLERS);
+  const {
+    data: dirsData,
+    error: dirsError,
+    refetch: refetchDirs,
+  } = useQuery<GetVisibleWorkingDirectoriesQuery>(GET_VISIBLE_WORKING_DIRECTORIES, {
+    fetchPolicy: 'cache-and-network',
+  });
+  const {
+    data: modelsData,
+    error: modelsError,
+    refetch: refetchModels,
+  } = useQuery<GetModelsQuery>(GET_MODELS);
 
   const [createBot, createState] = useMutation<CreateBotMutation>(CREATE_BOT);
   const [updateBot, updateState] = useMutation<UpdateBotMutation>(UPDATE_BOT);
@@ -115,7 +130,22 @@ export default function BotFormPage() {
     );
   }
 
-  const toolGroups = toolGroupsData?.botToolGroups ?? [];
+  // 工具组元数据未就绪（失败/缺失）时禁止渲染可提交表单，避免以空默认工具组创建 Bot
+  if (toolGroupsError || !toolGroupsData) {
+    return (
+      <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center gap-3 p-6" role="alert" data-testid="bot-form-tool-groups-error">
+        <p className="text-sm font-medium text-destructive-text">Bot 工具组配置加载失败</p>
+        <p className="text-xs text-muted-foreground">
+          工具组元数据未就绪，暂不能创建或编辑 Bot（避免默认工具组被清空）。请重试加载。
+        </p>
+        <Button variant="outline" data-testid="bot-form-tool-groups-retry" onClick={() => void refetchToolGroups()}>
+          重试
+        </Button>
+      </div>
+    );
+  }
+
+  const toolGroups = toolGroupsData.botToolGroups;
   const controllers = controllersData?.controllers ?? [];
   const workingDirectories = (dirsData?.visibleWorkingDirectories ?? []).map((directory) => ({
     ...directory,
@@ -161,8 +191,41 @@ export default function BotFormPage() {
         </h1>
       </div>
 
+      {(controllersError || dirsError || modelsError) && (
+        <div
+          role="alert"
+          data-testid="bot-form-metadata-errors"
+          className="min-w-0 space-y-1.5 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-text"
+        >
+          {controllersError && (
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <span className="min-w-0">控制器列表加载失败，暂时无法选择绑定控制器。</span>
+              <button type="button" className="shrink-0 underline" onClick={() => void refetchControllers()}>
+                重试
+              </button>
+            </div>
+          )}
+          {dirsError && (
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <span className="min-w-0">工作目录列表加载失败，暂时无法选择绑定工作目录。</span>
+              <button type="button" className="shrink-0 underline" onClick={() => void refetchDirs()}>
+                重试
+              </button>
+            </div>
+          )}
+          {modelsError && (
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <span className="min-w-0">模型列表加载失败，可稍后重试选择默认模型。</span>
+              <button type="button" className="shrink-0 underline" onClick={() => void refetchModels()}>
+                重试
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <BotForm
-        key={id ?? 'new'}
+        key={`${id ?? 'new'}:${initialValues?.scope ?? 'WORKSPACE'}`}
         mode={isEdit ? 'edit' : 'create'}
         initialValues={initialValues}
         toolGroups={toolGroups}

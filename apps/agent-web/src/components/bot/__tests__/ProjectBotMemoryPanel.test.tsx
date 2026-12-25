@@ -224,4 +224,15 @@ describe('ProjectBotMemoryPanel', () => {
       '控制器版本过旧，请升级 agent-gear 后重试',
     );
   });
+
+  it('编辑 SOUL 草稿期间后台刷新 bot.soulMarkdown 不覆盖未保存草稿', () => {
+    setup();
+    const { rerender } = render(<ProjectBotMemoryPanel bot={bot()} />);
+    fireEvent.click(screen.getByTestId('project-bot-edit-soul'));
+    fireEvent.change(screen.getByTestId('project-bot-soul-editor'), {
+      target: { value: '编辑中的新人设草稿' },
+    });
+    rerender(<ProjectBotMemoryPanel bot={bot({ soulMarkdown: '服务端后台更新人设' })} />);
+    expect(screen.getByTestId('project-bot-soul-editor')).toHaveValue('编辑中的新人设草稿');
+  });
 });

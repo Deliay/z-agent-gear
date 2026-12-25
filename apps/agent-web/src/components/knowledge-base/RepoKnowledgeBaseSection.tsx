@@ -168,7 +168,7 @@ function KnowledgeBaseItem({ knowledgeBase }: { knowledgeBase: RepoKnowledgeBase
       : knowledgeBase.source === 'DOCS'
         ? 'docs'
         : knowledgeBase.source === 'ZAG_BOTS'
-          ? 'bots'
+          ? '.zag/bots'
           : 'docs/';
 
   return (

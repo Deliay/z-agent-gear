@@ -222,4 +222,31 @@ describe('BotDistillDialog', () => {
     expect(previews.every((node) => node.textContent?.includes('新预览'))).toBe(true);
     expect(screen.queryByText('旧预览')).toBeNull();
   });
+
+  it.each([
+    ['MEMORY_VERSION_CONFLICT', '记忆已被更新，请刷新后重试'],
+    ['sha256_mismatch', '记忆文件已被修改，请刷新后重试'],
+  ])('应用冲突（%s）展示可读错误与「重新生成预览」并可重新请求预览', async (code, mapped) => {
+    mutationState.fn
+      .mockResolvedValueOnce({ data: { distillBotMemory: previewPayload } })
+      .mockRejectedValueOnce(new Error(code))
+      .mockResolvedValueOnce({
+        data: {
+          distillBotMemory: { ...previewPayload, proposalId: 'proposal-2', proposedContentMarkdown: '再生预览' },
+        },
+      });
+    render(<BotDistillDialog open onOpenChange={vi.fn()} sessionId="sess-1" bot={bot()} />);
+    await expect(screen.findByTestId('bot-distill-preview')).resolves.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bot-distill-confirm'));
+    expect(await screen.findByTestId('bot-distill-error')).toHaveTextContent(mapped);
+    expect(screen.getByTestId('bot-distill-preview')).toBeInTheDocument();
+    const regenerate = screen.getByTestId('bot-distill-regenerate');
+    fireEvent.click(regenerate);
+    await waitFor(() =>
+      expect(mutationState.fn).toHaveBeenLastCalledWith({
+        variables: { sessionId: 'sess-1', botId: 'bot-1', previewOnly: true },
+      }),
+    );
+    expect(mutationState.fn).toHaveBeenCalledTimes(3);
+  });
 });

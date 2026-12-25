@@ -143,6 +143,20 @@ function clearDraft(key: string | undefined): void {
   }
 }
 
+/** 让草稿 key 中的 scope 段始终与当前表单 values.scope 一致。 */
+function draftKeyForScope(baseKey: string, scope: BotScopeValue): string {
+  const parts = baseKey.split(':');
+  if (
+    parts.length >= 3 &&
+    parts[0] === 'bot-form-draft' &&
+    (parts[1] === 'create' || parts[1] === 'edit')
+  ) {
+    parts[2] = scope;
+    return parts.join(':');
+  }
+  return `${baseKey}:${scope}`;
+}
+
 /** 恢复草稿时按当前形态/运行方式清理不兼容字段，避免跨形态/遗留草稿污染。 */
 function sanitizeDraftValues(
   initial: BotFormValues,
@@ -150,32 +164,43 @@ function sanitizeDraftValues(
   toolGroups: BotToolGroupMetaData[],
 ): BotFormValues {
   const knownKeys = new Set(toolGroups.map((group) => group.key));
-  const knownGroups = (Array.isArray(draft.enabledToolGroups) ? draft.enabledToolGroups : []).filter(
+  const scopeMatches = draft.scope === initial.scope;
+  const draftGroups = (Array.isArray(draft.enabledToolGroups) ? draft.enabledToolGroups : []).filter(
     (key) => knownKeys.has(key),
+  );
+  const baseGroups = (scopeMatches ? draftGroups : initial.enabledToolGroups).filter((key) =>
+    knownKeys.has(key),
   );
   const next: BotFormValues = {
     ...initial,
     ...draft,
     scope: initial.scope,
-    runtimeMode:
-      initial.scope === 'PROJECT'
+    runtimeMode: !scopeMatches
+      ? initial.runtimeMode
+      : initial.scope === 'PROJECT'
         ? 'CONTROLLER'
         : draft.runtimeMode === 'CONTROLLER' || draft.runtimeMode === 'HOSTED'
           ? draft.runtimeMode
           : initial.runtimeMode,
-    autoWakeCloudHost: initial.scope === 'PROJECT' ? Boolean(draft.autoWakeCloudHost) : false,
+    // 跨形态残留草稿：清空运行绑定/Harness/模式等不兼容字段
+    controllerId: scopeMatches ? draft.controllerId ?? '' : '',
+    workingDirectoryId: scopeMatches ? draft.workingDirectoryId ?? '' : '',
+    defaultHarnessKey: scopeMatches ? draft.defaultHarnessKey ?? '' : '',
+    defaultModeId: scopeMatches ? draft.defaultModeId ?? '' : '',
+    autoWakeCloudHost:
+      scopeMatches && initial.scope === 'PROJECT' ? Boolean(draft.autoWakeCloudHost) : false,
   };
   if (next.scope === 'PROJECT') {
     next.runtimeMode = 'CONTROLLER';
-    next.enabledToolGroups = knownGroups.filter((key) => key !== 'bot_memory');
+    next.enabledToolGroups = baseGroups.filter((key) => key !== 'bot_memory');
   } else if (next.runtimeMode === 'HOSTED') {
     next.controllerId = '';
     next.workingDirectoryId = '';
     next.defaultHarnessKey = '';
     next.defaultModeId = '';
-    next.enabledToolGroups = Array.from(new Set([...knownGroups, 'bot_memory']));
+    next.enabledToolGroups = Array.from(new Set([...baseGroups, 'bot_memory']));
   } else {
-    next.enabledToolGroups = knownGroups.filter((key) => key !== 'bot_memory');
+    next.enabledToolGroups = baseGroups.filter((key) => key !== 'bot_memory');
   }
   return next;
 }
@@ -212,16 +237,18 @@ export default function BotForm({
   onCancel,
 }: BotFormProps) {
   const draftScope = initialValues?.scope ?? (initialValues?.projectBot ? 'PROJECT' : 'WORKSPACE');
-  const effectiveDraftKey =
+  const draftKeyBase =
     draftKey ?? `bot-form-draft:${mode}:${draftScope}:${initialValues?.id ?? initialValues?.slug ?? 'new'}`;
+  const initialDraftKey = draftKeyForScope(draftKeyBase, draftScope);
   const [baseline] = useState<BotFormValues>(() => normalizeValues(initialValues, toolGroups));
 
   const [values, setValues] = useState<BotFormValues>(() => {
     const initial = normalizeValues(initialValues, toolGroups);
-    const draft = readDraft(effectiveDraftKey);
+    const draft = readDraft(initialDraftKey);
     if (!draft) return initial;
     return sanitizeDraftValues(initial, draft, toolGroups);
   });
+  const effectiveDraftKey = draftKeyForScope(draftKeyBase, values.scope);
   const [acknowledged, setAcknowledged] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);

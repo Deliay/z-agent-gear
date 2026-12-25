@@ -48,6 +48,9 @@ export function SessionListEntry({
   mobile?: boolean;
 }) {
   const wsName = resolveWorkingDirectoryName(session);
+  const isHostedBot =
+    Boolean(session.botId) &&
+    (session.runtimeKind === 'HOSTED_TOOL_LOOP' || !session.controllerId);
   const displayTitle = session.title || '未命名会话';
   const relativeTime = relativeTimeOf(session.updatedAt || session.createdAt);
   const statusVisual = sessionStatusVisual(session.status);
@@ -103,19 +106,28 @@ export function SessionListEntry({
             )}
           </div>
           <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-              {controllerLabel && (
-                <>
-                  <span>{controllerLabel}</span>
-                  <span> · </span>
-                </>
-              )}
-              {wsName ? (
-                <span>{wsName}</span>
-              ) : (
-                <span className="font-sans text-muted-foreground/60">未知工作目录</span>
-              )}
-            </span>
+            {isHostedBot ? (
+              <span
+                data-testid="session-hosted-bot-label"
+                className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+              >
+                服务端托管
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                {controllerLabel && (
+                  <>
+                    <span>{controllerLabel}</span>
+                    <span> · </span>
+                  </>
+                )}
+                {wsName ? (
+                  <span>{wsName}</span>
+                ) : (
+                  <span className="font-sans text-muted-foreground/60">未知工作目录</span>
+                )}
+              </span>
+            )}
             {mobile && relativeTime && (
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {relativeTime}

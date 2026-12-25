@@ -65,6 +65,8 @@ export default function ProjectBotMemoryPanel({
 
   const [editingSoul, setEditingSoul] = useState(false);
   const [soulDraft, setSoulDraft] = useState(bot.soulMarkdown ?? '');
+  const [soulDirty, setSoulDirty] = useState(false);
+  const soulDirtyRef = useRef(false);
   const [soulAck, setSoulAck] = useState(false);
   const [editingMemory, setEditingMemory] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState('');
@@ -76,6 +78,8 @@ export default function ProjectBotMemoryPanel({
 
   useEffect(() => {
     setEditingSoul(false);
+    setSoulDirty(false);
+    soulDirtyRef.current = false;
     setSoulAck(false);
     setEditingMemory(false);
     setMemoryDraft('');
@@ -87,8 +91,16 @@ export default function ProjectBotMemoryPanel({
   }, [bot.id]);
 
   useEffect(() => {
-    setSoulDraft(bot.soulMarkdown ?? '');
-  }, [bot.soulMarkdown]);
+    soulDirtyRef.current = soulDirty;
+  }, [soulDirty]);
+
+  // 后台刷新/Cache 更新时仅同步未处于脏编辑态的 SOUL 草稿，避免覆盖用户输入
+  useEffect(() => {
+    if (!editingSoul || !soulDirtyRef.current) {
+      setSoulDraft(bot.soulMarkdown ?? '');
+      if (!editingSoul) setSoulDirty(false);
+    }
+  }, [bot.soulMarkdown, editingSoul]);
 
   useEffect(() => {
     memoryDirtyRef.current = memoryDirty;
@@ -130,6 +142,8 @@ export default function ProjectBotMemoryPanel({
         refetchQueries: [{ query: GET_BOT, variables: { id: bot.id } }],
       });
       setEditingSoul(false);
+      setSoulDirty(false);
+      soulDirtyRef.current = false;
       setSoulAck(false);
       setNotice(`已写入仓库 .zag/bots/${bot.slug}/SOUL.md，请视需要自行提交到 Git`);
       toast.success('人设已写入仓库');
@@ -291,7 +305,12 @@ export default function ProjectBotMemoryPanel({
                 size="sm"
                 data-testid="project-bot-edit-soul"
                 disabled={writeDisabled || savingSoul}
-                onClick={() => setEditingSoul(true)}
+                onClick={() => {
+                  setSoulDraft(bot.soulMarkdown ?? '');
+                  setSoulDirty(false);
+                  setSoulAck(false);
+                  setEditingSoul(true);
+                }}
               >
                 <Pencil className="size-3.5" />
                 编辑人设
@@ -316,6 +335,7 @@ export default function ProjectBotMemoryPanel({
               rows={compact ? 8 : 12}
               onChange={(event) => {
                 setSoulDraft(event.target.value);
+                setSoulDirty(event.target.value !== (bot.soulMarkdown ?? ''));
                 setSoulAck(false);
               }}
             />
@@ -328,6 +348,8 @@ export default function ProjectBotMemoryPanel({
                 onClick={() => {
                   setEditingSoul(false);
                   setSoulDraft(bot.soulMarkdown ?? '');
+                  setSoulDirty(false);
+                  soulDirtyRef.current = false;
                   setSoulAck(false);
                 }}
               >

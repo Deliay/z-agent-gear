@@ -58,7 +58,7 @@ const ERROR_MESSAGES: Array<[prefix: string, message: string]> = [
   ['invalid file', '仅支持 SOUL.md 与 MEMORY.md'],
 ];
 
-function extractServerMessage(error: unknown): string {
+export function extractBotErrorRaw(error: unknown): string {
   if (typeof error === 'string') return error;
   if (!error || typeof error !== 'object') return '';
   const candidate = error as {
@@ -77,7 +77,7 @@ function extractServerMessage(error: unknown): string {
   if (typeof candidate.message === 'string' && candidate.message.trim()) {
     return candidate.message;
   }
-  const causeMessage = extractServerMessage(candidate.cause);
+  const causeMessage = extractBotErrorRaw(candidate.cause);
   if (causeMessage) return causeMessage;
   if (typeof candidate.networkError?.message === 'string') return candidate.networkError.message;
   return '';
@@ -101,7 +101,7 @@ export function mapBotErrorMessage(rawMessage: string): string | null {
 
 /** 从任意 Apollo/GraphQL/网络错误提取中文可读提示。 */
 export function botErrorMessage(error: unknown, fallback = '操作失败，请重试'): string {
-  const raw = extractServerMessage(error);
+  const raw = extractBotErrorRaw(error);
   if (!raw) return fallback;
   const mapped = mapBotErrorMessage(raw);
   if (mapped) return mapped;

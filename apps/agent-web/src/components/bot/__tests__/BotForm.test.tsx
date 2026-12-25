@@ -487,4 +487,47 @@ describe('BotForm', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0][0].avatar).toBe('https://example.com/avatar.png');
   });
+
+  it('恢复草稿时 draft.scope 与当前 scope 不一致：清理绑定/Harness/模式与自动唤醒等不兼容字段', async () => {
+    localStorage.setItem(
+      'bot-form-draft:create:WORKSPACE',
+      JSON.stringify({
+        scope: 'PROJECT',
+        slug: 'poisoned',
+        name: '污染草稿',
+        runtimeMode: 'CONTROLLER',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+        defaultHarnessKey: 'opencode',
+        defaultModeId: 'build',
+        enabledToolGroups: ['control_plane', 'bot_memory'],
+        autoWakeCloudHost: true,
+      }),
+    );
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          onSubmit,
+          draftKey: 'bot-form-draft:create:WORKSPACE',
+          initialValues: { scope: 'WORKSPACE' },
+        })}
+      />,
+    );
+    expect(screen.getByTestId('bot-name-input')).toHaveValue('污染草稿');
+    expect(screen.queryByTestId('bot-controller-select')).toBeNull();
+    expect(screen.queryByTestId('bot-auto-wake-switch')).toBeNull();
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      scope: 'WORKSPACE',
+      runtimeMode: 'HOSTED',
+      controllerId: null,
+      workingDirectoryId: null,
+      defaultHarnessKey: null,
+      defaultModeId: null,
+      autoWakeCloudHost: false,
+    });
+    expect(onSubmit.mock.calls[0][0].enabledToolGroups).toContain('bot_memory');
+  });
 });

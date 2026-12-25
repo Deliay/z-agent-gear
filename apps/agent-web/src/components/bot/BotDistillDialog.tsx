@@ -18,7 +18,7 @@ import type {
   DistillBotMemoryMutation,
   DistillBotMemoryPayloadData,
 } from '@/graphql/types';
-import { botErrorMessage } from '@/lib/bot-error-messages';
+import { botErrorMessage, extractBotErrorRaw } from '@/lib/bot-error-messages';
 
 export interface BotDistillDialogProps {
   open: boolean;
@@ -41,10 +41,23 @@ export default function BotDistillDialog({
   const [applied, setApplied] = useState<DistillBotMemoryPayloadData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [applyErrorRetryable, setApplyErrorRetryable] = useState(false);
   const [summary, setSummary] = useState('');
   const [generating, setGenerating] = useState(false);
   const [applying, setApplying] = useState(false);
   const requestSeq = useRef(0);
+
+  const isPreviewConflictError = (raw: string): boolean => {
+    const normalized = raw.toLowerCase();
+    return [
+      'memory_version_conflict',
+      'sha256_mismatch',
+      'distill proposal expired',
+      'distill proposal mismatch',
+    ].some((code) => normalized.includes(code.toLowerCase())) ||
+      raw.includes('过期') ||
+      raw.includes('不一致');
+  };
 
   const generatePreview = useCallback(async () => {
     const seq = requestSeq.current + 1;
@@ -52,6 +65,7 @@ export default function BotDistillDialog({
     setGenerating(true);
     setError(null);
     setApplyError(null);
+    setApplyErrorRetryable(false);
     setPreview(null);
     setApplied(null);
     try {
@@ -97,6 +111,7 @@ export default function BotDistillDialog({
     const seq = requestSeq.current;
     setApplying(true);
     setApplyError(null);
+    setApplyErrorRetryable(false);
     try {
       const result = await distill({
         variables: {
@@ -111,20 +126,29 @@ export default function BotDistillDialog({
       const payload = result.data?.distillBotMemory;
       if (!payload) {
         setApplyError('保存记忆失败，请重试');
+        setApplyErrorRetryable(false);
         return;
       }
       setApplied(payload);
       onApplied?.(payload);
     } catch (err) {
       if (seq !== requestSeq.current) return;
+      const raw = extractBotErrorRaw(err);
       setApplyError(botErrorMessage(err, '保存记忆失败，请重试'));
+      setApplyErrorRetryable(isPreviewConflictError(raw));
     } finally {
       if (seq === requestSeq.current) setApplying(false);
     }
   };
 
-  const retryableError = error !== null && (error.includes('过期') || error.includes('不一致'));
-  const retryableApplyError = applyError !== null && (applyError.includes('过期') || applyError.includes('不一致'));
+  const retryableError =
+    error !== null &&
+    (isPreviewConflictError(extractBotErrorRaw(error)) ||
+      error.includes('过期') ||
+      error.includes('不一致'));
+  const retryableApplyError =
+    applyErrorRetryable ||
+    (applyError !== null && (applyError.includes('过期') || applyError.includes('不一致')));
   const loadingPreview = generating && !preview && !error;
 
   return (

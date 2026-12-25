@@ -28,7 +28,7 @@ function formatOpenError(state: OpenErrorState): string {
 export default function BotChatPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { data, loading, error } = useQuery<GetBotQuery>(GET_BOT, {
+  const { data, loading, error, refetch: refetchBot } = useQuery<GetBotQuery>(GET_BOT, {
     variables: { id: id ?? '' },
     skip: !id,
     fetchPolicy: 'cache-and-network',
@@ -38,6 +38,10 @@ export default function BotChatPage() {
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<OpenErrorState | null>(null);
   const requestSeq = useRef(0);
+  const refetchBotRef = useRef(refetchBot);
+  useEffect(() => {
+    refetchBotRef.current = refetchBot;
+  }, [refetchBot]);
   const bot = data?.bot ?? null;
   const botId = bot?.id ?? null;
 
@@ -63,6 +67,12 @@ export default function BotChatPage() {
         }
         setSession(payload.session);
         setOpenError(null);
+        // 打开会话成功（含休眠云电脑唤醒/控制器上线）后刷新 Bot 派生状态，避免 controllerOnline 永久停留在旧值
+        try {
+          await refetchBotRef.current();
+        } catch {
+          // 刷新失败不阻断已就绪会话打开；下次操作仍可再次刷新
+        }
         return payload.session;
       } catch (err) {
         if (seq !== requestSeq.current) return null;

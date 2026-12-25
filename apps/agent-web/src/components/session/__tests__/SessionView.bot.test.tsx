@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SessionView from '../SessionView';
 import { GET_SESSION, GET_CONTROLLERS, GET_MODELS } from '../../../graphql/queries';
-import { GET_BOT } from '../../../graphql/bot';
+import { GET_BOT, GET_PROJECT_BOT_MEMORY } from '../../../graphql/bot';
 import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import type { BotData, SessionData } from '../../../graphql/types';
 import { toast } from 'sonner';
@@ -12,6 +12,8 @@ const mockMutation = vi.fn();
 const headerProps: { value: Record<string, unknown> | null } = { value: null };
 const inputProps: { value: Record<string, unknown> | null } = { value: null };
 const previewProps: { value: Record<string, unknown> | null } = { value: null };
+
+vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 
 vi.mock('sonner', () => ({
   toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
@@ -214,6 +216,21 @@ function setupQueries(sessionValue: SessionData = session(), botValue: BotData =
         loading: false,
       };
     }
+    if (query === GET_PROJECT_BOT_MEMORY) {
+      return {
+        data: {
+          projectBotMemory: {
+            botId: 'bot-1',
+            contentMarkdown: '在线记忆内容',
+            sha256: 'sha-online',
+            syncedAt: '2026-12-25T00:00:00Z',
+            isOfflineSnapshot: false,
+            notice: null,
+          },
+        },
+        loading: false,
+      };
+    }
     if (query === GET_SESSION_REVIEWS) {
       return { data: reviewsData, loading: false };
     }
@@ -356,5 +373,37 @@ describe('SessionView Bot 对话集成', () => {
 
     rerender(<SessionView sessionId="sess-bot" />);
     expect(screen.queryByTestId('bot-session-preparing')).toBeNull();
+  });
+
+  it('项目 Bot 控制器上线后：顶栏解除离线、沉淀可用、记忆抽屉展示在线内容非离线快照', async () => {
+    const offlineProjectBot = bot({
+      scope: 'PROJECT',
+      runtimeMode: 'CONTROLLER',
+      slug: 'proj-bot',
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+      controllerName: '开发机',
+      workingDirectoryName: '主仓库',
+      controllerOnline: false,
+      autoWakeCloudHost: true,
+    });
+    const onlineProjectBot = { ...offlineProjectBot, controllerOnline: true };
+    setupQueries(session({ runtimeKind: 'ACP_CONTROLLER', controllerId: 'ctrl-1', botId: 'bot-1' }), offlineProjectBot);
+    const { rerender } = render(
+      <SessionView sessionId="sess-bot" bot={offlineProjectBot} />,
+    );
+    expect(screen.getByTestId('bot-distill-button')).toBeDisabled();
+    expect(screen.getByTestId('bot-binding-details')).toHaveTextContent('控制器离线');
+
+    rerender(<SessionView sessionId="sess-bot" bot={onlineProjectBot} />);
+    expect(screen.getByTestId('bot-distill-button')).not.toBeDisabled();
+    expect(screen.getByTestId('bot-binding-details')).toHaveTextContent('控制器在线');
+    expect(screen.getByTestId('bot-binding-details')).not.toHaveTextContent('控制器离线');
+
+    fireEvent.click(screen.getByTestId('bot-memory-button'));
+    expect(await screen.findByTestId('project-bot-memory-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('project-bot-offline-banner')).toBeNull();
+    expect(screen.getByTestId('project-bot-edit-memory')).not.toBeDisabled();
+    expect(screen.getByTestId('project-bot-edit-soul')).not.toBeDisabled();
   });
 });

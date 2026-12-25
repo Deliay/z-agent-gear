@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import BotFormPage from '../BotFormPage';
 import type { BotData } from '@/graphql/types';
 
@@ -26,7 +26,7 @@ vi.mock('@/components/bot/BotForm', () => ({
   },
 }));
 
-const queryState: Record<string, { data?: unknown; loading?: boolean; error?: unknown }> = {};
+const queryState: Record<string, { data?: unknown; loading?: boolean; error?: unknown; refetch?: ReturnType<typeof vi.fn> }> = {};
 const mutationState: Record<string, ReturnType<typeof vi.fn>> = {};
 function docName(doc: unknown): string {
   return (doc as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value ?? 'unknown';
@@ -34,7 +34,12 @@ function docName(doc: unknown): string {
 vi.mock('@apollo/client/react', () => ({
   useQuery: (doc: unknown) => {
     const state = queryState[docName(doc)] ?? {};
-    return { data: state.data, loading: state.loading ?? false, error: state.error };
+    return {
+      data: state.data,
+      loading: state.loading ?? false,
+      error: state.error,
+      refetch: state.refetch ?? vi.fn().mockResolvedValue({}),
+    };
   },
   useMutation: (doc: unknown) => [mutationState[docName(doc)] ?? vi.fn(), { loading: false }],
 }));
@@ -150,5 +155,40 @@ describe('BotFormPage', () => {
     render(<BotFormPage />);
     expect(screen.getByText('加载中…')).toBeInTheDocument();
     expect(screen.queryByTestId('bot-form-stub')).toBeNull();
+  });
+
+  it('工具组元数据加载失败：展示可读错误与重试，且不渲染可提交表单（避免空默认工具组提交）', () => {
+    const refetchToolGroups = vi.fn().mockResolvedValue({});
+    queryState.GetBotToolGroups = {
+      data: undefined,
+      loading: false,
+      error: new Error('boom'),
+      refetch: refetchToolGroups,
+    };
+    render(<BotFormPage />);
+    expect(screen.getByTestId('bot-form-tool-groups-error')).toHaveTextContent('工具组配置加载失败');
+    expect(screen.queryByTestId('bot-form-stub')).toBeNull();
+    fireEvent.click(screen.getByTestId('bot-form-tool-groups-retry'));
+    expect(refetchToolGroups).toHaveBeenCalled();
+  });
+
+  it('控制器/工作目录/模型查询失败时展示内联错误提示与重试入口', () => {
+    const refetchControllers = vi.fn().mockResolvedValue({});
+    const refetchDirs = vi.fn().mockResolvedValue({});
+    const refetchModels = vi.fn().mockResolvedValue({});
+    queryState.GetControllers = { data: undefined, error: new Error('c'), refetch: refetchControllers };
+    queryState.GetVisibleWorkingDirectories = { data: undefined, error: new Error('d'), refetch: refetchDirs };
+    queryState.GetModels = { data: undefined, error: new Error('m'), refetch: refetchModels };
+    render(<BotFormPage />);
+    const notice = screen.getByTestId('bot-form-metadata-errors');
+    expect(notice).toHaveTextContent('控制器列表加载失败');
+    expect(notice).toHaveTextContent('工作目录列表加载失败');
+    expect(notice).toHaveTextContent('模型列表加载失败');
+    fireEvent.click(notice.querySelectorAll('button')[0]);
+    fireEvent.click(notice.querySelectorAll('button')[1]);
+    fireEvent.click(notice.querySelectorAll('button')[2]);
+    expect(refetchControllers).toHaveBeenCalled();
+    expect(refetchDirs).toHaveBeenCalled();
+    expect(refetchModels).toHaveBeenCalled();
   });
 });

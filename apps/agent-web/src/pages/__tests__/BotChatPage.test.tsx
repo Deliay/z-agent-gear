@@ -22,14 +22,20 @@ vi.mock('@/components/session/SessionView', () => ({
   },
 }));
 
-const queryState: Record<string, { data?: unknown; loading?: boolean; error?: unknown }> = {};
+const queryState: Record<string, { data?: unknown; loading?: boolean; error?: unknown; refetch?: ReturnType<typeof vi.fn> }> = {};
 function docName(doc: unknown): string {
   return (doc as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value ?? 'unknown';
 }
+const fallbackRefetch = vi.fn().mockResolvedValue({});
 vi.mock('@apollo/client/react', () => ({
   useQuery: (doc: unknown) => {
     const state = queryState[docName(doc)] ?? {};
-    return { data: state.data, loading: state.loading ?? false, error: state.error };
+    return {
+      data: state.data,
+      loading: state.loading ?? false,
+      error: state.error,
+      refetch: state.refetch ?? fallbackRefetch,
+    };
   },
   useMutation: (doc: unknown) => {
     expect(docName(doc)).toBe('OpenBotSession');
@@ -90,7 +96,7 @@ beforeEach(() => {
   mockParams.id = 'bot-1';
   capturedSessionView.props = null;
   for (const key of Object.keys(queryState)) delete queryState[key];
-  queryState.GetBot = { data: { bot: bot() }, loading: false };
+  queryState.GetBot = { data: { bot: bot() }, loading: false, refetch: vi.fn().mockResolvedValue({}) };
   mockOpen.mockResolvedValue({
     data: {
       openBotSession: {
@@ -297,5 +303,66 @@ describe('BotChatPage', () => {
     });
     await expect(pending).resolves.toBe('sess-1');
     await waitFor(() => expect(capturedSessionView.props?.sessionPreparing).toBe(false));
+  });
+
+  it('唤醒/打开成功后 refetch Bot 状态：controllerOnline 变为 true，后续发送不再显示唤醒文案', async () => {
+    const initialBot = bot({
+      scope: 'PROJECT',
+      runtimeMode: 'CONTROLLER',
+      slug: 'proj-bot',
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+      controllerOnline: false,
+      autoWakeCloudHost: true,
+    });
+    const refreshedBot = { ...initialBot, controllerOnline: true };
+    const refetchBot = vi.fn().mockImplementation(async () => {
+      queryState.GetBot.data = { bot: refreshedBot };
+      return { data: { bot: refreshedBot } };
+    });
+    queryState.GetBot = { data: { bot: initialBot }, loading: false, refetch: refetchBot };
+    mockOpen.mockResolvedValue({
+      data: {
+        openBotSession: {
+          session: session({ runtimeKind: 'ACP_CONTROLLER', controllerId: 'ctrl-1' }),
+          reused: false,
+          errorCode: null,
+          errorMessage: null,
+        },
+      },
+    });
+    render(<BotChatPage />);
+    expect(await screen.findByTestId('session-view-stub')).toBeInTheDocument();
+    await waitFor(() => expect(refetchBot).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(capturedSessionView.props?.bot).toMatchObject({ controllerOnline: true }),
+    );
+    expect(capturedSessionView.props?.sessionPreparingLabel).toBe('正在准备 Bot 会话…');
+
+    // 后续发送流程（openBotSession 挂起）展示准备中而非唤醒中
+    let resolveOpen: (value: unknown) => void = () => {};
+    mockOpen.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+      }),
+    );
+    const beforeSend = capturedSessionView.props?.onBeforeSend as (id: string) => Promise<string | null>;
+    const pending = beforeSend('sess-1');
+    await waitFor(() => {
+      expect(capturedSessionView.props?.sessionPreparing).toBe(true);
+      expect(capturedSessionView.props?.sessionPreparingLabel).toBe('正在准备 Bot 会话…');
+    });
+    expect(capturedSessionView.props?.sessionPreparingLabel).not.toBe('正在唤醒云电脑…');
+    resolveOpen({
+      data: {
+        openBotSession: {
+          session: session({ runtimeKind: 'ACP_CONTROLLER', controllerId: 'ctrl-1' }),
+          reused: true,
+          errorCode: null,
+          errorMessage: null,
+        },
+      },
+    });
+    await expect(pending).resolves.toBe('sess-1');
   });
 });
