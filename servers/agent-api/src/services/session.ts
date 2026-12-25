@@ -2553,7 +2553,11 @@ export class SessionService {
     return docs.map((doc) => this.mapSubagentNode(doc));
   }
 
-  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string }): Promise<Record<string, unknown>> {
+  async addMessage(
+    sessionId: string,
+    message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string },
+    sessionStoreContext?: { workspaceId?: string | null; runtimeKind?: string | null },
+  ): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
     let keptParts: PromptPartInput[] | undefined;
@@ -2604,7 +2608,17 @@ export class SessionService {
         if (title.length > 50) {
           title = title.slice(0, 50) + '...';
         }
-        await Session.findByIdAndUpdate(sessionId, { title });
+        const updateTitle = () => Session.findByIdAndUpdate(sessionId, { title });
+        // 托管 Bot 会话的标题元数据写入属于 SessionStoreContext 窄写边界；
+        // 全局只读 developer 也允许自己的托管会话正常对话，不能用只读上下文直接写 Session。
+        if (
+          normalizeSessionRuntimeKind(sessionStoreContext?.runtimeKind) === 'HOSTED_TOOL_LOOP' &&
+          sessionStoreContext?.workspaceId
+        ) {
+          await runWithSessionStoreContext(String(sessionStoreContext.workspaceId), updateTitle);
+        } else {
+          await updateTitle();
+        }
       }
     }
 
@@ -2781,6 +2795,8 @@ export class SessionService {
       userId: (session.userId as mongoose.Types.ObjectId).toString(),
       runtimeKind,
       botId: session.botId ? String(session.botId) : null,
+      // 内部字段（非 GraphQL 契约）：受控 SessionStoreContext 窄写边界定位用
+      workspaceId: session.workspaceId ? String(session.workspaceId) : null,
       controllerId: !isHosted && session.controllerId ? String(session.controllerId) : null,
       controllerName: !isHosted ? (session.controllerName ?? null) : null,
       acpServerType: !isHosted ? (session.acpServerType ?? null) : null,

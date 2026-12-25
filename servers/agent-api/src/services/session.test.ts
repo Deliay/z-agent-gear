@@ -240,7 +240,8 @@ import { getRedisClient } from '../middleware/redis.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { commitSettingsService } from './commit-settings-service.js';
 import { sessionReviewService } from './session-review-service.js';
-import { runWithWorkspace } from './workspace-context.js';
+import { runWithWorkspace, getWorkspaceContext } from './workspace-context.js';
+import { workspaceService } from './workspace-service.js';
 
 const mockRedis = {
   set: vi.fn(),
@@ -4220,6 +4221,65 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
     );
     expect(record).toBeDefined();
     expect(String(record?.sessionId)).toBe('sess-active');
+  });
+});
+
+describe('SessionService.addMessage 托管会话标题窄写边界', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue(mockMessageDoc() as never);
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(1 as never);
+  });
+
+  it('T-BOT-MSG1: 全局只读 developer 的 HOSTED 会话首条消息标题更新经由 SessionStoreContext', async () => {
+    const readOnlyContext = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    const systemContext = {
+      ...readOnlyContext,
+      role: 'admin' as const,
+      readOnly: false,
+    };
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext').mockResolvedValue(systemContext);
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.findByIdAndUpdate).mockImplementation((async () => {
+      readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly));
+      return {};
+    }) as never);
+
+    await runWithWorkspace(readOnlyContext, () =>
+      sessionService.addMessage(
+        'sess-1',
+        { direction: 'input', type: 'text', content: '只读工作区对话' },
+        { workspaceId: 'ws-global', runtimeKind: 'HOSTED_TOOL_LOOP' },
+      ),
+    );
+
+    expect(spy).toHaveBeenCalledWith('ws-global');
+    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: '只读工作区对话' });
+    expect(readOnlyFlags).toEqual([false]);
+    spy.mockRestore();
+  });
+
+  it('T-BOT-MSG2: 普通会话标题更新不进入 SessionStoreContext（保持既有无额外查询/写回到请求上下文）', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext');
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: '普通会话',
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: '普通会话' });
+    spy.mockRestore();
   });
 });
 

@@ -76,6 +76,9 @@ export class SessionMessageService {
       ...(input.attachments && input.attachments.length > 0
         ? { attachments: input.attachments }
         : {}),
+    }, {
+      workspaceId: session.workspaceId ? String(session.workspaceId) : null,
+      runtimeKind,
     });
 
     if (runtimeKind === 'HOSTED_TOOL_LOOP') {

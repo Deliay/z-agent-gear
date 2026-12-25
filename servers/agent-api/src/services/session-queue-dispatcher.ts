@@ -118,6 +118,9 @@ export class SessionQueueDispatcher {
         content: typeof claimed.content === 'string' ? claimed.content : '',
         ...(parts.length > 0 ? { parts } : {}),
         queuedPromptId,
+      }, {
+        workspaceId: session.workspaceId ? String(session.workspaceId) : null,
+        runtimeKind: (session.runtimeKind as string | null | undefined) ?? null,
       });
       messageId = String((saved as { id?: unknown; _id?: unknown }).id ?? (saved as { _id?: unknown })._id ?? '');
     } catch (err) {
