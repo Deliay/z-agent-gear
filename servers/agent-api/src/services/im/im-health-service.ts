@@ -29,42 +29,40 @@ export class ImHealthService {
     connectionId: string,
     state: Partial<ImHealthState> & { status: ImConnectionStatus },
   ): Promise<void> {
+    const key = healthKey(connectionId);
+    const previous = await this.readState(key);
     const payload: ImHealthState = {
       status: state.status,
-      lastEventAt: state.lastEventAt ?? null,
-      lastErrorCode: state.lastErrorCode ?? null,
+      lastEventAt:
+        state.lastEventAt !== undefined ? state.lastEventAt : (previous?.lastEventAt ?? null),
+      lastErrorCode:
+        state.lastErrorCode !== undefined ? state.lastErrorCode : (previous?.lastErrorCode ?? null),
       updatedAt: new Date().toISOString(),
     };
     try {
-      await this.redisFactory().set(
-        healthKey(connectionId),
-        JSON.stringify(payload),
-        'EX',
-        IM_HEALTH_TTL_SECONDS,
-      );
+      await this.redisFactory().set(key, JSON.stringify(payload), 'EX', IM_HEALTH_TTL_SECONDS);
     } catch (err) {
       log.warn({ err, connectionId }, 'im health write failed');
     }
   }
 
-  /** 个人微信按 bindingId 写入独立 poller 健康状态（不覆盖同连接其它成员） */
+  /** 个人微信按 bindingId 写入独立 poller 健康状态（不覆盖同连接其它成员，且保留未提供字段） */
   async setWechatBinding(
     bindingId: string,
     state: Partial<ImHealthState> & { status: ImConnectionStatus },
   ): Promise<void> {
+    const key = wechatBindingHealthKey(bindingId);
+    const previous = await this.readState(key);
     const payload: ImHealthState = {
       status: state.status,
-      lastEventAt: state.lastEventAt ?? null,
-      lastErrorCode: state.lastErrorCode ?? null,
+      lastEventAt:
+        state.lastEventAt !== undefined ? state.lastEventAt : (previous?.lastEventAt ?? null),
+      lastErrorCode:
+        state.lastErrorCode !== undefined ? state.lastErrorCode : (previous?.lastErrorCode ?? null),
       updatedAt: new Date().toISOString(),
     };
     try {
-      await this.redisFactory().set(
-        wechatBindingHealthKey(bindingId),
-        JSON.stringify(payload),
-        'EX',
-        IM_HEALTH_TTL_SECONDS,
-      );
+      await this.redisFactory().set(key, JSON.stringify(payload), 'EX', IM_HEALTH_TTL_SECONDS);
     } catch (err) {
       log.warn({ err, bindingId }, 'im wechat binding health write failed');
     }

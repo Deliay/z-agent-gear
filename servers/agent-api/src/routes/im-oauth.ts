@@ -4,8 +4,8 @@ import { config } from '../config/index.js';
 import { ImAppConnection } from '../models/im-app-connection.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { runWithWorkspace } from '../services/workspace-context.js';
-import { decryptConnectionCredentials } from '../services/im/im-app-connection-service.js';
-import { getPlatformCapabilities } from '../services/im/im-platform-config.js';
+import { decryptConnectionCredentialsStrict } from '../services/im/im-app-connection-service.js';
+import { getPlatformCapabilities, isOAuthConfigured } from '../services/im/im-platform-config.js';
 import { getImPlatformClient } from '../services/im/im-platform-registry.js';
 import { imUserBindingService } from '../services/im/im-user-binding-service.js';
 import { IM_ERRORS } from '../services/im/im-errors.js';
@@ -54,12 +54,28 @@ imOauthRouter.get('/im/oauth/:connectionId/callback', async (req, res) => {
     return;
   }
   try {
+    let credentials: Record<string, string>;
+    try {
+      credentials = decryptConnectionCredentialsStrict(connection as never);
+    } catch {
+      redirectError(res, IM_ERRORS.oauthNotSupported);
+      return;
+    }
+    if (
+      !isOAuthConfigured(
+        platform,
+        (connection.publicConfig ?? {}) as Record<string, unknown>,
+        credentials,
+      )
+    ) {
+      redirectError(res, IM_ERRORS.oauthNotSupported);
+      return;
+    }
     const payload = await imUserBindingService.consumeOAuthState(state, connectionId);
     if (String(payload.tenantId) !== String(connection.tenantId)) {
       redirectError(res, IM_ERRORS.platformMismatch);
       return;
     }
-    const credentials = decryptConnectionCredentials(connection as never);
     const client = getImPlatformClient(platform);
     const redirectUri = `${config.publicBaseUrl.replace(/\/+$/, '')}/api/im/oauth/${connectionId}/callback`;
     const exchanged = await client.exchangeOAuth?.(

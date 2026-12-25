@@ -35,6 +35,15 @@ imConversationMappingSchema.index(
   { tenantId: 1, appConnectionId: 1, platform: 1, channelId: 1, threadKey: 1, userId: 1, status: 1 },
   { name: 'idx_im_conversation_active' },
 );
+// 同一用户/频道/线程最多一个 ACTIVE 会话映射（并发入站由唯一索引 + 条件更新/锁兜底）
+imConversationMappingSchema.index(
+  { tenantId: 1, appConnectionId: 1, platform: 1, channelId: 1, threadKey: 1, userId: 1 },
+  {
+    name: 'uniq_im_conversation_mapping_active',
+    unique: true,
+    partialFilterExpression: { status: 'ACTIVE' },
+  },
+);
 imConversationMappingSchema.index(
   { botSessionId: 1, status: 1 },
   { name: 'im_conversation_mapping_bot_session_status' },

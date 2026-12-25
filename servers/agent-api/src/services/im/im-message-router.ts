@@ -23,7 +23,8 @@ export interface RouteOutcome {
 function detectRouteType(event: Record<string, unknown>): ImChannelRouteType {
   const hint = event.routeTypeHint;
   if (hint === 'DM' || hint === 'GROUP' || hint === 'CHANNEL') return hint;
-  return 'DM';
+  // 缺失/未知路由类型不得默认为 DM，否则未知公开频道可能绕过 @Bot 门禁
+  return 'GROUP';
 }
 
 function replyTargetFor(input: {
@@ -36,6 +37,14 @@ function replyTargetFor(input: {
     connection: input.connection,
     binding,
     platform: input.connection.platform as ImPlatform,
+    routeType:
+      input.event.routeTypeHint === 'CHANNEL'
+        ? 'CHANNEL'
+        : input.event.routeTypeHint === 'GROUP'
+          ? 'GROUP'
+          : input.event.routeTypeHint === 'DM'
+            ? 'DM'
+            : 'GROUP',
     channelId: (input.event.channelId as string | null) ?? null,
     externalUserId:
       (binding?.externalUserId as string | undefined) ??

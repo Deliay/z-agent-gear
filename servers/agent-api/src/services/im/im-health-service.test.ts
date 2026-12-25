@@ -60,4 +60,20 @@ describe('ImHealthService 微信聚合状态', () => {
     expect((await service.get({ _id: 'c1', enabled: false, platform: 'SLACK' })).status).toBe('DISABLED');
     expect((await service.get({ _id: 'c1', enabled: true, deletedAt: new Date(), platform: 'SLACK' })).status).toBe('DISABLED');
   });
+
+  it('微信 binding health 保留未提供字段：CONNECTED 后 DISCONNECTED 不抹掉 lastEventAt，markEvent 更新 binding 而非连接 key', async () => {
+    const redis = createRedis();
+    const service = new ImHealthService(() => redis as never);
+    const eventAt = '2026-02-02T10:00:00.000Z';
+    await service.setWechatBinding('b1', { status: 'CONNECTED', lastEventAt: eventAt });
+    await service.setWechatBinding('b1', { status: 'DISCONNECTED', lastErrorCode: 'NETWORK' });
+    const raw = JSON.parse(redis.map.get(wechatBindingHealthKey('b1'))!);
+    expect(raw).toMatchObject({ status: 'DISCONNECTED', lastEventAt: eventAt, lastErrorCode: 'NETWORK' });
+    // 连接级 markEvent 不应影响微信聚合读取的 binding health
+    await service.markEvent('c1');
+    expect(redis.map.has(healthKey('c1'))).toBe(true);
+    mocks.bindings = [{ _id: 'b1' }];
+    const state = await service.get({ _id: 'c1', enabled: true, platform: 'WECHAT' });
+    expect(state.lastEventAt).toBe(eventAt);
+  });
 });

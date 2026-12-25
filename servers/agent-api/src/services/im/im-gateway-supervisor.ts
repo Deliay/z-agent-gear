@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { getRedisClient } from '../../middleware/redis.js';
 import { config } from '../../config/index.js';
@@ -15,6 +16,7 @@ import {
 import { imHealthService } from './im-health-service.js';
 import { imInboundService } from './im-inbound-service.js';
 import { normalizeImInboundEvent } from './im-event-normalizer.js';
+import { imActionService } from './im-action-service.js';
 import {
   decryptConnectionCredentials,
 } from './im-app-connection-service.js';
@@ -34,6 +36,7 @@ interface ConnectionRuntime {
   leaseKey: string;
   handle: GatewayHandle;
   renewTimer: NodeJS.Timeout | null;
+  revision: string;
 }
 
 interface WechatRuntime {
@@ -43,6 +46,7 @@ interface WechatRuntime {
   leaseKey: string;
   poller: WechatIlinkPoller;
   renewTimer: NodeJS.Timeout | null;
+  revision: string;
 }
 
 export interface ImGatewaySupervisorDeps {
@@ -58,6 +62,34 @@ function connectionGatewayMode(platform: ImPlatform, mode: string): boolean {
     (platform === 'QQ' && mode === 'WEBSOCKET') ||
     (platform === 'WECOM' && mode === 'WECOM_WS')
   );
+}
+
+function connectionRevision(connection: Record<string, unknown>): string {
+  const material = JSON.stringify({
+    platform: connection.platform,
+    mode: connection.mode,
+    enabled: connection.enabled,
+    publicConfig: connection.publicConfig ?? {},
+    credentialsEncrypted: connection.credentialsEncrypted ?? null,
+    credentialsUpdatedAt:
+      connection.credentialsUpdatedAt instanceof Date
+        ? connection.credentialsUpdatedAt.toISOString()
+        : (connection.credentialsUpdatedAt ?? null),
+  });
+  return crypto.createHash('sha256').update(material).digest('hex');
+}
+
+function wechatBindingRevision(binding: Record<string, unknown>, connection: Record<string, unknown>): string {
+  const material = JSON.stringify({
+    externalUserId: binding.externalUserId,
+    wechatCredentialEncrypted: binding.wechatCredentialEncrypted ?? null,
+    wechatCredentialUpdatedAt:
+      binding.wechatCredentialUpdatedAt instanceof Date
+        ? binding.wechatCredentialUpdatedAt.toISOString()
+        : (binding.wechatCredentialUpdatedAt ?? null),
+    connection: connectionRevision(connection),
+  });
+  return crypto.createHash('sha256').update(material).digest('hex');
 }
 
 function decryptWechatBindingCred(encrypted: unknown): Record<string, string> {
@@ -121,8 +153,16 @@ export class ImGatewaySupervisor {
       }).lean();
       const eligibleIds = new Set(connections.map((c) => String(c._id)));
 
+      const connectionById = new Map(
+        connections.map((c) => [String(c._id), c as unknown as Record<string, unknown>]),
+      );
       for (const [id, runtime] of [...this.connections.entries()]) {
-        if (!eligibleIds.has(id)) {
+        const current = connectionById.get(id);
+        if (!eligibleIds.has(id) || !current) {
+          await this.stopConnection(id);
+        } else if (connectionRevision(current) !== runtime.revision) {
+          // 凭据/模式/publicConfig 版本变化：立即停止并释放租约，随后用新版本重新竞选/启动
+          log.info({ connectionId: id, platform: runtime.platform }, 'im gateway runtime revision changed; restarting');
           await this.stopConnection(id);
         } else {
           const renewed = await this.lease.renew(runtime.leaseKey, runtime.token);
@@ -165,6 +205,44 @@ export class ImGatewaySupervisor {
     const id = String(connection._id);
     const platform = connection.platform as ImPlatform;
     const credentials = decryptConnectionCredentials(connection as never);
+    const slackMessageText = (message: string, deepLink?: string | null) =>
+      deepLink ? `${message}\n${deepLink}` : message;
+    const handleEnvelope = async (
+      frame: Record<string, unknown>,
+    ): Promise<Record<string, unknown> | undefined> => {
+      const payload = (frame.payload as Record<string, unknown>) ?? frame;
+      const events = normalizeImInboundEvent({ platform, connectionId: id, payload });
+      if (platform === 'SLACK') {
+        const actionEvent = events.find((event) => event.eventKind === 'ACTION_CALLBACK');
+        if (actionEvent) {
+          // Socket Mode interactive envelope：同步执行 ActionService 并在 ACK payload 中返回原卡片更新/toast
+          const result = await imActionService.executeFromActionPayload(
+            actionEvent as unknown as Record<string, unknown>,
+            connection,
+          );
+          await imInboundService
+            .recordActionCallback(connection as never, actionEvent, result.result)
+            .catch(() => undefined);
+          const text = slackMessageText(result.message, result.deepLink);
+          const blocks =
+            (result.updatedCard?.blocks as unknown[] | undefined) ??
+            [{ type: 'section', text: { type: 'mrkdwn', text } }];
+          return {
+            payload: {
+              replace_original: true,
+              text,
+              blocks,
+            },
+          };
+        }
+      }
+      for (const event of events) {
+        if (event.eventKind === 'CHALLENGE') continue;
+        // 不吞 accept 失败：持久化/sidecar 失败向上抛出，长连接不 ACK 并触发重连重投
+        await imInboundService.accept(connection as never, event);
+      }
+      return undefined;
+    };
     const handlers = {
       onConnected: () => {
         void imHealthService.set(id, { status: 'CONNECTED', lastEventAt: new Date().toISOString() });
@@ -172,29 +250,26 @@ export class ImGatewaySupervisor {
       onDisconnected: (errorCode?: string) => {
         void imHealthService.set(id, { status: 'DISCONNECTED', lastErrorCode: errorCode ?? null });
       },
+      onEnvelope: handleEnvelope,
+    };
+    let handle: GatewayHandle;
+    const voidHandlers = {
+      ...handlers,
       onEnvelope: async (frame: Record<string, unknown>) => {
-        const payload = (frame.payload as Record<string, unknown>) ?? frame;
-        for (const event of normalizeImInboundEvent({ platform, connectionId: id, payload })) {
-          if (event.eventKind === 'CHALLENGE') continue;
-          await imInboundService.accept(connection, event).catch((err) => {
-            log.warn({ err, connectionId: id, platform }, 'im gateway inbound accept failed');
-          });
-        }
+        await handleEnvelope(frame);
       },
     };
-
-    let handle: GatewayHandle;
     if (platform === 'SLACK') {
       const gateway = new SlackSocketGateway(connection as never, credentials, handlers);
       handle = await gateway.start();
     } else if (platform === 'FEISHU') {
-      const gateway = new FeishuLongConnectionGateway(connection as never, credentials, handlers);
+      const gateway = new FeishuLongConnectionGateway(connection as never, credentials, voidHandlers);
       handle = await gateway.start();
     } else if (platform === 'QQ') {
-      const gateway = new QqWsGateway(connection as never, credentials, handlers);
+      const gateway = new QqWsGateway(connection as never, credentials, voidHandlers);
       handle = await gateway.start();
     } else {
-      const gateway = new WecomWsGateway(connection as never, credentials, handlers);
+      const gateway = new WecomWsGateway(connection as never, credentials, voidHandlers);
       handle = await gateway.start();
     }
 
@@ -205,6 +280,7 @@ export class ImGatewaySupervisor {
       leaseKey,
       handle,
       renewTimer: null,
+      revision: connectionRevision(connection),
     };
     runtime.renewTimer = setInterval(() => {
       void this.lease.renew(leaseKey, token).then((ok) => {
@@ -235,8 +311,24 @@ export class ImGatewaySupervisor {
     });
     const eligibleBindingIds = new Set(eligibleBindings.map((b) => String(b._id)));
 
+    const bindingById = new Map(
+      eligibleBindings.map((b) => [String(b._id), b as unknown as Record<string, unknown>]),
+    );
+    const connectionById = new Map(
+      connections.map((c) => [String(c._id), c as unknown as Record<string, unknown>]),
+    );
     for (const [bindingId, runtime] of [...this.wechat.entries()]) {
-      if (!eligibleBindingIds.has(bindingId)) {
+      const bindingNow = bindingById.get(bindingId);
+      const connectionNow = bindingNow
+        ? connectionById.get(String(bindingNow.appConnectionId))
+        : undefined;
+      if (!eligibleBindingIds.has(bindingId) || !bindingNow || !connectionNow) {
+        await this.stopWechatBinding(bindingId);
+        continue;
+      }
+      if (wechatBindingRevision(bindingNow, connectionNow) !== runtime.revision) {
+        // 同用户重扫/凭据轮换/连接配置变化：停止旧 poller 并释放租约，再用最新 botToken 重启
+        log.info({ bindingId, connectionId: runtime.connectionId }, 'im wechat binding credential revision changed; restarting');
         await this.stopWechatBinding(bindingId);
         continue;
       }
@@ -303,6 +395,10 @@ export class ImGatewaySupervisor {
         leaseKey,
         poller,
         renewTimer: null,
+        revision: wechatBindingRevision(
+          binding as unknown as Record<string, unknown>,
+          connection as unknown as Record<string, unknown>,
+        ),
       };
       runtime.renewTimer = setInterval(() => {
         void this.lease.renew(leaseKey, token).then((ok) => {

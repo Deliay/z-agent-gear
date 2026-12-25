@@ -16,7 +16,9 @@ const log = rootLogger.child({ component: 'im-inbound-worker' });
 
 export const IM_INBOUND_WORKER_TICK_MS = 30_000;
 export const IM_INBOUND_BATCH_SIZE = 50;
-export const IM_INBOUND_CLAIM_LEASE_MS = 120_000;
+// 认领租约显著大于 Bot 自动唤醒/处理超时（默认 180s），并配合处理中心跳续租
+export const IM_INBOUND_CLAIM_LEASE_MS = 600_000;
+export const IM_INBOUND_HEARTBEAT_MS = 15_000;
 export const IM_INBOUND_MAX_ATTEMPTS = 4;
 export const IM_INBOUND_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000] as const;
 
@@ -159,113 +161,175 @@ export class ImInboundWorker {
     };
   }
 
-  private async claimDue(now: Date): Promise<Array<Record<string, unknown>>> {
-    const claimed: Array<Record<string, unknown>> = [];
+  private async claimOne(now: Date): Promise<Record<string, unknown> | null> {
     const leaseExpiry = new Date(now.getTime() - IM_INBOUND_CLAIM_LEASE_MS);
-    for (let i = 0; i < IM_INBOUND_BATCH_SIZE; i += 1) {
-      const claimToken = `${this.workerId}:${crypto.randomBytes(6).toString('hex')}`;
-      const doc = (await ImInboundEvent.findOneAndUpdate(
-        {
-          nextRetryAt: { $lte: now },
-          $or: [
-            { status: 'PENDING' },
-            { status: 'FAILED' },
-            { status: 'PROCESSING', claimedAt: { $lte: leaseExpiry } },
-          ],
-        },
-        { $set: { status: 'PROCESSING', claimedAt: now, claimedBy: claimToken } },
-        { returnDocument: 'after', sort: { nextRetryAt: 1 } },
-      ).lean()) as Record<string, unknown> | null;
-      if (!doc) break;
-      claimed.push(doc);
+    const claimToken = `${this.workerId}:${crypto.randomBytes(8).toString('hex')}`;
+    return (await ImInboundEvent.findOneAndUpdate(
+      {
+        nextRetryAt: { $lte: now },
+        $or: [
+          { status: 'PENDING' },
+          { status: 'FAILED' },
+          { status: 'PROCESSING', claimedAt: { $lte: leaseExpiry } },
+        ],
+      },
+      { $set: { status: 'PROCESSING', claimedAt: now, claimedBy: claimToken } },
+      { returnDocument: 'after', sort: { nextRetryAt: 1 } },
+    ).lean()) as Record<string, unknown> | null;
+  }
+
+  /** 条件续租 claim：仅当前 claim token 持有者可延长 claimedAt；失败表示已被其它 Worker 重认领 */
+  private async renewClaim(event: Record<string, unknown>, now: Date): Promise<boolean> {
+    const updated = await ImInboundEvent.updateOne(
+      this.claimFilter(event),
+      { $set: { claimedAt: now } },
+    );
+    if ((updated.modifiedCount ?? 0) > 0) {
+      event.claimedAt = now;
+      return true;
     }
-    return claimed;
+    return false;
   }
 
   async processDue(now: Date = this.nowFn()): Promise<number> {
-    const claimed = await this.claimDue(now);
     let processed = 0;
-    for (const event of claimed) {
-      const eventId = String(event._id);
-      try {
-        const connection = await ImAppConnection.findOne({
-          _id: event.appConnectionId,
-        }).lean();
-        if (!connection || connection.deletedAt || !connection.enabled) {
-          await this.markTerminal(event, 'SKIPPED', IM_INTERNAL_REASONS.IM_CONNECTION_DISABLED, now);
-          processed += 1;
-          continue;
-        }
-        const sensitive = await readImInboundSensitive(eventId, () => this.getRedisClientForWorker());
-        const router =
-          this.deps.router ?? (await import('./im-message-router.js')).imMessageRouter;
-        const outcome = await router.routeEvent(
-          {
-            ...(event.payload as Record<string, unknown>),
-            ...(sensitive ?? {}),
-            _id: eventId,
-            imUserBindingId: event.imUserBindingId,
-          },
-          connection as unknown as Record<string, unknown>,
-        );
-        if (outcome.status === 'SKIPPED') {
-          await this.markTerminal(
-            event,
-            'SKIPPED',
-            outcome.errorCode ?? null,
-            now,
-          );
-        } else {
-          await this.markTerminal(event, 'DONE', null, now);
-        }
-        processed += 1;
-      } catch (err) {
-        const attempts = Number(event.attempts ?? 0) + 1;
-        const code = this.sanitizeErrorCode(err);
-        if (attempts >= IM_INBOUND_MAX_ATTEMPTS) {
-          const updated = await ImInboundEvent.updateOne(
-            this.claimFilter(event),
-            {
-              $set: {
-                status: 'DEAD_LETTER',
-                attempts,
-                lastErrorCode: code,
-                processedAt: now,
-                claimedAt: null,
-                claimedBy: null,
-              },
-            },
-          );
-          if (updated.modifiedCount ?? 0) {
-            await deleteImInboundSensitive(eventId, () => this.getRedisClientForWorker());
-            log.error({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound dead-lettered');
-          } else {
-            log.warn({ inboundEventId: eventId }, 'im inbound claim lost before dead-letter update');
-          }
-        } else {
-          const delay = IM_INBOUND_RETRY_DELAYS_MS[Math.min(attempts - 1, IM_INBOUND_RETRY_DELAYS_MS.length - 1)];
-          const updated = await ImInboundEvent.updateOne(
-            this.claimFilter(event),
-            {
-              $set: {
-                status: 'FAILED',
-                attempts,
-                lastErrorCode: code,
-                nextRetryAt: new Date(now.getTime() + delay),
-                claimedAt: null,
-                claimedBy: null,
-              },
-            },
-          );
-          if (updated.modifiedCount ?? 0) {
-            log.warn({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound processing failed; retry scheduled');
-          } else {
-            log.warn({ inboundEventId: eventId }, 'im inbound claim lost before retry update');
-          }
-        }
-      }
+    // 逐条认领并立即处理，禁止一次性预认领大批事件后长时间排队导致租约过期重复消费
+    for (let i = 0; i < IM_INBOUND_BATCH_SIZE; i += 1) {
+      const event = await this.claimOne(now);
+      if (!event) break;
+      await this.processClaimedEvent(event, now);
+      processed += 1;
     }
     return processed;
+  }
+
+  private async processClaimedEvent(event: Record<string, unknown>, now: Date): Promise<void> {
+    const eventId = String(event._id);
+    let claimLost = false;
+    let heartbeatPromise: Promise<void> | null = null;
+    let heartbeat: NodeJS.Timeout | null = null;
+    const startHeartbeat = () => {
+      if (heartbeat) clearInterval(heartbeat);
+      heartbeat = setInterval(() => {
+        heartbeatPromise = this.renewClaim(event, this.nowFn())
+          .then((ok) => {
+            if (!ok) claimLost = true;
+          })
+          .catch(() => {
+            claimLost = true;
+          });
+      }, IM_INBOUND_HEARTBEAT_MS);
+      heartbeat.unref?.();
+    };
+    const stopHeartbeat = async () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      if (heartbeatPromise) {
+        await heartbeatPromise.catch(() => undefined);
+        heartbeatPromise = null;
+      }
+    };
+    startHeartbeat();
+
+    try {
+      const connection = await ImAppConnection.findOne({
+        _id: event.appConnectionId,
+      }).lean();
+      if (!connection || connection.deletedAt || !connection.enabled) {
+        await stopHeartbeat();
+        await this.markTerminal(event, 'SKIPPED', IM_INTERNAL_REASONS.IM_CONNECTION_DISABLED, now);
+        return;
+      }
+      const sensitive = await readImInboundSensitive(eventId, () => this.getRedisClientForWorker());
+      const payload = (event.payload ?? {}) as Record<string, unknown>;
+      if (payload.sensitiveSidecarRequired === true && !sensitive) {
+        // 应有正文/动作载荷的 sidecar 缺失/淘汰：按可重试失败处理，禁止以空内容 DONE 丢失事件
+        throw new Error(IM_INTERNAL_REASONS.IM_INBOUND_SENSITIVE_UNAVAILABLE);
+      }
+      if (claimLost) {
+        log.warn({ inboundEventId: eventId }, 'im inbound claim lost before routing; skip side effects');
+        return;
+      }
+      // 副作用前复核 claim 所有权（条件续租）；丢失则不执行路由/发送
+      await stopHeartbeat();
+      const stillOwned = await this.renewClaim(event, this.nowFn());
+      if (!stillOwned) {
+        log.warn({ inboundEventId: eventId }, 'im inbound claim lost before side effects');
+        return;
+      }
+      // 路由/唤醒可能耗时超过租约：恢复心跳持续条件续租 claimedAt
+      startHeartbeat();
+      const router =
+        this.deps.router ?? (await import('./im-message-router.js')).imMessageRouter;
+      const outcome = await router.routeEvent(
+        {
+          ...payload,
+          ...(sensitive ?? {}),
+          _id: eventId,
+          imUserBindingId: event.imUserBindingId,
+        },
+        connection as unknown as Record<string, unknown>,
+      );
+      await stopHeartbeat();
+      if (claimLost) {
+        log.warn({ inboundEventId: eventId }, 'im inbound claim lost during routing; skip terminal overwrite');
+        return;
+      }
+      if (outcome.status === 'SKIPPED') {
+        await this.markTerminal(event, 'SKIPPED', outcome.errorCode ?? null, now);
+      } else {
+        await this.markTerminal(event, 'DONE', null, now);
+      }
+    } catch (err) {
+      await stopHeartbeat();
+      const attempts = Number(event.attempts ?? 0) + 1;
+      const code = this.sanitizeErrorCode(err);
+      if (attempts >= IM_INBOUND_MAX_ATTEMPTS) {
+        const updated = await ImInboundEvent.updateOne(
+          this.claimFilter(event),
+          {
+            $set: {
+              status: 'DEAD_LETTER',
+              attempts,
+              lastErrorCode: code,
+              processedAt: now,
+              claimedAt: null,
+              claimedBy: null,
+            },
+          },
+        );
+        if (updated.modifiedCount ?? 0) {
+          await deleteImInboundSensitive(eventId, () => this.getRedisClientForWorker());
+          log.error({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound dead-lettered');
+        } else {
+          log.warn({ inboundEventId: eventId }, 'im inbound claim lost before dead-letter update');
+        }
+      } else {
+        const delay = IM_INBOUND_RETRY_DELAYS_MS[Math.min(attempts - 1, IM_INBOUND_RETRY_DELAYS_MS.length - 1)];
+        const updated = await ImInboundEvent.updateOne(
+          this.claimFilter(event),
+          {
+            $set: {
+              status: 'FAILED',
+              attempts,
+              lastErrorCode: code,
+              nextRetryAt: new Date(now.getTime() + delay),
+              claimedAt: null,
+              claimedBy: null,
+            },
+          },
+        );
+        if (updated.modifiedCount ?? 0) {
+          log.warn({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound processing failed; retry scheduled');
+        } else {
+          log.warn({ inboundEventId: eventId }, 'im inbound claim lost before retry update');
+        }
+      }
+    } finally {
+      await stopHeartbeat();
+    }
   }
 
   private sanitizeErrorCode(err: unknown): string {

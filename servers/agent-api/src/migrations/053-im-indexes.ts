@@ -52,6 +52,15 @@ export const IM_INDEXES = [
   },
   {
     collection: 'imuserbindings',
+    keys: { tenantId: 1, userId: 1, appConnectionId: 1, platform: 1 },
+    options: {
+      name: 'uniq_im_user_binding_wechat_user_active',
+      unique: true,
+      partialFilterExpression: { status: 'ACTIVE', platform: 'WECHAT' },
+    },
+  },
+  {
+    collection: 'imuserbindings',
     keys: { appConnectionId: 1, status: 1, platform: 1 },
     options: { name: 'im_user_binding_connection_status_platform' },
   },
@@ -86,6 +95,15 @@ export const IM_INDEXES = [
     collection: 'imconversationmappings',
     keys: { tenantId: 1, appConnectionId: 1, platform: 1, channelId: 1, threadKey: 1, userId: 1, status: 1 },
     options: { name: 'idx_im_conversation_active' },
+  },
+  {
+    collection: 'imconversationmappings',
+    keys: { tenantId: 1, appConnectionId: 1, platform: 1, channelId: 1, threadKey: 1, userId: 1 },
+    options: {
+      name: 'uniq_im_conversation_mapping_active',
+      unique: true,
+      partialFilterExpression: { status: 'ACTIVE' },
+    },
   },
   {
     collection: 'imconversationmappings',

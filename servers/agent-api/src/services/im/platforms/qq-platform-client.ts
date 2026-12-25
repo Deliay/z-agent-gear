@@ -58,10 +58,32 @@ export const qqPlatformClient: ImPlatformClient = {
     try {
       const token = await qqAccessToken(connection, credentials);
       if (!token) return { ok: false, errorCode: 'IM_PLATFORM_REJECTED', errorKind: 'rejected', retryable: false };
-      const target = input.channelId && input.channelId !== '*' ? input.channelId : input.externalUserId;
-      const path = input.channelId && input.channelId !== '*'
-        ? `${this.baseUrl()}/v2/groups/${target}/messages`
-        : `${this.baseUrl()}/v2/users/${target}/messages`;
+      const targetKind =
+        input.targetKind ??
+        (input.channelId && input.channelId !== '*'
+          ? 'GROUP'
+          : 'USER');
+      const channelTarget = input.channelId && input.channelId !== '*' ? input.channelId : '';
+      const userTarget = input.externalUserId || (input.channelId && input.channelId !== '*' ? input.channelId : '');
+      let path = '';
+      if (targetKind === 'CHANNEL') {
+        if (!channelTarget) {
+          return { ok: false, errorCode: 'IM_PLATFORM_REJECTED', errorKind: 'rejected', retryable: false };
+        }
+        // QQ 官方频道（guild channel）消息端点为 /channels/{channel_id}/messages
+        path = `${this.baseUrl()}/channels/${channelTarget}/messages`;
+      } else if (targetKind === 'GROUP') {
+        if (!channelTarget) {
+          return { ok: false, errorCode: 'IM_PLATFORM_REJECTED', errorKind: 'rejected', retryable: false };
+        }
+        path = `${this.baseUrl()}/v2/groups/${channelTarget}/messages`;
+      } else {
+        if (!userTarget) {
+          return { ok: false, errorCode: 'IM_PLATFORM_REJECTED', errorKind: 'rejected', retryable: false };
+        }
+        // QQ 官方 C2C 私聊端点为 /v2/users/{openid}/messages
+        path = `${this.baseUrl()}/v2/users/${userTarget}/messages`;
+      }
       const body: Record<string, unknown> = {
         content: input.text,
         msg_type: 0,

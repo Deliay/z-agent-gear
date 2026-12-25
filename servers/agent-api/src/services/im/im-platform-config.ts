@@ -54,6 +54,26 @@ export const REQUIRED_PUBLIC_CONFIG_KEYS: Record<ImPlatform, string[]> = {
   WECHAT: [],
 };
 
+/** 按实际配置判断 OAuth 是否可用（Slack 必须有 clientId + clientSecret；飞书有 appId + appSecret） */
+export function isOAuthConfigured(
+  platform: ImPlatform,
+  publicConfig: Record<string, unknown> | null | undefined,
+  credentials: string[] | Record<string, string> | null | undefined,
+): boolean {
+  const has = (key: string): boolean => {
+    if (Array.isArray(credentials)) return credentials.includes(key);
+    if (!credentials || typeof credentials !== 'object') return false;
+    return Boolean(credentials[key] && String(credentials[key]).trim());
+  };
+  if (platform === 'SLACK') {
+    return Boolean(String(publicConfig?.clientId ?? '').trim()) && has('clientSecret');
+  }
+  if (platform === 'FEISHU') {
+    return Boolean(String(publicConfig?.appId ?? '').trim()) && has('appSecret');
+  }
+  return false;
+}
+
 export function requiredCredentialKeys(platform: ImPlatform, mode: ImConnectionMode): string[] {
   switch (platform) {
     case 'SLACK':

@@ -67,6 +67,11 @@ const NEED_MOCK_DB = NEED_MOCK || NEED_DB;
 const NEED_MOCK_DB_REDIS = NEED_MOCK || NEED_DB || NEED_REDIS;
 const T = 60_000;
 
+async function dbOrNull(collection: string, filter: Record<string, unknown>): Promise<Record<string, any> | null> {
+  const db = await getDb();
+  return (await db.collection(collection).findOne(filter)) as Record<string, any> | null;
+}
+
 let tracker: ImCleanupTracker = createTracker();
 let mock: ImPlatformMock | null = null;
 
@@ -93,6 +98,7 @@ async function createSlackWithSecret(
   token: string,
   headers?: Record<string, string>,
   mode: 'EVENTS_API' | 'SOCKET_MODE' = 'EVENTS_API',
+  extra: { publicConfig?: Record<string, unknown>; credentials?: Array<{ key: string; secret: string }> } = {},
 ): Promise<{ connection: any; secret: string; botToken: string; appToken?: string }> {
   const secret = `sign-${crypto.randomBytes(8).toString('hex')}`;
   const botToken = `xoxb-${crypto.randomBytes(4).toString('hex')}`;
@@ -103,10 +109,12 @@ async function createSlackWithSecret(
       platform: 'SLACK',
       name: `slack-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       mode,
+      ...(extra.publicConfig ? { publicConfig: extra.publicConfig } : {}),
       credentials: [
         { key: 'botToken', secret: botToken },
         { key: 'signingSecret', secret },
         ...(mode === 'SOCKET_MODE' ? [{ key: 'appToken', secret: appToken }] : []),
+        ...(extra.credentials ?? []),
       ],
     },
     headers,
@@ -264,12 +272,11 @@ async function bindViaQqLink(params: {
   const signed = signQqRequest(params.botSecret, {
     op: 0,
     id: `qq-link-${params.tag ?? crypto.randomBytes(4).toString('hex')}`,
-    t: 'MESSAGE_CREATE',
+    t: 'C2C_MESSAGE_CREATE',
     d: {
       id: `qq-msg-${crypto.randomBytes(4).toString('hex')}`,
       content: `/zag link ${codeData.generateImUserLinkCode.code}`,
-      author: { id: params.externalUserId, username: 'QQUser' },
-      channel_id: params.externalUserId,
+      author: { user_openid: params.externalUserId, username: 'QQUser' },
     },
   });
   const res = await postImCallback(params.connectionId, '/qq/events', signed.rawBody, signed.headers);
@@ -693,6 +700,12 @@ describe('API-IM 契约集成', () => {
     // 非发起人不可读扫码会话
     expect((await gqlError(IM_QUERIES.wechatQrAuthSession, { qrId }, other.user.token, other.headers)).message).toBe('IM_QR_AUTH_NOT_FOUND');
 
+    // 同用户已有 ACTIVE 微信绑定时，扫另一个 ilink_user_id 必须冲突，禁止产生多 ACTIVE / 多 poller
+    mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-a2', ilink_bot_id: 'ilink-bot-a2', ilink_user_id: 'wx-user-a2' }]);
+    const startedA2 = await gql<{ startWechatQrAuth: any }>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, user.token, adminHeaders);
+    expect((await gqlError(IM_QUERIES.wechatQrAuthSession, { qrId: startedA2.startWechatQrAuth.qrId }, user.token, adminHeaders)).message).toBe('IM_BINDING_CONFLICT');
+    expect(await db.collection('imuserbindings').countDocuments({ tenantId: oid(team.tenantId), userId: oid(user.userId), platform: 'WECHAT', status: 'ACTIVE' })).toBe(1);
+
     // 同 ilink_user_id 已被 A 绑定 → B 扫码确认冲突
     mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-conflict', ilink_bot_id: 'ilink-bot-2', ilink_user_id: 'wx-user-a' }]);
     const startedB = await gql<{ startWechatQrAuth: any }>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, other.user.token, other.headers);
@@ -724,17 +737,34 @@ describe('API-IM 契约集成', () => {
     expect(await getRedis().get(`im:gateway:lease:wechat:${String(bindingB._id)}`)).toBeTruthy();
   });
 
-  it.skipIf(NEED_MOCK_DB_REDIS)('API-IM5 OAuth 绑定 start/callback/state 一次性/不支持平台', async () => {
+  it.skipIf(NEED_MOCK_DB_REDIS)('API-IM5 OAuth 绑定 start/callback/state 一次性/不支持平台/配置缺失门禁', async () => {
     mock = await startImPlatformMockServer();
     const user = await createFrontUser();
     tracker.userIds.push(user.userId);
-    const slack = await createSlackWithSecret(user.token);
+    // 缺少 clientId/clientSecret 的 Slack 接入不得展示或启动 OAuth
+    const unconfigured = await createSlackWithSecret(user.token);
+    const bindableUnconfigured = await gql<{ imBindableApps: any[] }>(IM_QUERIES.imBindableApps, undefined, user.token);
+    const unconfApp = bindableUnconfigured.imBindableApps.find((a: any) => a.appConnectionId === unconfigured.connection.id);
+    expect(unconfApp.bindMethods).toEqual(['LINK_CODE']);
+    expect((await gqlError(IM_MUTATIONS.startImOAuthBinding, { appConnectionId: unconfigured.connection.id }, user.token)).message).toBe('IM_OAUTH_NOT_SUPPORTED');
+
+    const slack = await createSlackWithSecret(user.token, undefined, 'EVENTS_API', {
+      publicConfig: { clientId: 'cid-im5' },
+      credentials: [{ key: 'clientSecret', secret: 'cs-im5' }],
+    });
+    const bindableConfigured = await gql<{ imBindableApps: any[] }>(IM_QUERIES.imBindableApps, undefined, user.token);
+    const confApp = bindableConfigured.imBindableApps.find((a: any) => a.appConnectionId === slack.connection.id);
+    expect(confApp.bindMethods).toEqual(['LINK_CODE', 'OAUTH']);
     const start = await gql<{ startImOAuthBinding: any }>(
       IM_MUTATIONS.startImOAuthBinding,
       { appConnectionId: slack.connection.id },
       user.token,
     );
     const authorizeUrl = new URL(start.startImOAuthBinding.authorizeUrl);
+    // 官方 OAuth v2 根域授权地址，且 client_id 非空
+    expect(authorizeUrl.pathname.endsWith('/oauth/v2/authorize')).toBe(true);
+    expect(authorizeUrl.pathname).not.toContain('/api/oauth/');
+    expect(authorizeUrl.searchParams.get('client_id')).toBe('cid-im5');
     const state = authorizeUrl.searchParams.get('state') ?? '';
     expect(state).toBeTruthy();
     const res = await fetch(`${AGENT_API_BASE}/api/im/oauth/${slack.connection.id}/callback?code=test-code&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
@@ -751,6 +781,14 @@ describe('API-IM 契约集成', () => {
 
     const tampered = await fetch(`${AGENT_API_BASE}/api/im/oauth/${slack.connection.id}/callback?code=test-code&state=not-valid`, { redirect: 'manual' });
     expect(tampered.headers.get('location')).toContain('imBind=error');
+
+    // 平台 exchange 返回 401/失败时回调不成功绑定
+    const start2 = await gql<{ startImOAuthBinding: any }>(IM_MUTATIONS.startImOAuthBinding, { appConnectionId: slack.connection.id }, user.token);
+    const state2 = new URL(start2.startImOAuthBinding.authorizeUrl).searchParams.get('state') ?? '';
+    mock.setHandler('/oauth.v2.access', () => ({ status: 401, body: { ok: false, error: 'invalid_client' } }));
+    const failedExchange = await fetch(`${AGENT_API_BASE}/api/im/oauth/${slack.connection.id}/callback?code=bad-code&state=${encodeURIComponent(state2)}`, { redirect: 'manual' });
+    expect(failedExchange.status).toBe(302);
+    expect(failedExchange.headers.get('location')).toContain('imBind=error');
 
     const qq = await createQqWithSecret(user.token);
     expect((await gqlError(IM_MUTATIONS.startImOAuthBinding, { appConnectionId: qq.connection.id }, user.token)).message).toBe('IM_OAUTH_NOT_SUPPORTED');
@@ -860,6 +898,25 @@ describe('API-IM 契约集成', () => {
     const tested = await gql<any>(IM_MUTATIONS.testBotImChannelBinding, { id: dmBinding.id }, user.token, w1Headers);
     expect(tested.testBotImChannelBinding.success).toBe(true);
     expect(mock.requests.some((r) => r.path.endsWith('/chat.postMessage') && r.json?.channel === 'dm-1')).toBe(true);
+    // QQ 官方目标路径：群走 /v2/groups/{group_openid}/messages，频道走 /channels/{channel_id}/messages
+    const qq = await createQqWithSecret(user.token, globalHeaders);
+    tracker.connectionIds.push(qq.connection.id);
+    const qqGroup = await gql<any>(IM_MUTATIONS.createBotImChannelBinding, {
+      botId: bot.id,
+      input: { appConnectionId: qq.connection.id, routeType: 'GROUP', channelId: 'qq-group-6' },
+    }, user.token, w1Headers);
+    tracker.channelBindingIds.push(qqGroup.createBotImChannelBinding.id);
+    const testedQqGroup = await gql<any>(IM_MUTATIONS.testBotImChannelBinding, { id: qqGroup.createBotImChannelBinding.id }, user.token, w1Headers);
+    expect(testedQqGroup.testBotImChannelBinding.success).toBe(true);
+    expect(mock.requests.some((r) => r.path.endsWith('/v2/groups/qq-group-6/messages'))).toBe(true);
+    const qqChannel = await gql<any>(IM_MUTATIONS.createBotImChannelBinding, {
+      botId: bot.id,
+      input: { appConnectionId: qq.connection.id, routeType: 'CHANNEL', channelId: 'guild-channel-6' },
+    }, user.token, w1Headers);
+    tracker.channelBindingIds.push(qqChannel.createBotImChannelBinding.id);
+    const testedQqChannel = await gql<any>(IM_MUTATIONS.testBotImChannelBinding, { id: qqChannel.createBotImChannelBinding.id }, user.token, w1Headers);
+    expect(testedQqChannel.testBotImChannelBinding.success).toBe(true);
+    expect(mock.requests.some((r) => r.path.endsWith('/channels/guild-channel-6/messages'))).toBe(true);
     mock.setHandler('/slack/chat.postMessage', () => ({ status: 500, body: { ok: false } }));
     const failed = await gql<any>(IM_MUTATIONS.testBotImChannelBinding, { id: dmBinding.id }, user.token, w1Headers);
     expect(failed.testBotImChannelBinding.success).toBe(false);
@@ -1037,6 +1094,25 @@ describe('API-IM 契约集成', () => {
     });
     expect((await postImCallback(feishu.connection.id, '/feishu/events', fMsg.rawBody, fMsg.headers)).status).toBe(200);
     await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'Ev-im8-fe' }), 10_000, 200);
+    // Feishu topic 等非 p2p chat_type 归公开 GROUP：未 @Bot 时被忽略，不得命中默认 DM
+    const fTopic = buildFeishuEncryptedBody({
+      verificationToken: feishu.verificationToken, encryptKey: feishu.encryptKey,
+      payload: {
+        token: feishu.verificationToken, schema: '2.0',
+        header: { event_id: 'Ev-im8-fe-topic', event_type: 'im.message.receive_v1' },
+        event: {
+          sender: { sender_id: { open_id: 'ou-topic-8' } },
+          message: { message_id: 'om-topic-8', chat_id: 'oc-topic-8', chat_type: 'topic', message_type: 'text', content: JSON.stringify({ text: 'topic no mention' }) },
+        },
+      },
+    });
+    expect((await postImCallback(feishu.connection.id, '/feishu/events', fTopic.rawBody, fTopic.headers)).status).toBe(200);
+    const topicEvent = await waitFor(async () => {
+      const doc = await db.collection('iminboundevents').findOne({ externalEventId: 'Ev-im8-fe-topic' });
+      return doc?.status === 'SKIPPED' ? doc : null;
+    }, 25_000, 300);
+    expect(topicEvent?.payload).toMatchObject({ routeTypeHint: 'GROUP', mentionBot: false, channelId: 'oc-topic-8' });
+    expect(topicEvent?.lastErrorCode).toBe('IM_CHANNEL_NOT_BOUND');
 
     // QQ OpCode 13 + 合法消息 + 篡改
     const op13 = signQqRequest(qq.botSecret, { op: 13, d: { plain_token: 'pt-8', event_ts: '1700000000' } });
@@ -1052,6 +1128,21 @@ describe('API-IM 契约集成', () => {
     expect((await postImCallback(qq.connection.id, '/qq/events', qqMsg.rawBody, qqMsg.headers)).status).toBe(200);
     await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'qq-ev-8' }), 10_000, 200);
     expect((await postImCallback(qq.connection.id, '/qq/events', qqMsg.rawBody, { ...qqMsg.headers, 'x-signature-ed25519': '0'.repeat(128) })).status).toBe(401);
+    // QQ 官方 v2 私聊/群/频道事件夹具归一化（DM 不把 externalUserId 当 channelId）
+    const qqC2c = signQqRequest(qq.botSecret, {
+      op: 0, id: 'qq-ev-8-c2c', t: 'C2C_MESSAGE_CREATE',
+      d: { id: 'qq-c2c-msg-8', content: 'c2c hi', author: { user_openid: 'qq-c2c-user' } },
+    });
+    expect((await postImCallback(qq.connection.id, '/qq/events', qqC2c.rawBody, qqC2c.headers)).status).toBe(200);
+    const storedC2c = await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'qq-ev-8-c2c' }), 10_000, 200);
+    expect(storedC2c?.payload).toMatchObject({ routeTypeHint: 'DM', channelId: null, externalUserId: 'qq-c2c-user' });
+    const qqGroup = signQqRequest(qq.botSecret, {
+      op: 0, id: 'qq-ev-8-group', t: 'GROUP_AT_MESSAGE_CREATE',
+      d: { id: 'qq-group-msg-8', content: '<@!bot> group hi', group_openid: 'qq-group-openid-8', author: { member_openid: 'qq-group-member' } },
+    });
+    expect((await postImCallback(qq.connection.id, '/qq/events', qqGroup.rawBody, qqGroup.headers)).status).toBe(200);
+    const storedGroup = await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'qq-ev-8-group' }), 10_000, 200);
+    expect(storedGroup?.payload).toMatchObject({ routeTypeHint: 'GROUP', channelId: 'qq-group-openid-8', mentionBot: true });
 
     // WeCom GET echostr + POST encrypted event + 错误签名
     const ts = String(Math.floor(Date.now() / 1000));
@@ -1078,6 +1169,21 @@ describe('API-IM 契约集成', () => {
       token: wecom.tokenSecret, encodingAesKey: wecom.aesKey, message: '<xml><MsgId>wm-bad</MsgId></xml>', timestamp: ts, nonce, badSignature: true,
     });
     expect((await postImCallback(wecom.connection.id, '/wecom/events', wecomBad.rawBody, wecomBad.headers, wecomBad.query)).status).toBe(401);
+    // WeCom 卡片动作 EventKey(Action Token) 不得进入 iminboundevents 任何字段，且回调按加密 XML 返回
+    const wecomActionToken = 'WC-ACTION-TOKEN-SECRET-8';
+    const wecomAction = buildWeComEncryptedBody({
+      token: wecom.tokenSecret,
+      encodingAesKey: wecom.aesKey,
+      message: `<xml><MsgId>wm-act-8</MsgId><FromUserName>wu-8</FromUserName><MsgType>event</MsgType><Event>template_card_event</Event><EventKey><![CDATA[${JSON.stringify({ at: wecomActionToken })}]]></EventKey><ChatId>wu-8</ChatId></xml>`,
+      timestamp: ts,
+      nonce: `${nonce}-act`,
+    });
+    const actionRes = await postImCallback(wecom.connection.id, '/wecom/events', wecomAction.rawBody, wecomAction.headers, wecomAction.query);
+    expect(actionRes.status).toBe(200);
+    expect(actionRes.headers.get('content-type')).toContain('application/xml');
+    expect(await actionRes.text()).toContain('<Encrypt>');
+    const wecomRows = await db.collection('iminboundevents').find({ appConnectionId: oid(wecom.connection.id) }).toArray();
+    expect(JSON.stringify(wecomRows)).not.toContain(wecomActionToken);
 
     // 连接不存在/停用统一拒绝
     expect((await postImCallback(oid().toString(), '/slack/events', s1.rawBody, s1.headers)).status).toBe(401);
@@ -1159,6 +1265,33 @@ describe('API-IM 契约集成', () => {
     const wxEvent = await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'wx-msg-9' }), 25_000, 300);
     expect(String(wxEvent?.imUserBindingId)).toBe(String(wxBinding._id));
     expect(JSON.stringify(wxEvent?.payload ?? {})).not.toContain('ctx-secret-9');
+    expect(wxEvent?.payload?.sensitiveSidecarRequired).toBe(true);
+    // WECHAT 健康按 bindingId 记录并聚合，事件后连接级 lastEventAt 不再恒空
+    await waitFor(async () => {
+      const conns = await gql<{ imAppConnections: any[] }>(IM_QUERIES.imAppConnections, undefined, user.token, headers);
+      const wxConn = conns.imAppConnections.find((c: any) => c.id === wechat.id);
+      return wxConn?.lastEventAt ? wxConn : null;
+    }, 15_000, 300);
+
+    // sidecar 被淘汰/缺失：Worker 必须按可重试失败处理，不能以空内容标记 DONE
+    const missingSidecarId = new oid();
+    await db.collection('iminboundevents').insertOne({
+      _id: missingSidecarId, userId: oid(user.userId), tenantId: oid(user.userId),
+      appConnectionId: oid(slack.connection.id), platform: 'SLACK', externalEventId: 'Ev-missing-sidecar-9',
+      eventKind: 'MESSAGE', status: 'PENDING', attempts: 0, nextRetryAt: new Date(), lastErrorCode: null,
+      payload: {
+        platform: 'SLACK', connectionId: slack.connection.id, externalEventId: 'Ev-missing-sidecar-9',
+        eventKind: 'MESSAGE', externalUserId: 'U-9', channelId: 'D-U-9', routeTypeHint: 'DM',
+        mentionBot: false, sensitiveSidecarRequired: true,
+      },
+      createdAt: new Date(), updatedAt: new Date(),
+    } as never);
+    await getRedis().xadd('im:inbound', '*', 'inboundEventId', String(missingSidecarId), '_meta', '{}');
+    const missingFailed = await waitFor(async () => {
+      const doc = await db.collection('iminboundevents').findOne({ _id: missingSidecarId });
+      return doc?.status === 'FAILED' && doc?.lastErrorCode === 'IM_INBOUND_SENSITIVE_UNAVAILABLE' ? doc : null;
+    }, 25_000, 300);
+    expect(missingFailed.attempts).toBe(1);
   });
 
   it.skipIf(NEED_MOCK_DB_REDIS)('API-IM10 连接级网关租约单活/停用释放/WS 连接', async () => {
@@ -1170,6 +1303,32 @@ describe('API-IM 契约集成', () => {
     await waitForRedisKey(leaseKey, 30_000);
     await waitFor(() => mock!.wsConnectionCount > 0, 20_000, 300);
     expect(mock.wsConnections.get('/slack/ws')?.length ?? 0).toBeGreaterThanOrEqual(1);
+    const ws = mock.wsConnections.get('/slack/ws')![0];
+    await waitFor(() => ws.readyState === 1, 10_000, 100);
+    // Socket Mode 普通事件：先持久化再 ACK
+    ws.send(JSON.stringify({
+      envelope_id: 'env-im10-event', type: 'events_api',
+      payload: {
+        type: 'event_callback', event_id: 'Ev-im10-socket', team_id: 'T1',
+        event: { type: 'message', user: 'U-10', channel: 'D-10', channel_type: 'im', text: 'socket hi', ts: '171.1' },
+      },
+    }));
+    await waitFor(() => mock!.wsMessages.some((m) => m.path === '/slack/ws' && m.text.includes('env-im10-event')), 20_000, 200);
+    expect(await dbOrNull('iminboundevents', { externalEventId: 'Ev-im10-socket' })).toBeTruthy();
+    // Socket Mode interactive：同步解析 Action Token，并在 ACK payload 中返回原卡片更新/toast
+    ws.send(JSON.stringify({
+      envelope_id: 'env-im10-action', type: 'interactive',
+      payload: {
+        type: 'block_actions', trigger_id: 'trig-im10', user: { id: 'U-10' }, channel: { id: 'D-10' },
+        actions: [{ action_id: 'approve', value: JSON.stringify({ at: 'invalid.action.token' }) }],
+        message: { ts: '171.2' },
+      },
+    }));
+    const actionAck = await waitFor(() => mock!.wsMessages.find((m) => m.path === '/slack/ws' && m.text.includes('env-im10-action')), 20_000, 200);
+    const ackJson = JSON.parse(actionAck.text);
+    expect(ackJson.payload).toMatchObject({ replace_original: true });
+    expect(Array.isArray(ackJson.payload.blocks)).toBe(true);
+    expect(JSON.stringify(ackJson.payload)).toContain('操作凭证无效');
     await gql(IM_MUTATIONS.updateImAppConnection, { id: slack.connection.id, input: { enabled: false } }, user.token);
     await waitForRedisKeyGone(leaseKey, 25_000);
   });
@@ -1259,6 +1418,21 @@ describe('API-IM 契约集成', () => {
     expect((await sendEvent('Ev-slash', 'U-11A', 'D-A', 'im', '/unknown')).status).toBe(200);
     await waitSlackRequest((r) => JSON.stringify(r.json ?? {}).includes('未知指令'));
     expect(await db.collection('sessions').countDocuments({ userId: oid(user.userId) })).toBe(beforeSessions);
+
+    // 并发入站同一用户/频道：每会话锁 + ACTIVE 局部唯一索引确保只产生一份 ACTIVE 映射
+    await Promise.all([
+      sendEvent('Ev-conc-1', 'U-11A', 'D-CONC-11', 'im', '并发一'),
+      sendEvent('Ev-conc-2', 'U-11A', 'D-CONC-11', 'im', '并发二'),
+    ]);
+    const concMapping = await waitFor(async () => db.collection('imconversationmappings').findOne({
+      userId: oid(user.userId), channelId: 'D-CONC-11', status: 'ACTIVE',
+    }), 25_000, 300);
+    await waitFor(async () => {
+      const doneCount = await db.collection('iminboundevents').countDocuments({ externalEventId: { $in: ['Ev-conc-1', 'Ev-conc-2'] }, status: { $in: ['DONE', 'SKIPPED'] } });
+      return doneCount >= 2 ? doneCount : null;
+    }, 25_000, 300);
+    expect(await db.collection('imconversationmappings').countDocuments({ userId: oid(user.userId), channelId: 'D-CONC-11', status: 'ACTIVE' })).toBe(1);
+    expect(concMapping).toBeTruthy();
   });
 
   it.skipIf(NEED_MOCK_DB_REDIS)('API-IM12 入站权限与可用性：无工作区权脱敏/全局只读 Hosted 放行/未绑定引导', async () => {
@@ -1495,6 +1669,8 @@ describe('API-IM 契约集成', () => {
     const qq = await createQqWithSecret(user.token);
     const qqBinding = await bindViaQqLink({ token: user.token, headers: undefined, connectionId: qq.connection.id, botSecret: qq.botSecret, externalUserId: 'qquser-15' });
     tracker.bindingIds.push(String(qqBinding._id));
+    // 入站白名单载荷保留 displayName（非敏感可恢复字段），/zag link 绑定后昵称不丢失
+    expect(qqBinding.displayName).toBe('QQUser');
 
     const sessionId = oid();
     tracker.sessionIds.push(String(sessionId));
@@ -1588,7 +1764,7 @@ describe('API-IM 契约集成', () => {
     await seedOutbox({ userId: user.userId, tenantId: user.userId, workspaceId, eventId: eQq, eventType: 'todo.created', category: 'PERMISSION_REQUEST', payload: payloadBase(eQq), deliveries: [] } as never);
     await wakeWorker(String((await findOutbox(eQq))?._id), eQq);
     const qqReq = await waitFor(
-      () => mock!.requests.find((r) => /\/qq\/v2\/users\/qquser-15\/messages$/.test(r.path) && r.json?.content),
+      () => mock!.requests.find((r) => /\/qq\/v2\/users\/qquser-15\/messages$/.test(r.path) && String(r.json?.content ?? '').includes('/approve')),
       30_000,
       300,
     );
@@ -1928,6 +2104,11 @@ describe('API-IM 契约集成', () => {
       const afterReject = await db.collection('workflowinstances').findOne({ _id: oid(instance.id) });
       expect(afterReject?.nodes.find((n: any) => n.nodeId === reviewNodeId)?.status).toBe('REJECT');
       expect(afterReject?.nodes.find((n: any) => n.nodeId === firstNodeId)?.status).toBe('REWORK');
+      // 敏感红线：iminboundevents 全部字段不得包含原始 Action Token / 短码
+      const auditRows = await db.collection('iminboundevents').find({ appConnectionId: oid(slack.connection.id) }).toArray();
+      const auditText = JSON.stringify(auditRows);
+      expect(auditText).not.toContain(firstApprove);
+      expect(auditText).not.toContain(rejectCode);
 
       // 不可用实例（控制器离线）→ unavailable + 接续深链，不归类已处理
       const instance2 = await instantiateWorkflow(user.token, workflowInstantiateInput({ controllerId: fakeController.controllerId, workspaceId: wdId, name: `im18b-${Date.now().toString(36)}`, nodes: simpleWorkflowNodes() }));
@@ -2113,9 +2294,9 @@ describe('API-IM 契约集成', () => {
   it.skipIf(NEED_DB)('API-IM21 迁移 053 索引/契约 introspection/既有索引与鉴权回归', async () => {
     const expected = [
       'im_app_connection_tenant_id', 'uniq_im_app_connection_tenant_platform_name', 'im_app_connection_tenant_enabled_deleted', 'im_app_connection_user_created',
-      'im_user_binding_tenant_id', 'uniq_im_user_binding_external', 'im_user_binding_user_status_platform', 'im_user_binding_connection_status_platform',
+      'im_user_binding_tenant_id', 'uniq_im_user_binding_external', 'im_user_binding_user_status_platform', 'im_user_binding_connection_status_platform', 'uniq_im_user_binding_wechat_user_active',
       'bot_im_channel_binding_tenant_id', 'uniq_bot_im_channel_binding_route', 'bot_im_channel_binding_workspace_bot', 'bot_im_channel_binding_connection_enabled',
-      'im_conversation_mapping_tenant_id', 'idx_im_conversation_active', 'im_conversation_mapping_bot_session_status', 'im_conversation_mapping_workspace_updated',
+      'im_conversation_mapping_tenant_id', 'idx_im_conversation_active', 'uniq_im_conversation_mapping_active', 'im_conversation_mapping_bot_session_status', 'im_conversation_mapping_workspace_updated',
       'im_inbound_event_tenant_id', 'uniq_im_inbound_event_external', 'im_inbound_event_status_next_retry', 'ttl_im_inbound_event_created_at',
     ];
     const collections = ['imappconnections', 'imuserbindings', 'botimchannelbindings', 'imconversationmappings', 'iminboundevents'];
@@ -2127,6 +2308,10 @@ describe('API-IM 契约集成', () => {
     for (const name of expected) expect(allNames).toContain(name);
     const appIdxs = await listIndexes('imappconnections');
     expect(appIdxs.find((i: any) => i.name === 'uniq_im_app_connection_tenant_platform_name')).toMatchObject({ unique: true, partialFilterExpression: { deletedAt: null } });
+    const bindingIdxs = await listIndexes('imuserbindings');
+    expect(bindingIdxs.find((i: any) => i.name === 'uniq_im_user_binding_wechat_user_active')).toMatchObject({ unique: true, partialFilterExpression: { status: 'ACTIVE', platform: 'WECHAT' } });
+    const mappingIdxs = await listIndexes('imconversationmappings');
+    expect(mappingIdxs.find((i: any) => i.name === 'uniq_im_conversation_mapping_active')).toMatchObject({ unique: true, partialFilterExpression: { status: 'ACTIVE' } });
     const inboundIdx = await listIndexes('iminboundevents');
     expect(inboundIdx.find((i: any) => i.name === 'ttl_im_inbound_event_created_at')?.expireAfterSeconds).toBe(604800);
     const outboxIdx = await listIndexes('notificationoutbox');

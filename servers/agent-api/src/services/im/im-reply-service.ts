@@ -20,11 +20,39 @@ export interface ImReplyTarget {
   connection: Record<string, unknown>;
   binding?: Record<string, unknown> | null;
   platform?: ImPlatform;
+  routeType?: 'DM' | 'GROUP' | 'CHANNEL' | string | null;
+  targetKind?: 'USER' | 'GROUP' | 'CHANNEL';
   channelId?: string | null;
   externalUserId?: string | null;
   threadKey?: string | null;
   messageId?: string | null;
   redactSensitiveContent?: boolean;
+}
+
+function resolveTargetKind(target: ImReplyTarget): 'USER' | 'GROUP' | 'CHANNEL' {
+  if (target.targetKind) return target.targetKind;
+  if (target.routeType === 'CHANNEL') return 'CHANNEL';
+  if (target.routeType === 'GROUP') return 'GROUP';
+  if (target.routeType === 'DM') return 'USER';
+  // 未知路由保守按用户私聊，但绝不把 externalUserId 当 channelId
+  return 'USER';
+}
+
+function buildReplyInput(target: ImReplyTarget, text: string): ImSendMessageInput {
+  const platform = (target.platform ?? target.connection.platform) as ImPlatform;
+  const kind = resolveTargetKind(target);
+  // QQ 私聊禁止把 externalUserId 当 channelId；其它平台保留真实频道/会话 ID（Slack D.. / 飞书 chat_id）
+  const channelId =
+    (kind !== 'USER' || platform !== 'QQ') && target.channelId && target.channelId !== '*'
+      ? target.channelId
+      : undefined;
+  return {
+    targetKind: kind,
+    channelId,
+    externalUserId: target.externalUserId,
+    threadKey: target.threadKey,
+    text,
+  };
 }
 
 function decryptMemberCredential(encrypted: unknown): Record<string, string> {
@@ -78,13 +106,8 @@ export class ImReplyService {
   async sendText(target: ImReplyTarget, text: string): Promise<{ ok: boolean; messageId?: string | null }> {
     const { credentials, contextToken, platform, connection } = await this.resolveCredentials(target);
     const client = getImPlatformClient(platform);
-    const channelId =
-      target.channelId && target.channelId !== '*' ? target.channelId : target.externalUserId;
     const input: ImSendMessageInput = {
-      channelId,
-      externalUserId: target.externalUserId,
-      threadKey: target.threadKey,
-      text,
+      ...buildReplyInput(target, text),
       ...(contextToken ? { contextToken } : {}),
       ...(target.messageId && platform === 'QQ' ? { replyToMessageId: target.messageId } : {}),
     };
@@ -160,8 +183,7 @@ export class ImReplyService {
   ): Promise<void> {
     const { credentials, contextToken, platform, connection } = await this.resolveCredentials(target);
     const client = getImPlatformClient(platform);
-    const channelId =
-      target.channelId && target.channelId !== '*' ? target.channelId : target.externalUserId;
+    const baseInput = buildReplyInput(target, '');
     const cacheKey = target.mappingId ? `im:progress:msg:${target.mappingId}` : null;
     let cachedMessageId: string | null = null;
     if (cacheKey) {
@@ -175,18 +197,14 @@ export class ImReplyService {
     const supportsEdit = platform === 'SLACK' || platform === 'FEISHU' || platform === 'WECOM';
     if (supportsEdit && cachedMessageId) {
       const edited = await client.editMessage(connection as never, credentials, cachedMessageId, {
-        channelId,
-        externalUserId: target.externalUserId,
-        threadKey: target.threadKey,
+        ...baseInput,
         text: outboundText,
         ...(contextToken ? { contextToken } : {}),
       });
       if (edited.ok) return;
     }
     const sent = await client.sendMessage(connection as never, credentials, {
-      channelId,
-      externalUserId: target.externalUserId,
-      threadKey: target.threadKey,
+      ...baseInput,
       text: outboundText,
       ...(contextToken ? { contextToken } : {}),
       ...(target.messageId && platform === 'QQ' ? { replyToMessageId: target.messageId } : {}),
@@ -218,6 +236,7 @@ export class ImReplyService {
       connection: connection as unknown as Record<string, unknown>,
       binding,
       platform,
+      routeType: (mapping.routeType as string) ?? 'DM',
       channelId: mapping.channelId as string,
       externalUserId: binding?.externalUserId as string | undefined,
       threadKey: (mapping.threadKey as string | null) ?? null,

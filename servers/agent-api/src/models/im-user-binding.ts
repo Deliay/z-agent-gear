@@ -39,6 +39,15 @@ imUserBindingSchema.index(
   { tenantId: 1, userId: 1, status: 1, platform: 1 },
   { name: 'im_user_binding_user_status_platform' },
 );
+// 同一用户在同一接入/平台下最多一个 ACTIVE 个人微信绑定；并发扫码/归属转移由唯一索引兜底
+imUserBindingSchema.index(
+  { tenantId: 1, userId: 1, appConnectionId: 1, platform: 1 },
+  {
+    name: 'uniq_im_user_binding_wechat_user_active',
+    unique: true,
+    partialFilterExpression: { status: 'ACTIVE', platform: 'WECHAT' },
+  },
+);
 imUserBindingSchema.index(
   { appConnectionId: 1, status: 1, platform: 1 },
   { name: 'im_user_binding_connection_status_platform' },

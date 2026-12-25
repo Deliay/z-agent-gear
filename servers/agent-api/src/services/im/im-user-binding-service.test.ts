@@ -34,6 +34,14 @@ beforeAll(async () => {
     { tenantId: 1, appConnectionId: 1, platform: 1, externalUserId: 1 },
     { unique: true, name: 'uniq_im_user_binding_external' },
   );
+  await ImUserBinding.collection.createIndex(
+    { tenantId: 1, userId: 1, appConnectionId: 1, platform: 1 },
+    {
+      unique: true,
+      name: 'uniq_im_user_binding_wechat_user_active',
+      partialFilterExpression: { status: 'ACTIVE', platform: 'WECHAT' },
+    },
+  );
 }, 60_000);
 
 afterAll(async () => {
@@ -56,9 +64,17 @@ function createRedis() {
       map.delete(key);
       return value;
     },
-    async set(key: string, value: string) {
+    async set(key: string, value: string, _ex?: string, _ttl?: number, nx?: string) {
+      if (nx === 'NX' && map.has(key)) return null;
       map.set(key, value);
       return 'OK';
+    },
+    async eval(script: string, _n: number, key: string, token: string) {
+      if (script.includes("get") && map.get(key) === token) {
+        map.delete(key);
+        return 1;
+      }
+      return 0;
     },
   };
 }
@@ -148,4 +164,56 @@ describe('ImUserBindingService', () => {
     expect(mocks.stopWechat).toHaveBeenCalledWith(String(binding._id));
     await expect(service.revoke(USER_B, TENANT, String(binding._id))).rejects.toThrow('IM_BINDING_NOT_FOUND');
   });
+
+  it('WECHAT 同用户同接入不同 ilink_user_id / 并发他人复用 REVOKED 均只保留一个 ACTIVE', async () => {
+    const redis = createRedis();
+    const service = new ImUserBindingService(() => redis as never);
+    const conn = await ImAppConnection.create({
+      userId: USER_A, tenantId: TENANT, platform: 'WECHAT', name: 'wx-conflict', mode: 'ILINK_POLLING',
+      credentialsEncrypted: null, credentialKeys: [],
+    });
+    const cred = { iv: 'a'.repeat(32), ciphertext: 'b'.repeat(32), tag: 'c'.repeat(32) };
+    const first = await service.upsertActiveBinding({
+      userId: USER_A, tenantId: TENANT, appConnectionId: String(conn._id), platform: 'WECHAT',
+      externalUserId: 'ilink-1', bindMethod: 'QR', wechatCredentialEncrypted: cred,
+      wechatCredentialUpdatedAt: new Date(),
+    });
+    expect(first.status).toBe('ACTIVE');
+    await expect(
+      service.upsertActiveBinding({
+        userId: USER_A, tenantId: TENANT, appConnectionId: String(conn._id), platform: 'WECHAT',
+        externalUserId: 'ilink-2', bindMethod: 'QR', wechatCredentialEncrypted: cred,
+        wechatCredentialUpdatedAt: new Date(),
+      }),
+    ).rejects.toThrow('IM_BINDING_CONFLICT');
+    expect(await ImUserBinding.countDocuments({ tenantId: TENANT, userId: USER_A, platform: 'WECHAT', status: 'ACTIVE' })).toBe(1);
+
+    // 并发两个用户抢同一 REVOKED 标识：仅在无他人 ACTIVE 时成功，最终唯一 ACTIVE 属同一人
+    await ImUserBinding.collection.insertOne({
+      userId: new mongoose.Types.ObjectId(USER_A), tenantId: new mongoose.Types.ObjectId(TENANT),
+      appConnectionId: conn._id, platform: 'SLACK', externalUserId: 'race-ext', displayName: null,
+      bindMethod: 'LINK_CODE', status: 'REVOKED', boundAt: new Date(), revokedAt: new Date(),
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+    const slackConn = await createConnection();
+    await ImUserBinding.updateOne(
+      { externalUserId: 'race-ext' },
+      { $set: { appConnectionId: slackConn._id, tenantId: TENANT, platform: 'SLACK', status: 'REVOKED' } },
+    );
+    const results = await Promise.allSettled([
+      service.upsertActiveBinding({
+        userId: USER_A, tenantId: TENANT, appConnectionId: String(slackConn._id), platform: 'SLACK',
+        externalUserId: 'race-ext', bindMethod: 'LINK_CODE',
+      }),
+      service.upsertActiveBinding({
+        userId: USER_B, tenantId: TENANT, appConnectionId: String(slackConn._id), platform: 'SLACK',
+        externalUserId: 'race-ext', bindMethod: 'LINK_CODE',
+      }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    const active = await ImUserBinding.find({ externalUserId: 'race-ext', status: 'ACTIVE' }).lean();
+    expect(active).toHaveLength(1);
+  });
+
 });

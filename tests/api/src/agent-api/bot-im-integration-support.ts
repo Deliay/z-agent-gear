@@ -447,6 +447,7 @@ export interface ImMockRequestRecord {
 export interface ImPlatformMock {
   requests: ImMockRequestRecord[];
   wsConnections: Map<string, WebSocket[]>;
+  wsMessages: Array<{ path: string; text: string; time: number }>;
   wsConnectionCount: number;
   setHandler: (
     pathSuffix: string,
@@ -467,6 +468,8 @@ export async function startImPlatformMockServer(): Promise<ImPlatformMock> {
   const requests: ImMockRequestRecord[] = [];
   const handlers = new Map<string, (req: ImMockRequestRecord) => any>();
   const wsConnections = new Map<string, WebSocket[]>();
+  const wsMessages: Array<{ path: string; text: string; time: number }> = [];
+  const wsPathBySocket = new WeakMap<WebSocket, string>();
   const servers: Server[] = [];
   const wss = new WebSocketServer({ noServer: true });
   const qrStatuses: Array<Record<string, unknown>> = [];
@@ -568,11 +571,18 @@ export async function startImPlatformMockServer(): Promise<ImPlatformMock> {
         const list = wsConnections.get(pathname) ?? [];
         list.push(ws);
         wsConnections.set(pathname, list);
+        wsPathBySocket.set(ws, pathname);
         wss.emit('connection', ws, req);
       });
     });
     wss.on('connection', (ws: WebSocket) => {
-      ws.on('message', () => undefined);
+      ws.on('message', (data: unknown) => {
+        wsMessages.push({
+          path: wsPathBySocket.get(ws) ?? '',
+          text: typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : String(data),
+          time: Date.now(),
+        });
+      });
     });
     servers.push(server);
     void baseUrl;
@@ -581,6 +591,7 @@ export async function startImPlatformMockServer(): Promise<ImPlatformMock> {
   return {
     requests,
     wsConnections,
+    wsMessages,
     get wsConnectionCount() {
       return openSockets.length;
     },

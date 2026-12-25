@@ -15,7 +15,11 @@ export interface ImCredentials {
   [key: string]: string;
 }
 
+export type ImMessageTargetKind = 'USER' | 'GROUP' | 'CHANNEL';
+
 export interface ImSendMessageInput {
+  /** 显式目标类型：QQ 等平台据此选择官方用户/群/频道端点，避免把 externalUserId 误当 channelId */
+  targetKind?: ImMessageTargetKind;
   channelId?: string | null;
   externalUserId?: string | null;
   threadKey?: string | null;

@@ -5,6 +5,7 @@ import {
   assertRequiredCredentials,
   buildCallbackEndpoints,
   getPlatformCapabilities,
+  isOAuthConfigured,
   validateCredentialKeys,
   validatePublicConfig,
 } from './im-platform-config.js';
@@ -52,6 +53,17 @@ describe('im-platform-config', () => {
       appId: 'a',
       interactiveButtons: false,
     });
+  });
+
+  it('OAuth 可用性按实际配置判定（Slack clientId+clientSecret / 飞书 appId+appSecret）', () => {
+    expect(isOAuthConfigured('SLACK', {}, ['botToken', 'signingSecret'])).toBe(false);
+    expect(isOAuthConfigured('SLACK', { clientId: 'cid' }, ['botToken'])).toBe(false);
+    expect(isOAuthConfigured('SLACK', { clientId: 'cid' }, ['clientSecret'])).toBe(true);
+    expect(isOAuthConfigured('SLACK', {}, { clientSecret: 'cs' })).toBe(false);
+    expect(isOAuthConfigured('SLACK', { clientId: 'cid' }, { clientSecret: 'cs' })).toBe(true);
+    expect(isOAuthConfigured('FEISHU', { appId: 'cli_1' }, ['verificationToken'])).toBe(false);
+    expect(isOAuthConfigured('FEISHU', { appId: 'cli_1' }, ['appSecret'])).toBe(true);
+    expect(isOAuthConfigured('QQ', { appId: 'a' }, ['appSecret', 'botSecret'])).toBe(false);
   });
 
   it('builds callback endpoints only for callback modes', () => {

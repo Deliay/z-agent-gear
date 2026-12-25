@@ -21,6 +21,7 @@ import {
   assertRequiredCredentials,
   buildCallbackEndpoints,
   getPlatformCapabilities,
+  isOAuthConfigured,
   validateCredentialKeys,
   validatePublicConfig,
 } from './im-platform-config.js';
@@ -361,7 +362,16 @@ export class ImAppConnectionService {
       const capabilities = getPlatformCapabilities(platform);
       const bindMethods: Array<'LINK_CODE' | 'OAUTH' | 'QR'> = [];
       if (capabilities.supportsLinkCode) bindMethods.push('LINK_CODE');
-      if (capabilities.supportsOAuth) bindMethods.push('OAUTH');
+      if (
+        capabilities.supportsOAuth &&
+        isOAuthConfigured(
+          platform,
+          (row.publicConfig ?? {}) as Record<string, unknown>,
+          Array.isArray(row.credentialKeys) ? row.credentialKeys : [],
+        )
+      ) {
+        bindMethods.push('OAUTH');
+      }
       if (capabilities.supportsQrAuth) bindMethods.push('QR');
       return {
         appConnectionId: String(row._id),

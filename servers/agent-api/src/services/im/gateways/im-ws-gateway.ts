@@ -81,6 +81,12 @@ export function connectWebSocketWithReconnect(params: {
         }
         void Promise.resolve(params.onMessage(socket as WebSocket, frame)).catch((err) => {
           log.warn({ err, connectionId: params.connectionId, platform: params.platform }, 'im ws frame handler failed');
+          // 落库/处理失败不得静默确认：关闭连接触发重连，让平台重投未确认事件
+          try {
+            socket?.close(1011, 'handler-failed');
+          } catch {
+            // ignore
+          }
         });
       } catch {
         // ignore malformed frame

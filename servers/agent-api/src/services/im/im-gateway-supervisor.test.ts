@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   healthSet: vi.fn(),
   healthSetWechat: vi.fn(),
   healthClear: vi.fn(),
+  slackHandlers: null as any,
+  normalizeEvents: vi.fn(),
+  executeActionPayload: vi.fn(),
+  recordActionCallback: vi.fn(),
 }));
 
 vi.mock('../../models/im-app-connection.js', () => ({
@@ -29,12 +33,26 @@ vi.mock('./im-health-service.js', () => ({
   },
 }));
 vi.mock('./im-inbound-service.js', () => ({
-  imInboundService: { accept: (...a: unknown[]) => mocks.inboundAccept(...a) },
+  imInboundService: {
+    accept: (...a: unknown[]) => mocks.inboundAccept(...a),
+    recordActionCallback: (...a: unknown[]) => mocks.recordActionCallback(...a),
+  },
 }));
-vi.mock('./im-event-normalizer.js', () => ({ normalizeImInboundEvent: () => [] }));
+vi.mock('./im-event-normalizer.js', () => ({ normalizeImInboundEvent: (...a: unknown[]) => mocks.normalizeEvents(...a) }));
+vi.mock('./im-action-service.js', () => ({
+  imActionService: { executeFromActionPayload: (...a: unknown[]) => mocks.executeActionPayload(...a) },
+}));
 vi.mock('./im-app-connection-service.js', () => ({ decryptConnectionCredentials: () => ({}) }));
 vi.mock('./gateways/slack-socket-gateway.js', () => ({
-  SlackSocketGateway: class { async start() { mocks.startedConnections.push(String(1)); return { stop: () => undefined }; } },
+  SlackSocketGateway: class {
+    constructor(_connection: unknown, _credentials: unknown, handlers: any) {
+      mocks.slackHandlers = handlers;
+    }
+    async start() {
+      mocks.startedConnections.push(String(mocks.startedConnections.length + 1));
+      return { stop: vi.fn() };
+    }
+  },
 }));
 vi.mock('./gateways/feishu-long-connection-gateway.js', () => ({ FeishuLongConnectionGateway: class {} }));
 vi.mock('./gateways/qq-ws-gateway.js', () => ({ QqWsGateway: class {} }));
@@ -60,6 +78,10 @@ describe('ImGatewaySupervisor 租约单活/微信按 bindingId 独立/fail-close
     mocks.renew.mockResolvedValue(true);
     mocks.release.mockResolvedValue(true);
     mocks.acquire.mockResolvedValue(true);
+    mocks.normalizeEvents.mockReturnValue([]);
+    mocks.inboundAccept.mockResolvedValue({ duplicate: false, eventId: 'e1' });
+    mocks.recordActionCallback.mockResolvedValue({ duplicate: false, eventId: 'a1' });
+    mocks.slackHandlers = null;
   });
 
   it('连接级租约仅持有者可启动网关；另一副本获取失败不启动', async () => {
@@ -128,4 +150,105 @@ describe('ImGatewaySupervisor 租约单活/微信按 bindingId 独立/fail-close
     await supervisor.reconcile();
     expect(mocks.startedConnections).toHaveLength(0);
   });
+
+  it('多副本/本副本凭据或 mode revision 变化：reconcile 立即 stop/释放租约并用新凭据重启', async () => {
+    const base = {
+      _id: 'c1', platform: 'SLACK', mode: 'SOCKET_MODE', enabled: true, deletedAt: null,
+      tenantId: 't1', userId: 'u1', publicConfig: {}, credentialsUpdatedAt: new Date('2026-01-01T00:00:00Z'),
+      credentialsEncrypted: { iv: 'a', ciphertext: 'old', tag: 't' },
+    };
+    mocks.connectionFind.mockResolvedValue([base]);
+    mocks.bindingFind.mockResolvedValue([]);
+    const lease = { acquire: mocks.acquire, renew: mocks.renew, release: mocks.release };
+    const supervisor = new ImGatewaySupervisor({ lease: lease as never, reconcileIntervalMs: 60_000 });
+    await supervisor.reconcile();
+    expect(mocks.startedConnections).toHaveLength(1);
+
+    // 另一副本更新凭据/模式后，本副本下一次 reconcile 感知 revision 变化并停旧启动新
+    mocks.connectionFind.mockResolvedValue([{
+      ...base,
+      credentialsUpdatedAt: new Date('2026-01-02T00:00:00Z'),
+      credentialsEncrypted: { iv: 'a', ciphertext: 'new', tag: 't' },
+    }]);
+    mocks.release.mockClear();
+    await supervisor.reconcile();
+    expect(mocks.release).toHaveBeenCalledWith('im:gateway:lease:c1', expect.any(String));
+    expect(mocks.startedConnections).toHaveLength(2);
+    expect(mocks.acquire).toHaveBeenCalledTimes(2);
+  });
+
+  it('微信同一 binding 重扫凭据更新：reconcile 停旧 poller 并释放租约后用新 botToken 重启', async () => {
+    const wechatConn = {
+      _id: 'c1', platform: 'WECHAT', mode: 'ILINK_POLLING', enabled: true, deletedAt: null,
+      tenantId: 't1', userId: 'u1', publicConfig: {},
+    };
+    mocks.connectionFind.mockImplementation((query: any) =>
+      query?.platform === 'WECHAT' ? [wechatConn] : [],
+    );
+    const bindingBase = {
+      _id: 'b1', platform: 'WECHAT', status: 'ACTIVE', appConnectionId: 'c1', externalUserId: 'wx-1',
+      wechatCredentialEncrypted: { iv: 'a', ciphertext: 'old-bot', tag: 't' },
+      wechatCredentialUpdatedAt: new Date('2026-01-01T00:00:00Z'),
+    };
+    mocks.bindingFind.mockResolvedValue([bindingBase]);
+    const lease = { acquire: mocks.acquire, renew: mocks.renew, release: mocks.release };
+    const supervisor = new ImGatewaySupervisor({ lease: lease as never, reconcileIntervalMs: 60_000 });
+    await supervisor.reconcile();
+    expect(mocks.startedPollers).toHaveLength(1);
+
+    mocks.bindingFind.mockResolvedValue([{
+      ...bindingBase,
+      wechatCredentialEncrypted: { iv: 'a', ciphertext: 'new-bot', tag: 't' },
+      wechatCredentialUpdatedAt: new Date('2026-01-02T00:00:00Z'),
+    }]);
+    mocks.release.mockClear();
+    await supervisor.reconcile();
+    expect(mocks.release).toHaveBeenCalledWith('im:gateway:lease:wechat:b1', expect.any(String));
+    expect(mocks.startedPollers).toHaveLength(2);
+    expect(mocks.acquire).toHaveBeenCalledTimes(2);
+  });
+
+  it('长连接 onEnvelope 不吞 accept 失败；Slack Socket Mode interactive 同步执行并返回原卡片更新 payload', async () => {
+    const connectionFind = [{
+      _id: 'c1', platform: 'SLACK', mode: 'SOCKET_MODE', enabled: true, deletedAt: null,
+      tenantId: 't1', userId: 'u1', publicConfig: {}, credentialsEncrypted: { iv: 'a', ciphertext: 'c', tag: 't' },
+    }];
+    mocks.connectionFind.mockResolvedValue(connectionFind);
+    mocks.bindingFind.mockResolvedValue([]);
+    const lease = { acquire: mocks.acquire, renew: mocks.renew, release: mocks.release };
+    const supervisor = new ImGatewaySupervisor({ lease: lease as never, reconcileIntervalMs: 60_000 });
+    await supervisor.reconcile();
+    const handlers = mocks.slackHandlers;
+    expect(handlers).toBeTruthy();
+
+    mocks.normalizeEvents.mockReturnValue([{
+      platform: 'SLACK', eventKind: 'MESSAGE', externalEventId: 'Ev-fail', externalUserId: 'U1', text: 'hi',
+    }]);
+    mocks.inboundAccept.mockRejectedValueOnce(new Error('sidecar unavailable'));
+    await expect(handlers.onEnvelope({ envelope_id: 'env-fail', payload: { type: 'event_callback' } }))
+      .rejects.toThrow('sidecar unavailable');
+
+    mocks.normalizeEvents.mockReturnValue([{
+      platform: 'SLACK', eventKind: 'ACTION_CALLBACK', externalEventId: 'act-1', externalUserId: 'U1',
+      actionToken: 'tok-1', actionPayload: { action: 'approve', at: 'tok-1' },
+    }]);
+    mocks.executeActionPayload.mockResolvedValue({
+      result: 'handled', message: '已批准', deepLink: null,
+      updatedCard: { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '已批准' } }] },
+    });
+    const ack = await handlers.onEnvelope({
+      type: 'interactive',
+      envelope_id: 'env-action',
+      payload: { type: 'block_actions', user: { id: 'U1' }, channel: { id: 'D1' }, actions: [] },
+    });
+    expect(mocks.executeActionPayload).toHaveBeenCalledTimes(1);
+    expect(ack).toMatchObject({
+      payload: {
+        replace_original: true,
+        text: '已批准',
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '已批准' } }],
+      },
+    });
+  });
+
 });

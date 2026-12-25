@@ -10,7 +10,9 @@ export class SlackSocketGateway {
     private readonly handlers: {
       onConnected?: () => void;
       onDisconnected?: (errorCode?: string) => void;
-      onEnvelope: (envelope: Record<string, unknown>) => Promise<void> | void;
+      onEnvelope: (
+        envelope: Record<string, unknown>,
+      ) => Promise<Record<string, unknown> | void> | Record<string, unknown> | void;
     },
   ) {}
 
@@ -30,18 +32,25 @@ export class SlackSocketGateway {
       onDisconnected: this.handlers.onDisconnected,
       onMessage: async (socket: WebSocket, frame) => {
         const envelopeId = typeof frame.envelope_id === 'string' ? frame.envelope_id : null;
-        if (envelopeId) {
-          try {
-            socket.send(JSON.stringify({ envelope_id: envelopeId }));
-          } catch {
-            // ignore
-          }
-        }
         if (frame.type === 'disconnect') {
           socket.close();
           return;
         }
-        if (envelopeId) await this.handlers.onEnvelope(frame);
+        if (!envelopeId) {
+          await this.handlers.onEnvelope(frame);
+          return;
+        }
+        // 入站持久化/交互同步处理成功后才 ACK；失败不 ACK（并关闭连接触发平台重投）
+        const result = await this.handlers.onEnvelope(frame);
+        const ack: Record<string, unknown> = { envelope_id: envelopeId };
+        if (result && typeof result === 'object' && result.payload && typeof result.payload === 'object') {
+          ack.payload = result.payload;
+        }
+        try {
+          socket.send(JSON.stringify(ack));
+        } catch {
+          // ignore send failure; close/reconnect will redeliver unacked envelope
+        }
       },
     });
   }

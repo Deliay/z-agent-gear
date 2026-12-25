@@ -19,7 +19,7 @@ describe('QqPlatformClient 官方协议与 DM/频道路径', () => {
   it('DM 无 channelId 走 /v2/users/<openid>/messages；channelId 走 /v2/groups/<id>/messages；支持键盘按钮与 429 配额', async () => {
     const spy = mockFetch((url) => {
       if (url.endsWith('/app/getAppAccessToken')) return { access_token: 'qq-token' };
-      if (url.includes('/v2/users/') || url.includes('/v2/groups/')) return { id: 'msg-1' };
+      if (url.includes('/v2/users/') || url.includes('/v2/groups/') || url.includes('/channels/')) return { id: 'msg-1' };
       return { ok: false };
     });
     expect((await qqPlatformClient.testConnectivity(connection, creds)).ok).toBe(true);
@@ -38,8 +38,23 @@ describe('QqPlatformClient 官方协议与 DM/频道路径', () => {
     const body = JSON.parse(String((group[1] as RequestInit).body));
     expect(body.keyboard.content.rows[0][0]).toMatchObject({ label: '批准', data: '{"at":"tok"}' });
 
+    // 显式 targetKind=USER 时即使误传 channelId 也必须走用户私聊端点（不把 externalUserId 当 channelId）
+    spy.mockClear();
+    await qqPlatformClient.sendMessage(connection, creds, {
+      targetKind: 'USER', channelId: 'group-should-ignore', externalUserId: 'openid-dm', text: 'dm',
+    });
+    const dmTargetCall = spy.mock.calls.find(([u]) => String(u).includes('/v2/users/openid-dm/messages'))!;
+    expect(String(dmTargetCall[0])).toContain('/v2/users/openid-dm/messages');
+    await qqPlatformClient.sendMessage(connection, creds, {
+      targetKind: 'CHANNEL', channelId: 'guild-channel-1', externalUserId: 'u', text: 'channel',
+    });
+    expect(spy.mock.calls.some(([u]) => String(u).includes('/channels/guild-channel-1/messages'))).toBe(true);
+
+    // 429 配额语义
     vi.restoreAllMocks();
-    mockFetch((url) => url.endsWith('/app/getAppAccessToken') ? { body: { access_token: 'qq-token' } } : { status: 429, body: { code: 22009 } });
+    mockFetch((url) => url.includes('/app/getAppAccessToken')
+      ? { body: { access_token: 'qq-token' } }
+      : { status: 429, body: { code: 22009 } });
     const limited = await qqPlatformClient.sendMessage(connection, creds, { externalUserId: 'u', text: 'x' });
     expect(limited).toMatchObject({ ok: false, errorKind: 'quota_exhausted', retryable: false });
   });

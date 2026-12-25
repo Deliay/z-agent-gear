@@ -44,8 +44,16 @@ describe('QqWsGateway 官方 Gateway/Hello/Identify 协议', () => {
     const identify = JSON.parse(socket.send.mock.calls[0][0]);
     expect(identify.op).toBe(2);
     expect(identify.d.token).toBe('QQBot qq-access-1');
+    // 必须包含 GUILD_MESSAGES | GROUP_AND_C2C_EVENT | INTERACTION 等核心 intent
+    expect(identify.d.intents & (1 << 9)).toBeTruthy();
+    expect(identify.d.intents & (1 << 25)).toBeTruthy();
+    expect(identify.d.intents & (1 << 26)).toBeTruthy();
     expect(JSON.stringify(identify)).not.toContain('qq-app-secret-value');
     await params.onMessage(socket, { op: 0, s: 5, t: 'MESSAGE_CREATE', d: { id: 'm1' } });
     expect(onEnvelope).toHaveBeenCalledWith(expect.objectContaining({ op: 0, s: 5 }));
+    // Invalid Session(op9) 不得永久停止重连，应关闭连接并由外层重新换 token/Identify
+    expect(params.shouldStopReconnect({ op: 9, d: false })).toBe(false);
+    await params.onMessage(socket, { op: 9, d: false });
+    expect(socket.close).toHaveBeenCalled();
   });
 });

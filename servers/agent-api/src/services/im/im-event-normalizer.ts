@@ -42,6 +42,11 @@ function stableId(...parts: Array<unknown>): string {
   return parts.map((part) => String(part ?? '')).join(':');
 }
 
+/** 仅输出哈希的稳定事件 id：禁止把 Action Token / 验证令牌 / 正文拼入持久化 externalEventId */
+function hashedId(prefix: string, ...parts: Array<unknown>): string {
+  return `${prefix}-${hashId(parts.map((part) => String(part ?? '')).join('|')).slice(0, 32)}`;
+}
+
 function parseSlack(input: NormalizeInput): NormalizedImInboundEvent[] {
   const payload = input.payload;
   const type = String(payload.type ?? '');
@@ -51,7 +56,7 @@ function parseSlack(input: NormalizeInput): NormalizedImInboundEvent[] {
       {
         platform: 'SLACK',
         connectionId: input.connectionId,
-        externalEventId: stableId('slack-challenge', payload.challenge),
+        externalEventId: hashedId('slack-challenge', payload.challenge),
         eventKind: 'CHALLENGE',
         mentionBot: false,
         challenge: typeof payload.challenge === 'string' ? payload.challenge : null,
@@ -113,9 +118,14 @@ function parseSlack(input: NormalizeInput): NormalizedImInboundEvent[] {
       {
         platform: 'SLACK',
         connectionId: input.connectionId,
-        externalEventId:
-          (typeof payload.trigger_id === 'string' && payload.trigger_id) ||
-          stableId('slack-action', user.id, action.action_ts, payload.token),
+        externalEventId: hashedId(
+          'slack-action',
+          user.id,
+          action.action_ts,
+          action.action_id,
+          message.ts,
+          payload.trigger_id,
+        ),
         eventKind: 'ACTION_CALLBACK',
         externalUserId: typeof user.id === 'string' ? user.id : null,
         displayName: typeof user.username === 'string' ? user.username : null,
@@ -160,7 +170,7 @@ function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
       {
         platform: 'FEISHU',
         connectionId: input.connectionId,
-        externalEventId: stableId('feishu-challenge', payload.challenge ?? payload.token),
+        externalEventId: hashedId('feishu-challenge', payload.challenge ?? payload.token),
         eventKind: 'CHALLENGE',
         mentionBot: false,
         challenge: typeof payload.challenge === 'string' ? payload.challenge : null,
@@ -213,8 +223,13 @@ function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
         connectionId: input.connectionId,
         externalEventId:
           (typeof header.event_id === 'string' && header.event_id) ||
-          cardToken ||
-          stableId('feishu-action', openId, action.tag, action.value),
+          hashedId(
+            'feishu-action',
+            openId,
+            action.tag ?? action.name ?? action.action_id,
+            actionToken,
+            contextObj.open_message_id,
+          ),
         eventKind: 'ACTION_CALLBACK',
         externalUserId: typeof openId === 'string' ? openId : null,
         channelId,
@@ -247,7 +262,7 @@ function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
   const eventId =
     (typeof header.event_id === 'string' && header.event_id) ||
     (typeof payload.uuid === 'string' && payload.uuid) ||
-    stableId('feishu', (event.message as Record<string, unknown> | undefined)?.message_id, externalUserId, message.create_time);
+    hashedId('feishu', message.message_id, externalUserId, message.create_time);
   if (!event.message) {
     return [
       {
@@ -282,7 +297,7 @@ function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
       externalUserId,
       channelId: (message.chat_id as string) ?? null,
       threadKey: (message.thread_id as string) ?? (message.root_id as string) ?? null,
-      routeTypeHint: chatType === 'p2p' ? 'DM' : chatType === 'group' ? 'GROUP' : null,
+      routeTypeHint: chatType === 'p2p' ? 'DM' : 'GROUP',
       mentionBot: mentions.length > 0 || eventType.includes('mention') || /@_user_1/.test(text),
       text,
       messageId: (message.message_id as string) ?? null,
@@ -299,7 +314,7 @@ function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
       {
         platform: 'QQ',
         connectionId: input.connectionId,
-        externalEventId: stableId('qq-op13', (payload.d as Record<string, unknown>)?.event_ts),
+        externalEventId: hashedId('qq-op13', (payload.d as Record<string, unknown>)?.event_ts),
         eventKind: 'CHALLENGE',
         mentionBot: false,
         opcode: 13,
@@ -314,17 +329,45 @@ function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
   const t = String(payload.t ?? d.event_type ?? '');
   const isInteraction = t === 'INTERACTION_CREATE' || d.type === 'interaction';
   const externalUserId =
+    (typeof author.user_openid === 'string' && author.user_openid) ||
     (typeof author.id === 'string' && author.id) ||
+    (typeof author.member_openid === 'string' && author.member_openid) ||
     (typeof d.member_openid === 'string' && d.member_openid) ||
     (typeof d.user_openid === 'string' && d.user_openid) ||
+    (typeof d.user_id === 'string' && d.user_id) ||
     null;
-  const channelId =
-    (typeof d.channel_id === 'string' && d.channel_id) ||
-    (typeof d.group_openid === 'string' && d.group_openid) ||
-    (typeof d.guild_id === 'string' && d.guild_id) ||
-    externalUserId;
-  const isGroup = Boolean(d.group_openid || d.guild_id || d.channel_id);
-  const eventId = String(payload.id ?? d.id ?? stableId('qq', d.msg_id, t, externalUserId));
+
+  // 官方目标类型建模：C2C=DM；GROUP_AT_MESSAGE_CREATE/GROUP_MESSAGE_CREATE=GROUP；
+  // AT_MESSAGE_CREATE/MESSAGE_CREATE（guild/channel）=CHANNEL。DM 不把 externalUserId 当 channelId。
+  const isGroupEvent = t === 'GROUP_AT_MESSAGE_CREATE' || t === 'GROUP_MESSAGE_CREATE' || Boolean(d.group_openid);
+  const isGuildChannel = Boolean(d.channel_id || d.guild_id) || t === 'AT_MESSAGE_CREATE' || t === 'MESSAGE_CREATE';
+  const isC2c = t === 'C2C_MESSAGE_CREATE' || (!isGroupEvent && !isGuildChannel && Boolean(d.user_openid || d.user_id || author.user_openid));
+  const routeTypeHint: ImRouteTypeHint = isGroupEvent
+    ? 'GROUP'
+    : isGuildChannel
+      ? 'CHANNEL'
+      : 'DM';
+  const channelId = isGroupEvent
+    ? (typeof d.group_openid === 'string' ? d.group_openid : null)
+    : isGuildChannel
+      ? (typeof d.channel_id === 'string'
+          ? d.channel_id
+          : typeof d.guild_id === 'string'
+            ? d.guild_id
+            : null)
+      : null;
+  const mentionBot =
+    t === 'GROUP_AT_MESSAGE_CREATE' ||
+    t === 'AT_MESSAGE_CREATE' ||
+    (Array.isArray(d.mentions) && (d.mentions as unknown[]).length > 0) ||
+    /<@!?[0-9A-Za-z_-]+>/.test(String(d.content ?? '')) ||
+    /@bot\b/i.test(String(d.content ?? ''));
+  const eventId = String(
+    payload.id ??
+      d.id ??
+      d.msg_id ??
+      hashedId('qq', t, externalUserId, d.timestamp, channelId, String(d.content ?? '').slice(0, 64)),
+  );
 
   if (isInteraction) {
     const data = (d.data ?? d) as Record<string, unknown>;
@@ -347,7 +390,7 @@ function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
         eventKind: 'ACTION_CALLBACK',
         externalUserId,
         channelId,
-        routeTypeHint: isGroup ? 'GROUP' : 'DM',
+        routeTypeHint,
         mentionBot: true,
         actionPayload: {
           action: resolved.action ?? data.action ?? null,
@@ -366,7 +409,16 @@ function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
     ];
   }
 
-  if (!['MESSAGE_CREATE', 'AT_MESSAGE_CREATE', 'MESSAGE_REACTION_ADD', ''].includes(t) && !d.content) {
+  const supportedTypes = new Set([
+    'MESSAGE_CREATE',
+    'AT_MESSAGE_CREATE',
+    'GROUP_AT_MESSAGE_CREATE',
+    'GROUP_MESSAGE_CREATE',
+    'C2C_MESSAGE_CREATE',
+    'MESSAGE_REACTION_ADD',
+    '',
+  ]);
+  if (!supportedTypes.has(t) && !d.content) {
     return [
       {
         platform: 'QQ',
@@ -375,6 +427,7 @@ function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
         eventKind: 'OTHER',
         externalUserId,
         channelId,
+        routeTypeHint,
         mentionBot: false,
         rawType: t,
       },
@@ -387,11 +440,16 @@ function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
       externalEventId: eventId,
       eventKind: 'MESSAGE',
       externalUserId,
-      displayName: typeof author.username === 'string' ? author.username : null,
+      displayName:
+        typeof author.username === 'string'
+          ? author.username
+          : typeof author.nickname === 'string'
+            ? author.nickname
+            : null,
       channelId,
-      threadKey: typeof d.channel_id === 'string' ? d.channel_id : null,
-      routeTypeHint: isGroup ? 'GROUP' : 'DM',
-      mentionBot: t === 'AT_MESSAGE_CREATE' || Boolean(d.mentions) || /@/.test(String(d.content ?? '')),
+      threadKey: isGuildChannel && typeof d.channel_id === 'string' ? d.channel_id : null,
+      routeTypeHint,
+      mentionBot: isC2c ? false : mentionBot,
       text: typeof d.content === 'string' ? d.content.trim() : '',
       messageId: typeof d.id === 'string' ? d.id : null,
       qqMsgId: typeof d.id === 'string' ? d.id : null,
@@ -429,7 +487,7 @@ function parseWecom(input: NormalizeInput): NormalizedImInboundEvent[] {
   const msgType = String(parsed.MsgType ?? parsed.msgtype ?? parsed.type ?? '');
   const from = (parsed.FromUserName ?? parsed.from ?? parsed.userid ?? null) as string | null;
   const chatId = (parsed.ChatId ?? parsed.chatid ?? parsed.chat_id ?? from) as string | null;
-  const msgId = (parsed.MsgId ?? parsed.msgid ?? parsed.id ?? stableId('wecom', from, parsed.CreateTime, parsed.Content)) as string;
+  const msgId = (parsed.MsgId ?? parsed.msgid ?? parsed.id ?? hashedId('wecom', from, parsed.CreateTime, parsed.Content)) as string;
   if (String(parsed.Event ?? '').toLowerCase() === 'template_card_event' || parsed.action || parsed.card) {
     const action = (parsed.action ?? parsed) as Record<string, unknown>;
     const value = (action.value ?? {}) as Record<string, unknown>;
@@ -463,7 +521,12 @@ function parseWecom(input: NormalizeInput): NormalizedImInboundEvent[] {
       {
         platform: 'WECOM',
         connectionId: input.connectionId,
-        externalEventId: String(parsed.EventKey ?? msgId),
+        externalEventId: hashedId(
+          'wecom-action',
+          msgId,
+          typeof eventKeyRaw === 'string' ? eventKeyRaw : actionToken,
+          actionToken,
+        ),
         eventKind: 'ACTION_CALLBACK',
         externalUserId: from,
         channelId: chatId,
@@ -528,7 +591,7 @@ function parseWechat(input: NormalizeInput): NormalizedImInboundEvent[] {
       (typeof msg.message_id === 'string' && msg.message_id) ||
       (typeof msg.msg_id === 'string' && msg.msg_id) ||
       (typeof msg.id === 'string' && msg.id) ||
-      stableId('wechat', externalUserId, msg.create_time, text);
+      hashedId('wechat', externalUserId, msg.create_time, text);
     results.push({
       platform: 'WECHAT',
       connectionId: input.connectionId,
@@ -613,6 +676,8 @@ export function sanitizeInboundPayload(event: NormalizedImInboundEvent): Record<
     externalEventId: trimString(event.externalEventId, 256),
     eventKind: event.eventKind,
     externalUserId: trimString(event.externalUserId, 256),
+    displayName: trimString(event.displayName, 128),
+    sensitiveSidecarRequired: Object.keys(extractInboundSensitivePayload(event)).length > 0,
     channelId: trimString(event.channelId, 256),
     threadKey: trimString(event.threadKey, 256),
     routeTypeHint: event.routeTypeHint ?? null,
@@ -632,6 +697,7 @@ export function sanitizeInboundPayload(event: NormalizedImInboundEvent): Record<
   delete minimal.messageId;
   delete minimal.qqMsgId;
   delete minimal.opcode;
+  // displayName 保留在可恢复载荷中（长度受控，非令牌/正文），避免绑定后昵称丢失
   if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= maxBytes) return minimal;
   delete minimal.routeTypeHint;
   minimal.threadKey = null;
@@ -642,6 +708,7 @@ export function sanitizeInboundPayload(event: NormalizedImInboundEvent): Record<
     if (typeof value === 'string' && value.length > max) minimal[field] = value.slice(0, max);
   };
   shrink('externalUserId', 64);
+  shrink('displayName', 128);
   shrink('channelId', 64);
   shrink('threadKey', 64);
   shrink('messageId', 64);
@@ -654,6 +721,8 @@ export function sanitizeInboundPayload(event: NormalizedImInboundEvent): Record<
     externalEventId: trimString(event.externalEventId, 128),
     eventKind: event.eventKind,
     externalUserId: trimString(event.externalUserId, 64),
+    displayName: trimString(event.displayName, 128),
+    sensitiveSidecarRequired: Object.keys(extractInboundSensitivePayload(event)).length > 0,
     channelId: trimString(event.channelId, 64),
     mentionBot: Boolean(event.mentionBot),
   };

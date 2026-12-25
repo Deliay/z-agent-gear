@@ -1,9 +1,6 @@
-import crypto from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  redisGetdel: vi.fn(),
-  redisSet: vi.fn(),
   openBotSession: vi.fn(),
   sendUserMessage: vi.fn(),
   mappingUpdateMany: vi.fn(),
@@ -12,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   mappingFindOneLean: vi.fn(),
   channelUpdateOne: vi.fn(),
   bindingUpdateOne: vi.fn(),
+  sendText: vi.fn(),
 }));
 
 vi.mock('../../models/session.js', () => ({
@@ -20,7 +18,7 @@ vi.mock('../../models/session.js', () => ({
 vi.mock('../../models/bot.js', () => ({ Bot: { findById: () => ({ lean: async () => null }) } }));
 vi.mock('../../models/im-conversation-mapping.js', () => ({
   ImConversationMapping: {
-    findOne: () => ({ sort: () => ({ lean: () => mocks.mappingFindOneLean() }) }),
+    findOne: () => ({ sort: () => ({ lean: () => mocks.mappingFindOneLean() }), lean: () => mocks.mappingFindOneLean() }),
     updateMany: (...a: unknown[]) => mocks.mappingUpdateMany(...a),
     updateOne: (...a: unknown[]) => mocks.mappingUpdateOne(...a),
     create: (...a: unknown[]) => mocks.mappingCreate(...a),
@@ -42,13 +40,40 @@ vi.mock('../bot/session-store-context.js', () => ({
   runWithSessionStoreContext: async (_ws: string, fn: () => Promise<unknown>) => await fn(),
 }));
 vi.mock('./im-reply-service.js', () => ({
-  imReplyService: { sendText: vi.fn(async () => ({ ok: true })) },
+  imReplyService: { sendText: (...a: unknown[]) => mocks.sendText(...a) },
 }));
 vi.mock('./im-user-binding-service.js', () => ({
   imUserBindingService: {},
 }));
 
 import { ImConversationService, forceNewKey } from './im-conversation-service.js';
+
+function createRedis() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    failSet: false,
+    async set(key: string, value: string, _ex?: string, _ttl?: number, nx?: string) {
+      if (this.failSet) throw new Error('redis set down');
+      if (nx === 'NX' && map.has(key)) return null;
+      map.set(key, value);
+      return 'OK';
+    },
+    async getdel(key: string) {
+      const value = map.get(key) ?? null;
+      map.delete(key);
+      return value;
+    },
+    async get(key: string) { return map.get(key) ?? null; },
+    async eval(script: string, _n: number, key: string, token: string) {
+      if (script.includes('get') && map.get(key) === token) {
+        map.delete(key);
+        return 1;
+      }
+      return 0;
+    },
+  };
+}
 
 const baseInput = {
   connection: { _id: 'c1', platform: 'SLACK', tenantId: 't1' },
@@ -64,9 +89,15 @@ const baseInput = {
   text: 'hello',
 };
 
-describe('ImConversationService force-new 隔离与映射原子关闭', () => {
+let redis: ReturnType<typeof createRedis>;
+let service: ImConversationService;
+const NEW_KEY = forceNewKey('cb1', 'u1', 'D-1', null);
+
+describe('ImConversationService force-new 隔离、失败恢复与映射并发', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    redis = createRedis();
+    service = new ImConversationService(() => redis as never);
     mocks.openBotSession.mockResolvedValue({
       session: { id: '507f1f77bcf86cd799439011', userId: 'u1', botId: 'bot1', status: 'idling' },
       reused: false, errorCode: null, errorMessage: null,
@@ -78,6 +109,7 @@ describe('ImConversationService force-new 隔离与映射原子关闭', () => {
     mocks.mappingFindOneLean.mockResolvedValue(null);
     mocks.channelUpdateOne.mockResolvedValue({});
     mocks.bindingUpdateOne.mockResolvedValue({});
+    mocks.sendText.mockResolvedValue({ ok: true });
   });
 
   it('force-new 标记键按 channelId + threadKey 隔离：A 会话 /new 不影响 B 会话', () => {
@@ -89,25 +121,18 @@ describe('ImConversationService force-new 隔离与映射原子关闭', () => {
     expect(a).toContain('im:conv:force-new:cb1:u1:');
   });
 
-  it('/new 只关闭当前会话 ACTIVE 映射；下一条消息按 force-new 关闭同会话旧映射后再新建', async () => {
-    mocks.redisSet.mockResolvedValue('OK');
-    const service = new ImConversationService(() => ({
-      set: (...a: unknown[]) => mocks.redisSet(...a),
-      getdel: (...a: unknown[]) => mocks.redisGetdel(...a),
-    }) as never);
-
+  it('/new 先写 marker 再关闭 ACTIVE 映射；下一条消息 force-new 关闭同会话旧映射并新建', async () => {
     await service.handleNew(baseInput);
-    const newKey = forceNewKey('cb1', 'u1', 'D-1', null);
-    expect(mocks.redisSet).toHaveBeenCalledWith(newKey, '1', 'EX', 600);
+    expect(redis.map.get(NEW_KEY)).toBe('1');
     expect(mocks.mappingUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'u1', channelId: 'D-1', threadKey: null, status: 'ACTIVE' }),
       { $set: { status: 'CLOSED' } },
     );
 
-    // A 会话消费 force-new；B 会话的 key 不同因此不受影响
-    mocks.redisGetdel.mockImplementation(async (key: string) => (key === newKey ? '1' : null));
+    mocks.mappingUpdateMany.mockClear();
     const resultA = await service.drive({ ...baseInput, channelId: 'D-1' });
     expect(resultA.status).toBe('DONE');
+    expect(redis.map.has(NEW_KEY)).toBe(false);
     expect(mocks.openBotSession).toHaveBeenCalledWith('u1', 'bot1', true);
     expect(mocks.mappingUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({ channelId: 'D-1', threadKey: null, status: 'ACTIVE' }),
@@ -121,6 +146,50 @@ describe('ImConversationService force-new 隔离与映射原子关闭', () => {
     const resultB = await service.drive({ ...baseInput, channelId: 'D-B' });
     expect(resultB.status).toBe('DONE');
     expect(mocks.openBotSession).toHaveBeenCalledWith('u1', 'bot1', false);
-    expect(forceNewKey('cb1', 'u1', 'D-B', null)).not.toBe(newKey);
+    expect(forceNewKey('cb1', 'u1', 'D-B', null)).not.toBe(NEW_KEY);
+  });
+
+  it('handleNew marker 写失败不关闭映射、不回复成功确认', async () => {
+    redis.failSet = true;
+    const result = await service.handleNew(baseInput);
+    expect(result).toEqual({ status: 'SKIPPED', errorCode: 'IM_NEW_SESSION_MARKER_FAILED' });
+    expect(mocks.mappingUpdateMany).not.toHaveBeenCalled();
+    expect(mocks.sendText).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('暂时无法开始新会话'));
+    expect(mocks.sendText).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('已关闭当前会话'));
+    expect(redis.map.has(NEW_KEY)).toBe(false);
+  });
+
+  it('/new 后打开新会话失败恢复 marker，下一条重试仍 forceNew=true 新建会话', async () => {
+    await service.handleNew(baseInput);
+    expect(redis.map.get(NEW_KEY)).toBe('1');
+    mocks.openBotSession.mockResolvedValueOnce({
+      session: null, reused: false, errorCode: 'CONTROLLER_OFFLINE', errorMessage: 'offline',
+    });
+    const failed = await service.drive({ ...baseInput, channelId: 'D-1' });
+    expect(failed).toEqual({ status: 'SKIPPED', errorCode: 'IM_BOT_UNAVAILABLE' });
+    // 失败后 marker 仍保留，旧映射未被提前关闭
+    expect(redis.map.get(NEW_KEY)).toBe('1');
+
+    mocks.openBotSession.mockClear();
+    const retried = await service.drive({ ...baseInput, channelId: 'D-1' });
+    expect(retried.status).toBe('DONE');
+    expect(mocks.openBotSession).toHaveBeenCalledWith('u1', 'bot1', true);
+    expect(redis.map.has(NEW_KEY)).toBe(false);
+    expect(mocks.mappingCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('并发建映射遇唯一局部索引 E11000 时复取已有 ACTIVE 映射，不产生两份 ACTIVE', async () => {
+    // 模拟并发建档命中 uniq_im_conversation_mapping_active
+    mocks.mappingCreate.mockRejectedValueOnce(Object.assign(new Error('dup active'), { code: 11000 }));
+    mocks.mappingFindOneLean
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ _id: 'other-active', botSessionId: '507f1f77bcf86cd799439099', status: 'ACTIVE' });
+    const result = await service.drive({ ...baseInput, channelId: 'D-1' });
+    expect(result.status).toBe('DONE');
+    expect(mocks.mappingCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.mappingUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'ACTIVE' }),
+      { $set: { status: 'CLOSED' } },
+    );
   });
 });

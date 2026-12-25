@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import type { Redis } from 'ioredis';
 import { getRedisClient } from '../../middleware/redis.js';
 import { ImInboundEvent } from '../../models/im-inbound-event.js';
@@ -103,9 +104,27 @@ export class ImInboundService {
       log.warn({ err, connectionId, platform }, 'im inbound dedupe cache unavailable; relying on unique index');
     }
 
+    const inboundEventId = new mongoose.Types.ObjectId();
+    const sensitive = extractInboundSensitivePayload(event);
+    const hasSensitive = Object.keys(sensitive).length > 0;
+    // 敏感 sidecar 必须先于 Mongo 事件落库：写失败则整个 accept 失败（回调 5xx / 长连接不 ACK 触发重试）
+    if (hasSensitive) {
+      try {
+        await saveImInboundSensitive(this.redisFactory(), String(inboundEventId), event);
+      } catch (err) {
+        try {
+          await this.redisFactory().del(dedupeKey);
+        } catch {
+          // best-effort rollback
+        }
+        throw err;
+      }
+    }
+
     let created;
     try {
       created = await ImInboundEvent.create({
+        _id: inboundEventId,
         userId,
         tenantId,
         appConnectionId: connectionId,
@@ -121,6 +140,9 @@ export class ImInboundService {
         processedAt: options.processed || options.status === 'DONE' ? new Date() : null,
       });
     } catch (err) {
+      if (hasSensitive) {
+        await deleteImInboundSensitive(String(inboundEventId), () => this.redisFactory()).catch(() => undefined);
+      }
       if ((err as { code?: number }).code === 11000) {
         return { duplicate: true, eventId: event.externalEventId };
       }
@@ -131,13 +153,6 @@ export class ImInboundService {
         // best-effort rollback
       }
       throw err;
-    }
-
-    const inboundEventId = String(created._id);
-    try {
-      await saveImInboundSensitive(this.redisFactory(), inboundEventId, event);
-    } catch (err) {
-      log.warn({ err, inboundEventId }, 'im inbound sensitive sidecar save failed');
     }
 
     if (event.contextToken && options.imUserBindingId) {
@@ -155,7 +170,15 @@ export class ImInboundService {
         // best-effort passive window cache
       }
     }
-    await imHealthService.markEvent(connectionId);
+    const eventTime = new Date().toISOString();
+    if (platform === 'WECHAT' && options.imUserBindingId) {
+      await imHealthService.setWechatBinding(options.imUserBindingId, {
+        status: 'CONNECTED',
+        lastEventAt: eventTime,
+      });
+    } else {
+      await imHealthService.markEvent(connectionId);
+    }
     await this.publishWakeup(String(created._id));
     return { duplicate: false, eventId: event.externalEventId, status: String(created.status) };
   }

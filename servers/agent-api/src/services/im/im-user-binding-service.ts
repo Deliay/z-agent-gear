@@ -15,9 +15,12 @@ import { IM_ERRORS, createImError } from './im-errors.js';
 import {
   assertPlatformCapability,
   buildOAuthCallbackUrl,
-  getPlatformCapabilities,
+  isOAuthConfigured,
 } from './im-platform-config.js';
-import { imAppConnectionService } from './im-app-connection-service.js';
+import {
+  decryptConnectionCredentials,
+  imAppConnectionService,
+} from './im-app-connection-service.js';
 import { getImPlatformClient } from './im-platform-registry.js';
 import { wechatContextService } from './im-wechat-context.js';
 import type { NormalizedImInboundEvent } from './im-event-normalizer.js';
@@ -174,6 +177,19 @@ export class ImUserBindingService {
     const platform = connection.platform as ImPlatform;
     assertPlatformCapability(platform, 'supportsOAuth');
     if (!connection.enabled) throw createImError(IM_ERRORS.connectionNotEnabled);
+    const oauthCredentials = decryptConnectionCredentials({
+      platform,
+      credentialsEncrypted: connection.credentialsEncrypted as never,
+    });
+    if (
+      !isOAuthConfigured(
+        platform,
+        (connection.publicConfig ?? {}) as Record<string, unknown>,
+        oauthCredentials,
+      )
+    ) {
+      throw createImError(IM_ERRORS.oauthNotSupported);
+    }
     const state = randomState();
     const nonce = crypto.randomBytes(8).toString('hex');
     await this.redisFactory().set(
@@ -250,7 +266,34 @@ export class ImUserBindingService {
     });
   }
 
-  async upsertActiveBinding(input: UpsertBindingInput): Promise<ImUserBindingView> {
+  private async sleep(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  private async releaseLocks(keys: string[], token: string): Promise<void> {
+    const redis = this.redisFactory() as unknown as {
+      eval?: (...args: unknown[]) => Promise<unknown>;
+      del?: (...args: unknown[]) => Promise<unknown>;
+    };
+    for (const key of keys) {
+      try {
+        if (typeof redis.eval === 'function') {
+          await redis.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            1,
+            key,
+            token,
+          );
+        } else if (typeof redis.del === 'function') {
+          await redis.del(key);
+        }
+      } catch {
+        // best-effort lock release（TTL 兜底）
+      }
+    }
+  }
+
+  private async upsertUnderLock(input: UpsertBindingInput): Promise<ImUserBindingView> {
     const filter = {
       tenantId: input.tenantId,
       appConnectionId: input.appConnectionId,
@@ -260,6 +303,20 @@ export class ImUserBindingService {
     const existing = await ImUserBinding.findOne(filter);
     if (existing && existing.status === 'ACTIVE' && String(existing.userId) !== String(input.userId)) {
       throw createImError(IM_ERRORS.bindingConflict);
+    }
+    if (input.platform === 'WECHAT') {
+      // 同一用户在同一微信接入/平台下只允许一个 ACTIVE 绑定（扫另一个 ilink_user_id 必须冲突）
+      const otherActive = await ImUserBinding.findOne({
+        tenantId: input.tenantId,
+        userId: input.userId,
+        appConnectionId: input.appConnectionId,
+        platform: 'WECHAT',
+        status: 'ACTIVE',
+        externalUserId: { $ne: input.externalUserId },
+      })
+        .select('_id externalUserId')
+        .lean();
+      if (otherActive) throw createImError(IM_ERRORS.bindingConflict);
     }
     const now = new Date();
     const updateSet: Record<string, unknown> = {
@@ -278,9 +335,28 @@ export class ImUserBindingService {
       updateSet.wechatCredentialUpdatedAt = input.wechatCredentialUpdatedAt;
     }
     if (input.resetWechatCursor) {
-      updateSet.wechatCursor = input.resetWechatCursor ? null : (existing?.wechatCursor ?? null);
+      updateSet.wechatCursor = null;
     }
     try {
+      if (existing) {
+        // 条件命中：ACTIVE 仅允许本人刷新；REVOKED 复用仅可在仍为 REVOKED 时更新，禁止 last-write-wins 静默抢绑
+        const condition =
+          existing.status === 'ACTIVE'
+            ? {
+                _id: existing._id,
+                tenantId: input.tenantId,
+                status: 'ACTIVE',
+                userId: existing.userId,
+              }
+            : { _id: existing._id, tenantId: input.tenantId, status: 'REVOKED' };
+        const updated = await ImUserBinding.findOneAndUpdate(
+          condition as never,
+          { $set: updateSet },
+          { returnDocument: 'after' },
+        ).lean();
+        if (!updated) throw createImError(IM_ERRORS.bindingConflict);
+        return this.toView(updated as unknown as Record<string, unknown>);
+      }
       const updated = await ImUserBinding.findOneAndUpdate(
         filter,
         {
@@ -293,6 +369,7 @@ export class ImUserBindingService {
         },
         { upsert: true, returnDocument: 'after' },
       ).lean();
+      if (!updated) throw createImError(IM_ERRORS.bindingConflict);
       return this.toView(updated as unknown as Record<string, unknown>);
     } catch (err) {
       if ((err as { code?: number }).code === 11000) {
@@ -301,9 +378,17 @@ export class ImUserBindingService {
         if (raced.status === 'ACTIVE' && String(raced.userId) !== String(input.userId)) {
           throw createImError(IM_ERRORS.bindingConflict);
         }
-        // 同用户并发刷新 / REVOKED 复用：按唯一键命中文档做非 upsert 更新，不误报冲突
+        const condition =
+          raced.status === 'ACTIVE'
+            ? {
+                _id: raced._id,
+                tenantId: input.tenantId,
+                status: 'ACTIVE',
+                userId: raced.userId,
+              }
+            : { _id: raced._id, tenantId: input.tenantId, status: 'REVOKED' };
         const updated = await ImUserBinding.findOneAndUpdate(
-          { _id: raced._id },
+          condition as never,
           { $set: updateSet },
           { returnDocument: 'after' },
         ).lean();
@@ -311,6 +396,50 @@ export class ImUserBindingService {
         return this.toView(updated as unknown as Record<string, unknown>);
       }
       throw err;
+    }
+  }
+
+  async upsertActiveBinding(input: UpsertBindingInput): Promise<ImUserBindingView> {
+    const lockKeys = [
+      `im:binding:lock:${input.tenantId}:${input.appConnectionId}:${input.platform}:${input.externalUserId}`,
+    ];
+    if (input.platform === 'WECHAT') {
+      lockKeys.push(
+        `im:binding:lock:wechat:${input.tenantId}:${input.userId}:${input.appConnectionId}`,
+      );
+    }
+    lockKeys.sort();
+    const token = crypto.randomBytes(8).toString('hex');
+    const redis = this.redisFactory();
+    const acquired: string[] = [];
+    try {
+      const deadline = Date.now() + 3_000;
+      for (const key of lockKeys) {
+        let got = false;
+        while (Date.now() < deadline) {
+          try {
+            const result = await redis.set(key, token, 'EX', 30, 'NX');
+            if (result === 'OK') {
+              got = true;
+              acquired.push(key);
+              break;
+            }
+          } catch (err) {
+            // Redis 不可用时不阻塞并依赖 Mongo 唯一索引/条件更新；记录告警
+            log.warn({ err }, 'im binding lock unavailable');
+            got = true;
+            break;
+          }
+          await this.sleep(50);
+        }
+        if (!got) {
+          await this.releaseLocks(acquired, token);
+          throw createImError(IM_ERRORS.bindingConflict);
+        }
+      }
+      return await this.upsertUnderLock(input);
+    } finally {
+      await this.releaseLocks(acquired, token);
     }
   }
 

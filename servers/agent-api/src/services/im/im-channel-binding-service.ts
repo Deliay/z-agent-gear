@@ -309,6 +309,7 @@ export class ImChannelBindingService {
     }
 
     const result = await client.sendMessage(connection as never, credentials, {
+      targetKind: current.routeType === 'CHANNEL' ? 'CHANNEL' : current.routeType === 'GROUP' ? 'GROUP' : 'USER',
       channelId: String(current.channelId),
       text: 'ZAG 频道绑定测试消息',
     });
