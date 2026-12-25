@@ -25,6 +25,7 @@ import {
   compileDedupeKeyExpr,
   extractDedupeKey,
   renderAutomationTemplate,
+  STRIPPED_HEADERS,
   type TemplateRenderContext,
 } from './template-engine.js';
 import {
@@ -794,10 +795,18 @@ export class AutomationTriggerService {
         throw new AutomationError(AUTOMATION_ERROR_CODES.webhookInvalidJson);
       }
     }
+    const signatureHeader =
+      trigger.signatureHeader === null || trigger.signatureHeader === undefined
+        ? null
+        : String(trigger.signatureHeader);
+    const blockedHeaders = new Set<string>(STRIPPED_HEADERS);
+    if (signatureHeader) blockedHeaders.add(signatureHeader.toLowerCase());
     const headers: Record<string, string> = {};
     if (input.sampleHeaders && typeof input.sampleHeaders === 'object' && !Array.isArray(input.sampleHeaders)) {
       for (const [key, value] of Object.entries(input.sampleHeaders)) {
-        if (value !== null && value !== undefined) headers[key.toLowerCase()] = String(value);
+        const lower = key.toLowerCase();
+        if (blockedHeaders.has(lower)) continue;
+        if (value !== null && value !== undefined) headers[lower] = String(value);
       }
     }
     const now = new Date();
@@ -806,6 +815,7 @@ export class AutomationTriggerService {
       headers,
       trigger: { id: String(trigger._id), name: String(trigger.name), kind: String(trigger.kind) },
       meta: { triggeredAt: now.toISOString(), source: 'MANUAL_TEST' },
+      strippedHeaders: signatureHeader ? [signatureHeader] : [],
     };
     const renderIds = {
       userId,

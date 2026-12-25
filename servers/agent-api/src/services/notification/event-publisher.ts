@@ -2,6 +2,7 @@ import { config } from '../../config/index.js';
 import { NotificationOutbox } from '../../models/notification-outbox.js';
 import type { NotificationCategory } from '../../models/notification-preferences.js';
 import { TenantMember } from '../../models/tenant-member.js';
+import { evaluateAutomationActorPermission } from '../automation/actor-permission.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { injectTraceparent } from '../../observability/trace.js';
@@ -308,17 +309,19 @@ export class NotificationEventPublisher {
       SUMMARY_MAX_LENGTH,
     );
     try {
-      let membership = null;
-      try {
-        membership = await TenantMember.findOne({
-          tenantId: input.tenantId,
-          userId: input.createdByUserId,
-        }).lean();
-      } catch (err) {
-        log.warn({ err, runId: input.runId }, 'automation failure membership lookup failed');
+      let notifyCreator = false;
+      if (input.errorCode !== 'AUTOMATION_ACTOR_PERMISSION_DENIED') {
+        try {
+          const permission = await evaluateAutomationActorPermission({
+            tenantId: input.tenantId,
+            workspaceId: input.workspaceId ?? null,
+            userId: input.createdByUserId,
+          });
+          notifyCreator = permission.allowed;
+        } catch (err) {
+          log.warn({ err, runId: input.runId }, 'automation failure actor permission lookup failed');
+        }
       }
-      const notifyCreator =
-        Boolean(membership) && input.errorCode !== 'AUTOMATION_ACTOR_PERMISSION_DENIED';
 
       if (notifyCreator) {
         await this.enqueue({

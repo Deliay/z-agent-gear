@@ -446,7 +446,68 @@ describe('Webhook 入站与四类目标派发（API-AUTO）', () => {
     );
     expect(result.renderedPrompt).not.toContain('top-secret');
     expect(result.renderedPrompt).not.toContain('glpat-secret');
-  }, 60_000);
+
+    // 自定义 signatureHeader 动态剥离：BEARER_TOKEN 与 HMAC_SHA256 两种模式
+    for (const spec of [
+      { authMode: 'BEARER_TOKEN' as const, signatureHeader: 'X-My-Token', label: 'token-bearer' },
+      {
+        authMode: 'HMAC_SHA256' as const,
+        signatureHeader: 'X-My-Signature',
+        signatureFormat: 'HEX' as const,
+        label: 'token-hmac',
+      },
+    ]) {
+      const headerLower = spec.signatureHeader.toLowerCase();
+      const customTrigger = await createTrigger(token, {
+        name: uniqueName(spec.label),
+        kind: 'WEBHOOK',
+        targetKind: 'BOT',
+        targetConfig: botTargetConfig(),
+        authMode: spec.authMode,
+        signatureHeader: spec.signatureHeader,
+        ...(spec.signatureFormat ? { signatureFormat: spec.signatureFormat } : {}),
+        payloadTemplate: `{{headers.${headerLower}}}|{{payload.ok}}`,
+        dedupeKeyExpr: `k:{{headers.${headerLower}}}`,
+      });
+      const dry = await testTrigger(token, customTrigger.trigger.id, {
+        dryRun: true,
+        samplePayloadJson: JSON.stringify({ ok: true }),
+        sampleHeaders: { [spec.signatureHeader]: 'custom-secret-token' },
+      });
+      expect(dry.renderedPrompt).toBe('|true');
+      expect(dry.renderedPrompt).not.toContain('custom-secret-token');
+      expect(dry.extractedDedupeKey).toBeNull();
+
+      const raw = Buffer.from(JSON.stringify({ ok: true }));
+      const headers: Record<string, string> =
+        spec.authMode === 'BEARER_TOKEN'
+          ? { [spec.signatureHeader]: 'custom-secret-token' }
+          : {
+              [spec.signatureHeader]: signRawBody(
+                customTrigger.webhookSecret!,
+                raw,
+                spec.signatureFormat ?? 'HEX',
+              ),
+            };
+      const inbound = await postInboundWebhook(customTrigger.trigger.id, raw, headers);
+      expect(inbound.status).toBe(202);
+      const inboundBody = await inbound.json();
+      expect(inboundBody.status).toBe('FAILED');
+      expect(inboundBody.errorCode).toBe('BOT_RUNTIME_UNAVAILABLE');
+      const run = await findRunDoc(inboundBody.runId);
+      expect(run?.dedupeKey).toBeNull();
+      expect(JSON.stringify(run)).not.toContain('custom-secret-token');
+      const outbox = await waitFor(
+        async () => {
+          const rows = await findAutomationOutbox({ eventId: `automation-run:${inboundBody.runId}` });
+          return rows.length > 0 ? rows : undefined;
+        },
+        20_000,
+        'custom signature header failure notification',
+      );
+      expect(JSON.stringify(outbox[0])).not.toContain('custom-secret-token');
+    }
+  }, 90_000);
 
   it('API-AUTO-18: 超长模板静态分片与 32,000 字符预预算安全截断', async () => {
     const trigger = await createTrigger(token, {
@@ -562,7 +623,9 @@ describe('Webhook 入站与四类目标派发（API-AUTO）', () => {
 
   it('API-AUTO-23: SESSION 目标预设标题防覆写与空模板行为', async () => {
     const trigger = await createWebhookTarget({
-      titleTemplate: '告警-{{payload.id}}',
+      targetConfig: sessionTargetConfig(fixture.controllerId, fixture.workingDirectoryId, {
+        titleTemplate: '告警-{{payload.id}}',
+      }),
       payloadTemplate: '请排查超长故障描述 {{payload.id}}',
     });
     const res = await signedRequest(trigger.trigger.id, trigger.webhookSecret!, { id: 101 });

@@ -44,6 +44,8 @@ export interface TemplateRenderContext {
   headers: Record<string, unknown>;
   trigger: { id: string; name: string; kind: string };
   meta: { triggeredAt: string; source: string; scheduledAt?: string };
+  /** 本次触发器配置的实际签名头（统一小写后强制剥离，防自定义头泄露密钥）。 */
+  strippedHeaders?: string[];
 }
 
 interface PathSegment {
@@ -113,6 +115,11 @@ function parsePathSpec(raw: string): PathSpec {
   return { raw: trimmed, namespace, segments };
 }
 
+function isStrippedHeader(ctx: TemplateRenderContext, key: string): boolean {
+  if (STRIPPED_HEADERS.has(key)) return true;
+  return (ctx.strippedHeaders ?? []).some((header) => String(header).toLowerCase() === key);
+}
+
 function lookupPath(ctx: TemplateRenderContext, spec: PathSpec): unknown {
   let current: unknown;
   const [namespaceSegment, ...rest] = spec.segments;
@@ -125,7 +132,7 @@ function lookupPath(ctx: TemplateRenderContext, spec: PathSpec): unknown {
     const [headerSegment, ...remaining] = rest;
     if (!headerSegment?.key) return undefined;
     const key = headerSegment.key.toLowerCase();
-    if (STRIPPED_HEADERS.has(key)) return undefined;
+    if (isStrippedHeader(ctx, key)) return undefined;
     current = ctx.headers?.[key];
     propertySegments = remaining;
   } else if (spec.namespace === 'trigger') {

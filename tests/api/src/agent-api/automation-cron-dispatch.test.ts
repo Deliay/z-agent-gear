@@ -309,5 +309,109 @@ describe('Cron 调度与失权回退（API-AUTO）', () => {
     expect(
       await findAutomationOutbox({ eventId: `automation-run:${body2.runId}` }),
     ).toHaveLength(0);
-  }, 90_000);
+
+    // 场景 3：团队成员仍在租户但被移出普通工作区 WorkspaceMember
+    const adminW = await createFrontUser();
+    const memberW = await createFrontUser();
+    const team3 = await createTeamTenantWorkspace({
+      adminUserId: adminW.userId,
+      memberUserId: memberW.userId,
+    });
+    const w3Headers = { 'x-workspace-id': team3.normalWorkspaceId };
+    const trigger3 = await createTrigger(
+      memberW.token,
+      {
+        name: uniqueName('perm-ws-member'),
+        kind: 'WEBHOOK',
+        targetKind: 'BOT',
+        targetConfig: botTargetConfig(),
+      },
+      w3Headers,
+    );
+    await db.collection('workspacemembers').deleteOne({
+      workspaceId: oid(team3.normalWorkspaceId),
+      userId: oid(memberW.userId),
+    });
+    const raw3 = Buffer.from('{"case":3}');
+    const res3 = await postInboundWebhook(trigger3.trigger.id, raw3, {
+      'X-ZAG-Signature-256': signRawBody(trigger3.webhookSecret!, raw3),
+    });
+    expect(res3.status).toBe(202);
+    const body3 = await res3.json();
+    expect(body3).toMatchObject({
+      accepted: false,
+      status: 'FAILED',
+      errorCode: 'AUTOMATION_ACTOR_PERMISSION_DENIED',
+    });
+    const adminOutbox3 = await waitFor(
+      async () => {
+        const rows = await findAutomationOutbox({
+          eventId: `automation-run:${body3.runId}:admin:${adminW.userId}`,
+        });
+        return rows.length > 0 ? rows : undefined;
+      },
+      20_000,
+      'admin fallback notification (workspace member removed)',
+    );
+    expect(adminOutbox3[0]).toMatchObject({ userId: oid(adminW.userId), category: 'AUTOMATION_FAILED' });
+    expect(
+      await db.collection('notificationoutbox').countDocuments({
+        userId: oid(memberW.userId),
+        category: 'AUTOMATION_FAILED',
+      }),
+    ).toBe(0);
+
+    // 场景 4：Webhook 非法 JSON 失败分支的创建者已降权为 global developer → 回退活跃 admin
+    const adminInv = await createFrontUser();
+    const adminInv2 = await createFrontUser();
+    const team4 = await createTeamTenantWorkspace({
+      adminUserId: adminInv.userId,
+      memberUserId: adminInv2.userId,
+    });
+    const invHeaders = { 'x-workspace-id': team4.globalWorkspaceId };
+    const trigger4 = await createTrigger(
+      adminInv.token,
+      {
+        name: uniqueName('invalid-json-demoted'),
+        kind: 'WEBHOOK',
+        targetKind: 'BOT',
+        targetConfig: botTargetConfig(),
+      },
+      invHeaders,
+    );
+    await db.collection('tenantmembers').updateOne(
+      { tenantId: oid(team4.teamTenantId), userId: oid(adminInv.userId) },
+      { $set: { role: 'developer' } },
+    );
+    await db.collection('tenantmembers').updateOne(
+      { tenantId: oid(team4.teamTenantId), userId: oid(adminInv2.userId) },
+      { $set: { role: 'admin' } },
+    );
+    const raw4 = Buffer.from('{bad-json');
+    const res4 = await postInboundWebhook(trigger4.trigger.id, raw4, {
+      'X-ZAG-Signature-256': signRawBody(trigger4.webhookSecret!, raw4),
+    });
+    expect(res4.status).toBe(400);
+    const body4 = await res4.json();
+    expect(body4).toMatchObject({ error: 'invalid_json' });
+    const run4 = await findRunDoc(body4.runId);
+    expect(run4).toMatchObject({ status: 'FAILED', errorCode: 'WEBHOOK_INVALID_JSON' });
+    const adminOutbox4 = await waitFor(
+      async () => {
+        const rows = await findAutomationOutbox({
+          eventId: `automation-run:${body4.runId}:admin:${adminInv2.userId}`,
+        });
+        return rows.length > 0 ? rows : undefined;
+      },
+      20_000,
+      'admin fallback notification (invalid json + demoted creator)',
+    );
+    expect(adminOutbox4[0]).toMatchObject({ userId: oid(adminInv2.userId), category: 'AUTOMATION_FAILED' });
+    expect(
+      await db.collection('notificationoutbox').countDocuments({
+        userId: oid(adminInv.userId),
+        category: 'AUTOMATION_FAILED',
+      }),
+    ).toBe(0);
+  }, 120_000);
 });

@@ -271,7 +271,7 @@ export class WorkspaceService {
     return result.deletedCount > 0;
   }
 
-  /** 删除保护：11 集合任一持有资源即拒绝（接受与资源创建的既有 TOCTOU 窗口）。
+  /** 删除保护：12 项资源任一持有即拒绝（含未软删 AutomationTrigger；接受与资源创建的既有 TOCTOU 窗口）。
    *  注：Commit 设置自本需求起为成员级（键 userId、无 workspaceId 维度），不再计入工作区资源。 */
   async hasResources(workspaceId: string): Promise<boolean> {
     const objectId = new mongoose.Types.ObjectId(workspaceId);

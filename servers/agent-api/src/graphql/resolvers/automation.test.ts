@@ -19,7 +19,7 @@ vi.mock('../../services/automation/trigger-service.js', () => ({
 }));
 
 const { automationResolvers } = await import('./automation.js');
-const { toGraphQLError } = await import('../../services/automation/errors.js');
+const { toGraphQLError, AutomationError } = await import('../../services/automation/errors.js');
 
 const context = { currentUser: { id: 'u1', tenantId: 't1' } } as never;
 
@@ -58,10 +58,13 @@ describe('automation GraphQL resolvers', () => {
     serviceMock.get.mockResolvedValueOnce(null);
     expect(await automationResolvers.Query.automationTrigger({}, { id: 'bad' }, context)).toBeNull();
 
-    serviceMock.create.mockRejectedValueOnce({ name: 'AutomationError', message: 'invalid cron expression', code: 'AUTOMATION_INVALID_CRON' });
+    serviceMock.create.mockRejectedValueOnce(new AutomationError('AUTOMATION_INVALID_CRON'));
     await expect(
       automationResolvers.Mutation.createAutomationTrigger({}, { input: {} as never }, context),
-    ).rejects.toMatchObject({ extensions: { code: 'AUTOMATION_INVALID_CRON' } });
+    ).rejects.toMatchObject({
+      message: 'invalid cron expression',
+      extensions: { code: 'AUTOMATION_INVALID_CRON' },
+    });
   });
 
   it('previewCronSchedule / webhookPresets 委托查询', async () => {

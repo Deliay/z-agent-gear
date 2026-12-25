@@ -3,8 +3,7 @@ import { runWithRequestAuth, runWithWorkspace } from '../workspace-context.js';
 import { runWithLogContext } from '../../observability/log-context.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { Workspace } from '../../models/workspace.js';
-import { TenantMember } from '../../models/tenant-member.js';
-import { AutomationRun, type AutomationCreatedResourceType } from '../../models/automation-run.js';
+import { AutomationRun } from '../../models/automation-run.js';
 import {
   AutomationTrigger,
   type AutomationRunSource,
@@ -12,13 +11,16 @@ import {
   type AutomationTargetKind,
 } from '../../models/automation-trigger.js';
 import mongoose from 'mongoose';
+import { evaluateAutomationActorPermission } from './actor-permission.js';
 import { notificationEventPublisher } from '../notification/event-publisher.js';
 import { AutomationError, AUTOMATION_ERROR_CODES } from './errors.js';
+import type { AutomationCreatedResourceType } from '../../models/automation-run.js';
 import {
   compileAutomationTemplate,
   compileDedupeKeyExpr,
   extractDedupeKey,
   renderAutomationTemplate,
+  STRIPPED_HEADERS,
   type CompiledTemplate,
   type TemplateRenderContext,
 } from './template-engine.js';
@@ -45,6 +47,7 @@ export interface AutomationTriggerDocLike {
   createdByUserId: any;
   name: string;
   kind: 'CRON' | 'WEBHOOK';
+  signatureHeader?: string | null;
   targetKind: AutomationTargetKind;
   targetConfig: unknown;
   payloadTemplate?: string | null;
@@ -101,15 +104,22 @@ function sanitizeSummary(value: string): string {
   return (cleaned || '自动化执行').slice(0, 200);
 }
 
-function normalizeHeaders(headers: Record<string, unknown> | undefined): Record<string, string> {
+function normalizeHeaders(
+  headers: Record<string, unknown> | undefined,
+  signatureHeader?: string | null,
+): Record<string, string> {
+  const blocked = new Set<string>(STRIPPED_HEADERS);
+  if (signatureHeader) blocked.add(signatureHeader.toLowerCase());
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers ?? {})) {
+    const lower = key.toLowerCase();
+    if (blocked.has(lower)) continue;
     if (Array.isArray(value)) {
-      if (typeof value[0] === 'string') out[key.toLowerCase()] = value[0];
+      if (typeof value[0] === 'string') out[lower] = value[0];
     } else if (typeof value === 'string') {
-      out[key.toLowerCase()] = value;
+      out[lower] = value;
     } else if (typeof value === 'number' || typeof value === 'boolean') {
-      out[key.toLowerCase()] = String(value);
+      out[lower] = String(value);
     }
   }
   return out;
@@ -220,8 +230,12 @@ export class AutomationExecutor {
     const sourceSummary = sanitizeSummary(input.sourceSummary);
     const createdAt = new Date(startMs);
 
-    const workspace = await Workspace.findById(workspaceId).lean();
-    if (!workspace) {
+    const permission = await evaluateAutomationActorPermission({
+      tenantId,
+      workspaceId,
+      userId: createdByUserId,
+    });
+    if (permission.reason === 'WORKSPACE_NOT_FOUND') {
       const { run, runId } = await this.recordRun(input, {
         status: 'FAILED',
         sourceSummary,
@@ -244,18 +258,12 @@ export class AutomationExecutor {
       };
     }
 
-    const membership = await TenantMember.findOne({
-      tenantId,
-      userId: createdByUserId,
-    }).lean();
-    const isGlobal = (workspace as { type?: string }).type === 'global';
-    const memberRole = (membership as { role?: string } | null)?.role;
-    if (!membership || (isGlobal && memberRole === 'developer')) {
+    if (!permission.allowed) {
       const { run, runId } = await this.recordRun(input, {
         status: 'FAILED',
         sourceSummary,
         errorCode: AUTOMATION_ERROR_CODES.actorPermissionDenied,
-        error: '创建者已移出租户或权限已降级为只读',
+        error: '创建者已移出租户、工作区或权限已降级为只读',
         createdAt,
       });
       await this.updateTriggerState(triggerId, { lastRunStatus: 'FAILED' });
@@ -273,6 +281,8 @@ export class AutomationExecutor {
       };
     }
 
+    const isGlobal = permission.type === 'global';
+    const memberRole = permission.role ?? 'developer';
     const globalWorkspace = await Workspace.findOne({ tenantId, type: 'global' })
       .select('_id')
       .lean();
@@ -320,7 +330,7 @@ export class AutomationExecutor {
     const trigger = input.trigger;
     const now = new Date(ids.startMs);
     const payload = input.payload ?? {};
-    const headers = normalizeHeaders(input.headers);
+    const headers = normalizeHeaders(input.headers, trigger.signatureHeader);
     const templateCtx: TemplateRenderContext = {
       payload,
       headers,
@@ -330,6 +340,7 @@ export class AutomationExecutor {
         source: input.source,
         ...(input.scheduledAt ? { scheduledAt: input.scheduledAt.toISOString() } : {}),
       },
+      strippedHeaders: trigger.signatureHeader ? [trigger.signatureHeader] : [],
     };
     const renderIds = {
       userId: ids.createdByUserId,

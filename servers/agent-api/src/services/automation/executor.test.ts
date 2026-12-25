@@ -198,6 +198,96 @@ describe('AutomationExecutor 执行管线', () => {
     expect(notificationPublisher.enqueueAutomationRunFailed).toHaveBeenCalled();
   });
 
+  it('普通工作区非 admin 必须存在 WorkspaceMember，缺失时拒绝执行且不派发', async () => {
+    const seed = await seedTrigger();
+    const tenantObjectId = new mongoose.Types.ObjectId(seed.tenantId);
+    const workspaceObjectId = new mongoose.Types.ObjectId(seed.workspaceId);
+    const userObjectId = new mongoose.Types.ObjectId(seed.userId);
+    const adminObjectId = new mongoose.Types.ObjectId();
+    await db().collection('workspaces').updateOne(
+      { _id: workspaceObjectId },
+      { $set: { type: 'normal' } },
+    );
+    await db().collection('tenantmembers').updateOne(
+      { tenantId: tenantObjectId, userId: userObjectId },
+      { $set: { role: 'developer' } },
+    );
+    await db().collection('tenantmembers').insertOne({
+      tenantId: tenantObjectId,
+      userId: adminObjectId,
+      role: 'admin',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const dispatch = vi.fn().mockResolvedValue({
+      createdResourceType: 'SESSION',
+      createdResourceId: new mongoose.Types.ObjectId().toString(),
+    });
+    const notificationPublisher = { enqueueAutomationRunFailed: vi.fn().mockResolvedValue(undefined) };
+    const executor = new AutomationExecutor({
+      trafficGuard: fakeGuard(),
+      dispatchers: { SESSION: { dispatch } as unknown as AutomationTargetDispatcher },
+      notificationPublisher,
+    });
+    const denied = await executor.execute({
+      trigger: seed.trigger as never,
+      source: 'WEBHOOK',
+      payload: { id: 1 },
+      headers: {},
+      sourceSummary: 'Webhook push',
+    });
+    expect(denied.status).toBe('FAILED');
+    expect(denied.errorCode).toBe('AUTOMATION_ACTOR_PERMISSION_DENIED');
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await db().collection('workspacemembers').insertOne({
+      workspaceId: workspaceObjectId,
+      tenantId: tenantObjectId,
+      userId: userObjectId,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const allowed = await executor.execute({
+      trigger: seed.trigger as never,
+      source: 'WEBHOOK',
+      payload: { id: 2 },
+      headers: {},
+      sourceSummary: 'Webhook push',
+    });
+    expect(allowed.status).toBe('SUCCEEDED');
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('自定义 signatureHeader：渲染与去重键均不泄露请求头明文密钥', async () => {
+    const seed = await seedTrigger({
+      signatureHeader: 'X-My-Token',
+      payloadTemplate: '{{headers.x-my-token}}|{{payload.ok}}',
+      dedupeKeyExpr: 'k:{{headers.x-my-token}}',
+    });
+    const dispatch = vi.fn().mockResolvedValue({
+      createdResourceType: 'SESSION',
+      createdResourceId: new mongoose.Types.ObjectId().toString(),
+    });
+    const executor = new AutomationExecutor({
+      trafficGuard: fakeGuard(),
+      dispatchers: { SESSION: { dispatch } as unknown as AutomationTargetDispatcher },
+      notificationPublisher: { enqueueAutomationRunFailed: vi.fn() },
+    });
+    const result = await executor.execute({
+      trigger: seed.trigger as never,
+      source: 'WEBHOOK',
+      payload: { id: 42, ok: true },
+      headers: { 'x-my-token': 'super-secret-token', 'x-custom': 'ok' },
+      sourceSummary: 'Webhook push',
+    });
+    expect(result.status).toBe('SUCCEEDED');
+    expect(result.renderedPrompt).toBe('|true');
+    expect(result.dedupeKey).toBeNull();
+    expect(JSON.stringify(dispatch.mock.calls[0]![0])).not.toContain('super-secret-token');
+    const run = await db().collection('automationruns').findOne({ _id: new mongoose.Types.ObjectId(result.runId) });
+    expect(run?.dedupeKey).toBeNull();
+  });
+
   it('Redis 降级冷却回退：旧 lastTriggeredAt 在冷却窗口内跳过；Cron 旧快照 null 不误自锁', async () => {
     const seed = await seedTrigger({ cooldownSec: 60, lastTriggeredAt: null });
     const dispatch = vi.fn().mockResolvedValue({

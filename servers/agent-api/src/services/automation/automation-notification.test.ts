@@ -11,6 +11,18 @@ vi.mock('../../models/notification-outbox.js', () => ({
 vi.mock('../../middleware/redis.js', () => ({
   getRedisClient: () => ({ xadd: (...args: unknown[]) => xadd(...args) }),
 }));
+vi.mock('../../models/workspace.js', () => ({
+  Workspace: {
+    findById: () => ({
+      select: () => ({
+        lean: async () => ({ _id: 'ws1', tenantId: 'tenant1', type: 'global' }),
+      }),
+    }),
+  },
+}));
+vi.mock('../../models/workspace-member.js', () => ({
+  WorkspaceMember: { findOne: () => ({ lean: async () => null }) },
+}));
 vi.mock('../../models/tenant-member.js', () => ({
   TenantMember: {
     findOne: (...args: unknown[]) => ({ lean: async () => findMembership(...args) }),
@@ -32,6 +44,12 @@ vi.mock('../../models/tenant-member.js', () => ({
 const { NotificationEventPublisher } = await import('../notification/event-publisher.js');
 const { buildWebhookPayload } = await import('../notification/webhook-adapter.js');
 
+const TENANT_ID = '507f1f77bcf86cd799439011';
+const WORKSPACE_ID = '507f1f77bcf86cd799439012';
+const CREATOR_ID = '507f1f77bcf86cd799439013';
+const ADMIN2_ID = '507f1f77bcf86cd799439014';
+const ADMIN3_ID = '507f1f77bcf86cd799439015';
+
 describe('automation.run.failed 通知闭环', () => {
   const publisher = new NotificationEventPublisher();
 
@@ -51,16 +69,16 @@ describe('automation.run.failed 通知闭环', () => {
       runId: 'run1',
       triggerId: 'trig1',
       triggerName: '每日巡检',
-      tenantId: 'tenant1',
-      workspaceId: 'ws1',
-      createdByUserId: 'creator1',
+      tenantId: TENANT_ID,
+      workspaceId: WORKSPACE_ID,
+      createdByUserId: CREATOR_ID,
       errorCode: 'TARGET_CONTROLLER_OFFLINE',
     });
     expect(outboxCreate).toHaveBeenCalledTimes(1);
     const created = outboxCreate.mock.calls[0]![0] as Record<string, any>;
     expect(created).toMatchObject({
       eventId: 'automation-run:run1',
-      userId: 'creator1',
+      userId: CREATOR_ID,
       eventType: 'automation.run.failed',
       category: 'AUTOMATION_FAILED',
     });
@@ -77,27 +95,27 @@ describe('automation.run.failed 通知闭环', () => {
 
   it('创建者失权/移出：严禁通知原创建者，回退通知活跃 admin 且确定性幂等键', async () => {
     findMembership.mockResolvedValue(null);
-    findAdmins.mockResolvedValue([{ userId: 'admin2' }, { userId: 'admin3' }]);
+    findAdmins.mockResolvedValue([{ userId: ADMIN2_ID }, { userId: ADMIN3_ID }]);
     await publisher.enqueueAutomationRunFailed({
       runId: 'run1',
       triggerId: 'trig1',
       triggerName: '每日巡检',
-      tenantId: 'tenant1',
-      workspaceId: 'ws1',
-      createdByUserId: 'creator1',
+      tenantId: TENANT_ID,
+      workspaceId: WORKSPACE_ID,
+      createdByUserId: CREATOR_ID,
       errorCode: 'AUTOMATION_ACTOR_PERMISSION_DENIED',
     });
     expect(outboxCreate).toHaveBeenCalledTimes(2);
     const calls = outboxCreate.mock.calls.map((call) => (call[0] as Record<string, any>));
-    expect(calls.some((item) => item.userId === 'creator1')).toBe(false);
+    expect(calls.some((item) => item.userId === CREATOR_ID)).toBe(false);
     expect(calls.map((item) => item.eventId)).toEqual([
-      'automation-run:run1:admin:admin2',
-      'automation-run:run1:admin:admin3',
+      `automation-run:run1:admin:${ADMIN2_ID}`,
+      `automation-run:run1:admin:${ADMIN3_ID}`,
     ]);
 
     outboxCreate.mockClear();
     findMembership.mockResolvedValue({ role: 'admin' });
-    findAdmins.mockResolvedValue([{ userId: 'admin2' }]);
+    findAdmins.mockResolvedValue([{ userId: ADMIN2_ID }]);
     await publisher.enqueueAutomationRunFailed({
       runId: 'run2',
       triggerId: 'trig1',
@@ -106,7 +124,7 @@ describe('automation.run.failed 通知闭环', () => {
       createdByUserId: 'creator1',
       errorCode: 'AUTOMATION_ACTOR_PERMISSION_DENIED',
     });
-    expect((outboxCreate.mock.calls[0]![0] as Record<string, any>).userId).toBe('admin2');
+    expect((outboxCreate.mock.calls[0]![0] as Record<string, any>).userId).toBe(ADMIN2_ID);
   });
 
   it('出站 Webhook 载荷仅在存在时附带 automationTriggerId / automationRunId', () => {

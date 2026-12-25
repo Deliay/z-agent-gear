@@ -291,6 +291,41 @@ describe('AutomationTriggerService（CRUD/密钥/隔离/只读）', () => {
     ).rejects.toMatchObject({ code: 'AUTOMATION_TRIGGER_NOT_FOUND' });
   });
 
+  it('自定义 signatureHeader：testAutomationTrigger 渲染与去重键均不泄露请求头明文密钥（BEARER/HMAC）', async () => {
+    for (const spec of [
+      { authMode: 'BEARER_TOKEN' as const, signatureHeader: 'X-My-Token' },
+      {
+        authMode: 'HMAC_SHA256' as const,
+        signatureHeader: 'X-My-Signature',
+        signatureFormat: 'HEX' as const,
+      },
+    ]) {
+      const created = await runWithWorkspace(context(), () =>
+        service.create(userId, {
+          name: 'custom-header',
+          kind: 'WEBHOOK',
+          targetKind: 'SESSION',
+          targetConfig: sessionTarget(),
+          authMode: spec.authMode,
+          signatureHeader: spec.signatureHeader,
+          ...(spec.signatureFormat ? { signatureFormat: spec.signatureFormat } : {}),
+          payloadTemplate: '{{headers.' + spec.signatureHeader.toLowerCase() + '}}|{{payload.ok}}',
+          dedupeKeyExpr: 'k:{{headers.' + spec.signatureHeader.toLowerCase() + '}}',
+        }),
+      );
+      const result = await runWithWorkspace(context(), () =>
+        service.test(userId, created.trigger.id, {
+          dryRun: true,
+          samplePayloadJson: JSON.stringify({ ok: true }),
+          sampleHeaders: { [spec.signatureHeader]: 'super-secret-token' },
+        }),
+      );
+      expect(result.renderedPrompt).toBe('|true');
+      expect(result.renderedPrompt).not.toContain('super-secret-token');
+      expect(result.extractedDedupeKey).toBeNull();
+    }
+  });
+
   it('testAutomationTrigger：dryRun 仅预览渲染与去重键，不写 AutomationRun', async () => {
     const created = await runWithWorkspace(context(), () =>
       service.create(userId, {

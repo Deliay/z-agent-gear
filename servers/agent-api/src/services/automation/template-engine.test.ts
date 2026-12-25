@@ -84,6 +84,32 @@ describe('template-engine 安全无代码模板', () => {
     expect(result.text.endsWith(AUTOMATION_RENDER_TRUNCATED_SUFFIX)).toBe(true);
   });
 
+  it('动态 strippedHeaders：自定义 signatureHeader 在渲染与去重提取两条路径均强制剥离', async () => {
+    const compiled = compileAutomationTemplate('{{headers.x-my-token}}|{{payload.ok}}');
+    const result = await renderAutomationTemplate(
+      compiled,
+      ctx({
+        payload: { ok: true },
+        headers: { 'x-my-token': 'my-secret-token' },
+        strippedHeaders: ['X-My-Token'],
+      }),
+      ids,
+    );
+    expect(result.text).toBe('|true');
+    expect(result.text).not.toContain('my-secret-token');
+    const dedupe = compileDedupeKeyExpr('k:{{headers.x-my-token}}');
+    expect(
+      extractDedupeKey(
+        dedupe,
+        ctx({
+          payload: {},
+          headers: { 'x-my-token': 'my-secret-token' },
+          strippedHeaders: ['X-My-Token'],
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it('D1：含占位符但全为空白时 dedupeKey 返回 null；有效字段返回截断键', () => {
     const expr = compileDedupeKeyExpr('alert:{{payload.alerts[0].fingerprint}}');
     expect(extractDedupeKey(expr, ctx({ payload: {} }))).toBeNull();
