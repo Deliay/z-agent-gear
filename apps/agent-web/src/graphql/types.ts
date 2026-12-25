@@ -1688,6 +1688,8 @@ export interface HomeOverviewData {
   /** 未归档活跃会话（服务端已按未归档过滤，D12） */
   sessions: SessionData[]
   sessionTotalCount: number
+  /** Needs You 待处理总数（与 needsYouInbox.totalCount 同口径；单分支失败降级 0） */
+  needsYouCount: number
   workingDirectories: HomeOverviewWorkingDirectoryData[]
   workflowInstances: WorkflowInstanceSummaryData[]
   todos: TodoItemData[]
@@ -2557,4 +2559,137 @@ export interface UpdateProjectBotMemoryMutation {
 
 export interface DistillBotMemoryMutation {
   distillBotMemory: DistillBotMemoryPayloadData
+}
+
+
+// ---------- 工作台快速跳转与 Needs You（contracts/home.graphql 增量） ----------
+
+export type QuickJumpKind =
+  | 'SESSION'
+  | 'BOT'
+  | 'CONTROLLER'
+  | 'WORKING_DIRECTORY'
+  | 'WORKFLOW_INSTANCE'
+  | 'WORKGROUP'
+  | 'KNOWLEDGE_BASE_DOCUMENT'
+
+export interface QuickJumpItemData {
+  id: string
+  kind: QuickJumpKind
+  title: string
+  subtitle?: string | null
+  route: string
+  workspaceId?: string | null
+  updatedAt?: string | null
+}
+
+export interface QuickJumpResultData {
+  items: QuickJumpItemData[]
+  truncated: boolean
+  partial: boolean
+}
+
+export type NeedsYouKind =
+  | 'PERMISSION'
+  | 'ELICITATION'
+  | 'SESSION_REVIEW'
+  | 'WORKFLOW_HUMAN_NODE'
+  | 'WORKGROUP_STALLED'
+
+export interface NeedsYouPermissionToolCallData {
+  toolCallId: string
+  title?: string | null
+  kind?: string | null
+  rawInput?: unknown
+  locations?: unknown
+}
+
+export interface NeedsYouPermissionOptionData {
+  optionId: string
+  name: string
+  kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+}
+
+export interface NeedsYouPermissionPayloadData {
+  requestId: string
+  toolCall?: NeedsYouPermissionToolCallData | null
+  options: NeedsYouPermissionOptionData[]
+}
+
+export interface NeedsYouElicitationPayloadData {
+  requestId: string
+  mode?: string | null
+  message?: string | null
+  requestedSchema?: ElicitationRequestedSchema | null
+  url?: string | null
+}
+
+export interface NeedsYouReviewPayloadData {
+  reviewId: string
+  files: string[]
+  summary?: string | null
+}
+
+export interface NeedsYouWorkflowHumanNodePayloadData {
+  instanceId: string
+  nodeId: string
+  instanceName: string
+  nodeName: string
+  nodeDescription?: string | null
+  nodeStatus: 'INITIALIZING' | 'READY' | 'QUEUED' | 'RUNNING' | 'DONE' | 'REJECT' | 'REWORK' | 'FAILED' | 'RETRY_FAILED'
+  canReject: boolean
+  unavailableReason?: string | null
+}
+
+export interface NeedsYouWorkgroupStalledPayloadData {
+  workgroupId: string
+  workgroupName: string
+  memberId: string
+  memberSlug: string
+  memberSubject?: string | null
+  statusSubject?: string | null
+  statusDescription?: string | null
+  lastSessionActivityAt?: string | null
+  idleActionAt?: string | null
+}
+
+export interface NeedsYouItemData {
+  key: string
+  kind: NeedsYouKind
+  sourceId: string
+  title: string
+  subtitle?: string | null
+  route: string
+  createdAt: string
+  expiresAt?: string | null
+  sessionId?: string | null
+  permission?: NeedsYouPermissionPayloadData | null
+  elicitation?: NeedsYouElicitationPayloadData | null
+  review?: NeedsYouReviewPayloadData | null
+  workflowHumanNode?: NeedsYouWorkflowHumanNodePayloadData | null
+  workgroupStalled?: NeedsYouWorkgroupStalledPayloadData | null
+}
+
+export interface NeedsYouInboxData {
+  items: NeedsYouItemData[]
+  totalCount: number
+  truncated: boolean
+  partial: boolean
+}
+
+export interface QuickJumpSearchQuery {
+  quickJumpSearch: QuickJumpResultData
+}
+
+export interface QuickJumpSearchQueryVariables {
+  query: string
+  limit?: number | null
+}
+
+export interface NeedsYouInboxQuery {
+  needsYouInbox: NeedsYouInboxData
+}
+
+export interface NeedsYouInboxQueryVariables {
+  limit?: number | null
 }

@@ -85,6 +85,7 @@ import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workfl
 import * as migration052AutomationIndexes from './migrations/052-automation-indexes.js';
 import * as migration052BotIndexes from './migrations/052-bot-indexes.js';
 import * as migration053ImIndexes from './migrations/053-im-indexes.js';
+import * as migration053SessionInteractionInboxIndex from './migrations/053-session-interaction-inbox-index.js';
 import { imCallbacksRouter } from './routes/im-callbacks.js';
 import { imOauthRouter } from './routes/im-oauth.js';
 import { startImRuntime, stopImRuntime } from './services/im/im-bootstrap.js';
@@ -333,6 +334,7 @@ async function start() {
       migration052AutomationIndexes,
       migration052BotIndexes,
       migration053ImIndexes,
+      migration053SessionInteractionInboxIndex,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Bot, Cloud, Plus } from 'lucide-react';
@@ -9,6 +9,7 @@ import type {
 } from '../graphql/types';
 import { CLOUD_HOST_CAPABILITIES } from '../graphql/queries';
 import { useCreateSession } from '../hooks/useCreateSession';
+import { useUrlSearch } from '../hooks/useUrlSearch';
 import { useHomeOverview } from '../stores/homeOverview';
 import NewSessionDialog from './session/NewSessionDialog';
 import NewCloudHostDialog from './cloud-host/NewCloudHostDialog';
@@ -136,6 +137,11 @@ export default function Sidebar({
   const allWorkingDirectories = data?.workingDirectories ?? [];
   const workflowInstances = data?.workflowInstances ?? [];
   const sessionReviews = data?.sessionReviews ?? [];
+  const urlSearch = useUrlSearch();
+  const workingDirectoryIdFilter = useMemo(
+    () => new URLSearchParams(urlSearch).get('workingDirectoryId'),
+    [urlSearch],
+  );
 
   const githubSetupController = showGithubSetup
     ? controllers.find((controller) => controller.id === showGithubSetup.controllerId)
@@ -187,6 +193,52 @@ export default function Sidebar({
     [allWorkingDirectories],
   );
 
+  const filteredWorkingDirectory = useMemo(
+    () =>
+      workingDirectoryIdFilter
+        ? allWorkingDirectories.find((directory) => directory.id === workingDirectoryIdFilter) ?? null
+        : null,
+    [allWorkingDirectories, workingDirectoryIdFilter],
+  );
+
+  const clearWorkingDirectoryParam = useCallback(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('workingDirectoryId')) return;
+    params.delete('workingDirectoryId');
+    const search = params.toString();
+    navigate(`${window.location.pathname}${search ? `?${search}` : ''}`, { replace: true });
+  }, [navigate]);
+
+  // 参数指向不存在/不可见/已删除目录时清空参数并回退完整列表；不报错（经 router navigate 保留状态）
+  useEffect(() => {
+    if (!workingDirectoryIdFilter || !data) return;
+    if (filteredWorkingDirectory) return;
+    clearWorkingDirectoryParam();
+  }, [clearWorkingDirectoryParam, data, filteredWorkingDirectory, workingDirectoryIdFilter]);
+
+  const clearWorkingDirectoryFilter = useCallback(() => {
+    clearWorkingDirectoryParam();
+  }, [clearWorkingDirectoryParam]);
+
+  const filteredSessions = useMemo(() => {
+    if (!filteredWorkingDirectory) return sessions;
+    const directory = filteredWorkingDirectory;
+    return sessions.filter((session) => {
+      if (session.workingDirectoryId) return session.workingDirectoryId === directory.id;
+      // 旧数据缺失 workingDirectoryId 时回退既有目录路径快照匹配口径
+      if (session.controllerId && session.controllerId !== directory.controllerId) return false;
+      if (session.cwd) {
+        if (session.cwd === directory.path || session.cwd.startsWith(`${directory.path}/`)) return true;
+      }
+      if (session.worktreePath) {
+        const parts = session.worktreePath.split('/').filter(Boolean);
+        const parentName = parts[parts.length - 2];
+        if (parentName === directory.name) return true;
+      }
+      return getWorkingDirectoryNameForSession(session) === directory.name;
+    });
+  }, [filteredWorkingDirectory, getWorkingDirectoryNameForSession, sessions]);
+
   const handleCreateSession = async (
     controllerId: string,
     acpServerType: string,
@@ -226,7 +278,7 @@ export default function Sidebar({
 
   if (activeDomain === 'sessions') {
     headerTitle = '会话';
-    headerCount = sessions.length;
+    headerCount = filteredSessions.length;
     showFilter = true;
     headerAction = (
       <button
@@ -322,13 +374,15 @@ export default function Sidebar({
 
       {activeDomain === 'sessions' && (
         <SessionsPanel
-          sessions={sessions}
+          sessions={filteredSessions}
           controllers={controllers}
           filterQuery={filterQuery}
           onClearFilter={() => setFilterQuery('')}
           resolveWorkingDirectoryName={getWorkingDirectoryNameForSession}
           todos={data?.todos ?? []}
           mobile={mobile}
+          workingDirectoryFilterLabel={filteredWorkingDirectory?.name ?? null}
+          onClearWorkingDirectoryFilter={clearWorkingDirectoryFilter}
         />
       )}
 

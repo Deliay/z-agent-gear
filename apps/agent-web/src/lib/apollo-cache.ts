@@ -67,6 +67,9 @@ const automationRunsFieldPolicy: FieldPolicy = {
 export function createAgentGearCache(): InMemoryCache {
   return new InMemoryCache({
     typePolicies: {
+      NeedsYouItem: {
+        keyFields: ['key'],
+      },
       Query: {
         fields: {
           workflowInstances: workflowInstancesFieldPolicy,

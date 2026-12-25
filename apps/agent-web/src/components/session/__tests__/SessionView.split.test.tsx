@@ -233,6 +233,20 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
     );
     expect(screen.getByTestId('session-split-root').getAttribute('data-split-mode')).toBe('vertical');
   });
+
+  it('预设由 SessionView 单点执行并定向窗格：Review 预设打开评审落在 paneA，不落 paneB', async () => {
+    localStorage.setItem('session-split-mode:sess-a', 'horizontal');
+    reviewStatusRows = [{ id: 'rev-preset', status: 'PENDING' }];
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+    fireEvent.click(screen.getByTestId('session-preset-review'));
+    await waitFor(() => expect(getPreviewStore('sess-a').getSnapshot().panes).toHaveLength(2));
+    const snapshot = getPreviewStore('sess-a').getSnapshot();
+    expect(snapshot.presetId).toBe('review');
+    expect(snapshot.panes[0].tabs.some((tab) => tab.kind === 'review' && tab.reviewId === 'rev-preset')).toBe(true);
+    expect(snapshot.panes[1].tabs.some((tab) => tab.kind === 'review')).toBe(false);
+    expect(snapshot.panes[1].explicitEmpty).toBe(true);
+  });
 });
 
 describe('Review 深链响应式消费（返工 A1）', () => {

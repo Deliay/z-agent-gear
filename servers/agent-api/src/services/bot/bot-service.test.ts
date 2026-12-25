@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Bot } from '../../models/bot.js';
 import { Controller } from '../../models/controller.js';
 import { WorkingDirectory } from '../../models/working-directory.js';
 import { Session } from '../../models/session.js';
@@ -254,5 +255,57 @@ describe('BotService', () => {
       const afterMapping = await ImConversationMapping.findById(mapping._id).lean();
       expect(afterMapping?.status).toBe('CLOSED');
     });
+  });
+});
+
+
+describe('BotService.listForQuickJump（QuickJump 轻量投影）', () => {
+  it('需要 WorkspaceContext；仅 select 元信息字段，不加载人设/记忆/绑定 join', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const created = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'quick-bot',
+        name: 'Quick Bot',
+        description: 'searchable',
+      });
+      await Bot.updateOne(
+        { _id: created.id },
+        { $set: { soulMarkdown: 'soul-secret-token', memoryMarkdownCache: 'memory-secret-token' } },
+      );
+      const captured: string[] = [];
+      const originalFind = Bot.find.bind(Bot);
+      const findSpy = vi.spyOn(Bot, 'find').mockImplementation(((...args: unknown[]) => {
+        const query = (originalFind as (...a: unknown[]) => any)(...args);
+        const originalSelect = query.select.bind(query);
+        query.select = (fields: string) => {
+          captured.push(String(fields));
+          return originalSelect(fields);
+        };
+        return query;
+      }) as never);
+      const bindSpy = vi.spyOn(botService, 'deriveBindingsMap');
+
+      const rows = await botService.listForQuickJump(String(userId));
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: created.id,
+        name: 'Quick Bot',
+        slug: 'quick-bot',
+        description: 'searchable',
+        scope: 'WORKSPACE',
+        runtimeMode: 'HOSTED',
+      });
+      expect(rows[0]).not.toHaveProperty('soulMarkdown');
+      expect(rows[0]).not.toHaveProperty('memoryMarkdownCache');
+      expect(captured).toEqual(['_id name slug description scope runtimeMode updatedAt']);
+      expect(bindSpy).not.toHaveBeenCalled();
+      findSpy.mockRestore();
+      bindSpy.mockRestore();
+    });
+  });
+
+  it('无上下文时 requireContext 拒绝（由 QuickJump 服务跳过）', async () => {
+    await expect(botService.listForQuickJump(String(userId))).rejects.toThrow();
   });
 });

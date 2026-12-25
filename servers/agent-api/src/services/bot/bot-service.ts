@@ -344,6 +344,35 @@ export class BotService {
     };
   }
 
+  /**
+   * QuickJump 轻量投影：仅元信息字段，不加载 soulMarkdown / memoryMarkdownCache，
+   * 不触发 deriveBindingsMap；复用 requireContext + workspace-scope 可见性（硬删除无 deletedAt）。
+   */
+  async listForQuickJump(userId: string): Promise<Array<{
+    id: string;
+    name: string;
+    slug: string;
+    description: string;
+    scope: BotScope;
+    runtimeMode: BotRuntimeMode;
+    updatedAt: string;
+  }>> {
+    const { ctx } = this.requireContext(userId);
+    const docs = (await Bot.find({ tenantId: new mongoose.Types.ObjectId(ctx.tenantId) })
+      .select('_id name slug description scope runtimeMode updatedAt')
+      .sort({ updatedAt: -1, _id: 1 })
+      .lean()) as unknown as Array<Record<string, unknown>>;
+    return docs.map((doc) => ({
+      id: String(doc._id),
+      name: String(doc.name ?? ''),
+      slug: String(doc.slug ?? ''),
+      description: typeof doc.description === 'string' ? doc.description : '',
+      scope: doc.scope as BotScope,
+      runtimeMode: doc.runtimeMode as BotRuntimeMode,
+      updatedAt: toIso(doc.updatedAt),
+    }));
+  }
+
   async list(userId: string, filters?: { scope?: BotScope | null; workingDirectoryId?: string | null }): Promise<BotView[]> {
     this.requireContext(userId);
     const query: Record<string, unknown> = {};

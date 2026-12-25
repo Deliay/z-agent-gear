@@ -115,6 +115,7 @@ function makeHomeData(overrides: Partial<HomeOverviewData> = {}): HomeOverviewDa
       makeSession({ id: 'sess-2', title: '' }),
     ],
     sessionTotalCount: 2,
+    needsYouCount: 0,
     workingDirectories: [
       {
         id: 'ws-1',

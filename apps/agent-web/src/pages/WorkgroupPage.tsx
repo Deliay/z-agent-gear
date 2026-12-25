@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
@@ -128,6 +129,9 @@ export default function WorkgroupPage() {
   );
 
   const workgroup = data?.workgroup;
+  useQuickJumpRecentVisit(
+    workgroup && id ? { kind: 'WORKGROUP', id, title: workgroup.name, subtitle: null, route: `/workgroups/${id}` } : null,
+  );
   const members = workgroup?.members ?? [];
   const agentMembers = members.filter((member) => member.kind !== 'HUMAN');
 

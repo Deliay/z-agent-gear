@@ -40,6 +40,14 @@ vi.mock('../../services/worktree.js', () => ({
   worktreeService: { list: vi.fn() },
 }));
 
+vi.mock('../../services/quick-jump/quick-jump-search-service.js', () => ({
+  quickJumpSearchService: { search: vi.fn() },
+}));
+
+vi.mock('../../services/needs-you/needs-you-inbox-service.js', () => ({
+  needsYouInboxService: { list: vi.fn(), count: vi.fn() },
+}));
+
 import { homeResolvers } from './home.js';
 import { controllerService } from '../../services/controller.js';
 import { workingDirectoryService } from '../../services/working-directory.js';
@@ -51,6 +59,8 @@ import { buildWorkspaceContext } from './workspace.js';
 import { todoService } from '../../services/todo-service.js';
 import { gatewayService } from '../../services/gateway.js';
 import { worktreeService } from '../../services/worktree.js';
+import { quickJumpSearchService } from '../../services/quick-jump/quick-jump-search-service.js';
+import { needsYouInboxService } from '../../services/needs-you/needs-you-inbox-service.js';
 
 const ctx = { currentUser: { id: 'user-1', username: 'u' } } as never;
 const emptyCtx = { currentUser: null } as never;
@@ -134,6 +144,18 @@ describe('home resolvers', () => {
     } as never);
     vi.mocked(todoService.getTodoList).mockResolvedValue([{ id: 'todo-1' }] as never);
     vi.mocked(todoService.getUnreadTodoCount).mockResolvedValue(3 as never);
+    vi.mocked(needsYouInboxService.count).mockResolvedValue(4 as never);
+    vi.mocked(needsYouInboxService.list).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      truncated: false,
+      partial: false,
+    } as never);
+    vi.mocked(quickJumpSearchService.search).mockResolvedValue({
+      items: [],
+      truncated: false,
+      partial: false,
+    } as never);
   });
 
   it('未认证拒绝', async () => {
@@ -171,6 +193,8 @@ describe('home resolvers', () => {
     expect(result.workflowTemplates).toHaveLength(1);
     expect(result.workspaceContext.myWorkspaces).toHaveLength(1);
     expect(result.workspaceContext.myTenants).toHaveLength(1);
+    expect(needsYouInboxService.count).toHaveBeenCalledWith('user-1');
+    expect(result.needsYouCount).toBe(4);
   });
 
   it('homeOverview.workflowInstances 透出 nodes { id type status } 供索引页四档分桶（T-WFUX6）', async () => {
@@ -247,5 +271,109 @@ describe('home resolvers', () => {
       ctx,
     );
     expect(degraded).toEqual([]);
+  });
+});
+
+
+describe('home resolvers - quickJumpSearch / needsYouInbox / needsYouCount', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(needsYouInboxService.count).mockResolvedValue(4 as never);
+    vi.mocked(needsYouInboxService.list).mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      truncated: false,
+      partial: false,
+    } as never);
+    vi.mocked(quickJumpSearchService.search).mockResolvedValue({
+      items: [{ id: 's1', kind: 'SESSION', title: 'S', subtitle: null, route: '/sessions/s1', workspaceId: 'w1', updatedAt: null }],
+      truncated: false,
+      partial: false,
+    } as never);
+  });
+
+  it('quickJumpSearch：未认证拒绝；空/空白 query 短路且不调用服务', async () => {
+    await expect(
+      homeResolvers.Query.quickJumpSearch({}, { query: 'x' }, emptyCtx),
+    ).rejects.toThrow('Not authenticated');
+    const empty = await homeResolvers.Query.quickJumpSearch({}, { query: '   ' }, ctx);
+    expect(empty).toEqual({ items: [], truncated: false, partial: false });
+    expect(quickJumpSearchService.search).not.toHaveBeenCalled();
+  });
+
+  it('quickJumpSearch：长度 >100 与 limit 越界/非整数 BAD_USER_INPUT；默认 20 与边界 1/50 合法', async () => {
+    for (const args of [
+      { query: 'a'.repeat(101) },
+      { query: 'ok', limit: 0 },
+      { query: 'ok', limit: 51 },
+      { query: 'ok', limit: -1 },
+      { query: 'ok', limit: 1.5 },
+    ]) {
+      await expect(
+        homeResolvers.Query.quickJumpSearch({}, args, ctx),
+      ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+    }
+    expect(quickJumpSearchService.search).not.toHaveBeenCalled();
+
+    await homeResolvers.Query.quickJumpSearch({}, { query: '  login  ' }, ctx);
+    expect(quickJumpSearchService.search).toHaveBeenLastCalledWith('user-1', '  login  ', 20);
+    await homeResolvers.Query.quickJumpSearch({}, { query: 'a', limit: 1 }, ctx);
+    expect(quickJumpSearchService.search).toHaveBeenLastCalledWith('user-1', 'a', 1);
+    await homeResolvers.Query.quickJumpSearch({}, { query: 'a', limit: 50 }, ctx);
+    expect(quickJumpSearchService.search).toHaveBeenLastCalledWith('user-1', 'a', 50);
+
+    const result = await homeResolvers.Query.quickJumpSearch({}, { query: 'login' }, ctx);
+    expect(result.items).toHaveLength(1);
+  });
+
+  it('quickJumpSearch：服务异常降级为空且不泄露内部错误细节', async () => {
+    vi.mocked(quickJumpSearchService.search).mockRejectedValueOnce(
+      new Error('mongo stack internal /secret/path'),
+    );
+    const result = await homeResolvers.Query.quickJumpSearch({}, { query: 'login' }, ctx);
+    expect(result).toEqual({ items: [], truncated: false, partial: true });
+    expect(JSON.stringify(result)).not.toContain('mongo');
+  });
+
+  it('needsYouInbox：未认证拒绝；limit 默认 50、1..100 边界、越界 BAD_USER_INPUT', async () => {
+    await expect(homeResolvers.Query.needsYouInbox({}, {}, emptyCtx)).rejects.toThrow(
+      'Not authenticated',
+    );
+    for (const limit of [0, 101, -1, 2.5]) {
+      await expect(
+        homeResolvers.Query.needsYouInbox({}, { limit }, ctx),
+      ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+    }
+    expect(needsYouInboxService.list).not.toHaveBeenCalled();
+
+    await homeResolvers.Query.needsYouInbox({}, {}, ctx);
+    expect(needsYouInboxService.list).toHaveBeenLastCalledWith('user-1', 50);
+    await homeResolvers.Query.needsYouInbox({}, { limit: 1 }, ctx);
+    expect(needsYouInboxService.list).toHaveBeenLastCalledWith('user-1', 1);
+    await homeResolvers.Query.needsYouInbox({}, { limit: 100 }, ctx);
+    expect(needsYouInboxService.list).toHaveBeenLastCalledWith('user-1', 100);
+  });
+
+  it('needsYouInbox：服务异常降级为空 partial=true 不泄露细节', async () => {
+    vi.mocked(needsYouInboxService.list).mockRejectedValueOnce(new Error('internal db error'));
+    const result = await homeResolvers.Query.needsYouInbox({}, {}, ctx);
+    expect(result).toEqual({ items: [], totalCount: 0, truncated: false, partial: true });
+    expect(JSON.stringify(result)).not.toContain('internal db');
+  });
+
+  it('homeOverview.needsYouCount 单分支失败降级 0，不拖垮其他字段', async () => {
+    vi.mocked(controllerService.findAllByUser).mockResolvedValue([] as never);
+    vi.mocked(sessionService.findAllByUser).mockResolvedValue([] as never);
+    vi.mocked(workingDirectoryService.findAllByUser).mockResolvedValue([] as never);
+    vi.mocked(workflowInstanceService.list).mockResolvedValue([] as never);
+    vi.mocked(todoService.getTodoList).mockResolvedValue([] as never);
+    vi.mocked(todoService.getUnreadTodoCount).mockResolvedValue(0 as never);
+    vi.mocked(configuredWorkflowService.listForUser).mockResolvedValue([] as never);
+    vi.mocked(workflowTemplateService.listForUser).mockResolvedValue([] as never);
+    vi.mocked(buildWorkspaceContext).mockResolvedValue({ myWorkspaces: [], myTenants: [] } as never);
+    vi.mocked(needsYouInboxService.count).mockRejectedValueOnce(new Error('count failed'));
+    const result = await homeResolvers.Query.homeOverview({}, {}, ctx);
+    expect(result.needsYouCount).toBe(0);
+    expect(result.controllers).toEqual([]);
   });
 });

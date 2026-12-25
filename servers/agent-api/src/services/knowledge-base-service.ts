@@ -387,6 +387,47 @@ class KnowledgeBaseService {
     }));
   }
 
+  /**
+   * QuickJump 轻量投影：复用 list() 可见库集与 myAccess.visible && canRead，
+   * 文档仅 select 元信息字段（不加载 content）；仅平台托管知识库。
+   */
+  async listTreeForQuickJump(_userId: string): Promise<Array<{
+    knowledgeBaseId: string;
+    knowledgeBaseName: string;
+    path: string;
+    title: string;
+    tags: string[];
+    description: string;
+    createdAt: string;
+    updatedAt: string;
+  }>> {
+    const context = requireContext();
+    const bases = (await this.list(_userId)).filter(
+      (item) => item.myAccess.visible && item.myAccess.canRead,
+    );
+    if (bases.length === 0) return [];
+    const baseNames = new Map(bases.map((base) => [base.id, base.name]));
+    const ids = bases.map((item) => item.id);
+    const docs = (await KnowledgeBaseDocument.find({ knowledgeBaseId: { $in: ids } })
+      .select('_id knowledgeBaseId path title tags description createdAt updatedAt')
+      .sort({ path: 1, _id: 1 })
+      .lean()) as unknown as DocumentRow[];
+    void context;
+    return docs.map((doc) => {
+      const knowledgeBaseId = String(doc.knowledgeBaseId);
+      return {
+        knowledgeBaseId,
+        knowledgeBaseName: baseNames.get(knowledgeBaseId) ?? '',
+        path: doc.path,
+        title: doc.title,
+        tags: Array.isArray(doc.tags) ? doc.tags.map(String) : [],
+        description: doc.description ?? '',
+        createdAt: toIso(doc.createdAt),
+        updatedAt: toIso(doc.updatedAt),
+      };
+    });
+  }
+
   /** 创建知识库：仅租户管理员；默认模式按工作区类型（global → READ_ONLY / normal → NONE）。 */
   async create(userId: string, rawName: string): Promise<KnowledgeBaseView> {
     const context = requireContext();

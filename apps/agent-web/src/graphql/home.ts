@@ -96,6 +96,7 @@ export const HOME_OVERVIEW = gql`
         botId
         status
         title
+        workingDirectoryId
         externalSessionId
         cwd
         worktreePath
@@ -108,6 +109,7 @@ export const HOME_OVERVIEW = gql`
         endedAt
       }
       sessionTotalCount
+      needsYouCount
       workingDirectories {
         id
         userId
@@ -266,3 +268,131 @@ export const HOME_OVERVIEW = gql`
   ${CONFIGURED_NODE_FIELDS}
   ${TEMPLATE_NODE_FIELDS}
 `
+
+
+// ---------------------------------------------------------------------------
+// 工作台多窗格 / 全局快速跳转 / Needs You（contracts/home.graphql 增量）
+// ---------------------------------------------------------------------------
+
+/** 全局快速跳转模糊检索（当前工作区可见实体 + 最近访问由客户端本地管理） */
+export const QUICK_JUMP_SEARCH = gql`
+  query QuickJumpSearch($query: String!, $limit: Int) {
+    quickJumpSearch(query: $query, limit: $limit) {
+      items {
+        id
+        kind
+        title
+        subtitle
+        route
+        workspaceId
+        updatedAt
+      }
+      truncated
+      partial
+    }
+  }
+`
+
+export const NEEDS_YOU_ITEM_FIELDS = gql`
+  fragment NeedsYouItemFields on NeedsYouItem {
+    key
+    kind
+    sourceId
+    title
+    subtitle
+    route
+    createdAt
+    expiresAt
+    sessionId
+    permission {
+      requestId
+      toolCall {
+        toolCallId
+        title
+        kind
+        rawInput
+        locations
+      }
+      options {
+        optionId
+        name
+        kind
+      }
+    }
+    elicitation {
+      requestId
+      mode
+      message
+      requestedSchema
+      url
+    }
+    review {
+      reviewId
+      files
+      summary
+    }
+    workflowHumanNode {
+      instanceId
+      nodeId
+      instanceName
+      nodeName
+      nodeDescription
+      nodeStatus
+      canReject
+      unavailableReason
+    }
+    workgroupStalled {
+      workgroupId
+      workgroupName
+      memberId
+      memberSlug
+      memberSubject
+      statusSubject
+      statusDescription
+      lastSessionActivityAt
+      idleActionAt
+    }
+  }
+`
+
+/** Needs You 聚合收件箱（五类待处理项只读聚合，服务端完成过期过滤与统一排序） */
+export const NEEDS_YOU_INBOX = gql`
+  query NeedsYouInbox($limit: Int) {
+    needsYouInbox(limit: $limit) {
+      items {
+        ...NeedsYouItemFields
+      }
+      totalCount
+      truncated
+      partial
+    }
+  }
+  ${NEEDS_YOU_ITEM_FIELDS}
+`
+
+/**
+ * 运行时守卫：确保 NEEDS_YOU_INBOX 真实 DocumentNode 内含被引用的 fragment 定义。
+ * graphql-codegen 仅校验 SDL/gql 模板字符串，漏插 `${FRAGMENT}` 时类型仍生成但服务端会报
+ * Unknown fragment；useNeedsYouInbox 查询前调用此守卫提前暴露配置错误。
+ */
+export function assertNeedsYouInboxDocument(): void {
+  const fragmentNames = new Set(
+    NEEDS_YOU_INBOX.definitions
+      .filter((definition) => definition.kind === 'FragmentDefinition')
+      .map((definition) => definition.name.value),
+  );
+  for (const definition of NEEDS_YOU_INBOX.definitions) {
+    if (definition.kind !== 'OperationDefinition') continue;
+    const visitSelection = (selection: { kind: string; name?: { value: string }; selectionSet?: { selections: unknown[] } }): void => {
+      if (selection.kind === 'FragmentSpread' && selection.name && !fragmentNames.has(selection.name.value)) {
+        throw new Error(`NEEDS_YOU_INBOX missing fragment definition: ${selection.name.value}`);
+      }
+      for (const nested of selection.selectionSet?.selections ?? []) {
+        visitSelection(nested as { kind: string; name?: { value: string }; selectionSet?: { selections: unknown[] } });
+      }
+    };
+    visitSelection(definition as unknown as { kind: string; selectionSet?: { selections: unknown[] } });
+  }
+}
+
+assertNeedsYouInboxDocument();

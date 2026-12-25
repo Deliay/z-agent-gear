@@ -107,6 +107,8 @@ export interface NotificationEventEnvelope {
     workflowInstanceId?: string | null;
     nodeId?: string | null;
     workflowNodeType?: 'HUMAN' | 'AI' | 'FLAG' | null;
+    /** Needs You 深链稳定键（仅 Outbox payload.data 并由 WEB_PUSH 适配器消费；Webhook 不输出） */
+    needsYouKey?: string | null;
   };
 }
 

@@ -80,6 +80,7 @@ describe('NotificationEventPublisher', () => {
       workflowInstanceId: null,
       nodeId: null,
       workflowNodeType: null,
+      needsYouKey: 'permission:req-1',
     });
 
     expect(redis.xadd).toHaveBeenCalledWith(
@@ -179,5 +180,101 @@ describe('NotificationEventPublisher', () => {
     expect(created.payload.category).toBe('SESSION_REVIEW_REQUESTED');
     expect(created.payload.deepLink).toBe('http://localhost:5173/sessions/sess-1?review=review-1');
     expect(created.payload.summary).toBe('会话「S」请求评审 2 个文件');
+  });
+});
+
+
+describe('NotificationEventPublisher needsYouKey 派生（#894）', () => {
+  const publisher = new NotificationEventPublisher();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+    vi.mocked(NotificationOutbox.create).mockImplementation((async (input: Record<string, unknown>) => ({
+      _id: 'outbox-1',
+      ...input,
+    })) as never);
+  });
+
+  function lastPayloadData(): Record<string, unknown> {
+    const calls = vi.mocked(NotificationOutbox.create).mock.calls;
+    const created = calls[calls.length - 1]![0] as Record<string, any>;
+    return created.payload.data as Record<string, unknown>;
+  }
+
+  it('待办四事件写 needsYouKey，非待办两类（Harness/工作流干预）为 null，deepLink 不变', async () => {
+    await publisher.enqueueTodoCreated(todo(), { tenantId: 'tenant-1' });
+    expect(lastPayloadData().needsYouKey).toBe('permission:req-1');
+    const created = vi.mocked(NotificationOutbox.create).mock.calls[0]![0] as Record<string, any>;
+    expect(created.payload.deepLink).toBe(
+      'http://localhost:5173/sessions/sess-1#interaction-req-1',
+    );
+
+    await publisher.enqueueTodoCreated(
+      todo({
+        _id: 'todo-2',
+        type: 'elicitation_request',
+        data: undefined,
+        elicitationData: { requestId: 'elic-1', sessionId: 'sess-1' },
+      }),
+      { tenantId: 'tenant-1' },
+    );
+    expect(lastPayloadData().needsYouKey).toBe('elicitation:elic-1');
+
+    await publisher.enqueueTodoCreated(
+      todo({
+        _id: 'todo-3',
+        type: 'harness_login_request',
+        data: undefined,
+        harnessLoginData: { requestId: 'login-1', sessionId: 'sess-1' },
+      }),
+      { tenantId: 'tenant-1' },
+    );
+    expect(lastPayloadData().needsYouKey).toBeNull();
+
+    await publisher.enqueueTodoCreated(
+      todo({
+        _id: 'todo-4',
+        type: 'workflow_intervention',
+        title: '工作流需要介入',
+        data: { requestId: 'wf-req', sessionId: 'sess-1' },
+      }),
+      { tenantId: 'tenant-1' },
+    );
+    expect(lastPayloadData().needsYouKey).toBeNull();
+
+    await publisher.enqueueReviewRequested(
+      { _id: 'review-9', userId: 'user-1', sessionId: 'sess-1', files: [{ path: 'a' }] },
+      { tenantId: 'tenant-1' },
+    );
+    expect(lastPayloadData().needsYouKey).toBe('review:review-9');
+
+    await publisher.enqueueWorkgroupIdleEscalated({
+      eventId: 'workgroup-idle:m-1:1765526400000',
+      workgroupId: 'wg-1',
+      workgroupName: 'Alpha',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      memberSlug: 'dev',
+      title: '工作组需要人工介入',
+      summary: '工作组「Alpha」成员 dev 连续未汇报',
+    });
+    expect(lastPayloadData().needsYouKey).toBe('workgroup:wg-1:dev');
+  });
+
+  it('enqueue() 显式透传入参 data.needsYouKey（其余未知键仍不拷贝）', async () => {
+    await publisher.enqueue({
+      eventId: 'todo:passthrough',
+      eventType: 'todo.created',
+      category: 'PERMISSION_REQUEST',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      title: 't',
+      summary: 's',
+      deepLink: 'http://localhost:5173/sessions/s1#interaction-r1',
+      data: { needsYouKey: 'permission:r1', sessionId: 's1', interactionId: 'r1' } as never,
+    });
+    expect(lastPayloadData().needsYouKey).toBe('permission:r1');
+    expect(lastPayloadData()).not.toHaveProperty('extra');
   });
 });

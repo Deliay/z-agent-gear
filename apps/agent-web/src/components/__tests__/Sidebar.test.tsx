@@ -229,6 +229,7 @@ function mockHome(overrides: Partial<HomeOverviewData> = {}) {
     controllers: [makeController()],
     sessions: [],
     sessionTotalCount: 0,
+      needsYouCount: 0,
     workingDirectories: [],
     workflowInstances: [],
     todos: [],
@@ -276,6 +277,7 @@ function renderSidebar(props: { mobile?: boolean; activeDomain?: 'sessions' | 'w
 describe('Sidebar 集成测试', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockNavigate.mockReset();
     localStorage.clear();
     document.body.className = '';
     mockArchived();
@@ -1173,4 +1175,57 @@ describe('Sidebar 集成测试', () => {
       expect(screen.getByText('活跃会话')).toBeInTheDocument();
     });
   });
+
+  describe('⑨ /sessions?workingDirectoryId= 筛选', () => {
+    it('优先按 session.workingDirectoryId 精确筛选，旧数据回退 cwd 路径匹配；展示筛选标签并可清除', () => {
+      const ws1 = makeWorkspace({ id: 'ws-1', name: 'project', path: '/home/user/project', controllerId: 'ctrl-1' });
+      const ws2 = makeWorkspace({ id: 'ws-2', name: 'other', path: '/home/user/other', controllerId: 'ctrl-1' });
+      mockHome({
+        workingDirectories: [ws1, ws2],
+        sessions: [
+          makeSession({ id: 's1', title: '目录会话一', workingDirectoryId: 'ws-1', cwd: '/home/user/project' }),
+          makeSession({ id: 's2', title: '目录会话二', workingDirectoryId: 'ws-2', cwd: '/home/user/other' }),
+          makeSession({ id: 's3', title: '旧会话', cwd: '/home/user/project/sub' }),
+        ],
+      });
+      window.history.replaceState({}, '', '/sessions?workingDirectoryId=ws-1');
+      mockNavigate.mockImplementation((to: string) => {
+        if (typeof to === 'string') window.history.replaceState({}, '', to);
+      });
+      render(<Sidebar name="testuser" activeDomain="sessions" />);
+      expect(screen.getByTestId('working-directory-filter-chip')).toHaveTextContent('project');
+      const links = within(screen.getByTestId('sidebar-session-list'))
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href'));
+      expect(links).toEqual(expect.arrayContaining(['/sessions/s1', '/sessions/s3']));
+      expect(links).not.toContain('/sessions/s2');
+
+      fireEvent.click(screen.getByTestId('working-directory-filter-clear'));
+      expect(window.location.search).not.toContain('workingDirectoryId');
+      expect(within(screen.getByTestId('sidebar-session-list')).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(
+        expect.arrayContaining(['/sessions/s1', '/sessions/s2', '/sessions/s3']),
+      );
+      window.history.replaceState({}, '', '/');
+    });
+
+    it('无效/不可见/已删除目录参数自动清空并回退完整列表，不报错', async () => {
+      mockHome({
+        workingDirectories: [makeWorkspace({ id: 'ws-1' })],
+        sessions: [
+          makeSession({ id: 's1', title: '目录会话一', workingDirectoryId: 'ws-1' }),
+          makeSession({ id: 's2', title: '其他会话', workingDirectoryId: 'ws-2' }),
+        ],
+      });
+      window.history.replaceState({}, '', '/sessions?workingDirectoryId=missing-dir');
+      mockNavigate.mockImplementation((to: string) => {
+        if (typeof to === 'string') window.history.replaceState({}, '', to);
+      });
+      render(<Sidebar name="testuser" activeDomain="sessions" />);
+      await waitFor(() => expect(window.location.search).not.toContain('workingDirectoryId'));
+      expect(screen.queryByTestId('working-directory-filter-chip')).toBeNull();
+      expect(screen.getByText('其他会话')).toBeInTheDocument();
+      window.history.replaceState({}, '', '/');
+    });
+  });
+
 });

@@ -1852,6 +1852,7 @@ export type HomeOverview = {
   __typename?: 'HomeOverview';
   configuredWorkflows: Array<ConfiguredWorkflow>;
   controllers: Array<Controller>;
+  needsYouCount: Scalars['Int']['output'];
   sessionReviews: Array<SessionReview>;
   sessionTotalCount: Scalars['Int']['output'];
   sessions: Array<Session>;
@@ -3452,6 +3453,87 @@ export type MutationWorkspaceArchiveImpactArgs = {
   id: Scalars['ID']['input'];
 };
 
+export type NeedsYouElicitationPayload = {
+  __typename?: 'NeedsYouElicitationPayload';
+  message?: Maybe<Scalars['String']['output']>;
+  mode?: Maybe<Scalars['String']['output']>;
+  requestId: Scalars['String']['output'];
+  requestedSchema?: Maybe<Scalars['JSON']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type NeedsYouInbox = {
+  __typename?: 'NeedsYouInbox';
+  items: Array<NeedsYouItem>;
+  partial: Scalars['Boolean']['output'];
+  totalCount: Scalars['Int']['output'];
+  truncated: Scalars['Boolean']['output'];
+};
+
+export type NeedsYouItem = {
+  __typename?: 'NeedsYouItem';
+  createdAt: Scalars['String']['output'];
+  elicitation?: Maybe<NeedsYouElicitationPayload>;
+  expiresAt?: Maybe<Scalars['String']['output']>;
+  key: Scalars['ID']['output'];
+  kind: NeedsYouKind;
+  permission?: Maybe<NeedsYouPermissionPayload>;
+  review?: Maybe<NeedsYouReviewPayload>;
+  route: Scalars['String']['output'];
+  sessionId?: Maybe<Scalars['ID']['output']>;
+  sourceId: Scalars['ID']['output'];
+  subtitle?: Maybe<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  workflowHumanNode?: Maybe<NeedsYouWorkflowHumanNodePayload>;
+  workgroupStalled?: Maybe<NeedsYouWorkgroupStalledPayload>;
+};
+
+export type NeedsYouKind =
+  | 'ELICITATION'
+  | 'PERMISSION'
+  | 'SESSION_REVIEW'
+  | 'WORKFLOW_HUMAN_NODE'
+  | 'WORKGROUP_STALLED';
+
+export type NeedsYouPermissionPayload = {
+  __typename?: 'NeedsYouPermissionPayload';
+  options: Array<PermissionOption>;
+  requestId: Scalars['String']['output'];
+  toolCall?: Maybe<PermissionToolCall>;
+};
+
+export type NeedsYouReviewPayload = {
+  __typename?: 'NeedsYouReviewPayload';
+  files: Array<Scalars['String']['output']>;
+  reviewId: Scalars['ID']['output'];
+  summary?: Maybe<Scalars['String']['output']>;
+};
+
+export type NeedsYouWorkflowHumanNodePayload = {
+  __typename?: 'NeedsYouWorkflowHumanNodePayload';
+  canReject: Scalars['Boolean']['output'];
+  instanceId: Scalars['ID']['output'];
+  instanceName: Scalars['String']['output'];
+  nodeDescription?: Maybe<Scalars['String']['output']>;
+  nodeId: Scalars['ID']['output'];
+  nodeName: Scalars['String']['output'];
+  nodeStatus: WorkflowNodeStatus;
+  unavailableReason?: Maybe<WorkflowInstanceUnavailableReason>;
+};
+
+export type NeedsYouWorkgroupStalledPayload = {
+  __typename?: 'NeedsYouWorkgroupStalledPayload';
+  idleActionAt?: Maybe<Scalars['String']['output']>;
+  lastSessionActivityAt?: Maybe<Scalars['String']['output']>;
+  memberId: Scalars['ID']['output'];
+  memberSlug: Scalars['String']['output'];
+  memberSubject?: Maybe<Scalars['String']['output']>;
+  statusDescription?: Maybe<Scalars['String']['output']>;
+  statusSubject?: Maybe<Scalars['String']['output']>;
+  workgroupId: Scalars['ID']['output'];
+  workgroupName: Scalars['String']['output'];
+};
+
 export type NodeHarnessMappingInput = {
   acpServerType: Scalars['String']['input'];
   modeId?: InputMaybe<Scalars['String']['input']>;
@@ -3784,6 +3866,7 @@ export type Query = {
   myExternalLogins: Array<ExternalLoginInfo>;
   myTenants: Array<TenantMembership>;
   myWorkspaces: Array<Workspace>;
+  needsYouInbox: NeedsYouInbox;
   /** 通知设置聚合（偏好 + 推送状态 + Webhook 列表；分支独立、按需查询） */
   notificationSettings: NotificationSettings;
   pendingExternalLoginInfo?: Maybe<PendingExternalLoginInfo>;
@@ -3797,6 +3880,7 @@ export type Query = {
   providerModelOptions: Array<ProviderModelOption>;
   providers: Array<Provider>;
   queuedPrompt?: Maybe<QueuedPrompt>;
+  quickJumpSearch: QuickJumpResult;
   repoIssueDetail: RepoIssueDetail;
   repoIssues: RepoIssueConnection;
   repoKnowledgeBaseDocument?: Maybe<RepoKnowledgeBaseDocument>;
@@ -4068,6 +4152,11 @@ export type QueryMyBillingRollupsArgs = {
 };
 
 
+export type QueryNeedsYouInboxArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
 export type QueryPendingExternalLoginInfoArgs = {
   pendingToken: Scalars['String']['input'];
 };
@@ -4099,6 +4188,12 @@ export type QueryProviderModelOptionsArgs = {
 export type QueryQueuedPromptArgs = {
   queuedPromptId: Scalars['ID']['input'];
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type QueryQuickJumpSearchArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  query: Scalars['String']['input'];
 };
 
 
@@ -4374,6 +4469,33 @@ export type QueuedPromptStatus =
   | 'CANCELLED'
   | 'DISPATCHING'
   | 'PENDING';
+
+export type QuickJumpItem = {
+  __typename?: 'QuickJumpItem';
+  id: Scalars['ID']['output'];
+  kind: QuickJumpKind;
+  route: Scalars['String']['output'];
+  subtitle?: Maybe<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  updatedAt?: Maybe<Scalars['String']['output']>;
+  workspaceId?: Maybe<Scalars['ID']['output']>;
+};
+
+export type QuickJumpKind =
+  | 'BOT'
+  | 'CONTROLLER'
+  | 'KNOWLEDGE_BASE_DOCUMENT'
+  | 'SESSION'
+  | 'WORKFLOW_INSTANCE'
+  | 'WORKGROUP'
+  | 'WORKING_DIRECTORY';
+
+export type QuickJumpResult = {
+  __typename?: 'QuickJumpResult';
+  items: Array<QuickJumpItem>;
+  partial: Scalars['Boolean']['output'];
+  truncated: Scalars['Boolean']['output'];
+};
 
 export type QuietHours = {
   __typename?: 'QuietHours';

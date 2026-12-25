@@ -7,6 +7,12 @@ import { getRedisClient } from '../../middleware/redis.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { injectTraceparent } from '../../observability/trace.js';
 import {
+  elicitationKey,
+  permissionKey,
+  reviewKey,
+  workgroupStalledKey,
+} from '../needs-you/keys.js';
+import {
   NOTIFICATION_DISPATCH_STREAM,
   NOTIFICATION_EVENT_TYPES,
   type NotificationEventEnvelope,
@@ -153,6 +159,7 @@ export class NotificationEventPublisher {
           workflowInstanceId: input.data?.workflowInstanceId ?? null,
           nodeId: input.data?.nodeId ?? null,
           workflowNodeType: input.data?.workflowNodeType ?? null,
+          needsYouKey: input.data?.needsYouKey ?? null,
         },
       };
 
@@ -242,6 +249,13 @@ export class NotificationEventPublisher {
             : `${this.frontendBase()}/sessions/${sessionId}`
           : `${this.frontendBase()}/`);
 
+      const needsYouKey =
+        category === 'PERMISSION_REQUEST' && interactionId
+          ? permissionKey(interactionId)
+          : category === 'ELICITATION_REQUEST' && interactionId
+            ? elicitationKey(interactionId)
+            : null;
+
       await this.enqueue({
         eventId: `todo:${todoId}`,
         eventType: NOTIFICATION_EVENT_TYPES.todoCreated,
@@ -257,6 +271,7 @@ export class NotificationEventPublisher {
           todoId,
           interactionId,
           reviewId: null,
+          needsYouKey,
           ...(scope.workflowInstanceId
             ? {
                 workflowInstanceId: scope.workflowInstanceId,
@@ -295,7 +310,7 @@ export class NotificationEventPublisher {
         title: CATEGORY_TITLES.SESSION_REVIEW_REQUESTED,
         summary,
         deepLink: `${this.frontendBase()}/sessions/${sessionId}?review=${reviewId}`,
-        data: { sessionId, todoId: null, interactionId: null, reviewId },
+        data: { sessionId, todoId: null, interactionId: null, reviewId, needsYouKey: reviewKey(reviewId) },
       });
     } catch (err) {
       log.error({ err }, 'enqueue review notification failed');
@@ -423,7 +438,11 @@ export class NotificationEventPublisher {
         title: input.title,
         summary: input.summary,
         deepLink: `${this.frontendBase()}/workgroups/${input.workgroupId}`,
-        data: { workgroupId: input.workgroupId, memberSlug: input.memberSlug },
+        data: {
+          workgroupId: input.workgroupId,
+          memberSlug: input.memberSlug,
+          needsYouKey: workgroupStalledKey(input.workgroupId, input.memberSlug),
+        },
       });
     } catch (err) {
       log.error({ err, eventId: input.eventId }, 'enqueue workgroup idle escalation failed');

@@ -31,13 +31,14 @@ export default function DictationStatusBar({ status, onStop, onCancel }: Dictati
           type="button"
           size="sm"
           variant="outline"
+          className="min-h-11"
           aria-label="停止录音"
           onClick={onStop}
           disabled={!recording}
         >
           停止
         </Button>
-        <Button type="button" size="sm" variant="outline" aria-label="取消录音" onClick={onCancel}>
+        <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label="取消录音" onClick={onCancel}>
           取消
         </Button>
       </span>
