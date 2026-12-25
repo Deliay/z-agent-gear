@@ -84,6 +84,7 @@ import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-
 import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
 import * as migration052AutomationIndexes from './migrations/052-automation-indexes.js';
 import * as migration052BotIndexes from './migrations/052-bot-indexes.js';
+import * as migration053SessionInteractionInboxIndex from './migrations/053-session-interaction-inbox-index.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -322,6 +323,7 @@ async function start() {
       migration051WorkflowConcurrencyIndexes,
       migration052AutomationIndexes,
       migration052BotIndexes,
+      migration053SessionInteractionInboxIndex,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

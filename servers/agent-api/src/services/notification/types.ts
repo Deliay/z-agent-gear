@@ -95,6 +95,8 @@ export interface NotificationEventEnvelope {
     /** 自动化触发失败事件（automation.run.failed）元数据 */
     automationTriggerId?: string | null;
     automationRunId?: string | null;
+    /** Needs You 深链稳定键（仅 Outbox payload.data 并由 WEB_PUSH 适配器消费；Webhook 不输出） */
+    needsYouKey?: string | null;
   };
 }
 

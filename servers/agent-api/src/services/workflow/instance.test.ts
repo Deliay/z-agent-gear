@@ -2204,3 +2204,36 @@ describe('WorkflowInstanceService.failNode（人工立即失败，T-MNF2~T-MNF6�
     expect(normalizeManualFailReason(' a ')).toBe('a');
   });
 });
+
+
+describe('WorkflowInstanceService.listLight（QuickJump / NeedsYou 轻量投影）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('复用 list 可见性过滤且仅 select 轻字段（不含 blackboard/prompts/agentConfig）', async () => {
+    const lean = vi.fn().mockResolvedValue([]);
+    const sort = vi.fn().mockReturnValue({ lean });
+    const select = vi.fn().mockReturnValue({ sort });
+    vi.mocked(WorkflowInstance.find).mockReturnValue({ select } as never);
+
+    await workflowInstanceService.listLight('user-1', { archived: false });
+
+    expect(WorkflowInstance.find).toHaveBeenCalledWith({
+      userId: 'user-1',
+      deletedAt: null,
+      archivedAt: null,
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    const fields = String(select.mock.calls[0]![0]);
+    expect(fields).toContain('_id name controllerId workingDirectoryId resourceWorkspaceId');
+    expect(fields).toContain('nodes.nodeId nodes.name nodes.type nodes.status nodes.description nodes.dependsOn nodes.startedAt nodes.createdAt nodes.sessionId');
+    expect(fields).toContain('finishedAt deletedAt archivedAt lastNodeName currentNodeNames createdAt updatedAt');
+    expect(fields).not.toContain('blackboard');
+    expect(fields).not.toContain('blackboardTrash');
+    expect(fields).not.toContain('additionalPrompts');
+    expect(fields).not.toContain('nodes.prompts');
+    expect(fields).not.toContain('nodes.agentConfig');
+    expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+  });
+});

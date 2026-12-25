@@ -172,6 +172,38 @@ class WorkflowInstanceService {
       .lean();
   }
 
+  /**
+   * 轻量列表投影（QuickJump / Needs You）：同源可见性过滤，仅 select 节点展示/状态字段，
+   * 不加载 blackboard / blackboardTrash / additionalPrompts / nodes[].prompts / agentConfig。
+   */
+  async listLight(
+    userId: string,
+    options: {
+      workingDirectoryId?: string | null;
+      /** @deprecated 兼容别名 */
+      workspaceId?: string | null;
+      controllerId?: string | null;
+      archived?: boolean;
+    } = {},
+  ) {
+    const filter: Record<string, unknown> = {
+      ...actorFilter(userId),
+      deletedAt: null,
+      archivedAt: options.archived ? { $ne: null } : null,
+    };
+    const directoryId = options.workingDirectoryId ?? options.workspaceId;
+    if (directoryId) {
+      Object.assign(filter, workingDirectoryFieldFilter(directoryId, 'workspaceId'));
+    }
+    if (options.controllerId) filter.controllerId = options.controllerId;
+    return WorkflowInstance.find(filter)
+      .select(
+        '_id name controllerId workingDirectoryId resourceWorkspaceId nodes.nodeId nodes.name nodes.type nodes.status nodes.description nodes.dependsOn nodes.startedAt nodes.createdAt nodes.sessionId finishedAt deletedAt archivedAt lastNodeName currentNodeNames createdAt updatedAt',
+      )
+      .sort({ createdAt: -1 })
+      .lean();
+  }
+
   /** 兼容旧调用：按工作目录列举（委托 list，语义不变） */
   async listForWorkspace(userId: string, workspaceId: string, archived = false) {
     return this.list(userId, { workingDirectoryId: workspaceId, archived });
