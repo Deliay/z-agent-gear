@@ -122,7 +122,9 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('Needs You 动作复用既有 mutation（API
       oid(team.admin2.userId),
     ];
     await Promise.all([
-      db.collection('sessioninteractions').deleteMany({ userId: { $in: userIds } }),
+      db.collection('sessioninteractions').deleteMany({
+        $or: [{ userId: { $in: userIds } }, { interactionId: { $regex: '^wb[0-9]+-' } }],
+      }),
       db.collection('sessionreviews').deleteMany({ userId: { $in: userIds } }),
       db.collection('sessions').deleteMany({ userId: { $in: userIds } }),
       db.collection('workflowinstances').deleteMany({ userId: { $in: userIds } }),

@@ -105,6 +105,7 @@ import { prHandlerRegistry } from './pr-handler-registry.js';
 import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { commitSettingsService } from '../commit-settings-service.js';
 import { resourceScopeService } from '../resource-scope/service.js';
+import { runWithWorkspace } from '../workspace-context.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -2235,5 +2236,29 @@ describe('WorkflowInstanceService.listLight（QuickJump / NeedsYou 轻量投影�
     expect(fields).not.toContain('nodes.prompts');
     expect(fields).not.toContain('nodes.agentConfig');
     expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+  });
+});
+
+
+describe('WorkflowInstanceService 全局工作区只读守卫（#894 API-WB-26）', () => {
+  it('developer 在全局工作区调用 completeHumanNode/rejectNode 在读取/状态机前拒绝且零副作用', async () => {
+    vi.clearAllMocks();
+    const readOnlyCtx = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    await runWithWorkspace(readOnlyCtx, async () => {
+      await expect(
+        workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'node-1', 'x'),
+      ).rejects.toThrow('global workspace is read-only');
+      await expect(
+        workflowInstanceService.rejectNode('user-1', 'inst-1', 'node-1', 'x'),
+      ).rejects.toThrow('global workspace is read-only');
+    });
+    expect(WorkflowInstance.findOne).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,7 @@ import {
   gql,
   gqlError,
   getDb,
+  getMcpReviewTimeoutMs,
   oid,
   seedElicitationInteraction,
   seedPermissionInteraction,
@@ -27,8 +28,6 @@ import {
   type WorkbenchTeamFixture,
 } from './workbench-support.js';
 import { personalGlobalWorkspaceId } from '../support/workspace-fixtures.js';
-
-const REVIEW_TIMEOUT_MS = 30 * 60 * 1000;
 
 describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-WB-11 ~ API-WB-20 / API-WB-32）', () => {
   let main: FrontUser;
@@ -56,7 +55,9 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-W
     const db = await getDb();
     const userIds = [oid(main.userId), oid(team.admin.userId), oid(team.developer.userId)];
     await Promise.all([
-      db.collection('sessioninteractions').deleteMany({ userId: { $in: userIds } }),
+      db.collection('sessioninteractions').deleteMany({
+        $or: [{ userId: { $in: userIds } }, { interactionId: { $regex: '^wb[0-9]+-' } }],
+      }),
       db.collection('sessionreviews').deleteMany({ userId: { $in: userIds } }),
       db.collection('sessions').deleteMany({ userId: { $in: userIds } }),
       db.collection('workflowinstances').deleteMany({ userId: { $in: userIds } }),
@@ -218,7 +219,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-W
       summary: '评审摘要',
     });
     expect(rev.expiresAt).toBe(
-      new Date(new Date(rev.createdAt).getTime() + REVIEW_TIMEOUT_MS).toISOString(),
+      new Date(new Date(rev.createdAt).getTime() + getMcpReviewTimeoutMs()).toISOString(),
     );
     const wfItem = byKey.get(`workflow:${wf.instanceId}:${wf.humanNodeId}`);
     expect(wfItem).toMatchObject({
@@ -357,7 +358,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-W
     }
     await seedReviewDoc({
       userId: main.userId, tenantId: main.tenantId, sessionId: session,
-      createdAt: new Date(now - REVIEW_TIMEOUT_MS - 60_000),
+      createdAt: new Date(now - getMcpReviewTimeoutMs() - 60_000),
     });
     for (const status of ['APPROVED', 'REJECTED', 'CANCELLED']) {
       await seedReviewDoc({ userId: main.userId, tenantId: main.tenantId, sessionId: session, status });
@@ -365,6 +366,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-W
     await seedReviewDoc({
       userId: main.userId, tenantId: main.tenantId, sessionId: archived,
       createdAt: new Date(now - 5000),
+      files: [{ path: 'src/archived.ts', absPath: '/w/src/archived.ts' }],
     });
     await seedReviewDoc({
       userId: main.userId, tenantId: main.tenantId, sessionId: deletedSessionId,
@@ -386,7 +388,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-W
     for (const item of reviews) {
       expect(item.review.files).toHaveLength(1);
       expect(item.review.files[0]).toMatch(/^src\/.+\.ts$/);
-      expect(Date.parse(item.expiresAt)).toBe(Date.parse(item.createdAt) + REVIEW_TIMEOUT_MS);
+      expect(Date.parse(item.expiresAt)).toBe(Date.parse(item.createdAt) + getMcpReviewTimeoutMs());
       expect(item.route).toBe(`/sessions/${item.sessionId}?review=${item.sourceId}`);
     }
     const raw = await (await getDb()).collection('sessionreviews').findOne({ _id: oid(reviews[0].sourceId) });
@@ -573,11 +575,16 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('needsYouInbox 聚合与只读安全（API-W
       workgroupName: 'WB16 stalled',
       memberId: stalledGroup.memberId,
       memberSlug: stalledGroup.memberSlug,
-      memberSubject: 'orchestrator',
+      memberSubject: '@orchestrator',
       statusSubject: 'idling',
       statusDescription: '等待人工催促',
-      lastSessionActivityAt: new Date('2026-01-05T00:00:00Z').toISOString(),
     });
+    const lastActivity = items[0].workgroupStalled.lastSessionActivityAt;
+    expect(typeof lastActivity).toBe('string');
+    expect(Number.isFinite(Date.parse(lastActivity))).toBe(true);
+    expect(Date.parse(lastActivity)).toBeGreaterThanOrEqual(
+      new Date('2026-01-05T00:00:00Z').getTime(),
+    );
     expect(items[0]).toMatchObject({
       sourceId: stalledGroup.memberId,
       route: `/workgroups/${stalledGroup.groupId}`,

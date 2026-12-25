@@ -109,7 +109,7 @@ export const homeResolvers = {
       try {
         return await quickJumpSearchService.search(userId, rawQuery, limit);
       } catch (err) {
-        rootLogger.warn({ component: 'home', branch: 'quickJumpSearch', err }, 'homeOverview branch degraded');
+        rootLogger.warn({ component: 'home', branch: 'quickJumpSearch', err }, 'quickJumpSearch branch degraded');
         return { items: [], truncated: false, partial: true };
       }
     },
@@ -129,7 +129,7 @@ export const homeResolvers = {
       try {
         return await needsYouInboxService.list(userId, limit);
       } catch (err) {
-        rootLogger.warn({ component: 'home', branch: 'needsYouInbox', err }, 'homeOverview branch degraded');
+        rootLogger.warn({ component: 'home', branch: 'needsYouInbox', err }, 'needsYouInbox branch degraded');
         return { items: [], totalCount: 0, truncated: false, partial: true };
       }
     },

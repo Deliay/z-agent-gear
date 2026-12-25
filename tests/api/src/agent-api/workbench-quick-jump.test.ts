@@ -43,12 +43,13 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
   let workflowNodeToken = '';
   let groupNameToken = '';
   let groupGoalToken = '';
-  let kbToken = '';
   let kbDocPath = '';
   let kbDocTitle = '';
-  let hiddenKbToken = '';
-  let globalKbToken = '';
+  let hiddenDocTitle = '';
+  let globalDocTitle = '';
   let bulkToken = '';
+  let offlineDirectoryId = '';
+  let activeGroupId = '';
   let otherUser: Awaited<ReturnType<typeof createFrontUser>>;
   let sessionId = '';
   let otherWorkspaceControllerId = '';
@@ -73,9 +74,6 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     workflowNodeToken = `wfnode${s}`;
     groupNameToken = `wgname${s}`;
     groupGoalToken = `wggoal${s}`;
-    kbToken = `kbtoken${s}`;
-    hiddenKbToken = `kbhidden${s}`;
-    globalKbToken = `kbglobal${s}`;
     bulkToken = `bulk${s}`;
     otherUser = await createFrontUser();
 
@@ -84,7 +82,10 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
       workspaceId: team.workspaceId,
       tag: controllerToken,
     });
-    offlineControllerId = await createOfflineController(team.admin, team.workspaceId);
+    offlineControllerId = await createOfflineController(team.admin, {
+      workspaceId: team.workspaceId,
+      tag: `off-${controllerToken}`,
+    });
 
     workingDirectoryId = await createWorkingDirectory(team.admin, fake.controllerId, {
       workspaceId: team.workspaceId,
@@ -93,6 +94,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     // 离线控制器下的工作目录（直写控制器文档，查询应被 online 过滤排除）
     const db = await getDb();
     const offlineDir = new mongoose.Types.ObjectId();
+    offlineDirectoryId = offlineDir.toString();
     await db.collection('workingdirectories').insertOne({
       _id: offlineDir,
       userId: oid(team.admin.userId),
@@ -238,6 +240,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
       },
       hdr,
     );
+    activeGroupId = activeGroup.id;
     const archivedGroup = await createWorkgroup(
       team.admin.token,
       {
@@ -273,14 +276,12 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     const kb = await createPlatformKnowledgeBases(team.admin, team.workspaceId, {
       permissionMode: 'READ_ONLY',
       globalWorkspaceId: team.globalWorkspaceId,
-      names: {
-        visible: `KB ${kbToken}`,
-        hidden: `KB Hidden ${hiddenKbToken}`,
-        global: `KB Global ${globalKbToken}`,
-      },
     });
     kbDocPath = kb.visibleDocPath;
     kbDocTitle = kb.visibleDocTitle;
+    hiddenDocTitle = kb.hiddenDocTitle!;
+    globalDocTitle = kb.globalDocTitle!;
+    void s;
 
     // 批量同 token 会话（截断与性能）
     await db.collection('sessions').insertMany(
@@ -372,10 +373,13 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
   });
 
   it('API-WB-02 SESSION 可见性、排除、Bot 个人归属与字段匹配', async () => {
-    const query = async (token: string, q: string, workspaceId = team.workspaceId) =>
-      (await gql<{ quickJumpSearch: any }>(QUICK_JUMP_SEARCH, { query: q, limit: 50 }, token, {
-        'x-workspace-id': workspaceId,
-      })).quickJumpSearch;
+    const query = async (token: string, q: string, workspaceId: string | null = team.workspaceId) =>
+      (await gql<{ quickJumpSearch: any }>(
+        QUICK_JUMP_SEARCH,
+        { query: q, limit: 50 },
+        token,
+        workspaceId ? { 'x-workspace-id': workspaceId } : undefined,
+      )).quickJumpSearch;
 
     const res = await query(team.admin.token, sessionToken);
     const sessions = res.items.filter((item: any) => item.kind === 'SESSION');
@@ -402,7 +406,8 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
       );
     }
 
-    const other = await query(otherUser.token, sessionToken);
+    // 另一租户用户（无团队工作区头，走个人默认工作区）零泄露
+    const other = await query(otherUser.token, sessionToken, null);
     expect(other.items).toHaveLength(0);
     expect(JSON.stringify(other)).not.toContain(sessionToken);
   });
@@ -467,6 +472,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
       workspaceId: team.workspaceId,
     });
     expect(controller.subtitle).toContain('在线');
+    // 离线控制器同样带 controllerToken（名称/hostname），验证 status==='online' 过滤真实生效
     expect(ctrl.quickJumpSearch.items.some((item: any) => item.id === offlineControllerId)).toBe(false);
 
     const wd = await gql<{ quickJumpSearch: any }>(
@@ -484,10 +490,8 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     });
     expect(directory.subtitle).toContain(controllerToken);
     expect(directory.subtitle).toContain(`/tmp/wb-${wdToken}`);
-    // offline 控制器下目录不出现
-    expect(wd.quickJumpSearch.items.every((item: any) => !item.subtitle?.includes('offline'))).toBe(
-      true,
-    );
+    // 离线控制器下同名 token 目录被过滤（非空转断言）
+    expect(wd.quickJumpSearch.items.some((item: any) => item.id === offlineDirectoryId)).toBe(false);
   });
 
   it('API-WB-05 WORKFLOW_INSTANCE 与 WORKGROUP 活跃筛选', async () => {
@@ -517,37 +521,50 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
       true,
     );
 
-    const group = await gql<{ quickJumpSearch: any }>(
+    // 三个组名称均含 groupNameToken：验证归档/软删组被过滤，仅活跃组返回
+    const groupByName = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: groupNameToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    const groupsByName = groupByName.quickJumpSearch.items.filter((item: any) => item.kind === 'WORKGROUP');
+    expect(groupsByName).toHaveLength(1);
+    expect(groupsByName[0]).toMatchObject({
+      id: activeGroupId,
+      kind: 'WORKGROUP',
+      title: `Group ${groupNameToken}`,
+      route: `/workgroups/${activeGroupId}`,
+      workspaceId: team.workspaceId,
+    });
+    expect(groupsByName[0].subtitle).toContain('名成员');
+
+    // goal 字段匹配断言
+    const groupByGoal = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
       { query: groupGoalToken, limit: 50 },
       team.admin.token,
       { 'x-workspace-id': team.workspaceId },
     );
-    const groups = group.quickJumpSearch.items.filter((item: any) => item.kind === 'WORKGROUP');
-    expect(groups).toHaveLength(1);
-    expect(groups[0]).toMatchObject({
-      kind: 'WORKGROUP',
-      title: `Group ${groupNameToken}`,
-      route: `/workgroups/${groups[0].id}`,
-      workspaceId: team.workspaceId,
-    });
-    expect(groups[0].subtitle).toContain('名成员');
-    expect(group.quickJumpSearch.items.some((item: any) => item.title?.includes('Archived') || item.title?.includes('Deleted'))).toBe(false);
+    const groupsByGoal = groupByGoal.quickJumpSearch.items.filter((item: any) => item.kind === 'WORKGROUP');
+    expect(groupsByGoal).toHaveLength(1);
+    expect(groupsByGoal[0].id).toBe(activeGroupId);
   });
 
   it('API-WB-06 KNOWLEDGE_BASE_DOCUMENT 可见集、隐藏库与路由编码', async () => {
+    const docSuffix = kbDocTitle.replace(/^WB-LOGIN-/, '');
     const adminRes = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
-      { query: kbToken, limit: 50 },
+      { query: kbDocTitle, limit: 50 },
       team.admin.token,
       { 'x-workspace-id': team.workspaceId },
     );
     const doc = adminRes.quickJumpSearch.items.find(
       (item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT',
     );
+    expect(doc).toBeTruthy();
     expect(doc).toMatchObject({
       kind: 'KNOWLEDGE_BASE_DOCUMENT',
-      id: `${doc.id}`,
       title: kbDocTitle,
       route: `/knowledge-bases/${doc.id.split(':')[0]}/docs/${encodeURIComponent('中文 文档')}/wb-login.md`,
       workspaceId: team.workspaceId,
@@ -556,42 +573,67 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     expect(doc.subtitle).toContain(kbDocPath);
     expect(JSON.stringify(adminRes)).not.toContain('WB_DOC_BODY_');
 
+    // 可检索字段覆盖：path / description / tags 中的文档 token 均命中（仅 title 之外的字段）
+    for (const query of [
+      'wb-login.md',
+      `WB-DESC-${docSuffix}`,
+      `wb-tag-${docSuffix}`,
+    ]) {
+      const res = await gql<{ quickJumpSearch: any }>(
+        QUICK_JUMP_SEARCH,
+        { query, limit: 50 },
+        team.admin.token,
+        { 'x-workspace-id': team.workspaceId },
+      );
+      expect(
+        res.quickJumpSearch.items.some(
+          (item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT' && item.title === kbDocTitle,
+        ),
+        `query ${query} should match platform doc`,
+      ).toBe(true);
+    }
+
     // developer 在普通工作区（READ_ONLY）：可见 platform doc，但 NONE 隐藏库文档不可见
     const devRes = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
-      { query: kbToken, limit: 50 },
+      { query: kbDocTitle, limit: 50 },
       team.developer.token,
       { 'x-workspace-id': team.workspaceId },
     );
     expect(devRes.quickJumpSearch.items.some((item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT')).toBe(
       true,
     );
+    // hidden 正反向均查询文档 title token（hiddenDocTitle），不依赖 KB 名称
     const devHidden = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
-      { query: hiddenKbToken, limit: 50 },
+      { query: hiddenDocTitle, limit: 50 },
       team.developer.token,
       { 'x-workspace-id': team.workspaceId },
     );
     expect(devHidden.quickJumpSearch.items).toHaveLength(0);
     const adminHidden = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
-      { query: hiddenKbToken, limit: 50 },
+      { query: hiddenDocTitle, limit: 50 },
       team.admin.token,
       { 'x-workspace-id': team.workspaceId },
     );
-    expect(adminHidden.quickJumpSearch.items.some((item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT')).toBe(
-      true,
-    );
-    // 全局工作区可见库对普通工作区 developer 可见
+    expect(
+      adminHidden.quickJumpSearch.items.some(
+        (item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT' && item.title === hiddenDocTitle,
+      ),
+    ).toBe(true);
+    // 全局工作区可见库对普通工作区 developer 可见（查询全局文档 title token）
     const devGlobal = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
-      { query: globalKbToken, limit: 50 },
+      { query: globalDocTitle, limit: 50 },
       team.developer.token,
       { 'x-workspace-id': team.workspaceId },
     );
-    expect(devGlobal.quickJumpSearch.items.some((item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT')).toBe(
-      true,
-    );
+    expect(
+      devGlobal.quickJumpSearch.items.some(
+        (item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT' && item.title === globalDocTitle,
+      ),
+    ).toBe(true);
     // 仓库只读知识库对照 token 不命中（平台只读库集合不含仓库库）
     const repo = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,

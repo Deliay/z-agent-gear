@@ -250,11 +250,15 @@ export async function createFreshController(
 
 export async function createOfflineController(
   user: FrontUser,
-  workspaceId?: string,
+  workspaceOrOptions?: string | { workspaceId?: string; tag?: string },
 ): Promise<string> {
-  const fake = await registerFakeController(user.token, 'wb-off', {
+  const options =
+    typeof workspaceOrOptions === 'string'
+      ? { workspaceId: workspaceOrOptions }
+      : (workspaceOrOptions ?? {});
+  const fake = await registerFakeController(user.token, options.tag ?? 'wb-off', {
     type: 'local',
-    ...(workspaceId ? { workspaceIdHeader: workspaceId } : {}),
+    ...(options.workspaceId ? { workspaceIdHeader: options.workspaceId } : {}),
   });
   const controllerId = fake.controllerId;
   fake.disconnect();
@@ -301,7 +305,11 @@ export async function createSessionOn(
   const db = await getDb();
   const workspaceId =
     options.workspaceId ?? String(await personalGlobalWorkspaceId(db, user.userId));
-  const tenantId = options.tenantId ?? user.tenantId;
+  // 会话归属租户应跟随目标工作区（个人/团队工作区）；未显式指定时按工作区文档解析
+  const workspaceDoc = await db.collection('workspaces').findOne({ _id: oid(workspaceId) });
+  const tenantId =
+    options.tenantId ??
+    (workspaceDoc?.tenantId ? String(workspaceDoc.tenantId) : user.tenantId);
   const now = options.createdAt ?? new Date();
   const id = new mongoose.Types.ObjectId();
   await db.collection('sessions').insertOne({
@@ -627,8 +635,18 @@ export interface PlatformKnowledgeBaseFixture {
   visibleDocPath: string;
   visibleDocTitle: string;
   hiddenKbId?: string;
+  hiddenDocPath?: string;
+  hiddenDocTitle?: string;
   globalKbId?: string;
   globalDocPath?: string;
+  globalDocTitle?: string;
+}
+
+/** 与服务端 `getMcpReviewTimeoutMs` 同源同校验口径（tests/api 无法直接 import 服务端 TS 源码） */
+export function getMcpReviewTimeoutMs(): number {
+  const raw = process.env.MCP_REVIEW_TIMEOUT_MS;
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1_800_000;
 }
 
 export async function createPlatformKnowledgeBases(
@@ -664,7 +682,7 @@ export async function createPlatformKnowledgeBases(
     const hdr = wsId ? { 'x-workspace-id': wsId } : headers;
     await gql<any>(
       `mutation CreateDoc($kb: ID!, $path: String!, $input: KnowledgeBaseDocumentInput!) {
-        createKnowledgeBaseDocument(knowledgeBaseId: $kb, path: $path, input: $input) { id path title }
+        createKnowledgeBaseDocument(knowledgeBaseId: $kb, path: $path, input: $input) { path title }
       }`,
       { kb: kbId, path, input: { title, tags, description, content: `WB_DOC_BODY_${suffix}` } },
       user.token,
@@ -688,10 +706,11 @@ export async function createPlatformKnowledgeBases(
     await updatePermission(visible.id, options.permissionMode);
   }
   const visibleDocPath = '/docs/中文 文档/wb-login.md';
+  const visibleDocTitle = `WB-LOGIN-${suffix}`;
   await createDoc(
     visible.id,
     visibleDocPath,
-    `WB-LOGIN-${suffix}`,
+    visibleDocTitle,
     `WB-DESC-${suffix}`,
     [`wb-tag-${suffix}`],
   );
@@ -699,17 +718,20 @@ export async function createPlatformKnowledgeBases(
   const hiddenName = options.names?.hidden ?? `WB-KB-HIDDEN-${suffix}`;
   const hidden = await createKb(hiddenName, options.globalWorkspaceId);
   await updatePermission(hidden.id, 'NONE', options.globalWorkspaceId);
+  const hiddenDocPath = `/docs/hidden-${suffix}.md`;
+  const hiddenDocTitle = `WB-HIDDEN-${suffix}`;
   await createDoc(
     hidden.id,
-    `/docs/hidden-${suffix}.md`,
-    hiddenName,
+    hiddenDocPath,
+    hiddenDocTitle,
     `WB-HIDDEN-DESC-${suffix}`,
-    ['wb-hidden-tag'],
+    [`wb-hidden-tag-${suffix}`],
     options.globalWorkspaceId,
   );
 
   let globalKbId: string | undefined;
   let globalDocPath: string | undefined;
+  let globalDocTitle: string | undefined;
   if (options.globalWorkspaceId) {
     const globalKb = await createKb(
       options.names?.global ?? `WB-KB-GLOBAL-${suffix}`,
@@ -717,22 +739,26 @@ export async function createPlatformKnowledgeBases(
     );
     globalKbId = globalKb.id;
     globalDocPath = `/docs/global-${suffix}.md`;
+    globalDocTitle = `WB-GLOBAL-${suffix}`;
     await createDoc(
       globalKb.id,
       globalDocPath,
-      `WB-GLOBAL-${suffix}`,
+      globalDocTitle,
       `WB-GLOBAL-DESC-${suffix}`,
-      ['wb-global-tag'],
+      [`wb-global-tag-${suffix}`],
       options.globalWorkspaceId,
     );
   }
   return {
     visibleKbId: visible.id,
     visibleDocPath,
-    visibleDocTitle: `WB-LOGIN-${suffix}`,
+    visibleDocTitle,
     hiddenKbId: hidden.id,
+    hiddenDocPath,
+    hiddenDocTitle,
     globalKbId,
     globalDocPath,
+    globalDocTitle,
   };
 }
 

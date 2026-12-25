@@ -155,16 +155,47 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
         name: `WB28 wg ${Date.now().toString(36)}`,
         setStalled: false,
       });
-      await db.collection('workgroupmembers').updateOne(
-        { _id: oid(wg.memberId) },
-        { $set: { idleActionCount: 1, idleActionAt: null } },
-      );
-      await db.collection('sessions').updateOne(
-        { _id: oid(wg.memberSessionId) },
-        { $set: { status: 'idling', statusSeq: 10 } },
-      );
+      // 真实空闲检测器跳过 @orchestrator：直写一个普通 MEMBER 成员及其 idling 会话
+      const devMemberId = new mongoose.Types.ObjectId();
+      const devSessionId = new mongoose.Types.ObjectId();
+      await db.collection('workgroupmembers').insertOne({
+        _id: devMemberId,
+        userId: oid(main.userId),
+        tenantId: oid(main.tenantId),
+        workgroupId: oid(wg.groupId),
+        slug: 'dev',
+        kind: 'MEMBER',
+        subject: '@dev',
+        initialPrompt: 'work',
+        state: 'ACTIVE',
+        sessionId: devSessionId,
+        statusSubject: null,
+        statusDescription: null,
+        statusUpdatedAt: null,
+        idleActionCount: 1,
+        idleActionAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never);
+      await db.collection('sessions').insertOne({
+        _id: devSessionId,
+        userId: oid(main.userId),
+        tenantId: oid(main.tenantId),
+        workspaceId: oid(personalWs),
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        controllerId: null,
+        controllerName: null,
+        acpServerType: null,
+        status: 'idling',
+        statusSeq: 11,
+        title: 'WB28 dev session',
+        workgroupInstanceId: oid(wg.groupId),
+        workgroupMemberId: devMemberId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never);
       await db.collection('acpmessages').insertOne({
-        sessionId: oid(wg.memberSessionId),
+        sessionId: devSessionId,
         direction: 'input',
         type: 'text',
         content: 'work',
@@ -174,7 +205,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
       await redis.publish(
         'session:status',
         JSON.stringify({
-          sessionId: wg.memberSessionId,
+          sessionId: devSessionId.toString(),
           status: 'idling',
           statusSeq: 11,
           promptCompleted: true,
@@ -184,15 +215,14 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
         async () => {
           const row = await db.collection('notificationoutbox').findOne({
             'payload.eventType': 'workgroup.idle.escalated',
-            'payload.data.workgroupId': oid(wg!.groupId),
+            'payload.data.workgroupId': wg!.groupId,
           });
           return row ?? null;
         },
         WAIT,
       );
-      expect(escalation.payload.data.needsYouKey).toBe(
-        `workgroup:${wg.groupId}:${wg.memberSlug}`,
-      );
+      expect(escalation.payload.data.needsYouKey).toBe(`workgroup:${wg.groupId}:dev`);
+      expect(escalation.payload.data.memberSlug).toBe('dev');
       expect(escalation.payload.deepLink.endsWith(`/workgroups/${wg.groupId}`)).toBe(true);
       expect(String(escalation.payload.deepLink)).not.toContain('/needs-you');
       expect(escalation.payload.category).toBe('WORKGROUP_INTERVENTION');
@@ -201,6 +231,8 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
     }
 
     // 5) Harness 登录事件：不写 needsYouKey，deepLink 不变
+    // 注：workflow_intervention todo 无外部 API 触发面（由工作流引擎直调 TodoService.createWorkflowInterventionTodo），
+    // 其 needsYouKey=null / deepLink=/workflows/:id 口径由 L2 event-publisher.test.ts 与 todo-service.test.ts 覆盖。
     const harnessReq = `wb28_harness_${Date.now()}`;
     controller.client.emit('harness:login:required', {
       requestId: harnessReq,
@@ -412,7 +444,7 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
 
     // 更新偏好 10 类不变
     const update = await gql<{ updateNotificationPreferences: any }>(
-      `mutation UpdatePrefs($input: UpdateNotificationPreferencesInput!) {
+      `mutation UpdatePrefs($input: NotificationPreferencesInput!) {
         updateNotificationPreferences(input: $input) { categories { category enabled } }
       }`,
       {
@@ -426,22 +458,31 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
     );
     expect(update.updateNotificationPreferences.categories).toHaveLength(10);
 
-    // Harness 登录（既有事件）无 needsYouKey 且行为不变
-    const harnessReq = `wb31_harness_${Date.now()}`;
-    controller.client.emit('harness:login:required', {
-      requestId: harnessReq,
-      serverType: 'kimi_code',
-      trigger: 'probe-options',
-      url: 'https://login.example/device',
-      userCode: 'WXYZ-5678',
-      expiresInSeconds: 1800,
-    });
-    const todo = await waitFor(() => findTodoByRequestId(main.userId, harnessReq), WAIT);
-    const outbox = await waitFor(() => findOutbox(`todo:${String(todo._id)}`), WAIT);
-    expect(outbox.payload.data.needsYouKey).toBeNull();
-    expect(outbox.payload.category).toBe('HARNESS_LOGIN_REQUEST');
-    expect(outbox.payload.eventType).toBe('todo.created');
-    expect(String(outbox.payload.deepLink)).not.toContain('/needs-you');
+    // 注：workflow_intervention todo 无外部 API 触发面，needsYouKey=null 的回归由 L2 event-publisher.test.ts /
+    // todo-service.test.ts 覆盖；本 L3 用例覆盖可外部触发的 Harness 登录与偏好/类别契约。
+    // Harness 登录（既有事件）无 needsYouKey 且行为不变（独立 controller 避免单飞行登录态干扰）
+    const harnessController = await createSessionController(main.token);
+    try {
+      await createStartedSession(main.token, harnessController);
+      const harnessReq = `wb31_harness_${Date.now()}`;
+      harnessController.client.emit('harness:login:required', {
+        requestId: harnessReq,
+        serverType: 'kimi_code',
+        trigger: 'probe-options',
+        url: 'https://login.example/device',
+        userCode: 'WXYZ-5678',
+        expiresInSeconds: 1800,
+      });
+      const todo = await waitFor(() => findTodoByRequestId(main.userId, harnessReq), WAIT);
+      const outbox = await waitFor(() => findOutbox(`todo:${String(todo._id)}`), WAIT);
+      expect(outbox.payload.data.needsYouKey).toBeNull();
+      expect(outbox.payload.category).toBe('HARNESS_LOGIN_REQUEST');
+      expect(outbox.payload.eventType).toBe('todo.created');
+      expect(String(outbox.payload.deepLink)).not.toContain('/needs-you');
+      expect(outbox).not.toHaveProperty('needsYouKey');
+    } finally {
+      harnessController.client.disconnect();
+    }
 
     // 既有偏好/类别/Outbox 文档无新增字段（needsYouKey 仅 JSON data 内可选键）
     const pref = await findPreferences(main.userId, main.tenantId);
@@ -449,6 +490,5 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('通知 needsYouKey / Web Push / Webhook 兼
     const outboxIndexes = await listIndexes('notificationoutbox');
     expect(outboxIndexes.length).toBeGreaterThan(0);
     expect(outboxIndexes.some((i: any) => JSON.stringify(i).includes('needsYouKey'))).toBe(false);
-    expect(outbox).not.toHaveProperty('needsYouKey');
   });
 });
