@@ -45,6 +45,14 @@ export const REDACT_PATHS: string[] = [
   'key', 'controllerKey', 'resumeToken', '*.key', '*.controllerKey', '*.resumeToken',
   // 个人访问令牌（PAT）：创建响应一次性原文（token / *.token 已覆盖普通字段）
   'rawToken', '*.rawToken',
+  // 自动化入站 Webhook 密钥明文（仅创建/轮换响应一次性返回）
+  'webhookSecret', '*.webhookSecret',
+  // 自动化入站签名/令牌头（fast-redact 合法方括号引号语法；严禁裸连字符点分路径）
+  '["x-zag-signature-256"]', 'headers["x-zag-signature-256"]', 'req.headers["x-zag-signature-256"]',
+  '["x-gitlab-token"]', 'headers["x-gitlab-token"]', 'req.headers["x-gitlab-token"]',
+  '["linear-signature"]', 'headers["linear-signature"]', 'req.headers["linear-signature"]',
+  '["x-hub-signature"]', 'headers["x-hub-signature"]', 'req.headers["x-hub-signature"]',
+  '["x-hub-signature-256"]', 'headers["x-hub-signature-256"]', 'req.headers["x-hub-signature-256"]',
 ];
 
 /** 解析 `LOG_LEVEL`；非法/缺省回落 `info`（契约 §3）。 */

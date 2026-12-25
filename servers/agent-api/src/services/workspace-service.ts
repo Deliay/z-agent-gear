@@ -14,6 +14,7 @@ import { CloudStorage } from '../models/cloud-storage.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { WorkflowInstance } from '../models/workflow-instance.js';
 import { WorkflowTemplate } from '../models/workflow-template.js';
+import { AutomationTrigger } from '../models/automation-trigger.js';
 import { Provider } from '../models/provider.js';
 import { Model } from '../models/model.js';
 import { GitHubAccount } from '../models/github-account.js';
@@ -286,6 +287,7 @@ export class WorkspaceService {
       Provider.countDocuments({ workspaceId: objectId }),
       Model.countDocuments({ workspaceId: objectId }),
       GitHubAccount.countDocuments({ workspaceId }),
+      AutomationTrigger.countDocuments({ workspaceId: objectId, deletedAt: null }),
     ]);
     return counts.some((count) => count > 0);
   }

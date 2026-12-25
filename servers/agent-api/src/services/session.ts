@@ -657,6 +657,8 @@ export class SessionService {
     modelId?: string;
     /** 可选系统提示词（纯文本，trim 后 ≤32,000，空串视为未填；能力门控在 controller） */
     systemPrompt?: string;
+    /** 可选预设标题（自动化 SESSION 目标等内部链路；trim 后 1..200 截断落库） */
+    title?: string;
     /**
      * Worktree 提交人：`undefined` = 按会话创建者实时解析；显式 `null` = 不下发（bot）；
      * 工作流节点场景由调用方显式传入实例快照（复用同一身份）。
@@ -981,7 +983,9 @@ export class SessionService {
             title: input.handoff.title.slice(0, SESSION_TITLE_MAX_LENGTH),
             handedOffFromSessionId: input.handoff.handedOffFromSessionId,
           }
-        : {}),
+        : input.title && input.title.trim()
+          ? { title: input.title.trim().slice(0, SESSION_TITLE_MAX_LENGTH) }
+          : {}),
       // 工作目录归属（canonical + 旧字段双写）
       ...workingDirectoryFieldWriteSet(workingDirectoryId, 'controllerWorkspaceId'),
       // 租户工作区/租户归属显式落库（后台链路无 ALS 上下文时由控制器继承，见上）
@@ -2443,7 +2447,20 @@ export class SessionService {
         if (title.length > 50) {
           title = title.slice(0, 50) + '...';
         }
-        await Session.findByIdAndUpdate(sessionId, { title });
+        // 原子条件更新：仅当会话标题仍为空或默认值时才用首条消息命名，
+        // 保护自动化预设标题（Session.title）不被首条入队消息覆写。
+        await Session.findOneAndUpdate(
+          {
+            _id: sessionId,
+            $or: [
+              { title: { $exists: false } },
+              { title: null },
+              { title: '' },
+              { title: 'New Session' },
+            ],
+          },
+          { $set: { title } },
+        );
       }
     }
 

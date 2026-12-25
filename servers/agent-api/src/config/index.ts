@@ -228,4 +228,24 @@ export const config = {
     'WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS',
     10_000,
   ),
+  // 定时自动化（Cron）调度：扫描周期（0=禁用）、停机宽限窗口、单轮批量与并发
+  automationCronPollIntervalMs: toNonNegativeInt(
+    process.env.AUTOMATION_CRON_POLL_INTERVAL_MS,
+    30_000,
+  ),
+  automationCronMisfireGraceMs: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_MISFIRE_GRACE_MS,
+    'AUTOMATION_CRON_MISFIRE_GRACE_MS',
+    120_000,
+  ),
+  automationCronBatchSize: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_BATCH_SIZE,
+    'AUTOMATION_CRON_BATCH_SIZE',
+    50,
+  ),
+  automationCronConcurrency: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_CONCURRENCY,
+    'AUTOMATION_CRON_CONCURRENCY',
+    5,
+  ),
 };

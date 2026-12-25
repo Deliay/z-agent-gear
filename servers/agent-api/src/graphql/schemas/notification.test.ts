@@ -79,7 +79,7 @@ describe('notification schema 契约对齐（T-NTSEQ1）', () => {
     expect(contractValues).toEqual([...NOTIFICATION_CATEGORIES]);
     expect(enumDefinition).toBeTruthy();
     // schema 与契约已在逐字比对中覆盖；此处锁死模型常量即第三份
-    expect(new Set(NOTIFICATION_CATEGORIES).size).toBe(9);
+    expect(new Set(NOTIFICATION_CATEGORIES).size).toBe(10);
     expect(contractValues).toContain('WORKGROUP_INTERVENTION');
   });
 

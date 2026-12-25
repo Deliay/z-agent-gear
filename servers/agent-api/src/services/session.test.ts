@@ -4204,7 +4204,7 @@ describe('SessionService.addMessage parts', () => {
       toObject: () => ({ _id: 'msg-1', createdAt: new Date(), ...(doc as Record<string, unknown>) }),
     }) as never);
     vi.mocked(AcpMessage.countDocuments).mockResolvedValue(0 as never);
-    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({} as never);
   });
 
   it('T-PARTS1 parts 过滤：trim 空文本片段被滤；全空抛 BAD_USER_INPUT(empty prompt)', async () => {
@@ -4256,7 +4256,18 @@ describe('SessionService.addMessage parts', () => {
         { type: 'text', text: 'b' },
       ],
     });
-    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: 'a\n\nb' });
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: 'a\n\nb' } },
+    );
   });
 
   it('T-PARTS3 发布：Redis session:message 载荷带 parts', async () => {
