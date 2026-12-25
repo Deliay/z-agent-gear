@@ -37,6 +37,7 @@ import {
   waitSessionIdling,
   closeMongo,
   closeRedis,
+  createTeamWorkspaceFixture,
   addTeamMember,
   type FrontUser,
   type TrackerHarness,
@@ -55,7 +56,11 @@ import {
   CREATE_SESSION_FROM_ISSUE,
   DISPATCH_PR_FEEDBACK_TO_SESSION,
   CREATE_SESSION_WITH_PAYLOAD,
+  CREATE_SESSION_LEGACY_SELECT,
   FORK_SESSION_COMPAT,
+  HANDOFF_SESSION_COMPAT,
+  STEER_SESSION_LEGACY,
+  DISPATCH_QUEUED_PROMPT_LEGACY,
   SESSION_PULL_REQUEST_LEGACY,
   CREATE_SESSION_PULL_REQUEST_LEGACY,
   ENQUEUE_SESSION_PROMPT,
@@ -191,8 +196,8 @@ function pushCheckRun(
     output: input.summary ? { summary: input.summary } : null,
     html_url: `https://github.com/${REPO}/runs/${input.id}`,
     details_url: input.detailsUrl ?? null,
-    started_at: input.startedAt ?? now,
-    completed_at: input.completedAt ?? now,
+    started_at: input.startedAt !== undefined ? input.startedAt : now,
+    completed_at: input.completedAt !== undefined ? input.completedAt : now,
     created_at: now,
     updated_at: now,
   });
@@ -204,6 +209,10 @@ function seedPr42(mock: MockGitHubServer, options: {
   checkRuns?: Array<{ id: number; name: string; status?: string; conclusion?: string | null; summary?: string | null; detailsUrl?: string | null; completedAt?: string | null }>;
   comments?: any[];
   body?: string;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  commits?: number;
 } = {}) {
   const headSha = options.headSha ?? 'sha-42';
   const threads = options.threads ?? [
@@ -244,10 +253,10 @@ function seedPr42(mock: MockGitHubServer, options: {
     repoFullName: REPO,
     body: options.body ?? 'PR body',
     authorLogin: 'octo-user',
-    additions: 12,
-    deletions: 3,
-    changedFiles: 2,
-    commits: 1,
+    additions: options.additions ?? 12,
+    deletions: options.deletions ?? 3,
+    changedFiles: options.changedFiles ?? 2,
+    commits: options.commits ?? 1,
     comments: options.comments ?? [],
     reviewThreads: threads,
     updatedAt: '2026-12-21T00:00:00.000Z',
@@ -405,148 +414,516 @@ afterAll(async () => {
 });
 
 describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_ENV.join(', ') || 'none'}）`, () => {
-  it('API-GH1 工作目录 → 仓库发现：App 授权命中与纯本地 gh 可浏览（binding 优先）', async (ctx) => {
+  it('API-GH1 工作目录 → 仓库发现：纯 gh origin、实时 App 变更、binding 优先、跨用户/归属/离线/非 github/禁用目录与未认证', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
-    const workspacePath = `/home/fake/owner/bound`;
+    const paths = [
+      '/home/fake/project',
+      '/home/fake/owner/bound',
+      '/home/fake/offline',
+      '/home/fake/gitlab',
+    ];
     const harness = await createHarness(user, {
       tag: 'gh1',
-      workspacePaths: [workspacePath],
-      defaultOrigin: 'git@github.com:owner/other.git',
+      workspacePaths: paths,
+      defaultOrigin: 'git@github.com:owner/repo.git',
     });
-    const account = await seedAccount(user, appAccountInput('owner/bound'));
-    const bindingId = await seedBindingForWorkspace({
-      user,
-      controllerId: harness.controllerId,
-      workspacePath,
-      repoFullName: 'owner/bound',
-      accountId: account.accountId,
-    });
-    cleanup.bindingIds!.push(bindingId);
+    const [workspaceId, boundWorkspaceId, offlineWorkspaceId, gitlabWorkspaceId] = harness.workspaceIds;
+    harness.setPathOrigin(paths[1], 'git@github.com:owner/other.git');
+    harness.setPathOrigin(paths[2], 'git@github.com:owner/offline.git');
+    harness.setPathOrigin(paths[3], 'git@gitlab.com:owner/repo.git');
 
-    const app = await gql<{ workingDirectoryGitHubRepo: any }>(
-      WORKING_DIRECTORY_GITHUB_REPO,
-      { controllerId: harness.controllerId, workingDirectoryId: harness.workspaceId },
-      user.token,
-    );
-    expect(app.workingDirectoryGitHubRepo).toEqual({
-      repoFullName: 'owner/bound',
-      source: 'GITHUB_APP',
+    const discover = (workingDirectoryId: string, controllerId = harness.controllerId, token = user.token) =>
+      gql<{ workingDirectoryGitHubRepo: any }>(
+        WORKING_DIRECTORY_GITHUB_REPO,
+        { controllerId, workingDirectoryId },
+        token,
+      );
+
+    // ① 无 App 账号/无 binding，仅 fake git:status origin → GH_CLI
+    const gh = await discover(workspaceId);
+    expect(gh.workingDirectoryGitHubRepo).toEqual({
+      repoFullName: 'owner/repo',
+      source: 'GH_CLI',
       canBrowse: true,
       code: null,
     });
 
-    await cleanupTrackerResources({ accounts: [cleanup.accounts!.pop()!] });
-    const gh = await gql<{ workingDirectoryGitHubRepo: any }>(
-      WORKING_DIRECTORY_GITHUB_REPO,
-      { controllerId: harness.controllerId, workingDirectoryId: harness.workspaceId },
-      user.token,
-    );
-    expect(gh.workingDirectoryGitHubRepo).toEqual({
+    // ② 实时注入 App 账号（仓库大小写不同 Owner/Repo，read=true）→ 立即命中 GITHUB_APP（不缓存授权结论）
+    const account = await seedAccount(user, {
+      installations: [
+        {
+          installationId: 810101,
+          accountLogin: 'octo-user',
+          accountType: 'User',
+          repos: [{ fullName: 'Owner/Repo', read: true, write: false }],
+        },
+      ],
+    });
+    const app = await discover(workspaceId);
+    expect(app.workingDirectoryGitHubRepo).toMatchObject({
+      source: 'GITHUB_APP',
+      canBrowse: true,
+      code: null,
+    });
+    expect(String(app.workingDirectoryGitHubRepo.repoFullName).toLowerCase()).toBe('owner/repo');
+
+    // ③ binding 优先于 origin（origin 指向 owner/other，binding 指向 owner/bound；App 未授权 owner/bound → GH_CLI）
+    const bindingId = await seedBindingForWorkspace({
+      user,
+      controllerId: harness.controllerId,
+      workspacePath: paths[1],
+      repoFullName: 'owner/bound',
+      accountId: account.accountId,
+    });
+    cleanup.bindingIds!.push(bindingId);
+    const bound = await discover(boundWorkspaceId);
+    expect(bound.workingDirectoryGitHubRepo).toEqual({
       repoFullName: 'owner/bound',
       source: 'GH_CLI',
       canBrowse: true,
       code: null,
     });
-  });
 
-  it('API-GH2 仓库授权边界、未绑定/未认证与参数校验', async (ctx) => {
-    if (!githubMock) { ctx.skip(); return; }
-    if (!HAS_APP_SIGNING) { ctx.skip(); return; }
-    const unauth = await gqlRaw(REPO_ISSUES, { repoFullName: REPO });
-    expect(unauth.errors?.[0]?.message).toBe('Not authenticated');
-
-    const user = await newUser();
-    const account = await seedAccount(user, appAccountInput(REPO));
-    const other = await gqlError(REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/other' }), user.token);
-    expect(other.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
-    expect(other.message).not.toContain('owner/other');
-
-    const noAccount = await newUser();
-    const notBound = await gqlError(REPO_ISSUES, repoIssuesVars(), noAccount.token);
-    expect(notBound.code).toBe('GITHUB_NOT_BOUND');
-    expect(account.accountId).toBeTruthy();
-
-    const invalid = await gqlError(REPO_ISSUES, repoIssuesVars({ repoFullName: 'bad' }), user.token);
-    expect(invalid.code).toBe('GITHUB_VALIDATION_ERROR');
-    const pair = await gqlError(
-      REPO_ISSUES,
-      repoIssuesVars({ controllerId: 'ctrl-only' }),
+    // ④ 跨用户 / 不存在工作目录 id：统一 Working directory not found 且不泄露路径/存在性
+    const otherUser = await newUser();
+    const crossUser = await gqlError(
+      WORKING_DIRECTORY_GITHUB_REPO,
+      { controllerId: harness.controllerId, workingDirectoryId: workspaceId },
+      otherUser.token,
+    );
+    expect(crossUser.message).toBe('Working directory not found');
+    expect(JSON.stringify(crossUser.errors)).not.toContain('/home/fake');
+    const missingDir = await gqlError(
+      WORKING_DIRECTORY_GITHUB_REPO,
+      { controllerId: harness.controllerId, workingDirectoryId: oid().toString() },
       user.token,
     );
-    expect(pair.code).toBe('GITHUB_VALIDATION_ERROR');
+    expect(missingDir.message).toBe('Working directory not found');
+    expect(JSON.stringify(missingDir.errors)).not.toContain('/home/fake');
+
+    // ⑤ workingDirectoryId 存在但归属另一控制器：同样统一 Working directory not found
+    const otherHarness = await createHarness(user, { tag: 'gh1b', workspacePaths: ['/home/fake/other-ctrl'] });
+    const controllerMismatch = await gqlError(
+      WORKING_DIRECTORY_GITHUB_REPO,
+      { controllerId: otherHarness.controllerId, workingDirectoryId: workspaceId },
+      user.token,
+    );
+    expect(controllerMismatch.message).toBe('Working directory not found');
+
+    // ⑥ 控制器离线且无 App/binding（origin 可解析）→ canBrowse=false + GITHUB_GH_UNAVAILABLE
+    await setControllerStatus(harness.controllerId, 'offline');
+    const offlineRaw = await gqlRaw<{ workingDirectoryGitHubRepo: any }>(
+      WORKING_DIRECTORY_GITHUB_REPO,
+      { controllerId: harness.controllerId, workingDirectoryId: offlineWorkspaceId },
+      user.token,
+    );
+    expect(offlineRaw.errors).toBeUndefined();
+    expect(offlineRaw.data!.workingDirectoryGitHubRepo).toEqual({
+      repoFullName: null,
+      source: null,
+      canBrowse: false,
+      code: 'GITHUB_GH_UNAVAILABLE',
+    });
+    expect(JSON.stringify(offlineRaw)).not.toMatch(/\/home\/fake|token|Bearer|gho_/i);
+    await setControllerStatus(harness.controllerId, 'online');
+
+    // ⑦ 非 github.com origin（gitlab）且无 binding → null/source null/canBrowse=false/code null
+    const gitlab = await discover(gitlabWorkspaceId);
+    expect(gitlab.workingDirectoryGitHubRepo).toEqual({
+      repoFullName: null,
+      source: null,
+      canBrowse: false,
+      code: null,
+    });
+
+    // ⑧ isEnabled=false 工作目录仍按既有归属/可见口径处理且不泄露路径（不越权）
+    const db = await getDb();
+    await db.collection('workingdirectories').updateOne(
+      { _id: oid(workspaceId) },
+      { $set: { isEnabled: false } },
+    );
+    const disabledRaw = await gqlRaw<{ workingDirectoryGitHubRepo: any }>(
+      WORKING_DIRECTORY_GITHUB_REPO,
+      { controllerId: harness.controllerId, workingDirectoryId: workspaceId },
+      user.token,
+    );
+    expect(JSON.stringify(disabledRaw)).not.toContain('/home/fake');
+    if (disabledRaw.errors?.length) {
+      expect(disabledRaw.errors[0].message).toBe('Working directory not found');
+    } else {
+      expect(disabledRaw.data!.workingDirectoryGitHubRepo).toMatchObject({ canBrowse: true });
+    }
+    await db.collection('workingdirectories').updateOne(
+      { _id: oid(workspaceId) },
+      { $set: { isEnabled: true } },
+    );
+
+    // 未登录调用
+    const unauth = await gqlRaw(WORKING_DIRECTORY_GITHUB_REPO, {
+      controllerId: harness.controllerId,
+      workingDirectoryId: workspaceId,
+    });
+    expect(unauth.errors?.[0]?.message).toBe('Not authenticated');
   });
 
-  it('API-GH3 App 通道 Issue 列表：GraphQL 游标分页、状态筛选、多标签 AND、排除 PR', async (ctx) => {
+  it('API-GH2 授权边界/未绑定/跨工作区/权限 read=false/参数校验与未认证（未授权不触发上游）', async (ctx) => {
+    if (!githubMock) { ctx.skip(); return; }
+    if (!HAS_APP_SIGNING) { ctx.skip(); return; }
+
+    const unauthCases: Array<[string, Record<string, unknown>]> = [
+      [WORKING_DIRECTORY_GITHUB_REPO, { controllerId: oid().toString(), workingDirectoryId: oid().toString() }],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/any' })],
+      [REPO_ISSUE_DETAIL, { repoFullName: 'owner/any', number: 1 }],
+      [REPO_PULL_REQUESTS, { repoFullName: 'owner/any', state: 'OPEN', page: 1, perPage: 20 }],
+      [REPO_PULL_REQUEST_DETAIL, { repoFullName: 'owner/any', number: 1 }],
+    ];
+    for (const [query, vars] of unauthCases) {
+      const raw = await gqlRaw(query, vars);
+      expect(raw.errors?.[0]?.message).toBe('Not authenticated');
+    }
+
+    // ① 无 GitHub 账号且无 gh 上下文 → GITHUB_NOT_BOUND
+    const userA = await newUser();
+    const notBound = await gqlError(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'owner/any' }),
+      userA.token,
+    );
+    expect(notBound.code).toBe('GITHUB_NOT_BOUND');
+
+    // ② workingDirectoryGitHubRepo 不存在控制器/目录统一 Working directory not found（不泄露）
+    const missingWd = await gqlError(
+      WORKING_DIRECTORY_GITHUB_REPO,
+      {
+        controllerId: '000000000000000000000000',
+        workingDirectoryId: '000000000000000000000000',
+      },
+      userA.token,
+    );
+    expect(missingWd.message).toBe('Working directory not found');
+
+    // ③④ B 有账号但仅授权 owner/allowed（大小写不敏感）与 owner/readonly（read=false）
+    const userB = await newUser();
+    await seedAccount(userB, {
+      installations: [
+        {
+          installationId: 810201,
+          accountLogin: 'octo-user',
+          accountType: 'User',
+          repos: [
+            { fullName: 'owner/allowed', read: true, write: false },
+            { fullName: 'owner/readonly', read: false, write: false },
+          ],
+        },
+      ],
+    });
+    githubMock.seedIssue({ number: 2, title: 'allowed issue', state: 'OPEN', authorLogin: 'octo-user' });
+    const baseline = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'owner/allowed', refresh: true }),
+      userB.token,
+    );
+    expect(baseline.repoIssues).toMatchObject({ source: 'GITHUB_APP', page: 1, perPage: 20, hasMore: false });
+    expect(baseline.repoIssues.items).toHaveLength(1);
+    expect(baseline.repoIssues.items[0]).toMatchObject({
+      repoFullName: 'owner/allowed',
+      number: 2,
+      title: 'allowed issue',
+    });
+    const caseVariant = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'OWNER/ALLOWED' }),
+      userB.token,
+    );
+    expect(caseVariant.repoIssues.source).toBe('GITHUB_APP');
+    expect(caseVariant.repoIssues.items.map((item: any) => item.number)).toEqual([2]);
+    expect(caseVariant.repoIssues.items[0].title).toBe('allowed issue');
+
+    const callsBeforeUnauthorized = githubMock.calls.length;
+    const otherRepo = await gqlError(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'owner/other' }),
+      userB.token,
+    );
+    const nonexistentRepo = await gqlError(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'nobody/none' }),
+      userB.token,
+    );
+    expect(otherRepo.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
+    expect(nonexistentRepo.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
+    expect(otherRepo.message).toBe(nonexistentRepo.message);
+    expect(otherRepo.message).not.toContain('owner/other');
+    expect(nonexistentRepo.message).not.toContain('nobody/none');
+
+    // 跨工作区 header：团队普通工作区账号对全局工作区上下文不可见、且不因 workspace 缓存绕过
+    const team = await createTeamWorkspaceFixture(userB.token, userB.username, 'admin');
+    await seedAccount(userB, {
+      workspaceId: team.workspaceId,
+      tenantId: team.tenantId,
+      installations: [
+        {
+          installationId: 810202,
+          accountLogin: 'octo-user',
+          accountType: 'User',
+          repos: [{ fullName: 'owner/allowed', read: true, write: false }],
+        },
+      ],
+    });
+    await seedAccount(userB, {
+      workspaceId: team.globalWorkspaceId,
+      tenantId: team.tenantId,
+      installations: [
+        {
+          installationId: 810203,
+          accountLogin: 'octo-user',
+          accountType: 'User',
+          repos: [{ fullName: 'owner/other', read: true, write: false }],
+        },
+      ],
+    });
+    const crossWorkspace = await gqlError(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'owner/allowed' }),
+      userB.token,
+      { 'x-workspace-id': team.globalWorkspaceId },
+    );
+    expect(crossWorkspace.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
+    expect(crossWorkspace.message).toBe(otherRepo.message);
+    expect(crossWorkspace.message).not.toContain('owner/allowed');
+
+    // ⑧ 可见安装但 permissions.read=false → GITHUB_REPO_NOT_AUTHORIZED
+    const readDenied = await gqlError(
+      REPO_ISSUES,
+      repoIssuesVars({ repoFullName: 'owner/readonly' }),
+      userB.token,
+    );
+    expect(readDenied.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
+    expect(readDenied.message).not.toContain('owner/readonly');
+    expect(githubMock.calls.length).toBe(callsBeforeUnauthorized);
+    const unauthorizedResponses = JSON.stringify([
+      otherRepo.errors,
+      nonexistentRepo.errors,
+      crossWorkspace.errors,
+      readDenied.errors,
+    ]);
+    expect(unauthorizedResponses).not.toContain('GITHUB_REPO_NOT_FOUND');
+    expectNoSeedLeak(unauthorizedResponses);
+
+    // ⑤ 参数校验：在进入上游前拒绝（mock calls 不增长）
+    const callsBeforeValidation = githubMock.calls.length;
+    const invalidCases: Array<[string, Record<string, unknown>]> = [
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', controllerId: 'ctrl-only' })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', workingDirectoryId: 'wd-only' })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'bad repo' })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'a/b/c' })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: '' })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', page: 0 })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', page: 1001 })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', perPage: 0 })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', perPage: 51 })],
+      [
+        REPO_ISSUES,
+        repoIssuesVars({
+          repoFullName: 'owner/allowed',
+          labels: Array.from({ length: 11 }, (_, i) => `label-${i}`),
+        }),
+      ],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', labels: [''] })],
+      [REPO_ISSUES, repoIssuesVars({ repoFullName: 'owner/allowed', labels: ['x'.repeat(51)] })],
+      [REPO_ISSUE_DETAIL, { repoFullName: 'owner/allowed', number: 0 }],
+      [REPO_ISSUE_DETAIL, { repoFullName: 'owner/allowed', number: -1 }],
+      [REPO_PULL_REQUEST_DETAIL, { repoFullName: 'owner/allowed', number: 0 }],
+      [REPO_PULL_REQUEST_DETAIL, { repoFullName: 'owner/allowed', number: -2 }],
+    ];
+    for (const [query, vars] of invalidCases) {
+      const invalid = await gqlError(query, vars, userB.token);
+      expect(invalid.code, `${JSON.stringify(vars)} -> ${invalid.message}`).toBe('GITHUB_VALIDATION_ERROR');
+      expect(invalid.message.length).toBeGreaterThan(0);
+      expect(invalid.message).not.toMatch(/SECRET|token|Bearer/i);
+    }
+    expect(githubMock.calls.length).toBe(callsBeforeValidation);
+
+    // ⑥ 无 GitHub 账号且不传上下文 → GITHUB_NOT_BOUND
+    const noContext = await gqlError(REPO_ISSUES, repoIssuesVars(), userA.token);
+    expect(noContext.code).toBe('GITHUB_NOT_BOUND');
+  });
+
+  it('API-GH3 App 通道 Issue 列表：26 条游标分页、ALL/CLOSED、多标签 AND、空结果、page 批次上限与 GraphQL 参数断言', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
     await seedAccount(user, appAccountInput(REPO));
-    githubMock.seedIssue({
-      number: 1,
-      title: 'open both labels latest',
-      state: 'OPEN',
-      labels: [{ name: 'bug', color: 'd73a4a' }, { name: 'p1', color: 'b60205' }],
-      updatedAt: '2026-12-21T05:00:00.000Z',
-    });
-    githubMock.seedIssue({
-      number: 2,
-      title: 'open only bug',
-      state: 'OPEN',
-      labels: [{ name: 'bug' }],
-      updatedAt: '2026-12-21T04:00:00.000Z',
-    });
-    githubMock.seedIssue({
-      number: 3,
-      title: 'closed both labels',
-      state: 'CLOSED',
-      labels: [{ name: 'bug' }, { name: 'p1' }],
-      updatedAt: '2026-12-21T03:00:00.000Z',
-    });
-    githubMock.seedIssue({
-      number: 4,
-      title: 'open both labels older',
-      state: 'OPEN',
-      labels: [{ name: 'bug' }, { name: 'p1' }],
-      updatedAt: '2026-12-21T02:00:00.000Z',
-    });
 
+    for (let i = 0; i < 26; i += 1) {
+      const labels =
+        i % 5 === 0
+          ? [
+              { name: 'bug', color: 'd73a4a', description: i === 0 ? 'broken' : null },
+              { name: 'p1', color: 'b60205', description: null },
+            ]
+          : i % 2 === 1
+            ? [{ name: 'bug', color: 'd73a4a', description: null }]
+            : [{ name: 'documentation', color: '0075ca', description: null }];
+      githubMock.seedIssue({
+        number: i + 1,
+        title: `open-${i + 1}`,
+        state: 'OPEN',
+        authorLogin: i === 5 ? null : 'octo-user',
+        authorAvatarUrl: i === 0 ? 'https://avatars.example/octo-user.png' : null,
+        labels,
+        comments: i === 0
+          ? [
+              { id: 'C_1', authorLogin: 'octo-user', body: 'comment one' },
+              { id: 'C_2', authorLogin: 'octo-user', body: 'comment two' },
+            ]
+          : [],
+        updatedAt: new Date(Date.UTC(2026, 11, 21, 0, 26 - i)).toISOString(),
+      });
+    }
+    for (let i = 0; i < 4; i += 1) {
+      githubMock.seedIssue({
+        number: 101 + i,
+        title: `closed-${101 + i}`,
+        state: 'CLOSED',
+        labels: i === 0 ? [{ name: 'bug' }, { name: 'p1' }] : [{ name: 'bug' }],
+        updatedAt: new Date(Date.UTC(2026, 11, 20, 0, 4 - i)).toISOString(),
+      });
+    }
+    const graphqlCalls = () => githubMock!.calls.filter((call) => call.path === '/graphql');
+    const pullVariables = (fromIndex: number) =>
+      graphqlCalls()
+        .slice(fromIndex)
+        .map((call) => ((call.body?.variables ?? {}) as Record<string, any>));
+
+    // ① OPEN page1 perPage20（跨 2 页共 26 条）
+    const before1 = graphqlCalls().length;
     const page1 = await gql<{ repoIssues: any }>(
       REPO_ISSUES,
-      repoIssuesVars({ state: 'OPEN', labels: ['bug', 'p1'], page: 1, perPage: 1 }),
+      repoIssuesVars({ state: 'OPEN', page: 1, perPage: 20, refresh: true }),
       user.token,
     );
     expect(page1.repoIssues).toMatchObject({
       page: 1,
-      perPage: 1,
+      perPage: 20,
       hasMore: true,
       source: 'GITHUB_APP',
     });
-    expect(page1.repoIssues.items.map((item: any) => item.number)).toEqual([1]);
-    expect(page1.repoIssues.items[0]).toMatchObject({
-      repoFullName: REPO,
-      title: 'open both labels latest',
-      state: 'OPEN',
-      commentCount: 0,
-    });
+    expect(page1.repoIssues.items.map((item: any) => item.number)).toEqual(
+      Array.from({ length: 20 }, (_, i) => i + 1),
+    );
     expect(page1.repoIssues.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const item0 = page1.repoIssues.items[0];
+    expect(item0).toMatchObject({
+      repoFullName: REPO,
+      number: 1,
+      title: 'open-1',
+      state: 'OPEN',
+      authorLogin: 'octo-user',
+      authorAvatarUrl: 'https://avatars.example/octo-user.png',
+      labels: [
+        { name: 'bug', color: 'd73a4a', description: 'broken' },
+        { name: 'p1', color: 'b60205', description: null },
+      ],
+      commentCount: 2,
+      url: 'https://github.com/owner/repo/issues/1',
+    });
+    expect(item0.id).toBeTruthy();
+    expect(item0.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(item0.updatedAt).toBe(new Date(Date.UTC(2026, 11, 21, 0, 26)).toISOString());
+    // ghost 作者（已删除账号）为 null
+    const ghostItem = page1.repoIssues.items.find((item: any) => item.number === 6);
+    expect(ghostItem.authorLogin).toBeNull();
+    const vars1 = pullVariables(before1);
+    expect(vars1).toHaveLength(1);
+    expect(vars1[0]).toMatchObject({ owner: 'owner', name: 'repo', states: ['OPEN'], first: 20, after: null });
+    expect(vars1[0].labels ?? null).toBeNull();
+    // 列表天然不返回 PR 节点
+    expect(page1.repoIssues.items.every((item: any) => !('pull_request' in item))).toBe(true);
 
-    const page2 = await gql<{ repoIssues: any }>(
+    // ② 多标签 AND（顺序 p1,bug 与 bug,p1 等价，由 mock AND 过滤验证）
+    const before2 = graphqlCalls().length;
+    const andResult = await gql<{ repoIssues: any }>(
       REPO_ISSUES,
-      repoIssuesVars({ state: 'OPEN', labels: ['bug', 'p1'], page: 2, perPage: 1 }),
+      repoIssuesVars({ state: 'OPEN', labels: ['p1', 'bug'], page: 1, perPage: 20, refresh: true }),
       user.token,
     );
-    expect(page2.repoIssues.items.map((item: any) => item.number)).toEqual([4]);
-    expect(page2.repoIssues.hasMore).toBe(false);
+    expect(andResult.repoIssues.items.map((item: any) => item.number)).toEqual([1, 6, 11, 16, 21, 26]);
+    expect(andResult.repoIssues.hasMore).toBe(false);
+    const vars2 = pullVariables(before2);
+    expect(vars2).toHaveLength(1);
+    expect(vars2[0]).toMatchObject({
+      states: ['OPEN'],
+      labels: ['p1', 'bug'],
+      first: 20,
+      after: null,
+    });
 
+    // ③ state=ALL page2 perPage10：游标推进，返回全集第 11..20 条，无跳过/重复
+    const before3 = graphqlCalls().length;
+    const allPage2 = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      repoIssuesVars({ state: 'ALL', page: 2, perPage: 10, refresh: true }),
+      user.token,
+    );
+    expect(allPage2.repoIssues.items.map((item: any) => item.number)).toEqual(
+      Array.from({ length: 10 }, (_, i) => i + 11),
+    );
+    expect(allPage2.repoIssues).toMatchObject({ page: 2, perPage: 10, hasMore: true, source: 'GITHUB_APP' });
+    const vars3 = pullVariables(before3);
+    expect(vars3).toHaveLength(2);
+    expect(vars3[0]).toMatchObject({ states: ['OPEN', 'CLOSED'], first: 10, after: null });
+    expect(vars3[1]).toMatchObject({
+      states: ['OPEN', 'CLOSED'],
+      first: 10,
+      after: 'cursor:10',
+    });
+
+    // ④ state=CLOSED page1 perPage20：仅 closed，hasMore=false；GraphQL 收到 states=['CLOSED']
+    const before4 = graphqlCalls().length;
     const closed = await gql<{ repoIssues: any }>(
       REPO_ISSUES,
-      repoIssuesVars({ state: 'CLOSED', labels: ['p1'] }),
+      repoIssuesVars({ state: 'CLOSED', page: 1, perPage: 20, refresh: true }),
       user.token,
     );
-    expect(closed.repoIssues.items.map((item: any) => item.number)).toEqual([3]);
-    expect(closed.repoIssues.items[0].state).toBe('CLOSED');
+    expect(closed.repoIssues.items.map((item: any) => item.number)).toEqual([101, 102, 103, 104]);
+    expect(closed.repoIssues.hasMore).toBe(false);
+    expect(closed.repoIssues.items.every((item: any) => item.state === 'CLOSED')).toBe(true);
+    const vars4 = pullVariables(before4);
+    expect(vars4).toHaveLength(1);
+    expect(vars4[0]).toMatchObject({ states: ['CLOSED'], first: 20, after: null });
+
+    // ⑤ 空结果仓库：items=[], hasMore=false, source=GITHUB_APP
+    githubMock.issues.length = 0;
+    const before5 = graphqlCalls().length;
+    const empty = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      repoIssuesVars({ state: 'OPEN', page: 1, perPage: 7, refresh: true }),
+      user.token,
+    );
+    expect(empty.repoIssues).toMatchObject({
+      items: [],
+      page: 1,
+      perPage: 7,
+      hasMore: false,
+      source: 'GITHUB_APP',
+    });
+    expect(pullVariables(before5)).toHaveLength(1);
+
+    // ⑥ page=50, perPage=50 超出上游 App GraphQL 10 批次上限 → GITHUB_VALIDATION_ERROR 且 mock 不被无限/重复请求
+    const before6 = graphqlCalls().length;
+    const totalCallsBefore6 = githubMock.calls.length;
+    const beyond = await gqlError(
+      REPO_ISSUES,
+      repoIssuesVars({ state: 'OPEN', page: 50, perPage: 50, refresh: true }),
+      user.token,
+    );
+    expect(beyond.code).toBe('GITHUB_VALIDATION_ERROR');
+    expect(beyond.message).toMatch(/page|validation|too large/i);
+    expect(graphqlCalls().length - before6).toBeLessThanOrEqual(10);
+    expect(githubMock.calls.length).toBe(totalCallsBefore6);
   });
 
   it('API-GH4 App 通道 Issue 详情：作者/标签/正文/评论排序/100 截断/Issue 404 映射', async (ctx) => {
@@ -622,90 +999,320 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
     expect(missing.code).toBe('GITHUB_ISSUE_NOT_FOUND');
   });
 
-  it('API-GH5 App 通道 PR 列表：Link rel=next 精确分页、state=all/closed、merged/draft 归一', async (ctx) => {
+  it('API-GH5 App 通道 PR 列表：25 条三页 Link 分页、OPEN/CLOSED/ALL、merged/draft、空仓库与精确 query 参数', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
     await seedAccount(user, appAccountInput(REPO));
-    githubMock.seedPullRequest({
-      number: 10, headBranch: 'feat/open', baseBranch: 'main', title: 'open draft', state: 'open', draft: true,
-      headSha: 's10', updatedAt: '2026-12-21T05:00:00.000Z',
-    });
-    githubMock.seedPullRequest({
-      number: 11, headBranch: 'feat/closed', baseBranch: 'main', title: 'closed pr', state: 'closed',
-      headSha: 's11', updatedAt: '2026-12-21T02:00:00.000Z',
-    });
-    githubMock.seedPullRequest({
-      number: 12, headBranch: 'feat/merged', baseBranch: 'main', title: 'merged pr', state: 'closed', merged: true,
-      headSha: 's12', updatedAt: '2026-12-21T04:00:00.000Z',
-    });
-    githubMock.seedPullRequest({
-      number: 13, headBranch: 'feat/old', baseBranch: 'main', title: 'open old', state: 'open',
-      headSha: 's13', updatedAt: '2026-12-21T01:00:00.000Z',
-    });
 
-    const page1 = await gql<{ repoPullRequests: any }>(
+    for (let number = 100; number <= 124; number += 1) {
+      const kind: 'open' | 'closed' | 'merged' =
+        number <= 111 ? 'open' : number <= 118 ? 'closed' : 'merged';
+      githubMock.seedPullRequest({
+        number,
+        repoFullName: REPO,
+        headBranch: `feat/pr-${number}`,
+        baseBranch: 'main',
+        title: `PR-${number}`,
+        state: kind === 'open' ? 'open' : 'closed',
+        draft: kind === 'open' && (number === 100 || number === 105),
+        merged: kind === 'merged',
+        authorLogin: 'octo-user',
+        authorAvatarUrl: null,
+        createdAt: new Date(Date.UTC(2026, 11, 20, 0, number - 100)).toISOString(),
+        updatedAt: new Date(Date.UTC(2026, 11, 21, 0, 30 - (number - 100))).toISOString(),
+      });
+    }
+    const pullsCalls = () =>
+      githubMock!.calls.filter(
+        (call) => call.method === 'GET' && call.path.startsWith(`/repos/${REPO}/pulls?`),
+      );
+    const queryOf = (call: { path: string }) => new URL(call.path, 'http://mock.local').searchParams;
+
+    // ① state=OPEN page1 perPage10：draft=true 含在 OPEN；Link 判 hasMore；精确 query
+    const before1 = pullsCalls().length;
+    const open = await gql<{ repoPullRequests: any }>(
       REPO_PULL_REQUESTS,
-      { repoFullName: REPO, state: 'ALL', page: 1, perPage: 2 },
+      { repoFullName: REPO, state: 'OPEN', page: 1, perPage: 10, refresh: true },
       user.token,
     );
-    expect(page1.repoPullRequests).toMatchObject({ page: 1, perPage: 2, hasMore: true, source: 'GITHUB_APP' });
-    expect(page1.repoPullRequests.items.map((item: any) => item.number)).toEqual([10, 12]);
-    expect(page1.repoPullRequests.items[0]).toMatchObject({ state: 'OPEN', draft: true, headBranch: 'feat/open' });
-    expect(page1.repoPullRequests.items[1]).toMatchObject({ state: 'MERGED', draft: false });
-
-    const page2 = await gql<{ repoPullRequests: any }>(
-      REPO_PULL_REQUESTS,
-      { repoFullName: REPO, state: 'ALL', page: 2, perPage: 2 },
-      user.token,
+    expect(open.repoPullRequests).toMatchObject({ page: 1, perPage: 10, hasMore: true, source: 'GITHUB_APP' });
+    expect(open.repoPullRequests.items.map((item: any) => item.number)).toEqual(
+      Array.from({ length: 10 }, (_, i) => 100 + i),
     );
-    expect(page2.repoPullRequests.items.map((item: any) => item.number)).toEqual([11, 13]);
-    expect(page2.repoPullRequests.hasMore).toBe(false);
+    expect(open.repoPullRequests.items.every((item: any) => item.state === 'OPEN')).toBe(true);
+    expect(open.repoPullRequests.items[0]).toMatchObject({
+      repoFullName: REPO,
+      number: 100,
+      title: 'PR-100',
+      state: 'OPEN',
+      draft: true,
+      authorLogin: 'octo-user',
+      headBranch: 'feat/pr-100',
+      baseBranch: 'main',
+      url: `https://github.com/${REPO}/pull/100`,
+    });
+    expect(open.repoPullRequests.items[0].createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(open.repoPullRequests.items[0].updatedAt).toBe(
+      new Date(Date.UTC(2026, 11, 21, 0, 30)).toISOString(),
+    );
+    expect(open.repoPullRequests.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(open.repoPullRequests.items.find((item: any) => item.number === 105).draft).toBe(true);
+    const calls1 = pullsCalls().slice(before1);
+    expect(calls1).toHaveLength(1);
+    const q1 = queryOf(calls1[0]);
+    expect(q1.get('state')).toBe('open');
+    expect(q1.get('page')).toBe('1');
+    expect(q1.get('per_page')).toBe('10');
+    expect(q1.get('per_page')).not.toBe('11');
 
+    // ② state=CLOSED page1 perPage10：含 merged（MERGED）/closed（CLOSED），Link hasMore 为准
+    const before2 = pullsCalls().length;
     const closed = await gql<{ repoPullRequests: any }>(
       REPO_PULL_REQUESTS,
-      { repoFullName: REPO, state: 'CLOSED', page: 1, perPage: 10 },
+      { repoFullName: REPO, state: 'CLOSED', page: 1, perPage: 10, refresh: true },
       user.token,
     );
-    expect(closed.repoPullRequests.items.map((item: any) => [item.number, item.state])).toEqual([
-      [12, 'MERGED'],
-      [11, 'CLOSED'],
+    expect(closed.repoPullRequests).toMatchObject({ page: 1, perPage: 10, hasMore: true, source: 'GITHUB_APP' });
+    const closedItems = closed.repoPullRequests.items;
+    expect(closedItems).toHaveLength(10);
+    expect(closedItems.slice(0, 7).map((item: any) => [item.number, item.state])).toEqual(
+      [112, 113, 114, 115, 116, 117, 118].map((number) => [number, 'CLOSED']),
+    );
+    expect(closedItems.slice(7).map((item: any) => [item.number, item.state])).toEqual([
+      [119, 'MERGED'],
+      [120, 'MERGED'],
+      [121, 'MERGED'],
     ]);
+    expect(closedItems.find((item: any) => item.number === 119).draft).toBe(false);
+    const calls2 = pullsCalls().slice(before2);
+    expect(calls2).toHaveLength(1);
+    const q2 = queryOf(calls2[0]);
+    expect(q2.get('state')).toBe('closed');
+    expect(q2.get('page')).toBe('1');
+    expect(q2.get('per_page')).toBe('10');
+
+    // ③ state=ALL page2 perPage10：第 11 条起且无跳过/重复（2..10 → 110..119）
+    const before3 = pullsCalls().length;
+    const allPage2 = await gql<{ repoPullRequests: any }>(
+      REPO_PULL_REQUESTS,
+      { repoFullName: REPO, state: 'ALL', page: 2, perPage: 10, refresh: true },
+      user.token,
+    );
+    const page2Items = allPage2.repoPullRequests.items;
+    expect(page2Items.map((item: any) => item.number)).toEqual(
+      Array.from({ length: 10 }, (_, i) => 110 + i),
+    );
+    expect(new Set(page2Items.map((item: any) => item.number)).size).toBe(10);
+    expect(allPage2.repoPullRequests).toMatchObject({ page: 2, perPage: 10, hasMore: true });
+    expect(page2Items[0]).toMatchObject({ number: 110, state: 'OPEN' });
+    expect(page2Items[9]).toMatchObject({ number: 119, state: 'MERGED' });
+    const calls3 = pullsCalls().slice(before3);
+    expect(calls3).toHaveLength(1);
+    const q3 = queryOf(calls3[0]);
+    expect(q3.get('state')).toBe('all');
+    expect(q3.get('page')).toBe('2');
+    expect(q3.get('per_page')).toBe('10');
+
+    // ④ state=ALL page3 perPage10：剩余 5 条，无 Link → hasMore=false
+    const before4 = pullsCalls().length;
+    const allPage3 = await gql<{ repoPullRequests: any }>(
+      REPO_PULL_REQUESTS,
+      { repoFullName: REPO, state: 'ALL', page: 3, perPage: 10, refresh: true },
+      user.token,
+    );
+    expect(allPage3.repoPullRequests.items.map((item: any) => item.number)).toEqual([120, 121, 122, 123, 124]);
+    expect(allPage3.repoPullRequests.hasMore).toBe(false);
+    expect(allPage3.repoPullRequests.source).toBe('GITHUB_APP');
+    const calls4 = pullsCalls().slice(before4);
+    expect(calls4).toHaveLength(1);
+    const q4 = queryOf(calls4[0]);
+    expect(q4.get('state')).toBe('all');
+    expect(q4.get('page')).toBe('3');
+    expect(q4.get('per_page')).toBe('10');
+
+    // ⑤ 空仓库 state=ALL page1 perPage50：items=[]、hasMore=false、mock 返回 [] 无 Link
+    githubMock.pullRequests.length = 0;
+    const before5 = pullsCalls().length;
+    const empty = await gql<{ repoPullRequests: any }>(
+      REPO_PULL_REQUESTS,
+      { repoFullName: REPO, state: 'ALL', page: 1, perPage: 50, refresh: true },
+      user.token,
+    );
+    expect(empty.repoPullRequests).toMatchObject({
+      items: [],
+      page: 1,
+      perPage: 50,
+      hasMore: false,
+      source: 'GITHUB_APP',
+    });
+    expect(empty.repoPullRequests.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const calls5 = pullsCalls().slice(before5);
+    expect(calls5).toHaveLength(1);
+    const q5 = queryOf(calls5[0]);
+    expect(q5.get('state')).toBe('all');
+    expect(q5.get('page')).toBe('1');
+    expect(q5.get('per_page')).toBe('50');
+
+    // ⑦ 全部 REST 查询参数校验：请求值精确，不出现 perPage+1 探测；未合并两次 open/closed 请求
+    const everyPulls = pullsCalls();
+    expect(everyPulls.length).toBe(5);
+    for (const call of everyPulls) {
+      const params = queryOf(call);
+      expect(['open', 'closed', 'all']).toContain(params.get('state'));
+      expect(['1', '2', '3']).toContain(params.get('page'));
+      expect(['10', '50']).toContain(params.get('per_page'));
+      expect(Number(params.get('per_page'))).not.toBe(11);
+      expect(Number(params.get('per_page'))).not.toBe(21);
+      expect(Number(params.get('per_page'))).not.toBe(51);
+    }
   });
 
-  it('API-GH6 App 通道 PR 详情：统计/评论/Threads/Checks 排序/2KB 摘录/100 截断/无 commentsTruncated', async (ctx) => {
+  it('API-GH6 App 通道 PR 详情：字段/Threads/Checks 排序与 2KB 摘录、>100 评论·Threads·Checks 截断、404/403 整体错误', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
     await seedAccount(user, appAccountInput(REPO));
+    const checks = [
+      {
+        id: 9001,
+        name: 'build-early',
+        status: 'completed',
+        conclusion: 'failure',
+        summary: `FAIL ${'摘'.repeat(3000)}`,
+        detailsUrl: `https://github.com/${REPO}/actions/runs/77/job/123`,
+        completedAt: '2026-12-21T02:00:00.000Z',
+      },
+      {
+        id: 9002,
+        name: 'build-late',
+        status: 'completed',
+        conclusion: 'failure',
+        summary: 'late failure',
+        completedAt: '2026-12-21T03:00:00.000Z',
+      },
+      {
+        id: 9003,
+        name: 'cancel-job',
+        status: 'completed',
+        conclusion: 'cancelled',
+        summary: 'cancelled summary',
+        completedAt: '2026-12-21T04:00:00.000Z',
+      },
+      {
+        id: 9004,
+        name: 'startup-job',
+        status: 'completed',
+        conclusion: 'startup_failure',
+        summary: 'startup summary',
+        completedAt: '2026-12-21T01:00:00.000Z',
+      },
+      {
+        id: 9005,
+        name: 'lint',
+        status: 'completed',
+        conclusion: 'success',
+        summary: 'ok',
+        completedAt: '2026-12-21T05:00:00.000Z',
+      },
+      { id: 9006, name: 'test-in-progress', status: 'in_progress', conclusion: null, summary: null, completedAt: null },
+      { id: 9007, name: 'zz-queued', status: 'queued', conclusion: null, summary: null, completedAt: null },
+    ];
     seedPr42(githubMock, {
       body: 'PR body markdown',
+      additions: 12,
+      deletions: 3,
+      changedFiles: 4,
+      commits: 5,
+      comments: [
+        {
+          id: 1,
+          user: { login: 'reviewer', avatar_url: 'https://avatars.example/reviewer.png' },
+          body: 'issue comment later',
+          created_at: '2026-12-21T01:00:00.000Z',
+          updated_at: '2026-12-21T01:02:00.000Z',
+          html_url: 'https://github.com/owner/repo/pull/42#issuecomment-1',
+        },
+        {
+          id: 2,
+          user: { login: 'octo', avatar_url: null },
+          body: 'issue comment early',
+          created_at: '2026-12-20T01:00:00.000Z',
+          updated_at: '2026-12-20T01:00:00.000Z',
+        },
+      ],
       threads: [
         {
-          id: 'TH_1', path: 'src/a.ts', line: null, originalLine: 10,
+          id: 'TH_1',
+          path: 'src/a.ts',
+          line: 10,
           diffHunk: '@@ -1,3 +1,4 @@\n+const x = 1;',
-          isResolved: false, isOutdated: true,
+          isResolved: false,
+          isOutdated: false,
           comments: [
-            { id: 'PRRC_LATE', authorLogin: 'author', body: 'Will fix', createdAt: '2026-12-21T04:00:00.000Z' },
-            { id: 'PRRC_EARLY', authorLogin: 'reviewer', body: 'Please rename x', createdAt: '2026-12-20T03:00:00.000Z' },
+            {
+              id: 'PRRC_1',
+              authorLogin: 'reviewer',
+              body: 'Please rename x',
+              createdAt: '2026-12-21T03:00:00.000Z',
+              url: 'https://github.com/owner/repo/pull/42#discussion_r1',
+            },
+          ],
+        },
+        {
+          id: 'TH_2',
+          path: 'src/b.ts',
+          line: null,
+          originalLine: 12,
+          diffHunk: '@@ -2 +2 @@',
+          isResolved: false,
+          isOutdated: true,
+          comments: [
+            {
+              id: 'PRRC_2_LATE',
+              authorLogin: 'late',
+              body: 'late reply',
+              createdAt: '2026-12-21T04:00:00.000Z',
+              url: null,
+            },
+            {
+              id: 'PRRC_2_EARLY',
+              authorLogin: 'early',
+              body: 'early thread body',
+              createdAt: '2026-12-21T02:00:00.000Z',
+              url: 'https://github.com/owner/repo/pull/42#discussion_r2',
+            },
+          ],
+        },
+        {
+          id: 'TH_3',
+          path: 'src/c.ts',
+          line: 5,
+          diffHunk: '@@ -5 +5 @@',
+          isResolved: true,
+          isOutdated: false,
+          comments: [
+            {
+              id: 'PRRC_3_FIRST',
+              authorLogin: 'resolver',
+              body: 'first resolved comment',
+              createdAt: '2026-12-21T01:00:00.000Z',
+              url: 'https://github.com/owner/repo/pull/42#discussion_r3',
+            },
+            {
+              id: 'PRRC_3_SECOND',
+              authorLogin: 'author',
+              body: 'second resolved comment',
+              createdAt: '2026-12-21T02:00:00.000Z',
+              url: null,
+            },
           ],
         },
       ],
-      checkRuns: [
-        { id: 9002, name: 'lint', status: 'completed', conclusion: 'success', summary: 'ok', completedAt: '2026-12-21T03:00:00.000Z' },
-        {
-          id: 9001, name: 'build', status: 'completed', conclusion: 'failure',
-          summary: `FAIL ${'摘'.repeat(3000)}`,
-          detailsUrl: `https://github.com/${REPO}/actions/runs/77/job/123`,
-          completedAt: '2026-12-21T02:00:00.000Z',
-        },
-        { id: 9003, name: 'test', status: 'in_progress', conclusion: null, summary: null },
-      ],
-      comments: [
-        { id: 1, user: { login: 'reviewer' }, body: 'issue comment later', created_at: '2026-12-21T01:00:00.000Z', updated_at: '2026-12-21T01:00:00.000Z' },
-        { id: 2, user: { login: 'octo' }, body: 'issue comment early', created_at: '2026-12-20T01:00:00.000Z', updated_at: '2026-12-20T01:00:00.000Z' },
-      ],
+      checkRuns: checks,
     });
+
+    // ① 正常详情
     const detail = await gql<{ repoPullRequestDetail: any }>(
       REPO_PULL_REQUEST_DETAIL,
       { repoFullName: REPO, number: 42 },
@@ -718,38 +1325,186 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
       body: 'PR body markdown',
       additions: 12,
       deletions: 3,
-      changedFiles: 2,
-      commits: 1,
+      changedFiles: 4,
+      commits: 5,
       reviewThreadsTruncated: false,
       checkRunsTruncated: false,
     });
     expect(d.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(d.pullRequest).toMatchObject({ number: 42, title: 'Add issue panel', state: 'OPEN', draft: false });
-    expect(d).not.toHaveProperty('commentsTruncated');
-    expect(d.comments.map((c: any) => c.id)).toEqual(['2', '1']);
-    expect(d.reviewThreads).toHaveLength(1);
-    expect(d.reviewThreads[0]).toMatchObject({
-      id: 'TH_1', path: 'src/a.ts', line: 10, body: 'Please rename x', authorLogin: 'reviewer', isResolved: false, isOutdated: true,
+    expect(d.pullRequest).toMatchObject({
+      repoFullName: REPO,
+      number: 42,
+      title: 'Add issue panel',
+      state: 'OPEN',
+      draft: false,
+      headBranch: 'feat/x',
+      baseBranch: 'main',
+      url: `https://github.com/${REPO}/pull/42`,
     });
-    expect(d.reviewThreads[0].comments.map((c: any) => c.id)).toEqual(['PRRC_EARLY', 'PRRC_LATE']);
-    expect(d.checkRuns.map((c: any) => c.id)).toEqual(['9001', '9002', '9003']);
-    expect(d.checkRuns[0].failureExcerpt).toContain('…（已截断）');
-    expect(Buffer.byteLength(d.checkRuns[0].failureExcerpt, 'utf8')).toBeLessThanOrEqual(2048);
+    expect(d).not.toHaveProperty('commentsTruncated');
+    expect(d.comments.map((comment: any) => comment.id)).toEqual(['2', '1']);
+    expect(d.comments[0]).toMatchObject({
+      authorLogin: 'octo',
+      authorAvatarUrl: null,
+      body: 'issue comment early',
+      createdAt: '2026-12-20T01:00:00.000Z',
+      updatedAt: '2026-12-20T01:00:00.000Z',
+      url: null,
+    });
+    expect(d.comments[1]).toMatchObject({
+      authorLogin: 'reviewer',
+      authorAvatarUrl: 'https://avatars.example/reviewer.png',
+      body: 'issue comment later',
+      createdAt: '2026-12-21T01:00:00.000Z',
+      updatedAt: '2026-12-21T01:02:00.000Z',
+      url: 'https://github.com/owner/repo/pull/42#issuecomment-1',
+    });
 
-    // 101 Threads + 101 Checks 截断标志（更新同 PR 的 head sha 与嵌套数据）
+    expect(d.reviewThreads).toHaveLength(3);
+    const [t1, t2, t3] = d.reviewThreads;
+    expect(t1).toMatchObject({
+      id: 'TH_1',
+      path: 'src/a.ts',
+      line: 10,
+      side: null,
+      diffHunk: '@@ -1,3 +1,4 @@\n+const x = 1;',
+      body: 'Please rename x',
+      authorLogin: 'reviewer',
+      isResolved: false,
+      isOutdated: false,
+      url: 'https://github.com/owner/repo/pull/42#discussion_r1',
+    });
+    expect(t1.comments.map((comment: any) => comment.id)).toEqual(['PRRC_1']);
+    // line=null 时按 originalLine 语义返回（契约允许 null 或原行号）
+    expect(t2).toMatchObject({
+      id: 'TH_2',
+      path: 'src/b.ts',
+      line: 12,
+      diffHunk: '@@ -2 +2 @@',
+      body: 'early thread body',
+      authorLogin: 'early',
+      isResolved: false,
+      isOutdated: true,
+      url: 'https://github.com/owner/repo/pull/42#discussion_r2',
+    });
+    expect(t2.comments.map((comment: any) => comment.id)).toEqual(['PRRC_2_EARLY', 'PRRC_2_LATE']);
+    expect(t3).toMatchObject({
+      id: 'TH_3',
+      path: 'src/c.ts',
+      line: 5,
+      body: 'first resolved comment',
+      authorLogin: 'resolver',
+      isResolved: true,
+      isOutdated: false,
+    });
+    expect(t3.comments.map((comment: any) => comment.id)).toEqual(['PRRC_3_FIRST', 'PRRC_3_SECOND']);
+
+    // 失败类优先 + 同组 completedAt 降序/名称升序稳定排序；queued/in_progress 不混入失败组
+    expect(d.checkRuns.map((check: any) => check.id)).toEqual([
+      '9003',
+      '9002',
+      '9001',
+      '9004',
+      '9005',
+      '9006',
+      '9007',
+    ]);
+    for (const id of ['9001', '9002', '9003', '9004']) {
+      expect(['FAILURE', 'CANCELLED', 'STARTUP_FAILURE']).toContain(
+        d.checkRuns.find((check: any) => check.id === id).conclusion,
+      );
+    }
+    const earlyCheck = d.checkRuns.find((check: any) => check.id === '9001');
+    expect(earlyCheck).toMatchObject({
+      name: 'build-early',
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      url: `https://github.com/${REPO}/actions/runs/77/job/123`,
+      completedAt: '2026-12-21T02:00:00.000Z',
+    });
+    expect(earlyCheck.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(Buffer.byteLength(earlyCheck.failureExcerpt, 'utf8')).toBeLessThanOrEqual(2048);
+    expect(earlyCheck.failureExcerpt).toContain('…（已截断）');
+    const lateCheck = d.checkRuns.find((check: any) => check.id === '9002');
+    expect(lateCheck).toMatchObject({
+      name: 'build-late',
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      summary: 'late failure',
+      failureExcerpt: 'late failure',
+      completedAt: '2026-12-21T03:00:00.000Z',
+    });
+    expect(d.checkRuns.find((check: any) => check.id === '9006')).toMatchObject({
+      status: 'IN_PROGRESS',
+      conclusion: null,
+      completedAt: null,
+    });
+    expect(d.checkRuns.find((check: any) => check.id === '9007')).toMatchObject({
+      status: 'QUEUED',
+      conclusion: null,
+      completedAt: null,
+    });
+
+    // ② PR 详情 #404 → GITHUB_PR_NOT_FOUND，不返回不完整详情
+    githubMock.failNextWithHeaders(404, {}, 1, 'SECRET_UPSTREAM_BODY_MARKER');
+    const notFoundRaw = await gqlRaw<{ repoPullRequestDetail: any }>(
+      REPO_PULL_REQUEST_DETAIL,
+      { repoFullName: REPO, number: 404, refresh: true },
+      user.token,
+    );
+    expect(notFoundRaw.errors?.[0]?.extensions?.code).toBe('GITHUB_PR_NOT_FOUND');
+    expect(notFoundRaw.data?.repoPullRequestDetail ?? null).toBeNull();
+    expectNoSeedLeak(JSON.stringify(notFoundRaw));
+    expect(JSON.stringify(notFoundRaw)).not.toContain('checkRuns');
+
+    // ⑦ 权限失败（403）整体 GITHUB_SCOPE_INSUFFICIENT，不返回不完整详情、不泄露上游原始 message
+    githubMock.failNextWithHeaders(403, {}, 1, 'SECRET_UPSTREAM_BODY_MARKER');
+    const forbiddenRaw = await gqlRaw<{ repoPullRequestDetail: any }>(
+      REPO_PULL_REQUEST_DETAIL,
+      { repoFullName: REPO, number: 42, refresh: true },
+      user.token,
+    );
+    expect(forbiddenRaw.errors?.[0]?.extensions?.code).toBe('GITHUB_SCOPE_INSUFFICIENT');
+    expect(forbiddenRaw.errors?.[0]?.extensions?.managementUrl).toBeTruthy();
+    expect(forbiddenRaw.data?.repoPullRequestDetail ?? null).toBeNull();
+    expectNoSeedLeak(JSON.stringify(forbiddenRaw));
+    expect(JSON.stringify(forbiddenRaw)).not.toContain('SECRET_UPSTREAM_BODY_MARKER');
+
+    // ③ >100 评论 / Threads / Checks 变体（原地更新 mock 夹具，禁止重赋值 mock.checkRuns 数组）
     const pr = githubMock.pullRequests.find((entry) => entry.number === 42)!;
-    pr.head.sha = 'sha-43';
-    (pr as any).reviewThreads = Array.from({ length: 101 }, (_, i) => ({
-      id: `TH_${i}`, path: 'a.ts', line: i + 1, diffHunk: '@@', isResolved: false, comments: [],
+    pr.comments = Array.from({ length: 105 }, (_, index) => ({
+      id: 1000 + index,
+      user: { login: 'octo-user', avatar_url: null },
+      body: `comment-${index}`,
+      created_at: new Date(Date.UTC(2026, 11, 20, 0, index)).toISOString(),
+      updated_at: new Date(Date.UTC(2026, 11, 20, 0, index)).toISOString(),
     }));
-    for (let i = 0; i < 101; i += 1) {
+    (pr as any).reviewThreads = Array.from({ length: 105 }, (_, index) => ({
+      id: `THX_${index}`,
+      path: 'src/x.ts',
+      line: index + 1,
+      diffHunk: '@@ -1 +1 @@',
+      isResolved: index % 2 === 0,
+      isOutdated: false,
+      comments: [
+        {
+          id: `THXC_${index}`,
+          authorLogin: 'reviewer',
+          body: `thread-${index}`,
+          createdAt: '2026-12-21T01:00:00.000Z',
+          url: null,
+        },
+      ],
+    }));
+    for (let i = 0; i < 100; i += 1) {
       pushCheckRun(githubMock, {
-        id: 10000 + i,
-        name: `check-${i}`,
-        headSha: 'sha-43',
+        id: 20000 + i,
+        name: `extra-${i}`,
+        headSha: 'sha-42',
         status: 'completed',
         conclusion: 'success',
         summary: 'ok',
+        completedAt: '2026-12-21T06:00:00.000Z',
       });
     }
     const truncated = await gql<{ repoPullRequestDetail: any }>(
@@ -757,70 +1512,251 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
       { repoFullName: REPO, number: 42, refresh: true },
       user.token,
     );
-    expect(truncated.repoPullRequestDetail.reviewThreads).toHaveLength(100);
-    expect(truncated.repoPullRequestDetail.reviewThreadsTruncated).toBe(true);
-    expect(truncated.repoPullRequestDetail.checkRuns).toHaveLength(100);
-    expect(truncated.repoPullRequestDetail.checkRunsTruncated).toBe(true);
+    const td = truncated.repoPullRequestDetail;
+    expect(td.comments).toHaveLength(100);
+    expect(td.comments.map((comment: any) => comment.id)).toEqual(
+      Array.from({ length: 100 }, (_, i) => String(1000 + i)),
+    );
+    expect(td).not.toHaveProperty('commentsTruncated');
+    expect(td.reviewThreads).toHaveLength(100);
+    expect(td.reviewThreadsTruncated).toBe(true);
+    expect(td.checkRuns).toHaveLength(100);
+    expect(td.checkRunsTruncated).toBe(true);
+    expect(td.repoFullName).toBe(REPO);
+    expect(td.source).toBe('GITHUB_APP');
+    expect(td.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
-  it('API-GH7 App 缓存键/30s·60s TTL/refresh 穿透/失败不覆盖/非法值丢弃/无负缓存', async (ctx) => {
+  it('API-GH7 缓存 TTL/refresh 穿透/失败不覆盖/非法值丢弃/无负缓存 + 同工作区成员共享 App 缓存', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
     await seedAccount(user, appAccountInput(REPO));
-    githubMock.seedIssue({ number: 7, title: 'cache issue', state: 'OPEN' });
+    githubMock.seedIssue({
+      number: 7,
+      title: 'cache issue',
+      state: 'OPEN',
+      labels: [{ name: 'bug', color: 'd73a4a' }, { name: 'p1', color: 'b60205' }],
+    });
     seedPr42(githubMock);
-
-    const args = repoIssuesVars();
-    const first = await gql<{ repoIssues: any }>(REPO_ISSUES, args, user.token);
-    const graphqlCalls = () => githubMock!.calls.filter((call) => call.path === '/graphql').length;
-    const afterFirst = graphqlCalls();
-    const second = await gql<{ repoIssues: any }>(REPO_ISSUES, args, user.token);
-    expect(graphqlCalls()).toBe(afterFirst);
-    expect(second.repoIssues.fetchedAt).toBe(first.repoIssues.fetchedAt);
-
     const redis = getRedis();
-    const keys = await redis.keys('github:tracker:*');
-    const appListKey = keys.find((key) => key.startsWith('github:tracker:app:') && key.includes(`:${REPO}:issues:OPEN:`));
-    expect(appListKey, JSON.stringify(keys)).toBeTruthy();
-    const ttl = await redis.ttl(appListKey!);
-    expect(ttl).toBeGreaterThan(0);
-    expect(ttl).toBeLessThanOrEqual(30);
+    const graphqlCalls = () => githubMock!.calls.filter((call) => call.path === '/graphql').length;
 
-    await gql(REPO_PULL_REQUEST_DETAIL, { repoFullName: REPO, number: 42 }, user.token);
-    const detailKey = (await redis.keys('github:tracker:app:*')).find((key) => key.includes(`:${REPO}:pr:42`));
-    expect(detailKey).toBeTruthy();
-    const detailTtl = await redis.ttl(detailKey!);
-    expect(detailTtl).toBeGreaterThan(0);
-    expect(detailTtl).toBeLessThanOrEqual(60);
+    // ① Issue 列表：30s TTL 键名（repoLower/标签规范化 hash 前置排序/state/page/perPage），标签顺序不同共享缓存
+    const listArgs = repoIssuesVars({
+      repoFullName: REPO,
+      state: 'OPEN',
+      labels: ['p1', 'bug'],
+      page: 1,
+      perPage: 20,
+      refresh: true,
+    });
+    const first = await gql<{ repoIssues: any }>(REPO_ISSUES, listArgs, user.token);
+    expect(first.repoIssues.source).toBe('GITHUB_APP');
+    expect(first.repoIssues.items[0]).toMatchObject({ number: 7, title: 'cache issue' });
+    const callsAfterFirst = githubMock.calls.length;
+    const listKey = (await redis.keys('github:tracker:app:*')).find(
+      (key) => key.includes(':owner/repo:issues:OPEN:') && key.endsWith(':1:20'),
+    );
+    expect(listKey, JSON.stringify(await redis.keys('github:tracker:app:*'))).toBeTruthy();
+    expect(listKey).toMatch(/^github:tracker:app:[^:]+:[^:]+:owner\/repo:issues:OPEN:[a-f0-9]{12}:1:20$/);
+    expect(listKey).not.toContain('bug');
+    expect(listKey).not.toContain('p1');
+    const listTtl = await redis.ttl(listKey!);
+    expect(listTtl).toBeGreaterThan(0);
+    expect(listTtl).toBeLessThanOrEqual(30);
 
-    const beforeRefresh = graphqlCalls();
-    await gql(REPO_ISSUES, { ...args, refresh: true }, user.token);
-    expect(graphqlCalls()).toBeGreaterThan(beforeRefresh);
+    const second = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      { ...listArgs, labels: ['bug', 'p1'], refresh: false },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBe(callsAfterFirst);
+    expect(second.repoIssues.fetchedAt).toBe(first.repoIssues.fetchedAt);
+    expect(second.repoIssues.items.map((item: any) => item.number)).toEqual([7]);
+
+    // ② Issue 详情：60s TTL，重复查询命中缓存；键名含 issue:7
+    const detailFirst = await gql<{ repoIssueDetail: any }>(
+      REPO_ISSUE_DETAIL,
+      { repoFullName: REPO, number: 7, refresh: true },
+      user.token,
+    );
+    const callsAfterIssueDetail = githubMock.calls.length;
+    const issueKey = (await redis.keys('github:tracker:app:*')).find((key) =>
+      key.includes(':owner/repo:issue:7'),
+    );
+    expect(issueKey).toBeTruthy();
+    const issueTtl = await redis.ttl(issueKey!);
+    expect(issueTtl).toBeGreaterThan(0);
+    expect(issueTtl).toBeLessThanOrEqual(60);
+    const detailSecond = await gql<{ repoIssueDetail: any }>(
+      REPO_ISSUE_DETAIL,
+      { repoFullName: REPO, number: 7 },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBe(callsAfterIssueDetail);
+    expect(detailSecond.repoIssueDetail.fetchedAt).toBe(detailFirst.repoIssueDetail.fetchedAt);
+
+    // ③ PR 列表：30s TTL；重复查询命中缓存；键名含 prs:ALL:1:2
+    const prListFirst = await gql<{ repoPullRequests: any }>(
+      REPO_PULL_REQUESTS,
+      { repoFullName: REPO, state: 'ALL', page: 1, perPage: 2, refresh: true },
+      user.token,
+    );
+    const callsAfterPrList = githubMock.calls.length;
+    const prListKey = (await redis.keys('github:tracker:app:*')).find((key) =>
+      key.includes(':owner/repo:prs:ALL:1:2'),
+    );
+    expect(prListKey).toBeTruthy();
+    const prListTtl = await redis.ttl(prListKey!);
+    expect(prListTtl).toBeGreaterThan(0);
+    expect(prListTtl).toBeLessThanOrEqual(30);
+    const prListSecond = await gql<{ repoPullRequests: any }>(
+      REPO_PULL_REQUESTS,
+      { repoFullName: REPO, state: 'ALL', page: 1, perPage: 2 },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBe(callsAfterPrList);
+    expect(prListSecond.repoPullRequests.fetchedAt).toBe(prListFirst.repoPullRequests.fetchedAt);
+
+    // ④ PR 详情：60s TTL；重复查询命中缓存；键名含 pr:42
+    const prDetailFirst = await gql<{ repoPullRequestDetail: any }>(
+      REPO_PULL_REQUEST_DETAIL,
+      { repoFullName: REPO, number: 42, refresh: true },
+      user.token,
+    );
+    const callsAfterPrDetail = githubMock.calls.length;
+    const prDetailKey = (await redis.keys('github:tracker:app:*')).find((key) =>
+      key.includes(':owner/repo:pr:42'),
+    );
+    expect(prDetailKey).toBeTruthy();
+    const prDetailTtl = await redis.ttl(prDetailKey!);
+    expect(prDetailTtl).toBeGreaterThan(0);
+    expect(prDetailTtl).toBeLessThanOrEqual(60);
+    const prDetailSecond = await gql<{ repoPullRequestDetail: any }>(
+      REPO_PULL_REQUEST_DETAIL,
+      { repoFullName: REPO, number: 42 },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBe(callsAfterPrDetail);
+    expect(prDetailSecond.repoPullRequestDetail.fetchedAt).toBe(
+      prDetailFirst.repoPullRequestDetail.fetchedAt,
+    );
+
+    // ⑤ refresh 穿透读 + 回写，fetchedAt 变化；失败 refresh 不覆盖旧值、不泄露上游体
+    const callsBeforeRefresh = githubMock.calls.length;
+    await sleep(20);
+    const refreshed = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      { ...listArgs, labels: ['bug', 'p1'], refresh: true },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBeGreaterThan(callsBeforeRefresh);
+    expect(refreshed.repoIssues.fetchedAt).not.toBe(first.repoIssues.fetchedAt);
+    const cachedBeforeFailure = await redis.get(listKey!);
+    expect(JSON.parse(cachedBeforeFailure!).data.fetchedAt).toBe(refreshed.repoIssues.fetchedAt);
 
     githubMock.failNextWithHeaders(500, {}, 1, 'SECRET_UPSTREAM_BODY_MARKER');
-    const failed = await gqlError(REPO_ISSUES, { ...args, refresh: true }, user.token);
+    const failed = await gqlError(
+      REPO_ISSUES,
+      { ...listArgs, labels: ['bug', 'p1'], refresh: true },
+      user.token,
+    );
     expect(failed.code).toBe('GITHUB_UPSTREAM_ERROR');
-    expect(JSON.stringify(failed.errors)).not.toContain('SECRET_UPSTREAM_BODY_MARKER');
-    expect(await redis.exists(appListKey!)).toBe(1);
-    const callsAfterFail = graphqlCalls();
-    await gql(REPO_ISSUES, args, user.token);
-    expect(graphqlCalls()).toBe(callsAfterFail);
+    expectNoSeedLeak(JSON.stringify(failed.errors));
+    expect(await redis.get(listKey!)).toBe(cachedBeforeFailure);
+    const callsAfterFail = githubMock.calls.length;
+    const cachedAfterFail = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      { ...listArgs, labels: ['bug', 'p1'], refresh: false },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBe(callsAfterFail);
+    expect(cachedAfterFail.repoIssues.fetchedAt).toBe(refreshed.repoIssues.fetchedAt);
+    expect(cachedAfterFail.repoIssues.items[0].number).toBe(7);
 
-    // 非法缓存结构丢弃重拉
-    const invalidKey = (await redis.keys('github:tracker:app:*')).find((key) => key.includes(`:${REPO}:issues:OPEN:`));
-    await redis.set(invalidKey!, JSON.stringify({ data: { items: 'bad' }, fetchedAt: '2026-01-01T00:00:00.000Z', source: 'GITHUB_APP' }), 'EX', 30);
-    const beforeBad = graphqlCalls();
-    await gql(REPO_ISSUES, args, user.token);
-    expect(graphqlCalls()).toBeGreaterThan(beforeBad);
+    // ⑥ 非法缓存结构丢弃并重拉
+    await redis.set(
+      listKey!,
+      JSON.stringify({ data: { items: 'bad' }, fetchedAt: '2026-01-01T00:00:00.000Z', source: 'GITHUB_APP' }),
+      'EX',
+      30,
+    );
+    const beforeBadRefresh = githubMock.calls.length;
+    const repaired = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      { ...listArgs, labels: ['bug', 'p1'], refresh: false },
+      user.token,
+    );
+    expect(githubMock.calls.length).toBeGreaterThan(beforeBadRefresh);
+    expect(Array.isArray(repaired.repoIssues.items)).toBe(true);
+    expect(repaired.repoIssues.fetchedAt).not.toBe('2026-01-01T00:00:00.000Z');
 
-    // 未授权不读不写负缓存（B 仅授权另一仓库，仍先过授权）
-    const otherUser = await newUser();
-    await seedAccount(otherUser, appAccountInput('owner/other'));
-    const unauthorized = await gqlError(REPO_ISSUES, args, otherUser.token);
-    expect(unauthorized.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
-    const userKeys = await redis.keys(`github:tracker:app:*${otherUser.userId}*`);
-    expect(userKeys).toHaveLength(0);
+    // ⑦ 同租户同工作区成员 B：共享 App 缓存复用（授权先于缓存，B 无上下文不能绕过）；无跨租户/工作区污染
+    const memberA = await newUser();
+    const memberB = await newUser();
+    const team = await createTeamWorkspaceFixture(memberA.token, memberA.username, 'admin');
+    await addTeamMember(team.tenantId, memberB.username, 'developer');
+    cleanup.redisSubstrings!.push(team.tenantId, team.globalWorkspaceId);
+    await seedAccount(memberA, {
+      workspaceId: team.globalWorkspaceId,
+      tenantId: team.tenantId,
+      installations: [
+        {
+          installationId: 810701,
+          accountLogin: 'octo-team',
+          accountType: 'Organization',
+          repos: [{ fullName: 'Owner/SharedRepo', read: true, write: false }],
+        },
+      ],
+    });
+    githubMock.seedIssue({
+      number: 99,
+      title: 'shared cache issue',
+      state: 'OPEN',
+      updatedAt: '2026-12-22T00:00:00.000Z',
+    });
+    const sharedHeader = { 'x-workspace-id': team.globalWorkspaceId };
+    const sharedArgs = repoIssuesVars({
+      repoFullName: 'owner/sharedrepo',
+      state: 'OPEN',
+      page: 1,
+      perPage: 20,
+      refresh: true,
+    });
+    const sharedA = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      sharedArgs,
+      memberA.token,
+      sharedHeader,
+    );
+    expect(sharedA.repoIssues).toMatchObject({ source: 'GITHUB_APP', page: 1, perPage: 20 });
+    expect(sharedA.repoIssues.items[0]).toMatchObject({ number: 99, title: 'shared cache issue' });
+    const callsAfterSharedA = githubMock.calls.length;
+    const sharedKey = (await redis.keys('github:tracker:app:*')).find((key) =>
+      key.includes(`:${team.tenantId}:${team.globalWorkspaceId}:owner/sharedrepo:issues:OPEN:`),
+    );
+    expect(sharedKey).toBeTruthy();
+    const sharedTtl = await redis.ttl(sharedKey!);
+    expect(sharedTtl).toBeGreaterThan(0);
+    expect(sharedTtl).toBeLessThanOrEqual(30);
+
+    // B 无工作区上下文（未授权）仍先失败，不能因 A 缓存命中绕过授权
+    const bWithoutContext = await gqlError(REPO_ISSUES, sharedArgs, memberB.token);
+    expect(['GITHUB_NOT_BOUND', 'GITHUB_REPO_NOT_AUTHORIZED']).toContain(bWithoutContext.code);
+    expect(githubMock.calls.length).toBe(callsAfterSharedA);
+
+    // B 携带同工作区 header：通过授权并复用 A 已写入的 App 缓存（不增加 mock calls）
+    const sharedB = await gql<{ repoIssues: any }>(
+      REPO_ISSUES,
+      { ...sharedArgs, refresh: false },
+      memberB.token,
+      sharedHeader,
+    );
+    expect(githubMock.calls.length).toBe(callsAfterSharedA);
+    expect(sharedB.repoIssues).toMatchObject({ source: 'GITHUB_APP', page: 1, perPage: 20 });
+    expect(sharedB.repoIssues.fetchedAt).toBe(sharedA.repoIssues.fetchedAt);
+    expect(sharedB.repoIssues.items[0]).toMatchObject({ number: 99, title: 'shared cache issue' });
   });
 
   it('API-GH8 权限不足/限流/上游错误映射、managementUrl 动态派生、retryAfterSeconds 与脱敏', async (ctx) => {
@@ -1977,13 +2913,18 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
       expect(singleContent).toContain(token);
     }
     expect(singleContent).not.toContain('HEAD_LOG_MARKER_9011');
+    const checkHeading = singleContent.indexOf('## 失败 CI Checks');
     const checkStart = singleContent.indexOf('### [9011]');
     const threadStart = singleContent.indexOf('### [TH_0]');
     const threadHeading = singleContent.lastIndexOf('## 未解决 Review Threads', threadStart);
-    expect(checkStart).toBeGreaterThan(-1);
-    expect(threadStart).toBeGreaterThan(checkStart);
-    expect(Buffer.byteLength(singleContent.slice(checkStart, threadHeading > checkStart ? threadHeading : threadStart), 'utf8')).toBeLessThanOrEqual(8192);
+    expect(checkHeading).toBeGreaterThan(-1);
+    expect(checkStart).toBeGreaterThan(checkHeading);
+    expect(threadHeading).toBeGreaterThan(checkStart);
+    expect(threadStart).toBeGreaterThan(threadHeading);
+    expect(Buffer.byteLength(singleContent.slice(checkStart, threadHeading), 'utf8')).toBeLessThanOrEqual(8192);
     expect(Buffer.byteLength(singleContent.slice(threadStart), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(singleContent.slice(checkHeading, threadHeading)).not.toContain('### [TH_0]');
+    expect(singleContent.slice(threadHeading)).not.toContain('### [9011]');
 
     // 日志不可用降级
     githubMock.setJobLog(201, null);
@@ -2020,6 +2961,20 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
     for (const check of checks) expect(pressureContent).toContain(`Check [${check.id}]`);
     for (const thread of threads) expect(pressureContent).toContain(`Thread [${thread.id}]`);
     expect(pressureContent).toContain('摘要因上下文长度上限省略，请分批发送');
+    const pCheckHeading = pressureContent.indexOf('## 失败 CI Checks');
+    const pThreadHeading = pressureContent.indexOf('## 未解决 Review Threads');
+    expect(pCheckHeading).toBeGreaterThan(-1);
+    expect(pThreadHeading).toBeGreaterThan(pCheckHeading);
+    const pCheckDetail = pressureContent.indexOf('### [9011]');
+    const pThreadDetail = pressureContent.indexOf('### [TH_0]');
+    expect(pCheckDetail).toBeGreaterThan(pCheckHeading);
+    expect(pCheckDetail).toBeLessThan(pThreadHeading);
+    expect(pThreadDetail).toBeGreaterThan(pThreadHeading);
+    expect(pressureContent.slice(pCheckHeading, pThreadHeading)).not.toContain('### [TH_0]');
+    expect(pressureContent.slice(pThreadHeading)).not.toContain('### [9011]');
+    // 省略说明全局仅输出一次，不重复出现在 Thread 段
+    expect((pressureContent.match(/摘要因上下文长度上限省略，请分批发送/g) ?? []).length).toBe(1);
+    expect(pressureContent.slice(pThreadHeading)).not.toContain('摘要因上下文长度上限省略，请分批发送');
   }, 60_000);
 
   it('API-GH21 gh 回退回传：会话上下文最新详情/check_log 命令与尾部/降级/错误映射/上下文缓存隔离', async (ctx) => {
@@ -2465,6 +3420,40 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
     });
     await waitSessionIdling(user.token, normal.createSession.session.id, 15_000);
 
+    // 旧选择集 { session { id status } } 兼容（不因新增可空字段报错）
+    const legacySelect = await gqlRaw<{ createSession: any }>(
+      CREATE_SESSION_LEGACY_SELECT,
+      { input: baseInput },
+      user.token,
+    );
+    expect(legacySelect.errors).toBeUndefined();
+    expect(legacySelect.data!.createSession.session.id).toBeTruthy();
+    expect(legacySelect.data!.createSession.session).not.toHaveProperty('queuedPrompt');
+    trackSession(legacySelect.data!.createSession.session.id);
+
+    // handoffSession 沿用 CreateSessionPayload，新字段同样为 null
+    const handoff = await gqlRaw<{ handoffSession: any }>(
+      HANDOFF_SESSION_COMPAT,
+      {
+        input: {
+          sourceSessionId: normal.createSession.session.id,
+          targetAcpServerType: 'opencode',
+          strategy: 'RECENT_TURNS',
+        },
+      },
+      user.token,
+    );
+    expect(handoff.errors, JSON.stringify(handoff.errors)).toBeUndefined();
+    expect(handoff.data!.handoffSession).toMatchObject({
+      queuedPrompt: null,
+      contextAccepted: null,
+      code: null,
+      error: null,
+    });
+    expect(handoff.data!.handoffSession.session.id).toBeTruthy();
+    expect(handoff.data!.handoffSession.session.id).not.toBe(normal.createSession.session.id);
+    trackSession(handoff.data!.handoffSession.session.id);
+
     const forked = await gqlRaw<{ forkSession: any }>(
       FORK_SESSION_COMPAT,
       { input: { sessionId: normal.createSession.session.id } },
@@ -2542,6 +3531,47 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
       content: 'ordinary prompt',
       mode: 'QUEUE',
       status: 'PENDING',
+    });
+
+    // 既有纠偏链路（普通文本，不经过 GitHub 功能）
+    const steerSessionId = trackSession((await createTrackerSession(user, harness, harness.workspaceId)).id);
+    const steered = await gql<{ steerSession: any }>(
+      STEER_SESSION_LEGACY,
+      { sessionId: steerSessionId, content: 'ordinary steer' },
+      user.token,
+    );
+    expect(steered.steerSession).toMatchObject({
+      sessionId: steerSessionId,
+      content: 'ordinary steer',
+      mode: 'STEER',
+    });
+    expect(['PENDING', 'DISPATCHING']).toContain(steered.steerSession.status);
+
+    // 既有立即派发链路：先切 running 入队 PENDING，再切回 idling 调 dispatchQueuedPrompt
+    const dispatchSessionId = trackSession((await createTrackerSession(user, harness, harness.workspaceId)).id);
+    await setSessionStatus(dispatchSessionId, 'running');
+    const queuedForDispatch = await gql<{ enqueueSessionPrompt: any }>(
+      ENQUEUE_SESSION_PROMPT,
+      { sessionId: dispatchSessionId, content: 'ordinary dispatch', mode: 'QUEUE' },
+      user.token,
+    );
+    expect(queuedForDispatch.enqueueSessionPrompt).toMatchObject({
+      sessionId: dispatchSessionId,
+      content: 'ordinary dispatch',
+      mode: 'QUEUE',
+      status: 'PENDING',
+    });
+    await setSessionStatus(dispatchSessionId, 'idling');
+    const dispatched = await gql<{ dispatchQueuedPrompt: any }>(
+      DISPATCH_QUEUED_PROMPT_LEGACY,
+      { sessionId: dispatchSessionId },
+      user.token,
+    );
+    expect(dispatched.dispatchQueuedPrompt).toMatchObject({
+      sessionId: dispatchSessionId,
+      content: 'ordinary dispatch',
+      mode: 'QUEUE',
+      status: 'DISPATCHING',
     });
   }, 60_000);
 });

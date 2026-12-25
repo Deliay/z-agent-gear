@@ -818,7 +818,7 @@ export async function startMockGitHubServer(options?: {
         state:
           String(input.state ?? 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN',
         body: input.body ?? '',
-        authorLogin: input.authorLogin ?? 'octo-user',
+        authorLogin: input.authorLogin !== undefined ? input.authorLogin : 'octo-user',
         authorAvatarUrl: input.authorAvatarUrl ?? null,
         labels: input.labels ?? [],
         comments: input.comments ?? [],

@@ -321,13 +321,16 @@ export function buildPrFeedbackPrompt(input: BuildPrFeedbackPromptInput): string
   const omissionReserve = bytes(`\n\n（${DETAIL_OMITTED_NOTE}）`);
   let used = bytes(base + headings);
   let detailBudget = Math.max(0, TRACKER_PROMPT_MAX_BYTES - used - omissionReserve);
-  const detailParts: string[] = [];
+  const checkDetailParts: string[] = [];
+  const threadDetailParts: string[] = [];
   let omittedDetails = false;
 
+  // Check 与 Thread 详情分别独立维护，预算不足时只跳过对应项详情；
+  // 禁止共用一个 detailParts 数组后用 selectedCheckRuns.length 做 slice 索引。
   for (const check of input.selectedCheckRuns) {
     const block = buildCheckDetailBlock(check, input.checkLogTails[check.id] ?? null);
     if (bytes(block) <= detailBudget) {
-      detailParts.push(block);
+      checkDetailParts.push(block);
       detailBudget -= bytes(block) + 2;
     } else {
       omittedDetails = true;
@@ -336,7 +339,7 @@ export function buildPrFeedbackPrompt(input: BuildPrFeedbackPromptInput): string
   for (const thread of input.selectedReviewThreads) {
     const block = buildThreadDetailBlock(thread);
     if (bytes(block) <= detailBudget) {
-      detailParts.push(block);
+      threadDetailParts.push(block);
       detailBudget -= bytes(block) + 2;
     } else {
       omittedDetails = true;
@@ -344,21 +347,16 @@ export function buildPrFeedbackPrompt(input: BuildPrFeedbackPromptInput): string
   }
 
   let result = base;
-  if (input.selectedCheckRuns.length > 0) {
-    const checkParts = detailParts.slice(0, input.selectedCheckRuns.length);
-    result += `${checkHeading}${checkParts.length > 0 ? checkParts.join('\n\n') : '（摘要因上下文长度上限省略，请分批发送）'}`;
-  } else {
-    result += checkHeading;
-  }
-  if (input.selectedReviewThreads.length > 0) {
-    const threadParts = detailParts.slice(input.selectedCheckRuns.length);
-    result += `${threadHeading}${threadParts.length > 0 ? threadParts.join('\n\n') : '（摘要因上下文长度上限省略，请分批发送）'}`;
-  } else {
-    result += threadHeading;
-  }
   if (omittedDetails) {
+    // 全局单次省略说明置于反馈清单之后、详情段之前：不属于任何 Check/Thread 段，避免误报段内省略
     const note = `\n\n（${DETAIL_OMITTED_NOTE}）`;
     if (bytes(result + note) <= TRACKER_PROMPT_MAX_BYTES) result += note;
+  }
+  if (input.selectedCheckRuns.length > 0) {
+    result += `${checkHeading}${checkDetailParts.join('\n\n')}`;
+  }
+  if (input.selectedReviewThreads.length > 0) {
+    result += `${threadHeading}${threadDetailParts.join('\n\n')}`;
   }
   if (bytes(result) > TRACKER_PROMPT_MAX_BYTES) {
     result = truncateUtf8HeadWithMarker(result, TRACKER_PROMPT_MAX_BYTES);

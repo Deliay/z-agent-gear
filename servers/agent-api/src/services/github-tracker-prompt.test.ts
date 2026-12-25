@@ -351,3 +351,77 @@ describe('buildPrFeedbackPrompt', () => {
     expect(prompt).toContain('摘要因上下文长度上限省略，请分批发送');
   });
 });
+
+describe('buildPrFeedbackPrompt Check/Thread 详情归属回归（rework）', () => {
+  it('部分 Check 被预算省略但 Thread 详情可容纳：Thread 必须在未解决 Review Threads 段内，省略说明仅输出一次', () => {
+    const checks = [0, 1, 2].map((index) =>
+      makeCheck({
+        id: `C${index}`,
+        name: `check-${index}`,
+        summary: `summary-${index}`,
+        failureExcerpt: `summary-${index}`,
+        url: `https://github.com/owner/repo/actions/runs/7${index}/job/${index}`,
+      }),
+    );
+    const thread = makeThread({
+      id: 'T0',
+      path: 'src/t0.ts',
+      line: 7,
+      diffHunk: '@@ -1 +1 @@\n-const a = 1;\n+const a = 2;',
+      body: '请修改这里的边界条件',
+      comments: [
+        {
+          id: 'C_T0_1',
+          authorLogin: 'reviewer',
+          authorAvatarUrl: null,
+          body: '请修改这里的边界条件',
+          createdAt: '2026-12-21T03:00:00.000Z',
+          url: 'https://github.com/owner/repo/pull/42#discussion_t0',
+        },
+        {
+          id: 'C_T0_2',
+          authorLogin: 'author',
+          authorAvatarUrl: null,
+          body: '收到，稍后修复',
+          createdAt: '2026-12-21T04:00:00.000Z',
+          url: null,
+        },
+      ],
+    });
+    const prompt = buildPrFeedbackPrompt({
+      pullRequestDetail: prDetail,
+      selectedCheckRuns: checks,
+      selectedReviewThreads: [thread],
+      checkLogTails: Object.fromEntries(
+        checks.map((check) => [check.id, `HEAD_LOG_${check.id}\n${'中文日志😀'.repeat(3000)}\nTAIL_${check.id}`]),
+      ),
+      customInstruction: null,
+      generatedAt: '2026-12-21T05:00:00.000Z',
+    });
+    expect(bytes(prompt)).toBeLessThanOrEqual(TRACKER_PROMPT_MAX_BYTES);
+    const checkHeadingIndex = prompt.indexOf('## 失败 CI Checks');
+    const threadHeadingIndex = prompt.indexOf('## 未解决 Review Threads');
+    expect(checkHeadingIndex).toBeGreaterThan(-1);
+    expect(threadHeadingIndex).toBeGreaterThan(checkHeadingIndex);
+    const checkSection = prompt.slice(checkHeadingIndex, threadHeadingIndex);
+    const threadSection = prompt.slice(threadHeadingIndex);
+    // C0/C1 详情位于 Check 段；C2 详情被省略（仅保留最小标识行）；Thread 详情位于 Thread 段
+    expect(checkSection).toContain('### [C0]');
+    expect(checkSection).toContain('### [C1]');
+    expect(checkSection).not.toContain('### [C2]');
+    expect(checkSection).not.toContain('### [T0]');
+    expect(threadSection).toContain('### [T0]');
+    expect(threadSection).toContain('src/t0.ts:7');
+    expect(threadSection).toContain('请修改这里的边界条件');
+    expect(threadSection).toContain('收到，稍后修复');
+    expect(prompt).toContain('Check [C2]');
+    expect(prompt).toContain('Check [C0]');
+    expect(prompt).toContain('Thread [T0]');
+    // 省略说明（含全局括号文案）只出现一次
+    const omittedPhrase = '摘要因上下文长度上限省略，请分批发送';
+    expect((prompt.match(new RegExp(omittedPhrase, 'g')) ?? []).length).toBe(1);
+    // 不得因 Check 省略把 Thread 段置空或错放
+    expect(threadSection).not.toContain('（摘要因上下文长度上限省略，请分批发送）');
+    expect(checkSection).not.toContain('T0');
+  });
+});

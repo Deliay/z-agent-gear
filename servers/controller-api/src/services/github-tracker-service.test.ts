@@ -149,39 +149,34 @@ describe('GitHubTrackerRelayService.handleTracker', () => {
 });
 
 describe('GitHubTrackerRelayService.handleTrackerResult', () => {
-  it('成功结果原样限制安全字段写入 Redis EX 60；控制字段/未知字段被忽略', async () => {
+  it('成功结果原样限制安全字段写入 Redis EX 60（共享协议 fixture 结果）；控制字段/未知字段被忽略', async () => {
     const service = new GitHubTrackerRelayService();
+    const fixtureResult = fixture.results.issue_list as Record<string, unknown>;
     await service.handleTrackerResult('req-ok', {
       requestId: 'req-ok',
-      success: true,
-      data: { items: [], page: 1, perPage: 20, hasMore: false },
+      ...fixtureResult,
       code: 'SHOULD_BE_IGNORED',
       evil: 'x',
     } as never);
     expect(redisMock.set).toHaveBeenCalledWith(
       'github:tracker:req-ok',
-      JSON.stringify({ success: true, data: { items: [], page: 1, perPage: 20, hasMore: false } }),
+      JSON.stringify(fixtureResult),
       'EX',
       60,
     );
   });
 
-  it('失败结果归一安全 code/error（不泄漏 gh 原文），限流保留 retryAfterSeconds；超大 data 拒绝', async () => {
+  it('失败结果归一安全 code/error（不泄漏 gh 原文，共享 fixture 错误码），限流保留 retryAfterSeconds；超大 data 拒绝', async () => {
     const service = new GitHubTrackerRelayService();
+    const fixtureErrors = fixture.results.errors as Record<string, Record<string, unknown>>;
+    const fixtureRate = fixtureErrors.GH_RATE_LIMITED;
     await service.handleTrackerResult('req-fail', {
-      success: false,
-      code: 'GH_RATE_LIMITED',
-      retryAfterSeconds: 30,
+      ...fixtureRate,
       error: 'gh stderr SECRET_TOKEN=abc',
     });
     expect(redisMock.set).toHaveBeenCalledWith(
       'github:tracker:req-fail',
-      JSON.stringify({
-        success: false,
-        code: 'GH_RATE_LIMITED',
-        error: 'github rate limited',
-        retryAfterSeconds: 30,
-      }),
+      JSON.stringify(fixtureRate),
       'EX',
       60,
     );

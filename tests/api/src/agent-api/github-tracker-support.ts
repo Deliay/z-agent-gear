@@ -275,6 +275,40 @@ export const FORK_SESSION_COMPAT = `
   }
 `;
 
+export const CREATE_SESSION_LEGACY_SELECT = `
+  mutation CreateSessionLegacySelect($input: CreateSessionInput!) {
+    createSession(input: $input) {
+      session { id status }
+    }
+  }
+`;
+
+export const HANDOFF_SESSION_COMPAT = `
+  mutation HandoffSessionCompat($input: HandoffSessionInput!) {
+    handoffSession(input: $input) {
+      session { id status }
+      queuedPrompt { id mode status }
+      contextAccepted code error
+    }
+  }
+`;
+
+export const STEER_SESSION_LEGACY = `
+  mutation SteerSessionLegacy($sessionId: ID!, $content: String) {
+    steerSession(sessionId: $sessionId, content: $content) {
+      id sessionId content mode status
+    }
+  }
+`;
+
+export const DISPATCH_QUEUED_PROMPT_LEGACY = `
+  mutation DispatchQueuedPromptLegacy($sessionId: ID!) {
+    dispatchQueuedPrompt(sessionId: $sessionId) {
+      id sessionId content mode status
+    }
+  }
+`;
+
 export const SESSION_PULL_REQUEST_LEGACY = `
   query SessionPullRequestLegacy($sessionId: ID!) {
     sessionPullRequest(sessionId: $sessionId) {
@@ -328,6 +362,7 @@ export async function startTrackerMockGitHub(): Promise<MockGitHubServer | null>
 export async function seedGithubAccountFixture(input: {
   user: FrontUser;
   workspaceId?: string;
+  tenantId?: string;
   githubUserId?: number;
   githubLogin?: string;
   installations: Array<{
@@ -352,7 +387,7 @@ export async function seedGithubAccountFixture(input: {
   await db.collection('githubaccounts').insertOne({
     _id: accountObjectId,
     userId: input.user.userId,
-    tenantId: input.user.tenantId,
+    tenantId: input.tenantId ?? input.user.tenantId,
     workspaceId,
     githubUserId,
     githubLogin,

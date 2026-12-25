@@ -24,6 +24,7 @@ const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
   checkRun: Record<string, unknown>;
   reviewThread: Record<string, unknown>;
   handlerExpectations: Record<string, { args: string[] }>;
+  results: Record<string, any>;
   largeLogTail: { headMarker: string; tailMarker: string; maxBytes: number; marker: string };
 };
 
@@ -135,6 +136,7 @@ describe('GitHubTrackerHandler 只读 action 与参数白名单', () => {
     const result = await handler.handle(makePayload('issue_list'));
     expect(result.success).toBe(true);
     const data = result.data as { items: Array<Record<string, unknown>>; hasMore: boolean; page: number; perPage: number };
+    expect(Object.keys(data).sort()).toEqual(Object.keys(fixture.results.issue_list.data).sort());
     expect(data.items).toHaveLength(20);
     expect(data.hasMore).toBe(true);
     expect(data.items[0]).toMatchObject({
@@ -181,6 +183,7 @@ describe('GitHubTrackerHandler 只读 action 与参数白名单', () => {
       comments: unknown[];
       commentsTruncated: boolean;
     };
+    expect(Object.keys(data).sort()).toEqual(Object.keys(fixture.results.issue_detail.data).sort());
     expect(data.repoFullName).toBe('owner/repo');
     expect(data.issue).toMatchObject({ number: 123, state: 'CLOSED', commentCount: 101 });
     expect(data.body).toBe('Issue body markdown');
@@ -309,6 +312,7 @@ describe('GitHubTrackerHandler 只读 action 与参数白名单', () => {
       reviewThreadsTruncated: boolean;
       checkRunsTruncated: boolean;
     };
+    expect(Object.keys(data).sort()).toEqual(Object.keys(fixture.results.pr_detail.data).sort());
     expect(data.pullRequest).toMatchObject({ number: 42, state: 'OPEN', draft: false });
     expect(data.body).toBe('PR body');
     expect(data.additions).toBe(12);
@@ -370,6 +374,7 @@ describe('GitHubTrackerHandler 只读 action 与参数白名单', () => {
     const result = await ok.handler.handle(makePayload('check_log_job'));
     expect(result.success).toBe(true);
     const data = result.data as { text: string; truncated: boolean; source: string };
+    expect(Object.keys(data).sort()).toEqual(Object.keys(fixture.results.check_log.data).sort());
     expect(data.truncated).toBe(true);
     expect(data.source).toBe('job_logs');
     expect(Buffer.byteLength(data.text, 'utf8')).toBeLessThanOrEqual(GITHUB_TRACKER_LOG_TAIL_BYTES);
