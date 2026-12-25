@@ -926,7 +926,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
     expect(githubMock.calls.length).toBe(totalCallsBefore6);
   });
 
-  it('API-GH4 App 通道 Issue 详情：作者/标签/正文/评论排序/100 截断/Issue 404 映射', async (ctx) => {
+  it('API-GH4 App 通道 Issue 详情：作者/标签/正文/评论排序/100 截断/无评论/refresh 穿透/Issue 404 映射', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
@@ -990,6 +990,47 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue / PR Tracker API（skipped: ${MISSING_
     );
     expect(truncated.repoIssueDetail.comments).toHaveLength(100);
     expect(truncated.repoIssueDetail.commentsTruncated).toBe(true);
+
+    githubMock.seedIssue({
+      number: 8,
+      title: 'No comments yet',
+      state: 'OPEN',
+      body: 'Issue without comments',
+      comments: [],
+    });
+    const emptyComments = await gql<{ repoIssueDetail: any }>(
+      REPO_ISSUE_DETAIL,
+      { repoFullName: REPO, number: 8 },
+      user.token,
+    );
+    expect(emptyComments.repoIssueDetail.comments).toEqual([]);
+    expect(emptyComments.repoIssueDetail.commentsTruncated).toBe(false);
+    expect(emptyComments.repoIssueDetail.source).toBe('GITHUB_APP');
+    expect(emptyComments.repoIssueDetail.issue).toMatchObject({ number: 8, title: 'No comments yet' });
+
+    const seededIssue = githubMock.issues.find((entry) => entry.number === 123);
+    expect(seededIssue).toBeTruthy();
+    seededIssue!.title = 'Fix issue panel (refreshed)';
+    seededIssue!.body = 'Refreshed issue body markdown';
+    const callsBeforeRefresh = githubMock.calls.filter(
+      (call) => call.method === 'POST' && call.path.startsWith('/graphql'),
+    ).length;
+    const refreshed = await gql<{ repoIssueDetail: any }>(
+      REPO_ISSUE_DETAIL,
+      { repoFullName: REPO, number: 123, refresh: true },
+      user.token,
+    );
+    const callsAfterRefresh = githubMock.calls.filter(
+      (call) => call.method === 'POST' && call.path.startsWith('/graphql'),
+    ).length;
+    expect(refreshed.repoIssueDetail.issue).toMatchObject({
+      number: 123,
+      title: 'Fix issue panel (refreshed)',
+    });
+    expect(refreshed.repoIssueDetail.body).toBe('Refreshed issue body markdown');
+    expect(refreshed.repoIssueDetail.fetchedAt).not.toBe(detail.repoIssueDetail.fetchedAt);
+    expect(refreshed.repoIssueDetail.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(callsAfterRefresh).toBe(callsBeforeRefresh + 1);
 
     const missing = await gqlError(
       REPO_ISSUE_DETAIL,
