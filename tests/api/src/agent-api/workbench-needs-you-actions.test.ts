@@ -449,6 +449,12 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('Needs You 动作复用既有 mutation（API
       main.token,
     );
     expect(rejected.rejectNode.status).toBe('REJECT');
+    const rejectInbox = await inbox(main.token, personalWs);
+    expect(
+      rejectInbox.needsYouInbox.items.some(
+        (i: any) => i.key === `workflow:${rejectWf.instanceId}:${targetNode.nodeId}`,
+      ),
+    ).toBe(false);
 
     // 离线实例（控制器 offline/已删除）→ 拒绝且状态不变
     const offlineWf = await createWorkflowHumanInstance(main, fake.controllerId, workingDirectoryId, {
@@ -550,6 +556,35 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('Needs You 动作复用既有 mutation（API
       main.token,
     );
     expect(archivedErr.code).toBe('INVALID_STATE');
+
+    // 软删组拒绝且成员状态零副作用，收件箱不返回该项
+    const softDeletedGroup = await createStalledWorkgroup(main, fake, workingDirectoryId, {
+      workspaceId: personalWs,
+      name: 'WB25 soft deleted',
+    });
+    const softMemberBefore = await db
+      .collection('workgroupmembers')
+      .findOne({ _id: oid(softDeletedGroup.memberId) });
+    await db.collection('workgroups').updateOne(
+      { _id: oid(softDeletedGroup.groupId) },
+      { $set: { deletedAt: new Date() } },
+    );
+    const softErr = await gqlError(
+      NUDGE,
+      { id: softDeletedGroup.groupId, memberId: softDeletedGroup.memberId, note: null },
+      main.token,
+    );
+    expect(softErr.errors.length).toBeGreaterThan(0);
+    const softMemberAfter = await db
+      .collection('workgroupmembers')
+      .findOne({ _id: oid(softDeletedGroup.memberId) });
+    expect(softMemberAfter?.idleActionCount).toBe(softMemberBefore?.idleActionCount);
+    const softInbox = await inbox(main.token, personalWs);
+    expect(
+      softInbox.needsYouInbox.items.some(
+        (i: any) => i.key === `workgroup:${softDeletedGroup.groupId}:${softDeletedGroup.memberSlug}`,
+      ),
+    ).toBe(false);
 
     // 跨租户/不存在组（无存在性泄露，拒绝）
     const outsider = await createFrontUser();

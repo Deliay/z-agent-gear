@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import Redis from 'ioredis';
 import mongoose from 'mongoose';
 import {
   HAS_WORKBENCH_ENV,
@@ -446,7 +447,40 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     // 同工作区他人 Bot 可见于 BOT 来源（BOT 是工作区资源；与 SESSION Bot 个人归属不同）
     expect(other.quickJumpSearch.items.every((item: any) => item.kind !== 'SESSION')).toBe(true);
 
+    // 其他工作区 Bot 零出现；切到对应工作区后才可见（workspace-scope 隔离）
     const db = await getDb();
+    const crossWsToken = `w2bot${Date.now().toString(36)}`;
+    const crossWsBotId = new mongoose.Types.ObjectId();
+    await db.collection('bots').insertOne({
+      _id: crossWsBotId,
+      userId: oid(team.admin.userId),
+      tenantId: oid(team.tenantId),
+      workspaceId: oid(team.workspace2Id),
+      scope: 'WORKSPACE',
+      slug: `w2-bot-${crossWsToken}`,
+      name: `W2 Bot ${crossWsToken}`,
+      description: crossWsToken,
+      runtimeMode: 'HOSTED',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+    const crossInW1 = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: crossWsToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    expect(crossInW1.quickJumpSearch.items).toHaveLength(0);
+    const crossInW2 = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: crossWsToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspace2Id },
+    );
+    expect(crossInW2.quickJumpSearch.items.some((item: any) => item.id === crossWsBotId.toString())).toBe(
+      true,
+    );
+
     await db.collection('bots').deleteOne({ _id: oid(botId) });
     const after = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
@@ -634,14 +668,189 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
         (item: any) => item.kind === 'KNOWLEDGE_BASE_DOCUMENT' && item.title === globalDocTitle,
       ),
     ).toBe(true);
-    // 仓库只读知识库对照 token 不命中（平台只读库集合不含仓库库）
-    const repo = await gql<{ quickJumpSearch: any }>(
+    // 仓库只读知识库对照：写入真实 repoKnowledgeBases Redis 缓存夹具并确认列表可见，
+    // 但 quickJumpSearch 不触发仓库扫描、不返回仓库文档
+    const redis = new Redis(process.env.REDIS_URL!, {
+      ...(process.env.REDIS_URL!.startsWith('rediss://') ? { tls: { rejectUnauthorized: false } } : {}),
+      retryStrategy: () => null,
+    });
+    const repoCacheKey = `repo-knowledge-bases:wd:${workingDirectoryId}`;
+    try {
+      const repoKbId = `repo:${workingDirectoryId}:docs:${encodeURIComponent('docs/knowledges')}`;
+      await redis.set(
+        repoCacheKey,
+        JSON.stringify({
+          workspaceId: workingDirectoryId,
+          controllerId: fake.controllerId,
+          controllerName: controllerToken,
+          cloudHostId: fake.controllerId,
+          cloudHostName: controllerToken,
+          knowledgeBases: [
+            {
+              id: repoKbId,
+              name: 'repo-only-token',
+              description: 'repo-only-token',
+              source: 'DOCS',
+              folder: 'docs/knowledges',
+              workingDirectoryId,
+              workspaceId: workingDirectoryId,
+              controllerId: fake.controllerId,
+              controllerName: controllerToken,
+              cloudHostId: fake.controllerId,
+              cloudHostName: controllerToken,
+              valid: true,
+              errors: [],
+              documentCount: 1,
+              truncated: false,
+              documents: [
+                {
+                  path: '/repo-only.md',
+                  title: 'repo-only-token',
+                  tags: [],
+                  description: 'repo-only-token',
+                  content: 'repo-only-token',
+                },
+              ],
+              errorDocuments: [],
+            },
+          ],
+        }),
+        'EX',
+        300,
+      );
+      const repoList = await gql<{ repoKnowledgeBases: Array<Record<string, any>> }>(
+        `query RepoKbs($wd: ID!) { repoKnowledgeBases(workingDirectoryId: $wd) { id name source documentCount } }`,
+        { wd: workingDirectoryId },
+        team.admin.token,
+        { 'x-workspace-id': team.workspaceId },
+      );
+      expect(repoList.repoKnowledgeBases.some((item) => item.name === 'repo-only-token')).toBe(true);
+      const repo = await gql<{ quickJumpSearch: any }>(
+        QUICK_JUMP_SEARCH,
+        { query: 'repo-only-token', limit: 50 },
+        team.admin.token,
+        { 'x-workspace-id': team.workspaceId },
+      );
+      expect(repo.quickJumpSearch.items).toHaveLength(0);
+    } finally {
+      await redis.del(repoCacheKey).catch(() => undefined);
+      await redis.quit().catch(() => undefined);
+    }
+
+    // 其他普通工作区的平台知识库文档零出现
+    const otherWsToken = `wb-other-ws-${docSuffix}`;
+    const otherKb = await gql<{ createKnowledgeBase: any }>(
+      `mutation CreateKb($name: String!) { createKnowledgeBase(name: $name) { id } }`,
+      { name: `WB-KB-OTHER-WS-${docSuffix}` },
+      team.admin.token,
+      { 'x-workspace-id': team.workspace2Id },
+    );
+    await gql(
+      `mutation CreateDoc($kb: ID!, $path: String!, $input: KnowledgeBaseDocumentInput!) {
+        createKnowledgeBaseDocument(knowledgeBaseId: $kb, path: $path, input: $input) { path }
+      }`,
+      {
+        kb: otherKb.createKnowledgeBase.id,
+        path: `/docs/other-${docSuffix}.md`,
+        input: { title: otherWsToken, tags: [], description: otherWsToken, content: `WB_DOC_BODY_${docSuffix}` },
+      },
+      team.admin.token,
+      { 'x-workspace-id': team.workspace2Id },
+    );
+    const otherWsRes = await gql<{ quickJumpSearch: any }>(
       QUICK_JUMP_SEARCH,
-      { query: 'repo-only-token', limit: 50 },
+      { query: otherWsToken, limit: 50 },
       team.admin.token,
       { 'x-workspace-id': team.workspaceId },
     );
-    expect(repo.quickJumpSearch.items).toHaveLength(0);
+    expect(otherWsRes.quickJumpSearch.items).toHaveLength(0);
+    expect(JSON.stringify(otherWsRes)).not.toContain(otherWsToken);
+
+    // 已删除文档（硬删除）与已删除知识库零出现（删除前先做正命中确认非空转）
+    const deletedDocToken = `wb-deleted-doc-${docSuffix}`;
+    const delDocKb = await gql<{ createKnowledgeBase: any }>(
+      `mutation CreateKb($name: String!) { createKnowledgeBase(name: $name) { id } }`,
+      { name: `WB-KB-DEL-DOC-${docSuffix}` },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    const delDocPath = `/docs/deleted-${docSuffix}.md`;
+    await gql(
+      `mutation CreateDoc($kb: ID!, $path: String!, $input: KnowledgeBaseDocumentInput!) {
+        createKnowledgeBaseDocument(knowledgeBaseId: $kb, path: $path, input: $input) { path }
+      }`,
+      {
+        kb: delDocKb.createKnowledgeBase.id,
+        path: delDocPath,
+        input: { title: deletedDocToken, tags: [], description: deletedDocToken, content: `WB_DOC_BODY_${docSuffix}` },
+      },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    const beforeDelDoc = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: deletedDocToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    expect(
+      beforeDelDoc.quickJumpSearch.items.some((item: any) => item.title === deletedDocToken),
+    ).toBe(true);
+    await gql(
+      `mutation DelDoc($kb: ID!, $path: String!) { deleteKnowledgeBaseDocument(knowledgeBaseId: $kb, path: $path) }`,
+      { kb: delDocKb.createKnowledgeBase.id, path: delDocPath },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    const afterDelDoc = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: deletedDocToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    expect(afterDelDoc.quickJumpSearch.items).toHaveLength(0);
+
+    const deletedKbToken = `wb-deleted-kb-${docSuffix}`;
+    const delKb = await gql<{ createKnowledgeBase: any }>(
+      `mutation CreateKb($name: String!) { createKnowledgeBase(name: $name) { id } }`,
+      { name: `WB-KB-DEL-${docSuffix}` },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    await gql(
+      `mutation CreateDoc($kb: ID!, $path: String!, $input: KnowledgeBaseDocumentInput!) {
+        createKnowledgeBaseDocument(knowledgeBaseId: $kb, path: $path, input: $input) { path }
+      }`,
+      {
+        kb: delKb.createKnowledgeBase.id,
+        path: `/docs/deleted-kb-${docSuffix}.md`,
+        input: { title: deletedKbToken, tags: [], description: deletedKbToken, content: `WB_DOC_BODY_${docSuffix}` },
+      },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    const beforeDelKb = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: deletedKbToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    expect(beforeDelKb.quickJumpSearch.items.some((item: any) => item.title === deletedKbToken)).toBe(
+      true,
+    );
+    await gql(
+      `mutation DelKb($id: ID!) { deleteKnowledgeBase(id: $id) }`,
+      { id: delKb.createKnowledgeBase.id },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    const afterDelKb = await gql<{ quickJumpSearch: any }>(
+      QUICK_JUMP_SEARCH,
+      { query: deletedKbToken, limit: 50 },
+      team.admin.token,
+      { 'x-workspace-id': team.workspaceId },
+    );
+    expect(afterDelKb.quickJumpSearch.items).toHaveLength(0);
   });
 
   it('API-WB-07 归一化/多 token/特殊字符与稳定排序', async () => {
@@ -776,6 +985,31 @@ describe.skipIf(!HAS_WORKBENCH_ENV)('quickJumpSearch（API-WB-01 ~ API-WB-10）'
     expect(devGlobal.quickJumpSearch.items.every((item: any) => item.workspaceId === team.globalWorkspaceId)).toBe(
       true,
     );
+
+    // 跨工作区（W2）/跨租户对全部 W1 实体来源零泄露
+    for (const token of [
+      controllerToken,
+      wdToken,
+      workflowNameToken,
+      groupNameToken,
+      kbDocTitle,
+      botSoulToken,
+    ]) {
+      const w2 = await gql<{ quickJumpSearch: any }>(
+        QUICK_JUMP_SEARCH,
+        { query: token, limit: 50 },
+        team.admin.token,
+        { 'x-workspace-id': team.workspace2Id },
+      );
+      expect(w2.quickJumpSearch.items, `W2 不应返回 W1 token ${token}`).toHaveLength(0);
+      const otherTenant = await gql<{ quickJumpSearch: any }>(
+        QUICK_JUMP_SEARCH,
+        { query: token, limit: 50 },
+        otherUser.token,
+      );
+      expect(otherTenant.quickJumpSearch.items, `其他租户不应返回 token ${token}`).toHaveLength(0);
+      expect(JSON.stringify(otherTenant)).not.toContain(token);
+    }
   });
 
   it('API-WB-10 端到端检索性能预算与 p95 ≤ 200ms（只读零副作用）', async () => {
