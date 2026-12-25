@@ -194,7 +194,9 @@ describe('PrFeedbackSelector', () => {
     const select = screen.getByTestId('pr-feedback-target-session')
     const options = within(select).getAllByRole('option')
     expect(options).toHaveLength(3)
-    expect(options[1]).toHaveTextContent('修复会话 · feat/x')
+    expect(options[1]).toHaveTextContent('修复会话 · feat/x · 空闲')
+    expect(options[1]).not.toHaveTextContent('idling')
+    expect(options[2]).toHaveTextContent('其他会话 · feat/y · 运行中')
     fireEvent.change(select, { target: { value: 'sess-2' } })
     expect(onTargetChange).toHaveBeenCalledWith('sess-2')
 

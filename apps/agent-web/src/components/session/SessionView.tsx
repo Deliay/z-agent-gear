@@ -2352,6 +2352,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             readOnly={isGitWriteDisabled(readOnly, status)}
             readOnlyReason={readOnlyReason}
             sessionStatus={status}
+            sessionControllerId={sessionData?.session?.controllerId ?? null}
+            sessionWorkingDirectoryId={sessionData?.session?.workingDirectoryId ?? null}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}
             gitStatusError={gitStatusError}

@@ -194,6 +194,18 @@ export default function GitHubPullRequestDetail({
               data-testid="github-pr-refresh-error"
             >
               <span className="min-w-0 flex-1 wrap-anywhere">{refreshError}</span>
+              {onRefresh && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onRefresh}
+                  disabled={refreshing}
+                  data-testid="github-pr-refresh-retry"
+                >
+                  重试
+                </Button>
+              )}
               {refreshManagementUrl && (
                 <a
                   href={refreshManagementUrl}

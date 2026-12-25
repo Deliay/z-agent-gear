@@ -11,7 +11,9 @@ import {
   isSelectableReviewThread,
   issueStateVisual,
   parseGitHubTrackerSearchParams,
+  parseRepoFullNameFromPullRequestUrl,
   prFeedbackDraftKey,
+  prTargetSessionStatusLabel,
   pullRequestStateVisual,
   reconcileSelection,
   resolvePrFeedbackReadOnlyReason,
@@ -173,6 +175,17 @@ describe('github-tracker helpers', () => {
     expect(projectKey).toBe('zag:github-pr-feedback-draft:repo:owner/repo:pr:42')
     expect(projectKey).not.toBe(otherPrKey)
     expect(projectKey).not.toBe(sessionKey)
+  })
+
+  it('PR URL 解析仓库与目标会话中文状态文案', () => {
+    expect(parseRepoFullNameFromPullRequestUrl('https://github.com/Owner/Repo/pull/42')).toBe('Owner/Repo')
+    expect(parseRepoFullNameFromPullRequestUrl('https://github.com/Owner/Repo/pull/42/files')).toBe('Owner/Repo')
+    expect(parseRepoFullNameFromPullRequestUrl('https://gitlab.com/owner/repo/pull/42')).toBeNull()
+    expect(parseRepoFullNameFromPullRequestUrl('not-a-url')).toBeNull()
+    expect(parseRepoFullNameFromPullRequestUrl(null)).toBeNull()
+    expect(prTargetSessionStatusLabel('idling')).toBe('空闲')
+    expect(prTargetSessionStatusLabel('running')).toBe('运行中')
+    expect(prTargetSessionStatusLabel('unexpected')).toBe('未知状态')
   })
 
   it('只读原因优先级：ended > SessionReadOnlyReason > workspaceReadOnly > 可写', () => {

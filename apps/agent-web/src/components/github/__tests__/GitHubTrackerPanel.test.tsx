@@ -455,7 +455,9 @@ describe('GitHubTrackerPanel', () => {
     render(<Harness initialTab="pulls" readOnly />)
     await screen.findByTestId('github-list-item-9')
     fireEvent.click(screen.getByTestId('github-list-item-9'))
-    expect(await screen.findByTestId('pr-feedback-readonly-reason')).toHaveTextContent('当前工作区只读')
+    const readonly = await screen.findByTestId('pr-feedback-readonly-reason')
+    expect(readonly).toHaveTextContent('当前工作区只读，无法回传反馈')
+    expect(readonly).not.toHaveTextContent('无法创建会话')
     expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled()
   })
 
@@ -623,5 +625,115 @@ describe('GitHubTrackerPanel', () => {
     expect(link).toHaveAttribute('href', 'https://github.com/settings/installations/123')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('加载更多重试再次失败后内联重试仍携带当前 page 且 refresh:false，不串成刷新第 1 页', async () => {
+    setupQueries({ issuePageErrors: { 2: queueError('GITHUB_UPSTREAM_ERROR') } })
+    render(<Harness />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-load-more'))
+    await screen.findByTestId('github-list-inline-error')
+
+    issueRefetch.mockRejectedValueOnce(queueError('GITHUB_UPSTREAM_ERROR'))
+    fireEvent.click(screen.getByTestId('github-list-inline-retry'))
+    await waitFor(() => expect(issueRefetch).toHaveBeenCalledTimes(1))
+    expect(issueRefetch.mock.calls[0]?.[0]).toMatchObject({ page: 2, refresh: false })
+    expect(await screen.findByTestId('github-list-inline-error')).toHaveTextContent('加载更多失败：GitHub 请求失败')
+
+    issueRefetch.mockRejectedValueOnce(queueError('GITHUB_UPSTREAM_ERROR'))
+    fireEvent.click(screen.getByTestId('github-list-inline-retry'))
+    await waitFor(() => expect(issueRefetch).toHaveBeenCalledTimes(2))
+    expect(issueRefetch.mock.calls[1]?.[0]).toMatchObject({ page: 2, refresh: false })
+    expect(screen.queryByTestId('github-refresh-error')).toBeNull()
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+  })
+
+  it('page=2 选中条目的详情刷新失败走详情错误通道，重试不清空分页/选中且携带 refresh:true', async () => {
+    render(<Harness />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-load-more'))
+    await screen.findByTestId('github-list-item-44')
+    fireEvent.click(screen.getByTestId('github-list-item-44'))
+    expect(await screen.findByTestId('github-issue-detail')).toHaveTextContent('#44')
+
+    issueDetailRefetch.mockRejectedValueOnce(queueError('GITHUB_UPSTREAM_ERROR'))
+    fireEvent.click(screen.getByTestId('github-issue-refresh'))
+    const detailError = await screen.findByTestId('github-issue-refresh-error')
+    expect(detailError).toHaveTextContent('GitHub 请求失败，请稍后重试')
+    // 顶部列表刷新错误横幅不出现，分页与选中保留
+    expect(screen.queryByTestId('github-refresh-error')).toBeNull()
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    expect(screen.getByTestId('github-list-item-44')).toHaveAttribute('aria-current', 'true')
+
+    issueDetailRefetch.mockResolvedValueOnce({ data: undefined })
+    fireEvent.click(screen.getByTestId('github-issue-refresh-retry'))
+    await waitFor(() => expect(issueDetailRefetch).toHaveBeenCalledTimes(2))
+    expect(issueDetailRefetch.mock.calls[1]?.[0]).toMatchObject({
+      repoFullName: 'owner/repo',
+      number: 44,
+      refresh: true,
+    })
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    expect(screen.getByTestId('github-list-item-44')).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByTestId('github-issue-detail')).toHaveTextContent('#44')
+  })
+
+  it('项目 PR 详情刷新 GITHUB_SCOPE_INSUFFICIENT 在详情内渲染安全授权外链，非权限码不渲染', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    render(<Harness initialTab="pulls" managementUrlFallback={fallback} />)
+    await screen.findByTestId('github-list-item-9')
+    fireEvent.click(screen.getByTestId('github-list-item-9'))
+    expect(await screen.findByTestId('github-pr-detail')).toBeInTheDocument()
+
+    prDetailRefetch.mockRejectedValueOnce(queueError('GITHUB_SCOPE_INSUFFICIENT'))
+    fireEvent.click(screen.getByTestId('github-pr-refresh'))
+    const error = await screen.findByTestId('github-pr-refresh-error')
+    const link = within(error).getByTestId('github-pr-refresh-management-link')
+    expect(link).toHaveAttribute('href', fallback)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.queryByTestId('github-refresh-error')).toBeNull()
+
+    prDetailRefetch.mockResolvedValueOnce({ data: undefined })
+    fireEvent.click(within(error).getByTestId('github-pr-refresh-retry'))
+    await waitFor(() => expect(prDetailRefetch).toHaveBeenCalledTimes(2))
+    expect(prDetailRefetch.mock.calls[1]?.[0]).toMatchObject({
+      repoFullName: 'owner/repo',
+      number: 9,
+      refresh: true,
+    })
+
+    prDetailRefetch.mockRejectedValueOnce(queueError('GITHUB_RATE_LIMITED', { retryAfterSeconds: 9 }))
+    fireEvent.click(screen.getByTestId('github-pr-refresh'))
+    const rateError = await screen.findByTestId('github-pr-refresh-error')
+    expect(rateError).toHaveTextContent('GitHub 请求过于频繁')
+    expect(within(rateError).queryByTestId('github-pr-refresh-management-link')).toBeNull()
+  })
+
+  it('Issue 详情刷新权限不足时详情内渲染安全授权外链，非权限码不渲染', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    render(<Harness managementUrlFallback={fallback} />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-list-item-42'))
+    expect(await screen.findByTestId('github-issue-detail')).toBeInTheDocument()
+
+    issueDetailRefetch.mockRejectedValueOnce(queueError('GITHUB_SCOPE_INSUFFICIENT'))
+    fireEvent.click(screen.getByTestId('github-issue-refresh'))
+    const error = await screen.findByTestId('github-issue-refresh-error')
+    const link = within(error).getByTestId('github-issue-refresh-management-link')
+    expect(link).toHaveAttribute('href', fallback)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.queryByTestId('github-refresh-error')).toBeNull()
+
+    issueDetailRefetch.mockResolvedValueOnce({ data: undefined })
+    fireEvent.click(within(error).getByTestId('github-issue-refresh-retry'))
+    await waitFor(() => expect(issueDetailRefetch).toHaveBeenCalledTimes(2))
+    // 成功后第二次刷新失败为非权限码，不渲染授权链接
+    issueDetailRefetch.mockRejectedValueOnce(queueError('GITHUB_GH_UNAVAILABLE'))
+    fireEvent.click(screen.getByTestId('github-issue-refresh'))
+    const ghError = await screen.findByTestId('github-issue-refresh-error')
+    expect(ghError).toHaveTextContent('本地只读来源不可用')
+    expect(within(ghError).queryByTestId('github-issue-refresh-management-link')).toBeNull()
   })
 })

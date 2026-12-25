@@ -12,6 +12,7 @@ import {
   isSelectableCheckRun,
   isSelectableReviewThread,
   PR_FEEDBACK_MAX_INSTRUCTION_LENGTH,
+  prTargetSessionStatusLabel,
   reconcileSelection,
   type PrFeedbackSelection,
   type PrTargetSession,
@@ -314,7 +315,7 @@ export default function PrFeedbackSelector({
             <option value="">选择目标会话</option>
             {targetSessions.map((session) => (
               <option key={session.id} value={session.id}>
-                {session.title || '未命名会话'} · {session.worktreeBranch || '默认分支'} · {session.status}
+                {session.title || '未命名会话'} · {session.worktreeBranch || '默认分支'} · {prTargetSessionStatusLabel(session.status)}
               </option>
             ))}
           </select>

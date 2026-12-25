@@ -7,13 +7,15 @@ import GitHubPullRequestDetail from '@/components/github/GitHubPullRequestDetail
 import PrFeedbackSelector from '@/components/github/PrFeedbackSelector'
 import {
   DISPATCH_PR_FEEDBACK_TO_SESSION,
-  SESSION_PULL_REQUEST_DETAILS,
+  REPO_PULL_REQUEST_DETAIL,
 } from '@/graphql/github-tracker'
+import { SESSION_PULL_REQUEST } from '@/graphql/queries'
 import type {
   DispatchPrFeedbackToSessionMutation,
   DispatchPrFeedbackToSessionMutationVariables,
-  SessionPullRequestDetailsQuery,
-  SessionPullRequestDetailsQueryVariables,
+  RepoPullRequestDetailQuery,
+  RepoPullRequestDetailQueryVariables,
+  SessionPullRequestQuery,
 } from '@/graphql/generated/operations'
 import type { SessionReadOnlyReason } from '@/graphql/types'
 import {
@@ -23,6 +25,7 @@ import {
 import {
   EMPTY_PR_FEEDBACK_SELECTION,
   formatFetchedAt,
+  parseRepoFullNameFromPullRequestUrl,
   prFeedbackDraftKey,
   pullRequestStateVisual,
   resolvePrFeedbackReadOnlyReason,
@@ -39,6 +42,10 @@ export interface PrDetailPanelProps {
   workspaceReadOnly?: boolean
   /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的账号安装兜底地址 */
   managementUrlFallback?: string | null
+  /** 会话控制器 id（gh 回退上下文；App 授权仓库可省略） */
+  controllerId?: string | null
+  /** 会话工作目录 id（gh 回退上下文；App 授权仓库可省略） */
+  workingDirectoryId?: string | null
   /** 低频静默刷新间隔；0 关闭（测试/配置可关闭） */
   pollingIntervalMs?: number
 }
@@ -49,6 +56,8 @@ export default function PrDetailPanel({
   sessionStatus = '',
   workspaceReadOnly = false,
   managementUrlFallback = null,
+  controllerId = null,
+  workingDirectoryId = null,
   pollingIntervalMs = 30000,
 }: PrDetailPanelProps) {
   const previewStore = usePreviewStore(sessionId)
@@ -68,17 +77,54 @@ export default function PrDetailPanel({
     return () => document.removeEventListener('visibilitychange', handleVisibility)
   }, [])
 
-  const { data, loading, error, refetch, networkStatus } = useQuery<
-    SessionPullRequestDetailsQuery,
-    SessionPullRequestDetailsQueryVariables
-  >(SESSION_PULL_REQUEST_DETAILS, {
+  const detailContextVars = useMemo(
+    () =>
+      controllerId && workingDirectoryId
+        ? { controllerId, workingDirectoryId }
+        : {},
+    [controllerId, workingDirectoryId],
+  )
+  // 会话 PR 摘要（解析 repo/number）；详情统一走 repoPullRequestDetail，支持 refresh:true 穿透服务端缓存
+  const {
+    data: summaryData,
+    loading: summaryLoading,
+    error: summaryError,
+    refetch: refetchSummary,
+  } = useQuery<SessionPullRequestQuery>(SESSION_PULL_REQUEST, {
     variables: { sessionId },
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  })
+  const pullRequestSummary = summaryData?.sessionPullRequest ?? null
+  const prRepoFullName = useMemo(
+    () => parseRepoFullNameFromPullRequestUrl(pullRequestSummary?.url),
+    [pullRequestSummary?.url],
+  )
+  const detailVariables = useMemo<RepoPullRequestDetailQueryVariables>(
+    () => ({
+      repoFullName: prRepoFullName ?? '',
+      number: pullRequestSummary?.number ?? 0,
+      refresh: false,
+      ...detailContextVars,
+    }),
+    [detailContextVars, prRepoFullName, pullRequestSummary?.number],
+  )
+  const {
+    data: detailData,
+    loading: detailLoading,
+    error: detailError,
+    refetch: refetchDetail,
+    networkStatus,
+  } = useQuery<RepoPullRequestDetailQuery, RepoPullRequestDetailQueryVariables>(REPO_PULL_REQUEST_DETAIL, {
+    variables: detailVariables,
+    skip: !pullRequestSummary || !prRepoFullName,
     fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
     pollInterval: visible && pollingIntervalMs > 0 ? pollingIntervalMs : 0,
   })
-  const detail = data?.sessionPullRequestDetails ?? null
-  const detailErrorInfo = error ? extractGitHubTrackerError(error) : null
+  const detail = detailData?.repoPullRequestDetail ?? null
+  const summaryErrorInfo = summaryError ? extractGitHubTrackerError(summaryError) : null
+  const detailErrorInfo = detailError ? extractGitHubTrackerError(detailError) : null
   const refreshingState = refreshing || networkStatus === 4
   const managementLinkForInfo = useCallback(
     (info: ReturnType<typeof extractGitHubTrackerError> | null): string | null => {
@@ -93,6 +139,28 @@ export default function PrDetailPanel({
     [managementUrlFallback],
   )
   const detailManagementLink = managementLinkForInfo(detailErrorInfo)
+  const summaryManagementLink = managementLinkForInfo(summaryErrorInfo)
+
+  // 成功获取到新详情（轮询/后台刷新）时清除本地手动刷新错误横幅
+  const detailSignature = detail
+    ? `${detail.fetchedAt}|${detail.pullRequest.number}|${detail.checkRuns
+        .map((run) => `${run.id}:${run.status}:${run.conclusion ?? ''}`)
+        .join(',')}|${detail.reviewThreads
+        .map((thread) => `${thread.id}:${String(thread.isResolved)}`)
+        .join(',')}`
+    : null
+  const lastDetailSignatureRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!detailSignature) return
+    if (lastDetailSignatureRef.current === null) {
+      lastDetailSignatureRef.current = detailSignature
+      return
+    }
+    if (detailSignature === lastDetailSignatureRef.current) return
+    lastDetailSignatureRef.current = detailSignature
+    setRefreshError(null)
+    setRefreshManagementUrl(null)
+  }, [detailSignature])
 
   useEffect(() => {
     if (!detail) {
@@ -112,7 +180,17 @@ export default function PrDetailPanel({
     setRefreshError(null)
     setRefreshManagementUrl(null)
     try {
-      const result = await refetch()
+      if (!pullRequestSummary || !prRepoFullName) {
+        const result = await refetchSummary()
+        if (result.error) throw result.error
+        return
+      }
+      const result = await refetchDetail({
+        repoFullName: prRepoFullName,
+        number: pullRequestSummary.number,
+        refresh: true,
+        ...detailContextVars,
+      })
       if (result.error) throw result.error
     } catch (err) {
       const info = extractGitHubTrackerError(err)
@@ -121,7 +199,15 @@ export default function PrDetailPanel({
     } finally {
       setRefreshing(false)
     }
-  }, [managementLinkForInfo, refetch, refreshing])
+  }, [
+    detailContextVars,
+    managementLinkForInfo,
+    pullRequestSummary,
+    prRepoFullName,
+    refetchDetail,
+    refetchSummary,
+    refreshing,
+  ])
 
   const [dispatchPrFeedback] = useMutation<
     DispatchPrFeedbackToSessionMutation,
@@ -176,33 +262,37 @@ export default function PrDetailPanel({
     [readOnlyReason, sessionStatus, workspaceReadOnly],
   )
 
-  const detailMissing = !data?.sessionPullRequestDetails
-
-  if (error && detailMissing) {
-    return (
-      <div className="flex flex-col gap-2 p-4 text-sm" role="alert" data-testid="pr-detail-error">
-        <p className="text-destructive-text wrap-anywhere">{detailErrorInfo?.message ?? 'PR 详情加载失败'}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => void refreshDetail()}>
-            重试
-          </Button>
-          {detailManagementLink && (
-            <a
-              href={detailManagementLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-xs text-info-text underline"
-              data-testid="pr-detail-management-link"
-            >
-              前往更新 GitHub 授权
-            </a>
-          )}
-        </div>
+  const renderErrorState = (message: string, managementUrl: string | null, onRetry: () => void) => (
+    <div className="flex flex-col gap-2 p-4 text-sm" role="alert" data-testid="pr-detail-error">
+      <p className="text-destructive-text wrap-anywhere">{message}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          重试
+        </Button>
+        {managementUrl && (
+          <a
+            href={managementUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs text-info-text underline"
+            data-testid="pr-detail-management-link"
+          >
+            前往更新 GitHub 授权
+          </a>
+        )}
       </div>
-    )
+    </div>
+  )
+
+  if (!pullRequestSummary && summaryErrorInfo) {
+    return renderErrorState(summaryErrorInfo.message, summaryManagementLink, () => void refetchSummary())
   }
 
-  if (loading && detailMissing) {
+  if (pullRequestSummary && !detail && detailErrorInfo) {
+    return renderErrorState(detailErrorInfo.message, detailManagementLink, () => void refreshDetail())
+  }
+
+  if ((!pullRequestSummary && summaryLoading) || (pullRequestSummary && !detail && detailLoading)) {
     return (
       <div className="animate-pulse space-y-3 p-4" data-testid="pr-detail-skeleton">
         <div className="h-5 w-2/3 rounded bg-muted" />
@@ -212,7 +302,7 @@ export default function PrDetailPanel({
     )
   }
 
-  if (!detail) {
+  if (!pullRequestSummary) {
     return (
       <div className="flex flex-col items-center justify-center gap-2 p-6 text-center" data-testid="pr-detail-empty">
         <GitPullRequest className="size-8 text-muted-foreground/50" aria-hidden />
@@ -225,13 +315,17 @@ export default function PrDetailPanel({
     )
   }
 
+  if (!detail) {
+    return renderErrorState('PR 详情加载失败', detailManagementLink, () => void refreshDetail())
+  }
+
   const stateVisual = pullRequestStateVisual(detail.pullRequest.state, detail.pullRequest.draft)
   const draftKey = prFeedbackDraftKey({
     sessionId,
     repoFullName: detail.repoFullName,
     pullRequestNumber: detail.pullRequest.number,
   })
-  const inlineRefreshError = refreshError ?? (error ? detailErrorInfo?.message ?? 'PR 详情刷新失败' : null)
+  const inlineRefreshError = refreshError ?? (detailError ? detailErrorInfo?.message ?? 'PR 详情刷新失败' : null)
   const inlineRefreshManagementUrl = refreshError ? refreshManagementUrl : detailManagementLink
 
   return (

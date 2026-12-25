@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PrDetailPanel from '../PrDetailPanel'
+import { SESSION_PULL_REQUEST } from '@/graphql/queries'
+import { REPO_PULL_REQUEST_DETAIL } from '@/graphql/github-tracker'
 import { expectNoHorizontalOverflow, renderWithProviders, setViewport } from '@/test/browser'
 import type { RepoPullRequestDetailData } from '@/lib/github-tracker'
 
@@ -48,13 +50,27 @@ function makeDetail(): RepoPullRequestDetailData {
 }
 
 function installQuery() {
-  mockUseQuery.mockImplementation(() => ({
-    data: { sessionPullRequestDetails: makeDetail() },
-    loading: false,
-    error: undefined,
-    refetch: vi.fn(),
-    networkStatus: 7,
-  }))
+  const detail = makeDetail()
+  const summary = {
+    number: detail.pullRequest.number,
+    url: detail.pullRequest.url,
+    title: detail.pullRequest.title,
+    state: 'open',
+    draft: false,
+    baseBranch: detail.pullRequest.baseBranch,
+    headBranch: detail.pullRequest.headBranch,
+    source: 'github_app',
+  }
+  mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean }) => {
+    if (options?.skip) return { data: undefined, loading: false, error: undefined, refetch: vi.fn(), networkStatus: 7 }
+    if (query === SESSION_PULL_REQUEST) {
+      return { data: { sessionPullRequest: summary }, loading: false, error: undefined, refetch: vi.fn(), networkStatus: 7 }
+    }
+    if (query === REPO_PULL_REQUEST_DETAIL) {
+      return { data: { repoPullRequestDetail: detail }, loading: false, error: undefined, refetch: vi.fn(), networkStatus: 7 }
+    }
+    return { data: undefined, loading: false, error: undefined, refetch: vi.fn(), networkStatus: 7 }
+  })
 }
 
 describe('PrDetailPanel（browser · 吸底反馈栏与详情列约束）', () => {

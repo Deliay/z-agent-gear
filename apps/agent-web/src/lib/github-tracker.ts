@@ -309,6 +309,34 @@ export function serializeGitHubTrackerSearchParams(input: GitHubTrackerSearchPar
   return params.toString()
 }
 
+/** 从 GitHub PR URL 解析 owner/repo（仅 github.com，失败返回 null）。 */
+export function parseRepoFullNameFromPullRequestUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const match = /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/\d+(?:[/?#]|$)/i.exec(url.trim())
+  return match ? match[1] : null
+}
+
+export function prTargetSessionStatusLabel(status: string): string {
+  switch (status) {
+    case 'creating':
+      return '创建中'
+    case 'connecting':
+      return '连接中'
+    case 'idling':
+      return '空闲'
+    case 'running':
+      return '运行中'
+    case 'authRequired':
+      return '等待认证'
+    case 'disconnected':
+      return '已断开'
+    case 'ended':
+      return '已结束'
+    default:
+      return '未知状态'
+  }
+}
+
 /** 反馈补充说明草稿 key：按会话 + 仓库 + PR 号隔离，同会话换 PR/仓库不串草稿。 */
 export function prFeedbackDraftKey(input: {
   sessionId?: string | null

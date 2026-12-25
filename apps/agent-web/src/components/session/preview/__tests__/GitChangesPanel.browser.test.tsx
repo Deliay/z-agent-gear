@@ -4,7 +4,7 @@ import type { MockLink } from '@apollo/client/testing';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import GitChangesPanel, { type GitStatusData } from '../GitChangesPanel';
 import { SESSION_GIT_DIFF, SESSION_PULL_REQUEST } from '../../../../graphql/queries';
-import { SESSION_PULL_REQUEST_DETAILS } from '../../../../graphql/github-tracker';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../../graphql/github-tracker';
 import {
   COMMIT_SESSION_CHANGES,
   CREATE_SESSION_PULL_REQUEST,
@@ -89,10 +89,13 @@ function mocks(): MockLink.MockedResponse[] {
       result: { data: { pushSessionBranch: { success: true, branch: 'feature/git-changes-delivery', remote: 'origin', ahead: 0, behind: 0, code: null, error: null } } },
     },
     {
-      request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+      request: {
+        query: REPO_PULL_REQUEST_DETAIL,
+        variables: { repoFullName: 'o/r', number: 7, refresh: false },
+      },
       result: {
         data: {
-          sessionPullRequestDetails: {
+          repoPullRequestDetail: {
             __typename: 'RepoPullRequestDetail',
             repoFullName: 'o/r',
             source: 'GITHUB_APP',

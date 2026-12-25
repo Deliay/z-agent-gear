@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Monitor } from 'lucide-react';
+import { useQuery } from '@apollo/client/react';
 import { usePreviewStore } from '../../../stores/preview';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { PreviewTabBar } from './PreviewTabBar';
@@ -8,7 +9,8 @@ import { HtmlPreview } from './HtmlPreview';
 import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
 import { type SessionReviewData, type SessionReviewStatus } from '../../../graphql/preview';
-import { type SessionPtyTokenData, type SessionReadOnlyReason } from '../../../graphql/types';
+import { type SessionPtyTokenData, type SessionReadOnlyReason, type GetGithubAccountsQuery } from '../../../graphql/types';
+import { GET_GITHUB_ACCOUNTS } from '../../../graphql/queries';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
 import type { PreviewTerminalTab } from '../../../stores/preview';
@@ -45,6 +47,10 @@ export interface PreviewPaneProps {
   workspaceReadOnly?: boolean;
   /** GITHUB_SCOPE_INSUFFICIENT 缺少 managementUrl 时的账号安装兜底地址 */
   managementUrlFallback?: string | null;
+  /** 会话控制器 id（会话 PR 详情强制刷新 repoPullRequestDetail 的 gh 回退上下文） */
+  sessionControllerId?: string | null;
+  /** 会话工作目录 id（会话 PR 详情强制刷新 repoPullRequestDetail 的 gh 回退上下文） */
+  sessionWorkingDirectoryId?: string | null;
   /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
   gitStatus?: SessionGitStatusQuery['sessionGitStatus'] | null;
   gitStatusLoading?: boolean;
@@ -102,6 +108,8 @@ export function PreviewPane({
   sessionStatus = '',
   workspaceReadOnly,
   managementUrlFallback = null,
+  sessionControllerId = null,
+  sessionWorkingDirectoryId = null,
   gitStatus,
   gitStatusLoading,
   gitStatusError,
@@ -117,6 +125,19 @@ export function PreviewPane({
   const workspaceAccess = useWorkspaceAccess();
   const effectiveWorkspaceReadOnly = workspaceReadOnly ?? workspaceAccess.readOnly;
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
+  // 真实会话路径兜底：未显式传入 managementUrlFallback 时从既有 githubAccounts 安装信息取授权管理地址
+  const { data: githubAccountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
+    fetchPolicy: 'cache-and-network',
+  });
+  const derivedManagementUrlFallback = useMemo(() => {
+    for (const account of githubAccountsData?.githubAccounts ?? []) {
+      for (const installation of account.installations ?? []) {
+        if (installation.managementUrl) return installation.managementUrl;
+      }
+    }
+    return null;
+  }, [githubAccountsData]);
+  const effectiveManagementUrlFallback = managementUrlFallback ?? derivedManagementUrlFallback;
 
   if (isMobile) {
     return (
@@ -186,7 +207,9 @@ export function PreviewPane({
               readOnly={readOnly}
               onRefreshStatus={onRefreshGitStatus}
               onOpenPrDetails={() => store.openPr()}
-              managementUrlFallback={managementUrlFallback}
+              managementUrlFallback={effectiveManagementUrlFallback}
+              controllerId={sessionControllerId}
+              workingDirectoryId={sessionWorkingDirectoryId}
             />
           </div>
         )}
@@ -198,7 +221,9 @@ export function PreviewPane({
               readOnlyReason={readOnlyReason}
               sessionStatus={sessionStatus}
               workspaceReadOnly={effectiveWorkspaceReadOnly}
-              managementUrlFallback={managementUrlFallback}
+              managementUrlFallback={effectiveManagementUrlFallback}
+              controllerId={sessionControllerId}
+              workingDirectoryId={sessionWorkingDirectoryId}
             />
           </div>
         )}
@@ -350,6 +375,8 @@ type GitChangesPanelComponent = React.ComponentType<{
   onRefreshStatus?: () => void | Promise<unknown>;
   onOpenPrDetails?: () => void;
   managementUrlFallback?: string | null;
+  controllerId?: string | null;
+  workingDirectoryId?: string | null;
 }>;
 
 type PrDetailPanelComponent = React.ComponentType<{
@@ -358,6 +385,8 @@ type PrDetailPanelComponent = React.ComponentType<{
   sessionStatus?: string;
   workspaceReadOnly?: boolean;
   managementUrlFallback?: string | null;
+  controllerId?: string | null;
+  workingDirectoryId?: string | null;
 }>;
 
 /** 会话 PR 详情页签动态懒加载（仅打开 PR 页签时加载） */

@@ -5,7 +5,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockLink } from '@apollo/client/testing';
 import GitChangesPanel, { type GitStatusData } from '../GitChangesPanel';
 import { SESSION_CHECKPOINTS, SESSION_GIT_DIFF, SESSION_PULL_REQUEST } from '../../../../graphql/queries';
-import { SESSION_PULL_REQUEST_DETAILS } from '../../../../graphql/github-tracker';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../../graphql/github-tracker';
 import {
   COMMIT_SESSION_CHANGES,
   CREATE_SESSION_PULL_REQUEST,
@@ -271,8 +271,8 @@ describe('GitChangesPanel（T-GDCW4）', () => {
     const mocks: MockLink.MockedResponse[] = [
       ...baseMocks(),
       {
-        request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
-        result: { data: { sessionPullRequestDetails: newDetail } },
+        ...prDetailRequest(42),
+        result: { data: { repoPullRequestDetail: newDetail } },
       },
       {
         request: {
@@ -331,6 +331,15 @@ function pullRequest(state: 'open' | 'closed' | 'merged', number = 9) {
   };
 }
 
+function prDetailRequest(number: number, refresh = false, extra: Record<string, unknown> = {}) {
+  return {
+    request: {
+      query: REPO_PULL_REQUEST_DETAIL,
+      variables: { repoFullName: 'o/r', number, refresh, ...extra },
+    },
+  };
+}
+
 function prDetailData(overrides: Record<string, unknown> = {}) {
   return {
     __typename: 'RepoPullRequestDetail',
@@ -380,8 +389,8 @@ function withPullRequest(state: 'open' | 'closed' | 'merged'): MockLink.MockedRe
   return [
     { ...prMock, result: { data: { sessionPullRequest: pullRequest(state) } } },
     {
-      request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
-      result: { data: { sessionPullRequestDetails: prDetailData() } },
+      ...prDetailRequest(9),
+      result: { data: { repoPullRequestDetail: prDetailData() } },
     },
     ...rest,
   ];
@@ -443,12 +452,16 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     const mocks: MockLink.MockedResponse[] = [
       { ...prMock, result: { data: { sessionPullRequest: pullRequest('closed', 9) } } },
       {
-        request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
-        result: { data: { sessionPullRequestDetails: prDetailData() } },
+        ...prDetailRequest(9),
+        result: { data: { repoPullRequestDetail: prDetailData() } },
       },
       {
-        request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
-        result: { data: { sessionPullRequestDetails: newDetail } },
+        ...prDetailRequest(10, true),
+        result: { data: { repoPullRequestDetail: newDetail } },
+      },
+      {
+        ...prDetailRequest(10, false),
+        result: { data: { repoPullRequestDetail: newDetail } },
       },
       {
         request: {
@@ -491,7 +504,7 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
       [
         { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
         {
-          request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+          ...prDetailRequest(9),
           error: new GraphQLError('rate limited', { extensions: { code: 'GITHUB_RATE_LIMITED' } }),
         },
         ...rest,
@@ -512,7 +525,7 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
       [
         { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
         {
-          request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+          ...prDetailRequest(9),
           error: new GraphQLError('forbidden', {
             extensions: {
               code: 'GITHUB_SCOPE_INSUFFICIENT',
@@ -534,7 +547,7 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
       [
         { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
         {
-          request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+          ...prDetailRequest(9),
           error: new GraphQLError('forbidden', {
             extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' },
           }),
@@ -544,6 +557,29 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     );
     const fallbackLink = await screen.findByTestId('git-pr-summary-management-link');
     expect(fallbackLink).toHaveAttribute('href', fallback);
+  });
+
+  it('PR 汇总错误重试携带 refresh:true 强制穿透服务端缓存', async () => {
+    const [prMock, ...rest] = baseMocks();
+    renderPanel(
+      {},
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          ...prDetailRequest(9),
+          error: new GraphQLError('upstream', { extensions: { code: 'GITHUB_UPSTREAM_ERROR' } }),
+        },
+        {
+          ...prDetailRequest(9, true),
+          result: { data: { repoPullRequestDetail: prDetailData() } },
+        },
+        ...rest,
+      ],
+    );
+    const error = await screen.findByTestId('git-pr-summary-error');
+    expect(error).toHaveTextContent('GitHub 请求失败，请稍后重试');
+    fireEvent.click(screen.getByTestId('git-pr-summary-retry'));
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
   });
 
   it('MM 文件：选中未暂存侧暂存后自动切到已暂存侧并展示已暂存差异', async () => {

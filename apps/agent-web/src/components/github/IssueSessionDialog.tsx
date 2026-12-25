@@ -80,6 +80,7 @@ export default function IssueSessionDialog({
     () => controllers.filter(isControllerSelectable),
     [controllers],
   )
+  const onlineControllerIds = onlineControllers.map((controller) => controller.id).join(',')
 
   const [selectedController, setSelectedController] = useState('')
   const [selectedWorkingDirectory, setSelectedWorkingDirectory] = useState('')
@@ -170,7 +171,9 @@ export default function IssueSessionDialog({
     setSelectedAcpServer('')
     setSelectedModeId('')
     setSelectedModelId('')
-  }, [open, defaultControllerId, defaultWorkingDirectoryId, onlineControllers])
+    // onlineControllerIds 已代表在线控制器集合变化；避免数组引用抖动导致状态重置循环
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, defaultControllerId, defaultWorkingDirectoryId, onlineControllerIds])
 
   const selectedControllerIsOnline = onlineControllers.some((controller) => controller.id === selectedController)
 

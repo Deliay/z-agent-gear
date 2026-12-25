@@ -40,6 +40,8 @@ import type {
   SessionGitDiffQuery,
   SessionGitStatusQuery,
   SessionPullRequestQuery,
+  RepoPullRequestDetailQuery,
+  RepoPullRequestDetailQueryVariables,
   StageSessionGitFilesMutation,
   StageSessionGitFilesMutationVariables,
 } from '../../../graphql/generated/operations';
@@ -47,10 +49,10 @@ import { gitErrorMessage, gitGraphQLErrorMessage } from '../../../lib/git-error-
 import {
   countUnresolvedReviewThreads,
   formatCiSummary,
+  parseRepoFullNameFromPullRequestUrl,
 } from '../../../lib/github-tracker';
 import { extractGitHubTrackerError, resolveGitHubManagementUrl } from '../../../lib/github-tracker-errors';
-import { SESSION_PULL_REQUEST_DETAILS } from '../../../graphql/github-tracker';
-import type { SessionPullRequestDetailsQuery } from '../../../graphql/generated/operations';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../graphql/github-tracker';
 import CreatePrDialog from './CreatePrDialog';
 
 export type GitStatusData = SessionGitStatusQuery['sessionGitStatus'];
@@ -72,6 +74,10 @@ export interface GitChangesPanelProps {
   onOpenPrDetails?: () => void;
   /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的账号安装兜底地址 */
   managementUrlFallback?: string | null;
+  /** 会话控制器 id（会话 PR 详情 gh 回退上下文；App 授权仓库可省略） */
+  controllerId?: string | null;
+  /** 会话工作目录 id（会话 PR 详情 gh 回退上下文；App 授权仓库可省略） */
+  workingDirectoryId?: string | null;
 }
 
 interface GitSelection {
@@ -168,6 +174,8 @@ export default function GitChangesPanel({
   onRefreshStatus,
   onOpenPrDetails,
   managementUrlFallback = null,
+  controllerId = null,
+  workingDirectoryId = null,
 }: GitChangesPanelProps) {
   const client = useApolloClient();
   const [statusOverride, setStatusOverride] = useState<GitStatusData | null>(null);
@@ -216,18 +224,35 @@ export default function GitChangesPanel({
   const openPullRequest = pullRequest?.state === 'open' ? pullRequest : null;
   const historyPullRequest = pullRequest && pullRequest.state !== 'open' ? pullRequest : null;
 
-  // PR 详情汇总（CI / Review）：无 PR 不请求，失败不阻塞 Git 面板其余区域
+  // PR 详情汇总（CI / Review）：统一走 repoPullRequestDetail，支持 refresh:true 穿透服务端缓存
+  const prRepoFullName = useMemo(() => parseRepoFullNameFromPullRequestUrl(pullRequest?.url), [pullRequest?.url]);
+  const prDetailContextVars = useMemo(
+    () =>
+      controllerId && workingDirectoryId
+        ? { controllerId, workingDirectoryId }
+        : {},
+    [controllerId, workingDirectoryId],
+  );
+  const prDetailVariables = useMemo<RepoPullRequestDetailQueryVariables>(
+    () => ({
+      repoFullName: prRepoFullName ?? '',
+      number: pullRequest?.number ?? 0,
+      refresh: false,
+      ...prDetailContextVars,
+    }),
+    [prDetailContextVars, prRepoFullName, pullRequest?.number],
+  );
   const {
     data: prDetailData,
     error: prDetailError,
     refetch: refetchPrDetail,
-  } = useQuery<SessionPullRequestDetailsQuery>(SESSION_PULL_REQUEST_DETAILS, {
-    variables: { sessionId },
-    skip: !pullRequest,
+  } = useQuery<RepoPullRequestDetailQuery, RepoPullRequestDetailQueryVariables>(REPO_PULL_REQUEST_DETAIL, {
+    variables: prDetailVariables,
+    skip: !pullRequest || !prRepoFullName,
     fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
   });
-  const rawPrDetail = prDetailData?.sessionPullRequestDetails ?? null;
+  const rawPrDetail = prDetailData?.repoPullRequestDetail ?? null;
   // 汇总只展示与当前 PR 匹配的详情，避免 closed/merged PR 后新建 PR 时短暂展示旧 PR 数据
   const prDetail =
     rawPrDetail && pullRequest && rawPrDetail.pullRequest.number === pullRequest.number ? rawPrDetail : null;
@@ -461,15 +486,29 @@ export default function GitChangesPanel({
     }
   }, [readOnly, busy, pushBranch, sessionId, failWith, failWithError, onRefreshStatus, diffEnabled, refetchDiff]);
 
+  const refreshPrDetailForced = useCallback(() => {
+    if (!pullRequest || !prRepoFullName) return Promise.resolve();
+    return refetchPrDetail({
+      ...prDetailVariables,
+      refresh: true,
+    }).catch(() => undefined);
+  }, [prDetailVariables, prRepoFullName, pullRequest, refetchPrDetail]);
+
   const handlePrCreated = useCallback((pr: SessionPullRequestData) => {
     const hadExistingPullRequest = Boolean(pullRequest);
+    const nextRepoFullName = parseRepoFullNameFromPullRequestUrl(pr.url);
     setCreatedPr(pr);
     // 从无 PR → 创建 PR：skip 由 true→false，useQuery 自动首次拉取；
-    // 已有 closed/merged PR → 创建新 PR：查询已激活且 variables 未变，必须强制重新拉取最新详情
-    if (hadExistingPullRequest) {
-      void refetchPrDetail().catch(() => undefined);
+    // 已有 closed/merged PR → 创建新 PR：显式以 refresh:true 重新拉取最新 PR 详情（绕过服务端缓存）
+    if (hadExistingPullRequest && nextRepoFullName) {
+      void refetchPrDetail({
+        repoFullName: nextRepoFullName,
+        number: pr.number,
+        refresh: true,
+        ...prDetailContextVars,
+      }).catch(() => undefined);
     }
-  }, [pullRequest, refetchPrDetail]);
+  }, [prDetailContextVars, pullRequest, refetchPrDetail]);
 
   const groups = useMemo<FileGroup[]>(() => {
     if (!status) return [];
@@ -641,7 +680,7 @@ export default function GitChangesPanel({
             <button
               type="button"
               className="shrink-0 text-info-text underline"
-              onClick={() => void refetchPrDetail()}
+              onClick={() => void refreshPrDetailForced()}
               data-testid="git-pr-summary-retry"
             >
               重试

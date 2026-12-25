@@ -283,6 +283,7 @@ export const GET_SESSION = gql`
       workflowNodeId
       workgroupInstanceId
       workgroupMemberId
+      workingDirectoryId
       archived
       readOnlyReason
       ptyAvailable

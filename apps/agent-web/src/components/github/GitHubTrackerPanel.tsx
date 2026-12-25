@@ -51,6 +51,7 @@ import {
   issueStateVisual,
   prFeedbackDraftKey,
   pullRequestStateVisual,
+  resolvePrFeedbackReadOnlyReason,
   selectDefaultTargetSession,
   sourceLabel,
   toggleFeedbackSelection,
@@ -185,8 +186,13 @@ export default function GitHubTrackerPanel({
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [refreshError, setRefreshError] = useState<string | null>(null)
-  const [refreshManagementUrl, setRefreshManagementUrl] = useState<string | null>(null)
+  // 三类错误分离：列表手动刷新 / 加载更多 / 详情刷新，避免重试路由串线
+  const [listRefreshError, setListRefreshError] = useState<string | null>(null)
+  const [listRefreshManagementUrl, setListRefreshManagementUrl] = useState<string | null>(null)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+  const [loadMoreManagementUrl, setLoadMoreManagementUrl] = useState<string | null>(null)
+  const [detailRefreshError, setDetailRefreshError] = useState<string | null>(null)
+  const [detailRefreshManagementUrl, setDetailRefreshManagementUrl] = useState<string | null>(null)
   const [labelDraft, setLabelDraft] = useState('')
   const [labelError, setLabelError] = useState<string | null>(null)
   const [detailRefreshing, setDetailRefreshing] = useState(false)
@@ -210,8 +216,12 @@ export default function GitHubTrackerPanel({
     setItems([])
     setHasMore(false)
     setSelectedNumber(null)
-    setRefreshError(null)
-    setRefreshManagementUrl(null)
+    setListRefreshError(null)
+    setListRefreshManagementUrl(null)
+    setLoadMoreError(null)
+    setLoadMoreManagementUrl(null)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
     setLabelError(null)
     syncSuppressedRef.current = false
     lastListSyncSigRef.current = ''
@@ -264,6 +274,8 @@ export default function GitHubTrackerPanel({
     if (signature === lastListSyncSigRef.current) return
     lastListSyncSigRef.current = signature
     lastListFailureKindRef.current = null
+    setLoadMoreError(null)
+    setLoadMoreManagementUrl(null)
     setHasMore(activeConnection.hasMore)
     const nextItems = activeConnection.items as Array<IssueListItem | PullRequestListItem>
     if (page === 1) {
@@ -287,6 +299,12 @@ export default function GitHubTrackerPanel({
   useEffect(() => {
     setPrSelection(EMPTY_PR_FEEDBACK_SELECTION)
   }, [repo, tab, selectedNumber])
+
+  // 切换选中条目时清理上一条目遗留的详情刷新错误
+  useEffect(() => {
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
+  }, [selectedNumber, repo, tab])
 
   const selectedIssueDetailQuery = useQuery<RepoIssueDetailQuery, RepoIssueDetailQueryVariables>(REPO_ISSUE_DETAIL, {
     variables: {
@@ -381,11 +399,29 @@ export default function GitHubTrackerPanel({
     [managementLinkForInfo],
   )
 
+  // 加载更多分页查询失败时归入 loadMore 错误通道（手动列表刷新错误由 refreshList 独立维护）
+  useEffect(() => {
+    if (page > 1 && listError && !listLoading) {
+      if (lastListFailureKindRef.current === 'refresh') return
+      const info = extractGitHubTrackerError(listError)
+      setLoadMoreError(info.message)
+      setLoadMoreManagementUrl(managementLinkForInfo(info))
+      lastListFailureKindRef.current = 'loadMore'
+      return
+    }
+    if (!listLoading && !listError) {
+      setLoadMoreError(null)
+      setLoadMoreManagementUrl(null)
+    }
+  }, [listError, listLoading, managementLinkForInfo, page])
+
   const refreshList = useCallback(async () => {
     if (refreshing) return
     setRefreshing(true)
-    setRefreshError(null)
-    setRefreshManagementUrl(null)
+    setListRefreshError(null)
+    setListRefreshManagementUrl(null)
+    setLoadMoreError(null)
+    setLoadMoreManagementUrl(null)
     lastListFailureKindRef.current = 'refresh'
     try {
       let refreshedConnection: RepoIssuesQuery['repoIssues'] | RepoPullRequestsQuery['repoPullRequests'] | undefined
@@ -424,33 +460,46 @@ export default function GitHubTrackerPanel({
       setPage(1)
       setItems(nextItems)
       setHasMore(refreshedConnection.hasMore)
-      if (currentSelected != null && !nextItems.some((item) => item.number === currentSelected)) {
-        // 清理越界分页后不存在的选中项
-        setSelectedNumber(null)
-      } else if (currentSelected != null) {
-        if (tab === 'issues') {
-          const result = await selectedIssueDetailQuery.refetch({
-            repoFullName: repo,
-            number: currentSelected,
-            refresh: true,
-            ...ctxVars,
-          })
-          if (result.error) throw result.error
+      if (currentSelected != null) {
+        const stillPresent = nextItems.some((item) => item.number === currentSelected)
+        if (!stillPresent) {
+          // 清理越界分页后不存在的选中项
+          setSelectedNumber(null)
         } else {
-          const result = await selectedPullRequestDetailQuery.refetch({
-            repoFullName: repo,
-            number: currentSelected,
-            refresh: true,
-            ...ctxVars,
-          })
-          if (result.error) throw result.error
+          // 选中项仍在第 1 页时刷新详情；失败归入详情刷新错误，不影响列表结果
+          setDetailRefreshError(null)
+          setDetailRefreshManagementUrl(null)
+          try {
+            if (tab === 'issues') {
+              const result = await selectedIssueDetailQuery.refetch({
+                repoFullName: repo,
+                number: currentSelected,
+                refresh: true,
+                ...ctxVars,
+              })
+              if (result.error) throw result.error
+            } else {
+              const result = await selectedPullRequestDetailQuery.refetch({
+                repoFullName: repo,
+                number: currentSelected,
+                refresh: true,
+                ...ctxVars,
+              })
+              if (result.error) throw result.error
+            }
+          } catch (detailError) {
+            const detailInfo = extractGitHubTrackerError(detailError)
+            setDetailRefreshError(detailInfo.message)
+            setDetailRefreshManagementUrl(showManagementLink(detailError))
+          }
         }
       }
     } catch (error) {
+      // 仅列表刷新失败写入 listRefresh 错误通道；旧列表/分页/选中保留
       lastListFailureKindRef.current = 'refresh'
       const info = extractGitHubTrackerError(error)
-      setRefreshError(info.message)
-      setRefreshManagementUrl(showManagementLink(error))
+      setListRefreshError(info.message)
+      setListRefreshManagementUrl(showManagementLink(error))
     } finally {
       setRefreshing(false)
     }
@@ -472,8 +521,6 @@ export default function GitHubTrackerPanel({
   const retryLoadMore = useCallback(async () => {
     if (listLoading) return
     lastListFailureKindRef.current = 'loadMore'
-    setRefreshError(null)
-    setRefreshManagementUrl(null)
     try {
       let connection: RepoIssuesQuery['repoIssues'] | RepoPullRequestsQuery['repoPullRequests'] | undefined
       if (tab === 'issues') {
@@ -512,13 +559,20 @@ export default function GitHubTrackerPanel({
           })
         }
         setHasMore(connection.hasMore)
+        setLoadMoreError(null)
+        setLoadMoreManagementUrl(null)
+        lastListFailureKindRef.current = null
+      } else {
+        setLoadMoreError(null)
+        setLoadMoreManagementUrl(null)
         lastListFailureKindRef.current = null
       }
     } catch (error) {
+      // 加载更多重试失败仍留在 loadMore 错误通道，保持当前分页与 refresh:false 语义
       lastListFailureKindRef.current = 'loadMore'
       const info = extractGitHubTrackerError(error)
-      setRefreshError(info.message)
-      setRefreshManagementUrl(showManagementLink(error))
+      setLoadMoreError(info.message)
+      setLoadMoreManagementUrl(showManagementLink(error))
     }
   }, [
     ctxVars,
@@ -534,12 +588,8 @@ export default function GitHubTrackerPanel({
   ])
 
   const handleInlineRetry = useCallback(() => {
-    if (lastListFailureKindRef.current === 'refresh' || refreshError) {
-      void refreshList()
-    } else {
-      void retryLoadMore()
-    }
-  }, [refreshError, refreshList, retryLoadMore])
+    void retryLoadMore()
+  }, [retryLoadMore])
 
   const handleLoadMore = useCallback(() => {
     lastListFailureKindRef.current = 'loadMore'
@@ -549,8 +599,8 @@ export default function GitHubTrackerPanel({
   const refreshIssueDetail = useCallback(async () => {
     if (selectedNumber == null || detailRefreshing) return
     setDetailRefreshing(true)
-    setRefreshError(null)
-    setRefreshManagementUrl(null)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
     try {
       const result = await selectedIssueDetailQuery.refetch({
         repoFullName: repo,
@@ -561,8 +611,8 @@ export default function GitHubTrackerPanel({
       if (result.error) throw result.error
     } catch (error) {
       const info = extractGitHubTrackerError(error)
-      setRefreshError(info.message)
-      setRefreshManagementUrl(showManagementLink(error))
+      setDetailRefreshError(info.message)
+      setDetailRefreshManagementUrl(showManagementLink(error))
     } finally {
       setDetailRefreshing(false)
     }
@@ -571,8 +621,8 @@ export default function GitHubTrackerPanel({
   const refreshPullRequestDetail = useCallback(async () => {
     if (selectedNumber == null || detailRefreshing) return
     setDetailRefreshing(true)
-    setRefreshError(null)
-    setRefreshManagementUrl(null)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
     try {
       const result = await selectedPullRequestDetailQuery.refetch({
         repoFullName: repo,
@@ -583,8 +633,8 @@ export default function GitHubTrackerPanel({
       if (result.error) throw result.error
     } catch (error) {
       const info = extractGitHubTrackerError(error)
-      setRefreshError(info.message)
-      setRefreshManagementUrl(showManagementLink(error))
+      setDetailRefreshError(info.message)
+      setDetailRefreshManagementUrl(showManagementLink(error))
     } finally {
       setDetailRefreshing(false)
     }
@@ -596,7 +646,12 @@ export default function GitHubTrackerPanel({
     setItems([])
     setHasMore(false)
     setSelectedNumber(null)
-    setRefreshError(null)
+    setListRefreshError(null)
+    setListRefreshManagementUrl(null)
+    setLoadMoreError(null)
+    setLoadMoreManagementUrl(null)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
     onTabChange(next)
   }
 
@@ -606,7 +661,12 @@ export default function GitHubTrackerPanel({
     setItems([])
     setHasMore(false)
     setSelectedNumber(null)
-    setRefreshError(null)
+    setListRefreshError(null)
+    setListRefreshManagementUrl(null)
+    setLoadMoreError(null)
+    setLoadMoreManagementUrl(null)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
     onStateChange(next)
   }
 
@@ -626,6 +686,12 @@ export default function GitHubTrackerPanel({
       setItems([])
       setHasMore(false)
       setSelectedNumber(null)
+      setListRefreshError(null)
+      setListRefreshManagementUrl(null)
+      setLoadMoreError(null)
+      setLoadMoreManagementUrl(null)
+      setDetailRefreshError(null)
+      setDetailRefreshManagementUrl(null)
       onLabelsChange([...labels, value])
     }
     setLabelDraft('')
@@ -637,6 +703,12 @@ export default function GitHubTrackerPanel({
     setItems([])
     setHasMore(false)
     setSelectedNumber(null)
+    setListRefreshError(null)
+    setListRefreshManagementUrl(null)
+    setLoadMoreError(null)
+    setLoadMoreManagementUrl(null)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
     onLabelsChange(labels.filter((entry) => entry !== label))
   }
 
@@ -694,6 +766,10 @@ export default function GitHubTrackerPanel({
     : readOnly
       ? '当前工作区只读，无法创建会话'
       : null
+  // PR 反馈链路使用独立只读文案（工作区只读应提示无法回传反馈而非无法创建会话）
+  const feedbackReadOnlyReason = resolvePrFeedbackReadOnlyReason({
+    workspaceReadOnly: workspaceReadOnly || readOnly,
+  })
 
   const renderDetail = () => {
     if (selectedNumber == null) {
@@ -753,7 +829,8 @@ export default function GitHubTrackerPanel({
           onCreateSession={onCreateSession}
           onRefresh={() => void refreshIssueDetail()}
           refreshing={detailRefreshing}
-          refreshError={refreshError}
+          refreshError={detailRefreshError}
+          refreshManagementUrl={detailRefreshManagementUrl}
         />
       )
     }
@@ -770,17 +847,18 @@ export default function GitHubTrackerPanel({
           selectedReviewThreadIds={prSelection.reviewThreadIds}
           onToggleCheckRun={handleToggleCheckRun}
           onToggleReviewThread={handleToggleReviewThread}
-          selectionDisabled={Boolean(creatingDisallowedReason)}
+          selectionDisabled={Boolean(feedbackReadOnlyReason)}
           onRefresh={() => void refreshPullRequestDetail()}
           refreshing={detailRefreshing}
-          refreshError={refreshError}
+          refreshError={detailRefreshError}
+          refreshManagementUrl={detailRefreshManagementUrl}
           feedbackSlot={
             <PrFeedbackSelector
               detail={pullRequestDetail}
               selection={prSelection}
               onSelectionChange={handlePrSelectionChange}
               draftKey={draftKey}
-              readOnlyReason={creatingDisallowedReason}
+              readOnlyReason={feedbackReadOnlyReason}
               deliveryBusy={false}
               managementUrlFallback={managementUrlFallback}
               onDispatch={handleDispatch}
@@ -907,13 +985,13 @@ export default function GitHubTrackerPanel({
           </div>
         )}
 
-        {refreshError && (
+        {listRefreshError && (
           <div
             className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive-text"
             role="alert"
             data-testid="github-refresh-error"
           >
-            <span className="min-w-0 flex-1 wrap-anywhere">{refreshError}（已保留当前内容）</span>
+            <span className="min-w-0 flex-1 wrap-anywhere">{listRefreshError}（已保留当前内容）</span>
             <Button
               type="button"
               variant="outline"
@@ -924,9 +1002,9 @@ export default function GitHubTrackerPanel({
             >
               重试
             </Button>
-            {refreshManagementUrl && (
+            {listRefreshManagementUrl && (
               <a
-                href={refreshManagementUrl}
+                href={listRefreshManagementUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 underline"
@@ -1003,7 +1081,8 @@ export default function GitHubTrackerPanel({
                       }`}
                       onClick={() => {
                         setSelectedNumber(item.number)
-                        setRefreshError(null)
+                        setDetailRefreshError(null)
+                        setDetailRefreshManagementUrl(null)
                       }}
                       aria-current={selected ? 'true' : undefined}
                       data-testid={`github-list-item-${item.number}`}
@@ -1053,7 +1132,7 @@ export default function GitHubTrackerPanel({
               })}
             </ul>
           )}
-          {hasMore && items.length > 0 && !listError && (
+          {hasMore && items.length > 0 && !listError && !loadMoreError && (
             <div className="p-3 text-center">
               <Button
                 type="button"
@@ -1068,16 +1147,13 @@ export default function GitHubTrackerPanel({
               </Button>
             </div>
           )}
-          {listError && items.length > 0 && (
+          {loadMoreError && items.length > 0 && (
             <div
               className="flex min-w-0 flex-wrap items-center gap-2 p-3 text-xs text-destructive-text"
               role="alert"
               data-testid="github-list-inline-error"
             >
-              <span className="min-w-0 flex-1 wrap-anywhere">
-                {page > 1 ? '加载更多失败：' : ''}
-                {listErrorInfo?.message ?? '列表刷新失败'}
-              </span>
+              <span className="min-w-0 flex-1 wrap-anywhere">加载更多失败：{loadMoreError}</span>
               <Button
                 type="button"
                 variant="outline"
@@ -1088,9 +1164,9 @@ export default function GitHubTrackerPanel({
               >
                 重试
               </Button>
-              {listManagementLink && (
+              {loadMoreManagementUrl && (
                 <a
-                  href={listManagementLink}
+                  href={loadMoreManagementUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 underline"

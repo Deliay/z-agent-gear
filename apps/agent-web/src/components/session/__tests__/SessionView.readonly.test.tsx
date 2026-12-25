@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import SessionView from '../SessionView';
-import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
+import { GET_CONTROLLERS, GET_GITHUB_ACCOUNTS, GET_SESSION, SESSION_PULL_REQUEST } from '../../../graphql/queries';
 import { RESUME_SESSION } from '../../../graphql/mutations';
-import { SESSION_PULL_REQUEST_DETAILS } from '../../../graphql/github-tracker';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../graphql/github-tracker';
 import { destroyPreviewStore, getPreviewStore } from '../../../stores/preview';
 import type { ControllerData, SessionData, SessionReadOnlyReason } from '../../../graphql/types';
 
@@ -391,14 +391,26 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
       reviewThreads: [],
       checkRuns: [],
     };
+    const summary = {
+      number: 42,
+      url: 'https://github.com/owner/repo/pull/42',
+      title: '会话 PR',
+      state: 'open',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      source: 'github_app',
+    };
     const setup = (session: SessionData, workspaceReadOnly: boolean) => {
       mockWorkspaceAccess.readOnly = workspaceReadOnly;
       mockUseQuery.mockImplementation((query: unknown) => {
         if (query === GET_SESSION) return { data: { session }, loading: false, refetch: mockRefetchSession };
         if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
-        if (query === SESSION_PULL_REQUEST_DETAILS) {
-          return { data: { sessionPullRequestDetails: prDetail }, loading: false, refetch: vi.fn() };
+        if (query === SESSION_PULL_REQUEST) return { data: { sessionPullRequest: summary }, loading: false, refetch: vi.fn() };
+        if (query === REPO_PULL_REQUEST_DETAIL) {
+          return { data: { repoPullRequestDetail: prDetail }, loading: false, error: undefined, refetch: vi.fn() };
         }
+        if (query === GET_GITHUB_ACCOUNTS) return { data: { githubAccounts: [] }, loading: false };
         return { data: null, loading: false };
       });
     };
@@ -425,5 +437,89 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
     render(<SessionView sessionId="session-1" />);
     expect(await screen.findByTestId('pr-feedback-readonly-reason')).toHaveTextContent('当前工作区只读');
     expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled();
+  });
+
+  it('T-PR-FALLBACK SessionView → PreviewPane → PrDetailPanel 注入会话上下文与账号授权兜底；仅权限不足展示外链', async () => {
+    const summary = {
+      number: 42,
+      url: 'https://github.com/owner/repo/pull/42',
+      title: '会话 PR',
+      state: 'open',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      source: 'github_app',
+    };
+    const fallback = 'https://github.com/settings/installations/abc';
+    const accounts = {
+      githubAccounts: [
+        {
+          id: 'acc-1',
+          githubUserId: 1,
+          githubLogin: 'octo',
+          githubAvatarUrl: null,
+          workspaceId: 'ws-1',
+          createdAt: '',
+          installations: [
+            {
+              id: 'inst-1',
+              installationId: 123,
+              managementUrl: fallback,
+              repos: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const setupWithError = (error: unknown) => {
+      mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean; variables?: Record<string, unknown> }) => {
+        if (options?.skip) return { data: undefined, loading: false, error: undefined, refetch: vi.fn() };
+        if (query === GET_SESSION) {
+          return {
+            data: { session: makeSession({ readOnlyReason: null, status: 'running', controllerId: 'ctrl-1', workingDirectoryId: 'wd-1' }) },
+            loading: false,
+            refetch: mockRefetchSession,
+          };
+        }
+        if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
+        if (query === GET_GITHUB_ACCOUNTS) return { data: accounts, loading: false };
+        if (query === SESSION_PULL_REQUEST) return { data: { sessionPullRequest: summary }, loading: false, refetch: vi.fn() };
+        if (query === REPO_PULL_REQUEST_DETAIL) {
+          return { data: undefined, loading: false, error, refetch: vi.fn() };
+        }
+        return { data: null, loading: false };
+      });
+    };
+
+    getPreviewStore('session-1').openPr();
+    setupWithError({
+      graphQLErrors: [{ message: 'forbidden', extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' } }],
+    });
+    const first = render(<SessionView sessionId="session-1" />);
+    const error = await screen.findByTestId('pr-detail-error');
+    const link = within(error).getByTestId('pr-detail-management-link');
+    expect(link).toHaveAttribute('href', fallback);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    // SessionView 透传的 controllerId/workingDirectoryId 进入 repoPullRequestDetail 查询上下文
+    const detailCall = mockUseQuery.mock.calls.find(([query]) => query === REPO_PULL_REQUEST_DETAIL);
+    expect(detailCall?.[1]?.variables).toMatchObject({
+      repoFullName: 'owner/repo',
+      number: 42,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+    });
+    first.unmount();
+
+    destroyPreviewStore('session-1');
+    getPreviewStore('session-1').openPr();
+    setupWithError({
+      graphQLErrors: [{ message: 'rate', extensions: { code: 'GITHUB_RATE_LIMITED', retryAfterSeconds: 5 } }],
+    });
+    render(<SessionView sessionId="session-1" />);
+    const rateError = await screen.findByTestId('pr-detail-error');
+    expect(rateError).toHaveTextContent('GitHub 请求过于频繁');
+    expect(within(rateError).queryByTestId('pr-detail-management-link')).toBeNull();
   });
 });
