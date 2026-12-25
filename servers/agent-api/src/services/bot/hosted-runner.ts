@@ -40,6 +40,7 @@ export interface HostedRunnerDeps {
   baseUrl?: () => string;
   workspaceResolver?: (userId: string, workspaceId: string) => Promise<WorkspaceContext>;
   permissionTimeoutMs?: () => number;
+  permissionPollIntervalMs?: () => number;
   toolTimeoutMs?: () => number;
 }
 
@@ -87,6 +88,28 @@ export function parsePermissionResponsePayload(payload: Record<string, unknown>)
     outcome: typeof payload.outcome === 'string' ? payload.outcome : 'cancelled',
     optionId: typeof payload.optionId === 'string' ? payload.optionId : undefined,
   };
+}
+
+export function isApprovedPermissionOutcome(
+  outcome: unknown,
+  optionId: unknown,
+): boolean {
+  return typeof outcome === 'string' && outcome === 'selected' &&
+    typeof optionId === 'string' && optionId.startsWith('allow');
+}
+
+export function resolvePermissionDecision(
+  status: unknown,
+  response?: { outcome?: unknown; optionId?: unknown } | null,
+): 'APPROVED' | 'DENIED' | 'TIMEOUT' | 'CANCELLED' {
+  if (status === 'ACCEPTED') {
+    return isApprovedPermissionOutcome(response?.outcome, response?.optionId)
+      ? 'APPROVED'
+      : 'DENIED';
+  }
+  if (status === 'DECLINED') return 'DENIED';
+  if (status === 'EXPIRED') return 'TIMEOUT';
+  return 'CANCELLED';
 }
 
 function isUnauthorizedError(err: unknown): boolean {
@@ -290,6 +313,9 @@ export class HostedRunner {
   }): Promise<'APPROVED' | 'DENIED' | 'TIMEOUT' | 'CANCELLED'> {
     const interactionId = `hosted_perm_${params.toolCallId}`;
     const permTimeoutMs = this.deps.permissionTimeoutMs ? this.deps.permissionTimeoutMs() : PERMISSION_TIMEOUT_MS;
+    const pollIntervalMs = this.deps.permissionPollIntervalMs
+      ? this.deps.permissionPollIntervalMs()
+      : 1_000;
     await sessionInteractionService.createHostedPermissionInteraction({
       userId: params.userId,
       tenantId: params.tenantId,
@@ -341,7 +367,7 @@ export class HostedRunner {
       params.signal.addEventListener('abort', onAbort, { once: true });
 
       this.permissionWaiters.set(interactionId, (resp) => {
-        const accepted = resp.outcome === 'selected' && resp.optionId?.startsWith('allow');
+        const accepted = isApprovedPermissionOutcome(resp.outcome, resp.optionId);
         void finish(accepted ? 'APPROVED' : 'DENIED');
       });
 
@@ -349,16 +375,13 @@ export class HostedRunner {
         try {
           const row = await SessionInteraction.findOne({ interactionId })
             .select('status response')
-            .lean();
+            .lean() as { status?: unknown; response?: { outcome?: unknown; optionId?: unknown } | null } | null;
           if (!row || row.status === 'PENDING') return;
-          if (row.status === 'ACCEPTED') void finish('APPROVED');
-          else if (row.status === 'DECLINED') void finish('DENIED');
-          else if (row.status === 'EXPIRED') void finish('TIMEOUT');
-          else void finish('CANCELLED');
+          void finish(resolvePermissionDecision(row.status, row.response));
         } catch {
           // ignore poll error
         }
-      }, 1_000);
+      }, pollIntervalMs);
 
       const timeoutTimer = setTimeout(() => {
         void finish('TIMEOUT');

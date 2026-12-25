@@ -252,7 +252,7 @@ export const DISTILL_BOT_MEMORY = `
     $sessionId: ID!
     $botId: ID!
     $previewOnly: Boolean
-    $proposalId: String
+    $proposalId: ID
     $summary: String
   ) {
     distillBotMemory(
@@ -267,7 +267,6 @@ export const DISTILL_BOT_MEMORY = `
       proposalId
       target
       baseVersion
-      baseSha256
       proposedContentMarkdown
       diff
       notice
@@ -308,6 +307,12 @@ export const GET_SESSION = `
       ptyAvailable
       archived
       title
+      queuedPrompts {
+        id
+        content
+        status
+        mode
+      }
     }
   }
 `;
@@ -352,26 +357,28 @@ export const DELETE_SESSION = `
 
 export const ARCHIVE_SESSION = `
   mutation ArchiveSession($id: ID!, $archived: Boolean!) {
-    archiveSession(id: $id, archived: $archived) {
-      id
-      archived
-    }
+    archiveSession(id: $id, archived: $archived)
   }
 `;
 
 export const UPDATE_SESSION_TITLE = `
-  mutation UpdateSessionTitle($id: ID!, $title: String!) {
-    updateSessionTitle(id: $id, title: $title) {
-      id
-      title
+  mutation UpdateSessionTitle($input: UpdateSessionTitleInput!) {
+    updateSessionTitle(input: $input) {
+      session {
+        id
+        title
+      }
+      syncedToAgent
     }
   }
 `;
 
 export const FORK_SESSION = `
-  mutation ForkSession($sessionId: ID!) {
-    forkSession(sessionId: $sessionId) {
-      id
+  mutation ForkSession($input: ForkSessionInput!) {
+    forkSession(input: $input) {
+      session {
+        id
+      }
     }
   }
 `;
@@ -418,11 +425,10 @@ export const REPO_KNOWLEDGE_BASES = `
 export const REPO_KB_CHILDREN = `
   query RepoKBChildren($id: ID!) {
     repoKnowledgeBaseDocumentChildren(id: $id) {
-      path
+      kind
       name
-      isDirectory
+      path
       error
-      truncated
     }
   }
 `;
@@ -457,6 +463,7 @@ const CREATE_BOT_MODEL_PROVIDER = `
  */
 export async function createBotMockModelProvider(
   token: string,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ providerId: string; modelId: string; modelName: string }> {
   if (!LOCAL_MODEL_BASE) throw new Error('CLOUD_HOST_MODEL_BASE_URL must point at a local mock gateway');
   const data = await gql<{
@@ -476,6 +483,7 @@ export async function createBotMockModelProvider(
       },
     },
     token,
+    extraHeaders,
   );
   const model = data.createProvider.models.find((m) => m.isEnabled) ?? data.createProvider.models[0];
   if (!model) throw new Error('mock provider returned no models');

@@ -819,7 +819,6 @@ export class SessionService {
       const botPlatformIds = await resolveBotControllerMcpServerIds(
         userId,
         input.bot.enabledToolGroups,
-        { includeCloudHost: controller.type === 'cloud' },
       );
       mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), ...botPlatformIds]));
     } else {

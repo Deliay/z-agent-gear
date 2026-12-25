@@ -6,7 +6,8 @@ import { Session } from '../../models/session.js';
 import { Model } from '../../models/model.js';
 import { AcpMessage } from '../../models/acp-message.js';
 import { workspaceBotMemoryService } from './workspace-bot-memory-service.js';
-import { HostedRunner, HOSTED_MAX_TOOL_STEPS, parsePermissionResponsePayload, truncateRawOutput } from './hosted-runner.js';
+import { HostedRunner, HOSTED_MAX_TOOL_STEPS, parsePermissionResponsePayload, resolvePermissionDecision, truncateRawOutput } from './hosted-runner.js';
+import { SessionInteraction } from '../../models/session-interaction.js';
 import { sessionSSEService } from '../session-sse.js';
 import { sessionInteractionService } from '../session-interaction-service.js';
 import { workspaceService } from '../workspace-service.js';
@@ -185,6 +186,15 @@ describe('HostedRunner', () => {
         optionId: 'allow_always',
       }),
     ).toEqual({ requestId: 'r3', outcome: 'selected', optionId: 'allow_always' });
+
+    expect(
+      resolvePermissionDecision('ACCEPTED', { outcome: 'selected', optionId: 'allow_once' }),
+    ).toBe('APPROVED');
+    expect(
+      resolvePermissionDecision('ACCEPTED', { outcome: 'selected', optionId: 'reject_once' }),
+    ).toBe('DENIED');
+    expect(resolvePermissionDecision('EXPIRED', null)).toBe('TIMEOUT');
+    expect(resolvePermissionDecision('CANCELLED', null)).toBe('CANCELLED');
   });
 
   it('pushes SSE session_interaction, accepts nested APPROVED payload, and catches APPROVED tool timeout as TOOL_TIMEOUT', async () => {
@@ -507,5 +517,115 @@ describe('HostedRunner', () => {
       const updated = await Session.findById(session._id).lean();
       expect(updated?.status).toBe('idling');
     }
+  });
+
+  it('poll fallback treats ACCEPTED reject_once as DENIED and never executes the tool when Pub/Sub response is lost', async () => {
+    await Model.create({
+      providerId: new mongoose.Types.ObjectId(),
+      name: 'mock-perm-poll',
+      scope: 'global',
+      isEnabled: true,
+    });
+    const { bot, session } = await runWithWorkspace(adminCtx, async () => {
+      const b = await Bot.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        scope: 'WORKSPACE',
+        slug: 'perm-poll-bot',
+        name: 'Perm Poll Bot',
+        runtimeMode: 'HOSTED',
+      });
+      await workspaceBotMemoryService.ensureInitialMemory(b, { id: String(userId), name: 'Alice' });
+      const s = await Session.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        botId: b._id,
+        status: 'idling',
+      });
+      await AcpMessage.create({ sessionId: s._id, direction: 'input', type: 'text', content: 'poll' });
+      await SessionInteraction.create({
+        userId,
+        tenantId,
+        sessionId: s._id,
+        interactionId: 'hosted_perm_tc-perm-poll',
+        kind: 'PERMISSION',
+        status: 'ACCEPTED',
+        toolCallId: 'tc-perm-poll',
+        response: { outcome: 'selected', optionId: 'reject_once' },
+      });
+      return { bot: b, session: s };
+    });
+    vi.spyOn(sessionInteractionService, 'createHostedPermissionInteraction').mockResolvedValue({} as never);
+    vi.spyOn(sessionSSEService, 'pushToUser').mockImplementation(() => undefined);
+    const executeSpy = vi.fn().mockResolvedValue({ isError: false, output: { ok: true } });
+    let calls = 0;
+    const runner = new HostedRunner({
+      baseUrl: () => 'http://127.0.0.1:9999/v1',
+      workspaceResolver: vi.fn().mockResolvedValue(adminCtx),
+      permissionTimeoutMs: () => 2_000,
+      permissionPollIntervalMs: () => 10,
+      billing: {
+        getOrCreateAccount: vi.fn().mockResolvedValue({ id: 'acc-1' }),
+        createSessionApiKey: vi.fn().mockResolvedValue({ apiKey: { id: 'key-poll' }, secret: 'sk-poll' }),
+        revokeApiKeyById: vi.fn().mockResolvedValue(undefined),
+      } as never,
+      registry: {
+        resolveToolsForBot: vi.fn().mockResolvedValue([
+          {
+            name: 'write_poll',
+            group: 'ext',
+            description: 'write',
+            inputSchema: { type: 'object', properties: {} },
+            write: true,
+            approval: 'required',
+            execute: executeSpy,
+          },
+        ]),
+        toOpenAITools: vi.fn().mockReturnValue([]),
+        executeTool: executeSpy,
+      } as never,
+      llm: {
+        async *streamChatCompletion() {
+          calls += 1;
+          if (calls === 1) {
+            yield {
+              type: 'done' as const,
+              content: '',
+              toolCalls: [
+                {
+                  id: 'tc-perm-poll',
+                  type: 'function' as const,
+                  function: { name: 'write_poll', arguments: '{}' },
+                },
+              ],
+              finishReason: 'tool_calls',
+              model: 'mock-perm-poll',
+              usage: null,
+            };
+          } else {
+            yield {
+              type: 'done' as const,
+              content: 'denied but recovered',
+              toolCalls: [],
+              finishReason: 'stop',
+              model: 'mock-perm-poll',
+              usage: null,
+            };
+          }
+        },
+      } as never,
+    });
+
+    await runner.enqueueTurn(String(session._id), 'msg-poll', { initiatorUserId: String(userId) });
+
+    expect(calls).toBe(2);
+    expect(executeSpy).not.toHaveBeenCalled();
+    const toolMsgs = await AcpMessage.find({ sessionId: session._id, type: 'tool_call' }).lean();
+    expect(JSON.stringify(toolMsgs)).toContain('DENIED');
+    expect(await Session.findById(session._id).lean()).toMatchObject({ status: 'idling' });
+    expect(String(bot._id)).toBeTruthy();
   });
 });

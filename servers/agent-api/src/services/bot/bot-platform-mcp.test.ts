@@ -33,6 +33,7 @@ import { ensureBotControlPlaneToolsServer } from './bot-control-plane-tools.js';
 import { ensureAdminToolsServer } from '../workflow/admin-tools.js';
 import { ensureKnowledgeBaseToolsServer } from '../knowledge-base-tools.js';
 import { ensureValutToolsServer } from '../valut-tools.js';
+import { ensureCloudHostToolsServer } from '../cloud-host-tools.js';
 
 describe('resolveBotControllerMcpServerIds', () => {
   beforeEach(() => {
@@ -61,5 +62,11 @@ describe('resolveBotControllerMcpServerIds', () => {
     expect(ensureAdminToolsServer).toHaveBeenCalledWith('user-1');
     expect(ensureValutToolsServer).toHaveBeenCalledWith('user-1');
     expect(ensureKnowledgeBaseToolsServer).not.toHaveBeenCalled();
+  });
+
+  it('assembles agent-cloud-host-tools for enabled cloud_host group even on local controllers', async () => {
+    const ids = await resolveBotControllerMcpServerIds('user-1', ['cloud_host']);
+    expect(ids).toContain('id-cloud-host');
+    expect(ensureCloudHostToolsServer).toHaveBeenCalledWith('user-1');
   });
 });

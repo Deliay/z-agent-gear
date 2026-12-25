@@ -30,6 +30,7 @@ import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
+import { isBotSessionOwnedBy } from '../../services/bot/session-ownership.js';
 import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
 import { resolveSessionScopeForPty } from '../../services/resource-scope/session-gate.js';
 import { config } from '../../config/index.js';
@@ -628,7 +629,7 @@ export const sessionResolvers = {
       const userId = context.currentUser.id;
       // 归属校验（非归属 Session not found）；只读会话允许读取（预览场景）
       const session = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
-      if (!session) {
+      if (!session || !isBotSessionOwnedBy(session as Record<string, unknown>, userId)) {
         throw new GraphQLError('Session not found');
       }
       return fetchSessionFileContent(session as unknown as Doc, args.path);

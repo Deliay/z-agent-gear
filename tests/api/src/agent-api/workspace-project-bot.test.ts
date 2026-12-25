@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
+  API_URL,
   HAS_MONGO,
   LOCAL_MODEL_BASE,
   gql,
@@ -12,6 +13,7 @@ import {
   createTeamWorkspaceFixture,
   addTeamMember,
   createWorkspace,
+  seedCloudHost,
   createFakeBotController,
   startBotModelMock,
   type BotModelMock,
@@ -35,6 +37,7 @@ import {
   GET_SESSIONS,
   GET_SESSION_MESSAGES,
   CLOSE_SESSION,
+  DELETE_SESSION,
   ARCHIVE_SESSION,
   UPDATE_SESSION_TITLE,
   FORK_SESSION,
@@ -49,6 +52,8 @@ import {
   sha256Hex,
   createBotMockModelProvider,
 } from './workspace-project-bot-support.js';
+
+const SSE_BASE = API_URL.replace(/\/graphql\/?$/, '');
 
 let modelMock: BotModelMock | null = null;
 
@@ -115,6 +120,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
   it('API-BOT2: 项目 Bot 创建强确认、在线前置、仓库文件写入与缓存投影', async () => {
     const user = await createFrontUser();
     const fake = await createFakeBotController(user.token, `bot2-${Date.now()}`);
+    let cloudFake: Awaited<ReturnType<typeof createFakeBotController>> | null = null;
     let botId = '';
     try {
       const wdId = await createWorkspace(user.token, fake.base.controllerId, { path: `/tmp/bot2-${Date.now()}` });
@@ -181,20 +187,121 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       botId = created.createBot.id;
       expect(created.createBot.runtimeMode).toBe('CONTROLLER');
       expect(created.createBot.controllerOnline).toBe(true);
+      expect(created.createBot.controllerName).toBeTruthy();
+      expect(created.createBot.workingDirectoryName).toBeTruthy();
+      expect(created.createBot.soulMarkdown).toBe('# 角色');
+      expect(created.createBot.soulSyncedAt).toBeTruthy();
+      expect(created.createBot.memorySyncedAt).toBeTruthy();
+      expect(created.createBot.enabledToolGroups).not.toContain('bot_memory');
       expect(fake.files.get(`.zag/bots/${slug}/SOUL.md`)).toBe('# 角色');
       expect(fake.files.get(`.zag/bots/${slug}/MEMORY.md`)).toBe('');
+
+      const byWd = await gql<{ bots: Array<Record<string, any>> }>(
+        GET_BOTS,
+        { scope: 'PROJECT', workingDirectoryId: wdId },
+        user.token,
+      );
+      expect(byWd.bots.some((b) => b.id === botId && b.controllerOnline === true)).toBe(true);
+
+      if (HAS_MONGO) {
+        const db = await getDb();
+        // 模拟控制器离线：项目 Bot 创建必须在线前置，且不写文件
+        await db.collection('controllers').updateOne(
+          { _id: oid(fake.base.controllerId) },
+          { $set: { status: 'offline' } },
+        );
+        const offlineCreate = await gqlRaw(
+          CREATE_BOT,
+          {
+            input: {
+              scope: 'PROJECT',
+              slug: `${slug}-off`,
+              name: '离线拒绝',
+              controllerId: fake.base.controllerId,
+              workingDirectoryId: wdId,
+              repoWriteAcknowledged: true,
+            },
+          },
+          user.token,
+        );
+        assertExactError(offlineCreate.errors, 'CONTROLLER_OFFLINE');
+        await db.collection('controllers').updateOne(
+          { _id: oid(fake.base.controllerId) },
+          { $set: { status: 'online' } },
+        );
+      }
+
+      // 模拟休眠云电脑：创建期不触发唤醒，必须拒绝并零写入
+      if (HAS_MONGO) {
+        cloudFake = await createFakeBotController(user.token, `bot2-cloud-${Date.now()}`);
+        const cloudWdId = await createWorkspace(user.token, cloudFake.base.controllerId, {
+          path: `/tmp/bot2-cloud-${Date.now()}`,
+        });
+        const db = await getDb();
+        await db.collection('controllers').updateOne(
+          { _id: oid(cloudFake.base.controllerId) },
+          { $set: { type: 'cloud', status: 'online' } },
+        );
+        const cloudHostId = await seedCloudHost(user, cloudFake.base.controllerId, cloudWdId);
+        await db.collection('cloudhosts').updateOne(
+          { _id: oid(cloudHostId) },
+          {
+            $set: {
+              status: 'STOPPED',
+              everReady: true,
+              wakeCount: 0,
+              specCpu: null,
+              specMemoryGi: null,
+              harnessKeys: [],
+            },
+          },
+        );
+        const sleepingCreate = await gqlRaw(
+          CREATE_BOT,
+          {
+            input: {
+              scope: 'PROJECT',
+              slug: `${slug}-sleep`,
+              name: '休眠拒绝',
+              controllerId: cloudFake.base.controllerId,
+              workingDirectoryId: cloudWdId,
+              repoWriteAcknowledged: true,
+            },
+          },
+          user.token,
+        );
+        assertExactError(sleepingCreate.errors, 'CONTROLLER_OFFLINE');
+        const cloudBots = await gql<{ bots: Array<{ id: string }> }>(
+          GET_BOTS,
+          { scope: 'PROJECT', workingDirectoryId: cloudWdId },
+          user.token,
+        );
+        expect(cloudBots.bots).toHaveLength(0);
+      }
     } finally {
       if (botId) await cleanupBotById(botId);
       fake.disconnect();
+      cloudFake?.disconnect();
+      if (HAS_MONGO && cloudFake) {
+        const db = await getDb();
+        await db.collection('cloudhosts').deleteMany({ controllerId: oid(cloudFake.base.controllerId) });
+      }
     }
   });
 
   it('API-BOT3: 运行方式与工具组绑定校验、CONTROLLER->HOSTED 自动清绑定', async () => {
     const user = await createFrontUser();
     const fake = await createFakeBotController(user.token, `bot3-${Date.now()}`);
+    const other = await createFrontUser();
+    const otherFake = await createFakeBotController(other.token, `bot3-other-${Date.now()}`);
     let botId = '';
+    let hostedBotId = '';
+    let minimalBotId = '';
     try {
       const wdId = await createWorkspace(user.token, fake.base.controllerId, { path: `/tmp/bot3-${Date.now()}` });
+      const otherWdId = await createWorkspace(other.token, otherFake.base.controllerId, {
+        path: `/tmp/bot3-other-${Date.now()}`,
+      });
       const slug = `mode-${Date.now().toString(36)}`;
 
       const hostedWithCtrl = await gqlRaw(
@@ -212,6 +319,83 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         user.token,
       );
       assertExactError(hostedWithCtrl.errors, 'workspace bot hosted runtime must not bind controller');
+
+      const missingBinding = await gqlRaw(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            slug: `${slug}-nb`,
+            name: '缺绑定',
+            runtimeMode: 'CONTROLLER',
+          },
+        },
+        user.token,
+      );
+      assertExactError(missingBinding.errors, 'workspace bot requires controller and working directory');
+
+      const invisibleCtrl = await gqlRaw(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            slug: `${slug}-ic`,
+            name: '不可见控制器',
+            runtimeMode: 'CONTROLLER',
+            controllerId: otherFake.base.controllerId,
+            workingDirectoryId: otherWdId,
+          },
+        },
+        user.token,
+      );
+      assertExactError(invisibleCtrl.errors, 'controller not found');
+
+      const mismatchedWd = await gqlRaw(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            slug: `${slug}-iw`,
+            name: '不匹配目录',
+            runtimeMode: 'CONTROLLER',
+            controllerId: fake.base.controllerId,
+            workingDirectoryId: otherWdId,
+          },
+        },
+        user.token,
+      );
+      assertExactError(mismatchedWd.errors, 'working directory not found');
+
+      const badHarness = await gqlRaw(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            slug: `${slug}-h`,
+            name: 'Harness 不存在',
+            runtimeMode: 'CONTROLLER',
+            controllerId: fake.base.controllerId,
+            workingDirectoryId: wdId,
+            defaultHarnessKey: 'missing_harness',
+          },
+        },
+        user.token,
+      );
+      assertExactError(badHarness.errors, 'harness not available: missing_harness');
+
+      const badModel = await gqlRaw(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            slug: `${slug}-m`,
+            name: '模型不存在',
+            defaultModelId: '507f1f77bcf86cd799439011',
+          },
+        },
+        user.token,
+      );
+      assertExactError(badModel.errors, 'model not found');
 
       const minimal = await gql<{ createBot: Record<string, any> }>(
         CREATE_BOT,
@@ -240,9 +424,132 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       expect(switched.updateBot.controllerId).toBeNull();
       expect(switched.updateBot.workingDirectoryId).toBeNull();
       expect(switched.updateBot.enabledToolGroups).toContain('bot_memory');
+
+      // 显式 ['valut'] 的 WORKSPACE+HOSTED 仅保留 valut + 自动并入 bot_memory
+      const hostedMinimal = await gql<{ createBot: Record<string, any> }>(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            slug: `${slug}-min`,
+            name: '最小工具组',
+            enabledToolGroups: ['valut'],
+          },
+        },
+        user.token,
+      );
+      hostedBotId = hostedMinimal.createBot.id;
+      expect([...hostedMinimal.createBot.enabledToolGroups].sort()).toEqual(['bot_memory', 'valut']);
+
+      // 无任何可见启用模型：托管轮次返回 MODEL_UNAVAILABLE 并收敛 idling
+      const opened = await gql<{ openBotSession: { session: { id: string; runtimeKind: string } } }>(
+        OPEN_BOT_SESSION,
+        { botId },
+        user.token,
+      );
+      expect(opened.openBotSession.session.runtimeKind).toBe('HOSTED_TOOL_LOOP');
+      const sessionId = opened.openBotSession.session.id;
+      await gql(SEND_SESSION_MESSAGE, { sessionId, content: '无模型调用' }, user.token);
+      await waitFor(
+        async () => {
+          const msgs = await gql<{ sessionMessages: Array<{ content: unknown }> }>(
+            GET_SESSION_MESSAGES,
+            { sessionId },
+            user.token,
+          );
+          return msgs.sessionMessages.some((m) => JSON.stringify(m.content).includes('MODEL_UNAVAILABLE'));
+        },
+        20_000,
+        'MODEL_UNAVAILABLE message',
+      );
+      await waitFor(
+        async () => {
+          const s = await gql<{ session: { status: string } }>(GET_SESSION, { id: sessionId }, user.token);
+          return s.session.status === 'idling';
+        },
+        20_000,
+        'MODEL_UNAVAILABLE idling',
+      );
+      minimalBotId = botId;
+      botId = '';
     } finally {
       if (botId) await cleanupBotById(botId);
+      if (hostedBotId) await cleanupBotById(hostedBotId);
+      if (minimalBotId) await cleanupBotById(minimalBotId);
       fake.disconnect();
+      otherFake.disconnect();
+    }
+  });
+
+  it.skipIf(!LOCAL_MODEL_BASE || !HAS_MONGO)('API-BOT3b: 默认模型确定性优先级 scope=global → sortOrder 升序', async () => {
+    const user = await createFrontUser();
+    const provider = await createBotMockModelProvider(user.token);
+    const db = await getDb();
+    const baseModel = await db.collection('models').findOne({ _id: oid(provider.modelId) });
+    expect(baseModel).toBeTruthy();
+    const now = new Date();
+    // 夹具：用户模型 sortOrder 更小，但 global 作用域优先；两个 global 中 sortOrder 更小者胜出
+    await db.collection('models').updateOne(
+      { _id: oid(provider.modelId) },
+      { $set: { name: 'model-user-low', scope: 'user', sortOrder: 0, isEnabled: true } },
+    );
+    await db.collection('models').insertMany([
+      {
+        _id: oid('507f1f77bcf86cd7994390a1'),
+        providerId: baseModel!.providerId,
+        name: 'model-global-sort-high',
+        scope: 'global',
+        sortOrder: 50,
+        isEnabled: true,
+        tenantId: null,
+        workspaceId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        _id: oid('507f1f77bcf86cd7994390a2'),
+        providerId: baseModel!.providerId,
+        name: 'model-global-sort-low',
+        scope: 'global',
+        sortOrder: 5,
+        isEnabled: true,
+        tenantId: null,
+        workspaceId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    let botId = '';
+    try {
+      const created = await gql<{ createBot: { id: string; defaultModelId: string | null } }>(
+        CREATE_BOT,
+        { input: { scope: 'WORKSPACE', slug: `dmodel-${Date.now().toString(36)}`, name: '默认模型' } },
+        user.token,
+      );
+      botId = created.createBot.id;
+      expect(created.createBot.defaultModelId).toBeNull();
+      const opened = await gql<{ openBotSession: { session: { id: string } } }>(
+        OPEN_BOT_SESSION,
+        { botId },
+        user.token,
+      );
+      modelMock?.reset();
+      modelMock?.setMode('text');
+      modelMock?.setReply('default model ok');
+      await gql(
+        SEND_SESSION_MESSAGE,
+        { sessionId: opened.openBotSession.session.id, content: 'hi' },
+        user.token,
+      );
+      await waitFor(
+        async () => (modelMock?.requests.length ?? 0) > 0,
+        20_000,
+        'mock model request captured',
+      );
+      expect(modelMock?.requests[0]?.model).toBe('model-global-sort-low');
+    } finally {
+      modelMock?.reset();
+      if (botId) await cleanupBotById(botId);
     }
   });
 
@@ -253,6 +560,8 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     await addTeamMember(fixture.tenantId, dev.username, 'developer');
     const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
     let botId = '';
+    let projectBotId = '';
+    let fake: Awaited<ReturnType<typeof createFakeBotController>> | null = null;
     try {
       const created = await gql<{ createBot: { id: string } }>(
         CREATE_BOT,
@@ -264,6 +573,31 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
 
       const list = await gql<{ bots: Array<{ id: string }> }>(GET_BOTS, {}, dev.token, globalHdr);
       expect(list.bots.some((b) => b.id === botId)).toBe(true);
+      const botRead = await gql<{ bot: { id: string } | null }>(GET_BOT, { id: botId }, dev.token, globalHdr);
+      expect(botRead.bot?.id).toBe(botId);
+
+      // admin 在全局工作区正常编辑记忆到 v2 并打开托管会话，供只读拒绝断言零副作用
+      const memV2 = await gql<{ updateWorkspaceBotMemory: { version: number } }>(
+        UPDATE_WORKSPACE_BOT_MEMORY,
+        { botId, contentMarkdown: 'v2', expectedVersion: 1 },
+        admin.token,
+        globalHdr,
+      );
+      expect(memV2.updateWorkspaceBotMemory.version).toBe(2);
+      const readMem = await gql<{ workspaceBotMemory: { version: number } }>(
+        GET_WORKSPACE_BOT_MEMORY,
+        { botId },
+        dev.token,
+        globalHdr,
+      );
+      expect(readMem.workspaceBotMemory.version).toBe(2);
+      const opened = await gql<{ openBotSession: { session: { id: string } } }>(
+        OPEN_BOT_SESSION,
+        { botId },
+        admin.token,
+        globalHdr,
+      );
+      const sessionId = opened.openBotSession.session.id;
 
       const denyCreate = await gqlRaw(
         CREATE_BOT,
@@ -273,15 +607,99 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       );
       assertExactError(denyCreate.errors, 'global workspace is read-only');
 
+      const denyUpdateBot = await gqlRaw(
+        UPDATE_BOT,
+        { id: botId, input: { name: '越权改名' } },
+        dev.token,
+        globalHdr,
+      );
+      assertExactError(denyUpdateBot.errors, 'global workspace is read-only');
+
+      const denyDeleteBot = await gqlRaw(DELETE_BOT, { id: botId }, dev.token, globalHdr);
+      assertExactError(denyDeleteBot.errors, 'global workspace is read-only');
+
       const denyMem = await gqlRaw(
         UPDATE_WORKSPACE_BOT_MEMORY,
-        { botId, contentMarkdown: 'bad', expectedVersion: 1 },
+        { botId, contentMarkdown: 'bad', expectedVersion: 2 },
         dev.token,
         globalHdr,
       );
       assertExactError(denyMem.errors, 'global workspace is read-only');
+
+      const denyRevert = await gqlRaw(
+        REVERT_WORKSPACE_BOT_MEMORY,
+        { botId, targetVersion: 1 },
+        dev.token,
+        globalHdr,
+      );
+      assertExactError(denyRevert.errors, 'global workspace is read-only');
+
+      for (const previewOnly of [true, false]) {
+        const denyDistill = await gqlRaw(
+          DISTILL_BOT_MEMORY,
+          { sessionId, botId, previewOnly },
+          dev.token,
+          globalHdr,
+        );
+        assertExactError(denyDistill.errors, 'global workspace is read-only');
+      }
+
+      const afterDeny = await gql<{ workspaceBotMemory: { version: number; contentMarkdown: string } }>(
+        GET_WORKSPACE_BOT_MEMORY,
+        { botId },
+        admin.token,
+        globalHdr,
+      );
+      expect(afterDeny.workspaceBotMemory).toMatchObject({ version: 2, contentMarkdown: 'v2' });
+      const botAfter = await gql<{ bot: { name: string } | null }>(GET_BOT, { id: botId }, admin.token, globalHdr);
+      expect(botAfter.bot?.name).toBe('只读测试');
+
+      // 全局工作区的项目 Bot：只读 developer 不得写仓库 MEMORY.md / SOUL.md
+      fake = await createFakeBotController(admin.token, `bot4-proj-${Date.now()}`, {
+        workspaceIdHeader: fixture.globalWorkspaceId,
+      });
+      const wdId = await createWorkspace(admin.token, fake.base.controllerId, {
+        path: `/tmp/bot4-proj-${Date.now()}`,
+        workspaceIdHeader: fixture.globalWorkspaceId,
+      });
+      const projectBot = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'PROJECT',
+            slug: `ro-proj-${Date.now().toString(36)}`,
+            name: '只读项目 Bot',
+            controllerId: fake.base.controllerId,
+            workingDirectoryId: wdId,
+            repoWriteAcknowledged: true,
+          },
+        },
+        admin.token,
+        globalHdr,
+      );
+      projectBotId = projectBot.createBot.id;
+      const writesBefore = fake.memoryEvents.filter((e) => e.type === 'write').length;
+
+      const denyProjectMem = await gqlRaw(
+        UPDATE_PROJECT_BOT_MEMORY,
+        { botId: projectBotId, contentMarkdown: '越权写入' },
+        dev.token,
+        globalHdr,
+      );
+      assertExactError(denyProjectMem.errors, 'global workspace is read-only');
+
+      const denyProjectSoul = await gqlRaw(
+        UPDATE_BOT,
+        { id: projectBotId, input: { soulMarkdown: '# 越权人设', repoWriteAcknowledged: true } },
+        dev.token,
+        globalHdr,
+      );
+      assertExactError(denyProjectSoul.errors, 'global workspace is read-only');
+      expect(fake.memoryEvents.filter((e) => e.type === 'write').length).toBe(writesBefore);
     } finally {
       if (botId) await cleanupBotById(botId);
+      if (projectBotId) await cleanupBotById(projectBotId);
+      fake?.disconnect();
     }
   });
 
@@ -290,6 +708,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     const userB = await createFrontUser();
     const slug = `iso-${Date.now().toString(36)}`;
     let botId = '';
+    let teamBotId = '';
     try {
       const created = await gql<{ createBot: { id: string } }>(
         CREATE_BOT,
@@ -298,16 +717,88 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       );
       botId = created.createBot.id;
 
+      const bList = await gql<{ bots: Array<{ id: string }> }>(GET_BOTS, {}, userB.token);
+      expect(bList.bots.some((b) => b.id === botId)).toBe(false);
       const bRead = await gql<{ bot: unknown }>(GET_BOT, { id: botId }, userB.token);
       expect(bRead.bot).toBeNull();
 
       const bOpen = await gqlRaw(OPEN_BOT_SESSION, { botId }, userB.token);
       assertExactError(bOpen.errors, 'Bot not found');
+      for (const [query, variables] of [
+        [GET_WORKSPACE_BOT_MEMORY, { botId }],
+        [GET_WORKSPACE_BOT_MEMORY_EVENTS, { botId }],
+      ] as const) {
+        const res = await gqlRaw(query, variables, userB.token);
+        assertExactError(res.errors, 'Bot not found');
+      }
+      const bUpdate = await gqlRaw(UPDATE_BOT, { id: botId, input: { name: '越权' } }, userB.token);
+      assertExactError(bUpdate.errors, 'Bot not found');
+      const bDelete = await gqlRaw(DELETE_BOT, { id: botId }, userB.token);
+      assertExactError(bDelete.errors, 'Bot not found');
+      const bDistill = await gqlRaw(
+        DISTILL_BOT_MEMORY,
+        { sessionId: '507f1f77bcf86cd799439011', botId, previewOnly: true },
+        userB.token,
+      );
+      assertExactError(bDistill.errors, 'Bot not found');
 
       const unauth = await gqlRaw(GET_BOTS, {});
       assertExactError(unauth.errors, 'Not authenticated');
+
+      // 同租户跨工作区不可见 + 含 Bot 普通工作区删除保护与删除后恢复
+      const fixture = await createTeamWorkspaceFixture(userA.token, `bot5-${Date.now()}`);
+      const w1Hdr = { 'x-workspace-id': fixture.workspaceId };
+      const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
+      const createdW2 = await gql<{ createTenantWorkspace: { id: string } }>(
+        'mutation CreateTenantWorkspace($name: String!) { createTenantWorkspace(name: $name) { id } }',
+        { name: `bot5-w2-${Date.now().toString(36)}` },
+        userA.token,
+        globalHdr,
+      );
+      const w2Hdr = { 'x-workspace-id': createdW2.createTenantWorkspace.id };
+      const teamBot = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        { input: { scope: 'WORKSPACE', slug: `team-${Date.now().toString(36)}`, name: '工作区隔离 Bot' } },
+        userA.token,
+        w1Hdr,
+      );
+      teamBotId = teamBot.createBot.id;
+
+      const w2Bots = await gql<{ bots: Array<{ id: string }> }>(GET_BOTS, {}, userA.token, w2Hdr);
+      expect(w2Bots.bots.some((b) => b.id === teamBotId)).toBe(false);
+      const w2Bot = await gql<{ bot: unknown }>(GET_BOT, { id: teamBotId }, userA.token, w2Hdr);
+      expect(w2Bot.bot).toBeNull();
+      const w2Mem = await gqlRaw(GET_WORKSPACE_BOT_MEMORY, { botId: teamBotId }, userA.token, w2Hdr);
+      assertExactError(w2Mem.errors, 'Bot not found');
+      const w2Delete = await gqlRaw(DELETE_BOT, { id: teamBotId }, userA.token, w2Hdr);
+      assertExactError(w2Delete.errors, 'Bot not found');
+
+      const DELETE_TENANT_WORKSPACE = `
+        mutation DeleteTenantWorkspace($id: ID!) {
+          deleteTenantWorkspace(id: $id)
+        }
+      `;
+      const notEmpty = await gqlRaw(
+        DELETE_TENANT_WORKSPACE,
+        { id: fixture.workspaceId },
+        userA.token,
+        globalHdr,
+      );
+      assertExactError(notEmpty.errors, 'workspace is not empty');
+
+      const deleted = await gql<{ deleteBot: boolean }>(DELETE_BOT, { id: teamBotId }, userA.token, w1Hdr);
+      expect(deleted.deleteBot).toBe(true);
+      teamBotId = '';
+      const deletedWs = await gql<{ deleteTenantWorkspace: boolean }>(
+        DELETE_TENANT_WORKSPACE,
+        { id: fixture.workspaceId },
+        userA.token,
+        globalHdr,
+      );
+      expect(deletedWs.deleteTenantWorkspace).toBe(true);
     } finally {
       if (botId) await cleanupBotById(botId);
+      if (teamBotId) await cleanupBotById(teamBotId);
     }
   });
 
@@ -397,6 +888,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     const slug = `distill-${Date.now().toString(36)}`;
     let botId = '';
     let toolBotId = '';
+    let roBotId = '';
     try {
       modelMock?.reset();
       modelMock?.setReply('沉淀后的长期记忆');
@@ -476,10 +968,11 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         'auto distill event',
       );
 
-      // API-BOT10 记忆工具与工具组收敛：显式 ['valut'] 仍自动并入 bot_memory，不暴露其它默认组
+      // API-BOT10 记忆工具与工具组收敛：read → append 工具卡片 + 显式 ['valut'] 仍自动并入 bot_memory
       modelMock?.reset();
       modelMock?.setMode('scripted');
       modelMock?.setToolScript([
+        { name: 'bot_memory_read', args: {} },
         { name: 'bot_memory_append', args: { content: '偏好：统一使用 pnpm', summary: '工具追加' } },
       ]);
       const toolBot = await gql<{ createBot: { id: string; enabledToolGroups: string[] } }>(
@@ -515,6 +1008,46 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         25_000,
         'bot memory tool append',
       );
+      await waitFor(
+        async () => {
+          const msgs = await gql<{ sessionMessages: Array<{ type: string; content: any }> }>(
+            GET_SESSION_MESSAGES,
+            { sessionId: toolSessionId },
+            user.token,
+          );
+          const cards = msgs.sessionMessages
+            .filter((m) => m.type === 'tool_call')
+            .map((m) => m.content)
+            .filter((c) => c && typeof c === 'object');
+          return (
+            cards.some((c) => c.title === 'bot_memory_read' && c.status === 'completed') &&
+            cards.some((c) => c.title === 'bot_memory_append' && c.status === 'completed')
+          );
+        },
+        25_000,
+        'bot memory tool cards completed',
+      );
+      const toolMsgs = await gql<{ sessionMessages: Array<{ type: string; content: any }> }>(
+        GET_SESSION_MESSAGES,
+        { sessionId: toolSessionId },
+        user.token,
+      );
+      const cards = toolMsgs.sessionMessages
+        .filter((m) => m.type === 'tool_call')
+        .map((m) => m.content)
+        .filter((c) => c && typeof c === 'object');
+      const readCard = cards.find((c) => c.title === 'bot_memory_read');
+      expect(readCard).toMatchObject({ sessionUpdate: 'tool_call_update', status: 'completed' });
+      expect(JSON.stringify(readCard.rawOutput)).toContain('contentMarkdown');
+      const appendCard = cards.find((c) => c.title === 'bot_memory_append');
+      expect(appendCard).toMatchObject({ sessionUpdate: 'tool_call_update', status: 'completed' });
+      expect(JSON.stringify(appendCard.rawOutput)).toContain('偏好：统一使用 pnpm');
+      const events = await gql<{ workspaceBotMemoryEvents: Array<{ action: string }> }>(
+        GET_WORKSPACE_BOT_MEMORY_EVENTS,
+        { botId: toolBotId, limit: 10 },
+        user.token,
+      );
+      expect(events.workspaceBotMemoryEvents.some((e) => e.action === 'APPEND')).toBe(true);
       const toolNames = ((modelMock?.requests[0]?.tools as Array<{ function?: { name?: string } }>) ?? [])
         .map((t) => t.function?.name)
         .filter(Boolean);
@@ -522,9 +1055,76 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       expect(toolNames).toContain('bot_memory_append');
       expect(toolNames).not.toContain('list_workspaces');
       expect(toolNames).not.toContain('knowledge_base_list');
+
+      // 全局只读 developer 调用 bot_memory_append 被 READ_ONLY_WORKSPACE 拦截且记忆零变化
+      const globalAdmin = await createFrontUser();
+      const globalDev = await createFrontUser();
+      const fixture = await createTeamWorkspaceFixture(globalAdmin.token, `bot10-${Date.now()}`);
+      await addTeamMember(fixture.tenantId, globalDev.username, 'developer');
+      const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
+      await createBotMockModelProvider(globalAdmin.token, globalHdr);
+      const roBot = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        { input: { scope: 'WORKSPACE', slug: `ro-tool-${Date.now().toString(36)}`, name: '只读工具 Bot' } },
+        globalAdmin.token,
+        globalHdr,
+      );
+      roBotId = roBot.createBot.id;
+      {
+        const roOpen = await gql<{ openBotSession: { session: { id: string } } }>(
+          OPEN_BOT_SESSION,
+          { botId: roBotId },
+          globalDev.token,
+          globalHdr,
+        );
+        const roSessionId = roOpen.openBotSession.session.id;
+        modelMock?.reset();
+        modelMock?.setMode('scripted');
+        modelMock?.setToolScript([
+          { name: 'bot_memory_append', args: { content: '只读越权追加', summary: '越权' } },
+        ]);
+        await gql(
+          SEND_SESSION_MESSAGE,
+          { sessionId: roSessionId, content: '尝试写入记忆' },
+          globalDev.token,
+          globalHdr,
+        );
+        await waitFor(
+          async () => {
+            const msgs = await gql<{ sessionMessages: Array<{ type: string; content: any }> }>(
+              GET_SESSION_MESSAGES,
+              { sessionId: roSessionId },
+              globalDev.token,
+              globalHdr,
+            );
+            return msgs.sessionMessages.some(
+              (m) =>
+                m.type === 'tool_call' &&
+                JSON.stringify(m.content).includes('READ_ONLY_WORKSPACE'),
+            );
+          },
+          25_000,
+          'read-only tool denial card',
+        );
+        const roMem = await gql<{ workspaceBotMemory: { version: number } }>(
+          GET_WORKSPACE_BOT_MEMORY,
+          { botId: roBotId },
+          globalAdmin.token,
+          globalHdr,
+        );
+        expect(roMem.workspaceBotMemory.version).toBe(1);
+        const roEvents = await gql<{ workspaceBotMemoryEvents: Array<{ action: string }> }>(
+          GET_WORKSPACE_BOT_MEMORY_EVENTS,
+          { botId: roBotId, limit: 10 },
+          globalAdmin.token,
+          globalHdr,
+        );
+        expect(roEvents.workspaceBotMemoryEvents.map((e) => e.action)).toEqual(['CREATE']);
+      }
     } finally {
       if (botId) await cleanupBotById(botId);
       if (toolBotId) await cleanupBotById(toolBotId);
+      if (roBotId) await cleanupBotById(roBotId);
     }
   });
 
@@ -592,11 +1192,40 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       expect(forced.openBotSession.reused).toBe(false);
       expect(forced.openBotSession.session.id).not.toBe(s1);
 
-      const forkErr = await gqlRaw(FORK_SESSION, { sessionId: s1 }, admin.token, hdr);
-      expect(forkErr.errors?.length).toBeGreaterThan(0);
+      const sessionsBeforeFork = await gql<{ sessions: Array<{ id: string }> }>(
+        GET_SESSIONS,
+        {},
+        admin.token,
+        hdr,
+      );
+      const forkErr = await gqlRaw(FORK_SESSION, { input: { sessionId: s1 } }, admin.token, hdr);
+      assertExactError(forkErr.errors, 'FORK_SOURCE_UNAVAILABLE');
+      expect(forkErr.errors?.[0].extensions?.code).toBe('FORK_SOURCE_UNAVAILABLE');
+      const sessionsAfterFork = await gql<{ sessions: Array<{ id: string }> }>(
+        GET_SESSIONS,
+        {},
+        admin.token,
+        hdr,
+      );
+      expect(sessionsAfterFork.sessions.map((s) => s.id)).toEqual(
+        sessionsBeforeFork.sessions.map((s) => s.id),
+      );
 
-      await gql(UPDATE_SESSION_TITLE, { id: s1, title: '新标题' }, admin.token, hdr);
-      await gql(ARCHIVE_SESSION, { id: s1, archived: true }, admin.token, hdr);
+      const titled = await gql<{ updateSessionTitle: { session: { id: string; title: string }; syncedToAgent: boolean } }>(
+        UPDATE_SESSION_TITLE,
+        { input: { sessionId: s1, title: '新标题' } },
+        admin.token,
+        hdr,
+      );
+      expect(titled.updateSessionTitle.session.title).toBe('新标题');
+      expect(titled.updateSessionTitle.syncedToAgent).toBe(false);
+      const archived = await gql<{ archiveSession: boolean }>(
+        ARCHIVE_SESSION,
+        { id: s1, archived: true },
+        admin.token,
+        hdr,
+      );
+      expect(archived.archiveSession).toBe(true);
       await gql(CLOSE_SESSION, { id: s1 }, admin.token, hdr);
     } finally {
       if (botId) await cleanupBotById(botId);
@@ -607,6 +1236,14 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     const user = await createFrontUser();
     await createBotMockModelProvider(user.token);
     let botId = '';
+    const activeBillingKeys = async (sid: string) => {
+      if (!HAS_MONGO) return 0;
+      const db = await getDb();
+      return db.collection('billingapikeys').countDocuments({
+        sessionId: oid(sid),
+        status: 'active',
+      });
+    };
     const waitIdle = (sessionId: string, label: string) =>
       waitFor(
         async () => {
@@ -629,7 +1266,12 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
 
       modelMock?.setMode('text');
       modelMock?.setReply('hello hosted');
-      await gql(SEND_SESSION_MESSAGE, { sessionId, content: 'hi' }, user.token);
+      const sent = await gql<{ sendSessionMessage: { direction: string; type: string; content: unknown } }>(
+        SEND_SESSION_MESSAGE,
+        { sessionId, content: 'hi' },
+        user.token,
+      );
+      expect(sent.sendSessionMessage).toMatchObject({ direction: 'input', type: 'text' });
       await waitFor(
         async () => {
           const msgs = await gql<{ sessionMessages: Array<{ type: string; content: unknown }> }>(
@@ -643,6 +1285,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         'hosted text reply',
       );
       await waitIdle(sessionId, 'hosted text idling');
+      expect(await activeBillingKeys(sessionId)).toBe(0);
 
       modelMock?.setMode('alwaysToolCall');
       await gql(SEND_SESSION_MESSAGE, { sessionId, content: 'loop forever' }, user.token);
@@ -663,6 +1306,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         '16-step cap notice and tool card',
       );
       await waitIdle(sessionId, '16-step cap idling');
+      expect(await activeBillingKeys(sessionId)).toBe(0);
 
       modelMock?.setMode('402');
       await gql(SEND_SESSION_MESSAGE, { sessionId, content: 'payment required' }, user.token);
@@ -679,6 +1323,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         '402 error notice',
       );
       await waitIdle(sessionId, '402 idling');
+      expect(await activeBillingKeys(sessionId)).toBe(0);
 
       modelMock?.setMode('500');
       await gql(SEND_SESSION_MESSAGE, { sessionId, content: 'gateway down' }, user.token);
@@ -695,6 +1340,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         '500 error notice',
       );
       await waitIdle(sessionId, '500 idling');
+      expect(await activeBillingKeys(sessionId)).toBe(0);
 
       modelMock?.setMode('slow');
       await gql(SEND_SESSION_MESSAGE, { sessionId, content: 'slow turn' }, user.token);
@@ -702,7 +1348,41 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       await gql(STEER_SESSION, { sessionId, content: 'steer msg' }, user.token);
       modelMock?.setMode('text');
       await gql(CANCEL_GENERATION, { sessionId }, user.token);
-      await waitIdle(sessionId, 'cancelled idling');
+      await waitFor(
+        async () => {
+          const s = await gql<{
+            session: {
+              status: string;
+              queuedPrompts: Array<{ status: string }>;
+            };
+          }>(GET_SESSION, { id: sessionId }, user.token);
+          if (s.session.status !== 'idling' || s.session.queuedPrompts.length > 0) return false;
+          const msgs = await gql<{ sessionMessages: Array<{ content: unknown }> }>(
+            GET_SESSION_MESSAGES,
+            { sessionId },
+            user.token,
+          );
+          const all = msgs.sessionMessages.map((m) => JSON.stringify(m.content));
+          return (
+            all.some((c) => c.includes('steer msg')) &&
+            all.some((c) => c.includes('queued msg'))
+          );
+        },
+        30_000,
+        'queue second round consumed',
+      );
+      const finalMsgs = await gql<{ sessionMessages: Array<{ content: unknown }> }>(
+        GET_SESSION_MESSAGES,
+        { sessionId },
+        user.token,
+      );
+      const ordered = finalMsgs.sessionMessages.map((m) => JSON.stringify(m.content));
+      const steerIndex = ordered.findIndex((c) => c.includes('steer msg'));
+      const queueIndex = ordered.findIndex((c) => c.includes('queued msg'));
+      expect(steerIndex).toBeGreaterThanOrEqual(0);
+      expect(queueIndex).toBeGreaterThanOrEqual(0);
+      expect(steerIndex).toBeLessThan(queueIndex);
+      expect(await activeBillingKeys(sessionId)).toBe(0);
     } finally {
       modelMock?.reset();
       if (botId) await cleanupBotById(botId);
@@ -830,6 +1510,294 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     }
   });
 
+  it('API-BOT17b: 项目 Bot 同工作区成员 B 个人归属隔离（查询/消息/取消/关闭/删除/归档/改名/SSE）', async () => {
+    const admin = await createFrontUser();
+    const member = await createFrontUser();
+    const fixture = await createTeamWorkspaceFixture(admin.token, `bot17b-${Date.now()}`);
+    await addTeamMember(fixture.tenantId, member.username, 'admin');
+    const hdr = { 'x-workspace-id': fixture.workspaceId };
+    const fake = await createFakeBotController(admin.token, `bot17b-${Date.now()}`, {
+      workspaceIdHeader: fixture.workspaceId,
+    });
+    let botId = '';
+    try {
+      const wdId = await createWorkspace(admin.token, fake.base.controllerId, {
+        path: `/tmp/bot17b-${Date.now()}`,
+        workspaceIdHeader: fixture.workspaceId,
+      });
+      const created = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'PROJECT',
+            slug: `pb-${Date.now().toString(36)}`,
+            name: '隔离项目 Bot',
+            controllerId: fake.base.controllerId,
+            workingDirectoryId: wdId,
+            soulMarkdown: '# 项目助手',
+            repoWriteAcknowledged: true,
+          },
+        },
+        admin.token,
+        hdr,
+      );
+      botId = created.createBot.id;
+
+      const aOpen = await gql<{ openBotSession: { reused: boolean; session: Record<string, any> } }>(
+        OPEN_BOT_SESSION,
+        { botId, forceNew: false },
+        admin.token,
+        hdr,
+      );
+      const aSessionId = aOpen.openBotSession.session.id;
+      expect(aOpen.openBotSession.session.runtimeKind).toBe('ACP_CONTROLLER');
+      expect(aOpen.openBotSession.session.userId).toBe(admin.userId);
+
+      const bOpen = await gql<{ openBotSession: { reused: boolean; session: Record<string, any> } }>(
+        OPEN_BOT_SESSION,
+        { botId, forceNew: false },
+        member.token,
+        hdr,
+      );
+      expect(bOpen.openBotSession.reused).toBe(false);
+      expect(bOpen.openBotSession.session.id).not.toBe(aSessionId);
+      expect(bOpen.openBotSession.session.userId).toBe(member.userId);
+
+      const bGet = await gql<{ session: unknown }>(GET_SESSION, { id: aSessionId }, member.token, hdr);
+      expect(bGet.session).toBeNull();
+      const bList = await gql<{ sessions: Array<{ id: string }> }>(GET_SESSIONS, {}, member.token, hdr);
+      expect(bList.sessions.some((s) => s.id === aSessionId)).toBe(false);
+      const bMsgs = await gqlError(GET_SESSION_MESSAGES, { sessionId: aSessionId }, member.token, hdr);
+      expect(bMsgs.message).toBe('Session not found');
+      const bCancel = await gql<{ cancelGeneration: boolean }>(
+        CANCEL_GENERATION,
+        { sessionId: aSessionId },
+        member.token,
+        hdr,
+      );
+      expect(bCancel.cancelGeneration).toBe(false);
+      const bClose = await gqlRaw(CLOSE_SESSION, { id: aSessionId }, member.token, hdr);
+      expect(bClose.errors?.length ? true : bClose.data?.closeSession === false).toBe(true);
+      const bDelete = await gqlRaw(DELETE_SESSION, { id: aSessionId }, member.token, hdr);
+      expect(bDelete.errors?.length ? true : bDelete.data?.deleteSession === false).toBe(true);
+      const bArchive = await gqlError(ARCHIVE_SESSION, { id: aSessionId, archived: true }, member.token, hdr);
+      expect(bArchive.message).toBe('Session not found');
+      const bTitle = await gqlError(
+        UPDATE_SESSION_TITLE,
+        { input: { sessionId: aSessionId, title: '越权标题' } },
+        member.token,
+        hdr,
+      );
+      expect(bTitle.message).toBe('Session not found');
+      const sseRes = await fetch(`${SSE_BASE}/api/session/${aSessionId}/stream`, {
+        headers: { Authorization: `Bearer ${member.token}` },
+      });
+      expect(sseRes.status).toBe(404);
+
+      // A 会话零变化且本人可正常读取
+      const aGet = await gql<{ session: Record<string, any> | null }>(GET_SESSION, { id: aSessionId }, admin.token, hdr);
+      expect(aGet.session).toMatchObject({ id: aSessionId, status: 'idling', archived: false });
+      expect(aGet.session?.title).not.toBe('越权标题');
+      const aMsgs = await gql<{ sessionMessages: unknown[] }>(
+        GET_SESSION_MESSAGES,
+        { sessionId: aSessionId },
+        admin.token,
+        hdr,
+      );
+      expect(Array.isArray(aMsgs.sessionMessages)).toBe(true);
+    } finally {
+      if (botId) await cleanupBotById(botId);
+      fake.disconnect();
+    }
+  });
+
+  it.skipIf(!HAS_MONGO)('API-BOT20: 项目 Bot 云电脑休眠/唤醒失败/全局只读与无悬挂会话', async () => {
+    const user = await createFrontUser();
+    const fake = await createFakeBotController(user.token, `bot20-${Date.now()}`);
+    const admin = await createFrontUser();
+    const dev = await createFrontUser();
+    const fixture = await createTeamWorkspaceFixture(admin.token, `bot20-team-${Date.now()}`);
+    await addTeamMember(fixture.tenantId, dev.username, 'developer');
+    const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
+    const fakeTeam = await createFakeBotController(admin.token, `bot20-team-${Date.now()}`, {
+      workspaceIdHeader: fixture.globalWorkspaceId,
+    });
+    let botNoWake = '';
+    let botWake = '';
+    let teamBot = '';
+    let sessionId = '';
+    let hostId = '';
+    try {
+      const db = await getDb();
+      const wdId = await createWorkspace(user.token, fake.base.controllerId, { path: `/tmp/bot20-${Date.now()}` });
+      await db.collection('controllers').updateOne(
+        { _id: oid(fake.base.controllerId) },
+        { $set: { type: 'cloud', status: 'online' } },
+      );
+      hostId = await seedCloudHost(user, fake.base.controllerId, wdId);
+      const slug = `p20-${Date.now().toString(36)}`;
+      const createdNoWake = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'PROJECT',
+            slug: `${slug}-nw`,
+            name: '休眠不唤醒',
+            controllerId: fake.base.controllerId,
+            workingDirectoryId: wdId,
+            autoWakeCloudHost: false,
+            repoWriteAcknowledged: true,
+          },
+        },
+        user.token,
+      );
+      botNoWake = createdNoWake.createBot.id;
+      const createdWake = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'PROJECT',
+            slug: `${slug}-w`,
+            name: '唤醒失败',
+            controllerId: fake.base.controllerId,
+            workingDirectoryId: wdId,
+            autoWakeCloudHost: true,
+            repoWriteAcknowledged: true,
+          },
+        },
+        user.token,
+      );
+      botWake = createdWake.createBot.id;
+
+      const opened = await gql<{ openBotSession: { session: Record<string, any> } }>(
+        OPEN_BOT_SESSION,
+        { botId: botNoWake, forceNew: true },
+        user.token,
+      );
+      sessionId = opened.openBotSession.session.id;
+
+      // 模拟云电脑休眠（夹具白名单）：STOPPED + 规格快照缺失使唤醒确定性快速失败
+      await db.collection('controllers').updateOne(
+        { _id: oid(fake.base.controllerId) },
+        { $set: { status: 'offline' } },
+      );
+      await db.collection('cloudhosts').updateOne(
+        { _id: oid(hostId) },
+        {
+          $set: {
+            status: 'STOPPED',
+            everReady: true,
+            wakeCount: 0,
+            wakeStartedAt: null,
+            wakeStorageFrom: null,
+            failureReason: null,
+            specCpu: null,
+            specMemoryGi: null,
+            harnessKeys: [],
+          },
+        },
+      );
+      const msgsBefore = await db.collection('acpmessages').countDocuments({ sessionId: oid(sessionId) });
+      const sendOffline = await gqlError(
+        SEND_SESSION_MESSAGE,
+        { sessionId, content: 'offline' },
+        user.token,
+      );
+      expect(sendOffline.message).toBe('CONTROLLER_OFFLINE');
+      expect(sendOffline.code).toBe('CONTROLLER_OFFLINE');
+      expect(await db.collection('acpmessages').countDocuments({ sessionId: oid(sessionId) })).toBe(msgsBefore);
+
+      const sessionsNoWakeBefore = await db.collection('sessions').countDocuments({ botId: oid(botNoWake) });
+      const openNoWake = await gql<{ openBotSession: Record<string, any> }>(
+        OPEN_BOT_SESSION,
+        { botId: botNoWake, forceNew: true },
+        user.token,
+      );
+      expect(openNoWake.openBotSession.errorCode).toBe('CONTROLLER_OFFLINE');
+      expect(openNoWake.openBotSession.errorMessage).toBeTruthy();
+      expect(openNoWake.openBotSession.session).toBeNull();
+      expect(await db.collection('sessions').countDocuments({ botId: oid(botNoWake) })).toBe(sessionsNoWakeBefore);
+
+      const openWakeFail = await gql<{ openBotSession: Record<string, any> }>(
+        OPEN_BOT_SESSION,
+        { botId: botWake, forceNew: true },
+        user.token,
+      );
+      expect(openWakeFail.openBotSession.errorCode).toBe('CLOUD_HOST_WAKE_FAILED');
+      expect(openWakeFail.openBotSession.errorMessage).toBeTruthy();
+      expect(openWakeFail.openBotSession.session).toBeNull();
+      expect(await db.collection('sessions').countDocuments({ botId: oid(botWake) })).toBe(0);
+      expect(await db.collection('cloudhosts').countDocuments({ controllerId: oid(fake.base.controllerId) })).toBe(1);
+      const hostAfter = await db.collection('cloudhosts').findOne({ _id: oid(hostId) });
+      expect(hostAfter).toMatchObject({
+        status: 'FAILED',
+        wakeStartedAt: null,
+        everReady: true,
+      });
+      expect(Number(hostAfter?.wakeCount ?? 0)).toBeGreaterThanOrEqual(1);
+      expect(String(hostAfter?.failureReason ?? '').length).toBeGreaterThan(0);
+
+      // 恢复 RUNNING/online 后关闭会话 → sendSessionMessage 返回 session is ended
+      await db.collection('cloudhosts').updateOne(
+        { _id: oid(hostId) },
+        { $set: { status: 'RUNNING', failureReason: null } },
+      );
+      await db.collection('controllers').updateOne(
+        { _id: oid(fake.base.controllerId) },
+        { $set: { status: 'online' } },
+      );
+      await gql(CLOSE_SESSION, { id: sessionId }, user.token);
+      const endedErr = await gqlError(
+        SEND_SESSION_MESSAGE,
+        { sessionId, content: 'after ended' },
+        user.token,
+      );
+      expect(endedErr.message).toBe('session is ended');
+
+      // 全局工作区 developer 打开项目 Bot → WORKSPACE_READ_ONLY 且不创建会话
+      const teamWdId = await createWorkspace(admin.token, fakeTeam.base.controllerId, {
+        path: `/tmp/bot20-team-${Date.now()}`,
+        workspaceIdHeader: fixture.globalWorkspaceId,
+      });
+      const createdTeam = await gql<{ createBot: { id: string } }>(
+        CREATE_BOT,
+        {
+          input: {
+            scope: 'PROJECT',
+            slug: `p20-team-${Date.now().toString(36)}`,
+            name: '全局只读项目 Bot',
+            controllerId: fakeTeam.base.controllerId,
+            workingDirectoryId: teamWdId,
+            repoWriteAcknowledged: true,
+          },
+        },
+        admin.token,
+        globalHdr,
+      );
+      teamBot = createdTeam.createBot.id;
+      const teamBefore = await db.collection('sessions').countDocuments({ botId: oid(teamBot) });
+      const devOpen = await gql<{ openBotSession: Record<string, any> }>(
+        OPEN_BOT_SESSION,
+        { botId: teamBot, forceNew: false },
+        dev.token,
+        globalHdr,
+      );
+      expect(devOpen.openBotSession.errorCode).toBe('WORKSPACE_READ_ONLY');
+      expect(devOpen.openBotSession.session).toBeNull();
+      expect(await db.collection('sessions').countDocuments({ botId: oid(teamBot) })).toBe(teamBefore);
+    } finally {
+      if (botNoWake) await cleanupBotById(botNoWake);
+      if (botWake) await cleanupBotById(botWake);
+      if (teamBot) await cleanupBotById(teamBot);
+      fake.disconnect();
+      fakeTeam.disconnect();
+      if (HAS_MONGO && hostId) {
+        const db = await getDb();
+        await db.collection('cloudhosts').deleteMany({ controllerId: oid(fake.base.controllerId) });
+      }
+    }
+  });
+
   it('API-BOT21: 仓库知识库 ZAG_BOTS 只读发现与文档浏览', async () => {
     const user = await createFrontUser();
     const fake = await createFakeBotController(user.token, `bot21-${Date.now()}`);
@@ -857,12 +1825,13 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       expect(found?.source).toBe('ZAG_BOTS');
       expect(found?.folder).toBe('ops-bot');
 
-      const children = await gql<{ repoKnowledgeBaseDocumentChildren: Array<{ path: string }> }>(
+      const children = await gql<{ repoKnowledgeBaseDocumentChildren: Array<{ kind: string; path: string }> }>(
         REPO_KB_CHILDREN,
         { id: expectedId },
         user.token,
       );
       expect(children.repoKnowledgeBaseDocumentChildren.map((c) => c.path)).toEqual(['MEMORY.md', 'SOUL.md']);
+      expect(children.repoKnowledgeBaseDocumentChildren.every((c) => c.kind === 'DOCUMENT')).toBe(true);
 
       const doc = await gql<{ repoKnowledgeBaseDocument: { content: string } }>(
         REPO_KB_DOCUMENT,

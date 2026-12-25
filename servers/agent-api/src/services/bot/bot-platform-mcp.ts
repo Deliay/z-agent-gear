@@ -28,14 +28,12 @@ const GROUP_TO_ENSURER: Readonly<Record<string, (userId: string) => Promise<stri
 export async function resolveBotControllerMcpServerIds(
   userId: string,
   enabledToolGroups: readonly string[],
-  opts?: { includeCloudHost?: boolean },
 ): Promise<string[]> {
   const uniqueGroups = new Set(enabledToolGroups);
   const ensurers: Array<(uid: string) => Promise<string>> = [];
 
   for (const [group, ensurer] of Object.entries(GROUP_TO_ENSURER)) {
     if (!uniqueGroups.has(group)) continue;
-    if (group === 'cloud_host' && opts?.includeCloudHost === false) continue;
     ensurers.push(ensurer);
   }
 

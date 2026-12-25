@@ -1286,3 +1286,22 @@ describe('submitSessionReview 错误映射（T-RLH30）', () => {
     expect((notFoundError as GraphQLError).extensions?.code).toBeUndefined();
   });
 });
+
+describe('Query.sessionFileContent Bot 归属校验', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('同工作区非本人 Bot 会话返回 Session not found 且不读取文件', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      chain({ _id: 'sess-1', botId: 'bot-1', userId: 'other-user', controllerId: 'ctrl-1' }),
+    );
+    await expect(
+      sessionResolvers.Query.sessionFileContent(
+        {},
+        { sessionId: 'sess-1', path: 'src/a.ts' },
+        context,
+      ),
+    ).rejects.toThrow('Session not found');
+  });
+});
