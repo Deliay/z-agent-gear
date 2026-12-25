@@ -31,6 +31,7 @@ import { mcpRelayService } from './mcp-relay.js';
 import { connectionFields, disconnectFields } from './socket-diagnostics.js';
 import { ptyRelayService } from './pty-relay.js';
 import { normalizeResourceScopeCapabilities } from './resource-scope-capabilities.js';
+import { normalizeGatewayCapabilities } from './gateway-capabilities.js';
 import { resourceScopeRelayService } from './resource-scope-relay.js';
 
 const CURRENT_MAJOR_VERSION = '2';
@@ -46,6 +47,8 @@ interface RegisterPayload {
   ptyAvailable?: unknown;
   /** 资源进程域能力（不可信载荷，白名单归一化；缺省/非法为 null）。 */
   resourceScopeCapabilities?: unknown;
+  /** 端口网关连接级能力（不可信载荷，白名单归一化；缺省/旧版为双 false，仅内存保存）。 */
+  gatewayCapabilities?: unknown;
 }
 
 /** 事件报文顶层 `sessionId`（string）提取（A2 日志上下文）；缺失/非字符串返回 undefined。 */
@@ -300,6 +303,12 @@ export function createSocketIOServer(
         ptyRelayService.registerControllerSocket(controller._id.toString(), socket);
         // 资源进程域中继：登记控制器 socket（scope:* 下行定向 emit；scope:* 上行按 controllerId 路由）
         resourceScopeRelayService.registerControllerSocket(controller._id.toString(), socket);
+        // 端口网关中继：登记控制器 socket 与连接级能力（仅内存保存，断连即清理）
+        gatewayRelayService.registerControllerSocket(
+          controller._id.toString(),
+          socket,
+          normalizeGatewayCapabilities(payload.gatewayCapabilities),
+        );
 
         // 重连对账：下发权威活跃会话与待清理会话，controller 据此收割孤儿进程（内部容错，不影响注册）
         await acpSessionManager.reconcileOnRegister(socket, controller._id.toString());
@@ -347,6 +356,9 @@ export function createSocketIOServer(
           return;
         }
 
+        if (socket.data.controllerId) {
+          gatewayRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
+        }
         await Controller.deleteOne({ keyId });
         await ControllerKey.deleteOne({ _id: keyId });
         await sessionService.cleanupKey(keyId);
@@ -1107,6 +1119,41 @@ export function createSocketIOServer(
       gatewayRelayService.handleTunnelError(payload.tunnelId, payload.error);
     });
 
+    onEvent(socket, 'port-forward:http:response', async (payload: {
+      requestId?: string;
+      statusCode?: number;
+      headers?: Record<string, string | string[]>;
+      body?: string;
+      error?: string;
+    }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await gatewayRelayService.handleHttpResponse(socket.data.controllerId, socket, payload);
+    });
+
+    onEvent(socket, 'port-forward:ws:opened', async (payload: {
+      streamId?: string;
+      accepted?: boolean;
+      statusCode?: number;
+      headers?: Record<string, string | string[]>;
+      error?: string;
+    }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await gatewayRelayService.handleWsOpened(socket.data.controllerId, socket, payload);
+    });
+
+    // F11 豁免：WS 帧流高频通道不逐条开 span、不打 info 日志（与 port-forward:data 同口径）
+    socket.on('port-forward:ws:data', (payload: { streamId?: string; data?: string; isBinary?: boolean }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      void gatewayRelayService.handleWsData(socket.data.controllerId, socket, payload).catch((err: unknown) => {
+        logger.error({ event: 'port-forward:ws:data', err }, 'ws data relay error');
+      });
+    });
+
+    onEvent(socket, 'port-forward:ws:close', async (payload: { streamId?: string; code?: number; reason?: string }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await gatewayRelayService.handleWsClose(socket.data.controllerId, socket, payload);
+    });
+
     onEvent(socket, 'mcp:request', async (payload: {
       requestId: string;
       sessionId: string;
@@ -1187,6 +1234,7 @@ export function createSocketIOServer(
         // 资源进程域 socket map 注销（仅当映射仍指向本连接；被接管的旧连接不得删除新连接映射）
         if (socket.data.controllerId) {
           resourceScopeRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
+          gatewayRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
         }
         mcpRelayService.handleSocketDisconnect(socket.id);
         acpSessionSyncService.cleanupSocket(socket);

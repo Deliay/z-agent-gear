@@ -301,6 +301,7 @@ describe('SocketIO Client', () => {
           homeDir: '/home/user',
           platform: 'linux',
           ptyAvailable: false,
+          gatewayCapabilities: { concurrentHttp: true, wsProxy: true },
         });
       });
     });
@@ -322,6 +323,7 @@ describe('SocketIO Client', () => {
           homeDir: '/home/user',
           platform: 'linux',
           ptyAvailable: false,
+          gatewayCapabilities: { concurrentHttp: true, wsProxy: true },
         });
       });
     });

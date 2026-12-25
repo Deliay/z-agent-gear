@@ -1,0 +1,387 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { WebSocket, WebSocketServer } from 'ws';
+
+const hoisted = vi.hoisted(() => {
+  const handlers: Array<(channel: string, message: string) => void> = [];
+  const subscriber = {
+    subscribe: vi.fn().mockResolvedValue('OK'),
+    on: vi.fn((event: string, cb: (channel: string, message: string) => void) => {
+      if (event === 'message') handlers.push(cb);
+    }),
+    off: vi.fn(),
+    unsubscribe: vi.fn().mockResolvedValue('OK'),
+    disconnect: vi.fn(),
+  };
+  const redis = {
+    duplicate: vi.fn(() => subscriber),
+    publish: vi.fn(async (_channel: string, _message: string) => 1),
+  };
+  return { handlers, subscriber, redis };
+});
+
+vi.mock('../middleware/redis.js', () => ({
+  getRedisClient: vi.fn(() => hoisted.redis),
+}));
+
+vi.mock('../services/gateway-auth.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/gateway-auth.js')>();
+  return {
+    ...actual,
+    authenticateGatewayRequest: vi.fn(),
+    authorizeControllerGatewayAccess: vi.fn(),
+  };
+});
+
+import { config } from '../config/index.js';
+import {
+  GatewayAccessError,
+  authenticateGatewayRequest,
+  authorizeControllerGatewayAccess,
+  type GatewayAuthorizationGrant,
+} from '../services/gateway-auth.js';
+import {
+  WS_C2S_CHANNEL,
+  WS_S2C_CHANNEL,
+  handleGatewayWsUpgrade,
+} from './gateway-ws-proxy.js';
+
+const CTRL_ID = 'ctrl1';
+const NAME = 'app-main';
+
+let server: http.Server;
+let baseUrl: string;
+const grants: GatewayAuthorizationGrant = {
+  controller: { id: CTRL_ID, userId: 'user1', tenantId: 'tenant1', workspaceId: 'ws1' },
+  gateway: { id: 'gw1', controllerId: CTRL_ID, name: NAME, port: 5173, status: 'active', tenantId: 'tenant1' },
+  preview: null,
+};
+
+function publishedOn(channel: string, from = 0): Array<Record<string, any>> {
+  return hoisted.redis.publish.mock.calls
+    .slice(from)
+    .filter((call) => call[0] === channel)
+    .map((call) => JSON.parse(call[1] as string));
+}
+
+async function waitForPublish(
+  channel: string,
+  predicate: (payload: Record<string, any>) => boolean = () => true,
+  from = 0,
+  timeoutMs = 1500,
+): Promise<Record<string, any>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = publishedOn(channel, from).find(predicate);
+    if (found) return found;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`timeout waiting for publish on ${channel}`);
+}
+
+function emitS2c(payload: Record<string, unknown>): void {
+  for (const handler of [...hoisted.handlers]) {
+    handler(WS_S2C_CHANNEL, JSON.stringify(payload));
+  }
+}
+
+interface OpenResult {
+  ws?: WebSocket;
+  statusCode?: number;
+  body?: string;
+  reason?: string;
+  headers?: Record<string, string | string[] | undefined>;
+}
+
+function openWs(
+  path: string,
+  options: {
+    headers?: Record<string, string>;
+    protocols?: string[];
+  } = {},
+): Promise<OpenResult> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`${baseUrl}${path}`, options.protocols, {
+      headers: options.headers ?? {},
+    });
+    let settled = false;
+    const done = (value: OpenResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    ws.on('open', () => {
+      done({ ws });
+    });
+    ws.on('unexpected-response', (req, res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      res.on('end', () => {
+        done({
+          statusCode: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+          reason: res.statusMessage,
+        });
+        req.destroy();
+        ws.terminate();
+      });
+    });
+    ws.on('error', () => {
+      // 如果已经收到 unexpected-response，不用重复 resolve；否则也返回错误状态
+      setTimeout(() => done({ statusCode: 0, body: 'error' }), 20);
+    });
+    setTimeout(() => done({ statusCode: 0, body: 'timeout' }), 2000);
+  });
+}
+
+async function openAccepted(
+  path = `/api/gateway/${CTRL_ID}/${NAME}/hmr?token=abc&__zag_preview=1`,
+  headers: Record<string, string> = { Authorization: 'Bearer user-jwt' },
+  protocols?: string[],
+): Promise<{ ws: WebSocket; streamId: string; openPayload: Record<string, any>; from: number }> {
+  const from = hoisted.redis.publish.mock.calls.length;
+  const resultPromise = openWs(path, { headers, protocols });
+  const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+  emitS2c({
+    type: 'opened',
+    streamId: openPayload.streamId,
+    accepted: true,
+    headers: { 'sec-websocket-protocol': protocols?.[0] },
+  });
+  const result = await resultPromise;
+  if (!result.ws) throw new Error(`ws not opened: ${JSON.stringify(result)}`);
+  return { ws: result.ws, streamId: openPayload.streamId, openPayload, from };
+}
+
+beforeAll(async () => {
+  server = http.createServer((_req, res) => {
+    res.end('ok');
+  });
+  server.on('upgrade', (req, socket, head) => {
+    void handleGatewayWsUpgrade(req, socket, head).catch(() => {
+      socket.destroy();
+    });
+  });
+  server.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  server.closeAllConnections?.();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  hoisted.redis.publish.mockImplementation(async () => 1);
+  vi.mocked(authenticateGatewayRequest).mockResolvedValue({
+    id: 'user1',
+    username: 'userA',
+    tenantId: 'tenant1',
+  });
+  vi.mocked(authorizeControllerGatewayAccess).mockResolvedValue(grants);
+  config.gatewayWsHandshakeTimeoutMs = 5000;
+  config.gatewayWsIdleTimeoutMs = 600_000;
+  config.gatewayWsMaxPerController = 16;
+});
+
+afterEach(() => {
+  config.gatewayWsHandshakeTimeoutMs = 5000;
+  config.gatewayWsIdleTimeoutMs = 600_000;
+  config.gatewayWsMaxPerController = 16;
+});
+
+describe('gateway ws proxy (Issue #891)', () => {
+  it('returns false for non-target paths', async () => {
+    const fakeSocket = { write: vi.fn(), destroy: vi.fn(), destroyed: false } as any;
+    const matched = await handleGatewayWsUpgrade(
+      { url: '/other-path', headers: {} } as any,
+      fakeSocket,
+      Buffer.alloc(0),
+    );
+    expect(matched).toBe(false);
+    expect(hoisted.redis.publish).not.toHaveBeenCalled();
+  });
+
+  it('rejects anonymous (401), forbidden (403), gateway not found (404)', async () => {
+    vi.mocked(authenticateGatewayRequest).mockResolvedValueOnce(null);
+    const anon = await openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`);
+    expect(anon.statusCode).toBe(401);
+    expect(JSON.parse(anon.body!)).toEqual({ error: 'Not authenticated' });
+
+    vi.mocked(authorizeControllerGatewayAccess).mockRejectedValueOnce(
+      new GatewayAccessError(403, 'Forbidden', 'tenant_mismatch'),
+    );
+    const forbidden = await openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`);
+    expect(forbidden.statusCode).toBe(403);
+    expect(JSON.parse(forbidden.body!)).toEqual({ error: 'Forbidden' });
+
+    vi.mocked(authorizeControllerGatewayAccess).mockRejectedValueOnce(
+      new GatewayAccessError(404, 'Gateway not found or not active', 'gateway_not_found'),
+    );
+    const missing = await openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`);
+    expect(missing.statusCode).toBe(404);
+    expect(JSON.parse(missing.body!)).toEqual({ error: 'Gateway not found or not active' });
+    expect(hoisted.redis.publish).not.toHaveBeenCalled();
+  });
+
+  it('rejects old agent-gear immediately with 501 WS_PROXY_UNSUPPORTED and strips internal query', async () => {
+    const from = hoisted.redis.publish.mock.calls.length;
+    const promise = openWs(
+      `/api/gateway/${CTRL_ID}/${NAME}/hmr?token=abc&__zag_preview=1&__zag_pt=secret`,
+      {
+        headers: {
+          Authorization: 'Bearer user-jwt',
+          Cookie: 'token=user-jwt',
+          'X-Zag-Preview': '1',
+          'X-Zag-Preview-Token': 'secret',
+          'Sec-WebSocket-Protocol': 'vite-hmr',
+        },
+        protocols: ['vite-hmr'],
+      },
+    );
+    const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+    expect(openPayload).toMatchObject({
+      type: 'open',
+      controllerId: CTRL_ID,
+      port: 5173,
+      path: '/hmr?token=abc',
+      protocols: ['vite-hmr'],
+    });
+    expect(openPayload.headers['x-zag-preview']).toBeUndefined();
+    expect(openPayload.headers.cookie).toBe('token=user-jwt');
+    expect(openPayload.headers.authorization).toBe('Bearer user-jwt');
+    expect(openPayload.headers.host).toBeUndefined();
+    expect(openPayload._meta).toBeDefined();
+
+    const startedAt = Date.now();
+    emitS2c({
+      type: 'opened',
+      streamId: openPayload.streamId,
+      accepted: false,
+      statusCode: 501,
+      error: 'WS_PROXY_UNSUPPORTED',
+    });
+    const result = await promise;
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+    expect(result.statusCode).toBe(501);
+    expect(result.headers?.['x-zag-error']).toBe('WS_PROXY_UNSUPPORTED');
+    expect(result.body).toContain('WS_PROXY_UNSUPPORTED');
+  });
+
+  it('returns 502 when handshake times out (offline controller)', async () => {
+    config.gatewayWsHandshakeTimeoutMs = 40;
+    const result = await openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+    });
+    expect(result.statusCode).toBe(502);
+    expect(JSON.parse(result.body!)).toEqual({ error: 'Bad gateway' });
+  });
+
+  it('relays 101 bidirectional text/binary frames, protocol negotiation and symmetric close', async () => {
+    const { ws, streamId, openPayload, from } = await openAccepted(
+      `/api/gateway/${CTRL_ID}/${NAME}/hmr?token=abc&__zag_preview=1`,
+      { Authorization: 'Bearer user-jwt' },
+      ['vite-hmr'],
+    );
+    expect(ws.protocol).toBe('vite-hmr');
+
+    const inbound: Array<{ data: Buffer; isBinary: boolean }> = [];
+    ws.on('message', (data, isBinary) => {
+      inbound.push({ data: Buffer.from(data as Buffer), isBinary });
+    });
+
+    ws.send('{"type":"ping"}');
+    ws.send(Buffer.from([0, 1, 2, 255]));
+    const dataMessages = await (async () => {
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        const msgs = publishedOn(WS_C2S_CHANNEL, from).filter(
+          (p) => p.type === 'data' && p.streamId === streamId,
+        );
+        if (msgs.length >= 2) return msgs;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      throw new Error('timeout waiting for c2s data');
+    })();
+    expect(Buffer.from(dataMessages[0]!.data, 'base64').toString('utf8')).toBe('{"type":"ping"}');
+    expect(dataMessages[0]!.isBinary).toBe(false);
+    expect(Buffer.from(dataMessages[1]!.data, 'base64')).toEqual(Buffer.from([0, 1, 2, 255]));
+    expect(dataMessages[1]!.isBinary).toBe(true);
+
+    emitS2c({
+      type: 'data',
+      streamId,
+      data: Buffer.from('{"type":"pong"}').toString('base64'),
+      isBinary: false,
+    });
+    emitS2c({
+      type: 'data',
+      streamId,
+      data: Buffer.from([9, 8, 7]).toString('base64'),
+      isBinary: true,
+    });
+    await vi.waitFor(() => {
+      expect(inbound.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(inbound[0]!.data.toString('utf8')).toBe('{"type":"pong"}');
+    expect(inbound[0]!.isBinary).toBe(false);
+    expect(inbound[1]!.data).toEqual(Buffer.from([9, 8, 7]));
+    expect(inbound[1]!.isBinary).toBe(true);
+
+    const closeWait = new Promise<void>((resolve) => ws.once('close', () => resolve()));
+    ws.close(1000, 'bye');
+    const closeMsg = await waitForPublish(
+      WS_C2S_CHANNEL,
+      (p) => p.type === 'close' && p.streamId === streamId,
+      from,
+    );
+    expect(closeMsg.code).toBe(1000);
+    emitS2c({ type: 'close', streamId, code: 1000, reason: 'bye' });
+    await closeWait;
+  });
+
+  it('enforces per-controller concurrent limit and releases quota on close', async () => {
+    config.gatewayWsMaxPerController = 2;
+    const first = await openAccepted();
+    const second = await openAccepted();
+    const third = await openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+    });
+    expect(third.statusCode).toBe(429);
+    expect(JSON.parse(third.body!)).toEqual({ error: 'Too many connections' });
+
+    first.ws.close();
+    await vi.waitFor(() => {
+      expect(hoisted.redis.publish.mock.calls.some((call) => {
+        if (call[0] !== WS_C2S_CHANNEL) return false;
+        const payload = JSON.parse(call[1] as string);
+        return payload.type === 'close' && payload.streamId === first.streamId;
+      })).toBe(true);
+    });
+    const fourth = await openAccepted();
+    expect(fourth.ws.readyState).toBe(WebSocket.OPEN);
+    second.ws.close();
+    fourth.ws.close();
+  });
+
+  it('recycles idle ws connections after idle timeout', async () => {
+    config.gatewayWsIdleTimeoutMs = 60;
+    const { ws, streamId, from } = await openAccepted();
+    const closed = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
+    const code = await closed;
+    expect([1000, 1001, 1006]).toContain(code);
+    const closeMsg = await waitForPublish(
+      WS_C2S_CHANNEL,
+      (p) => p.type === 'close' && p.streamId === streamId,
+      from,
+    );
+    expect(closeMsg.reason).toBe('idle_timeout');
+  });
+});
+
+// Keep WebSocketServer reference used for typing clarity
+void WebSocketServer;

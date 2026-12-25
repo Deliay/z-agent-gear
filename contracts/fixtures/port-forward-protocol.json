@@ -1,0 +1,49 @@
+{
+  "modernHttpRequest": {
+    "requestId": "req-1",
+    "port": 3000,
+    "method": "POST",
+    "path": "/echo?x=1&y=2",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "eyJoZWxsbyI6IndvcmxkIn0="
+  },
+  "modernHttpResponse": {
+    "requestId": "req-1",
+    "statusCode": 200,
+    "headers": {
+      "content-type": "application/json",
+      "set-cookie": ["a=1", "b=2"]
+    },
+    "body": "eyJvayI6dHJ1ZX0="
+  },
+  "wsOpen": {
+    "type": "open",
+    "streamId": "stream-1",
+    "controllerId": "ctrl-1",
+    "port": 3000,
+    "path": "/hmr?token=abc",
+    "headers": {
+      "origin": "http://localhost:5173"
+    },
+    "protocols": ["vite-hmr"]
+  },
+  "wsOpened": {
+    "streamId": "stream-1",
+    "accepted": true,
+    "headers": {
+      "sec-websocket-protocol": "vite-hmr"
+    }
+  },
+  "wsData": {
+    "streamId": "stream-1",
+    "data": "eyJ0eXBlIjoicGluZyJ9",
+    "isBinary": false
+  },
+  "wsClose": {
+    "streamId": "stream-1",
+    "code": 1000,
+    "reason": "bye"
+  }
+}

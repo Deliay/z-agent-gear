@@ -228,4 +228,31 @@ export const config = {
     'WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS',
     10_000,
   ),
+  // 端口网关预览令牌与 WS/响应上限（Issue #891；严格正整数，非法 fail-fast）
+  gatewayPreviewSecret: process.env.GATEWAY_PREVIEW_SECRET || '',
+  gatewayPreviewTokenTtlSeconds: toPositiveIntStrict(
+    process.env.GATEWAY_PREVIEW_TOKEN_TTL_SECONDS,
+    'GATEWAY_PREVIEW_TOKEN_TTL_SECONDS',
+    7_200,
+  ),
+  gatewayWsHandshakeTimeoutMs: toPositiveIntStrict(
+    process.env.GATEWAY_WS_HANDSHAKE_TIMEOUT_MS,
+    'GATEWAY_WS_HANDSHAKE_TIMEOUT_MS',
+    5_000,
+  ),
+  gatewayWsIdleTimeoutMs: toPositiveIntStrict(
+    process.env.GATEWAY_WS_IDLE_TIMEOUT_MS,
+    'GATEWAY_WS_IDLE_TIMEOUT_MS',
+    600_000,
+  ),
+  gatewayWsMaxPerController: toPositiveIntStrict(
+    process.env.GATEWAY_WS_MAX_PER_CONTROLLER,
+    'GATEWAY_WS_MAX_PER_CONTROLLER',
+    16,
+  ),
+  gatewayMaxResponseBytes: toPositiveIntStrict(
+    process.env.GATEWAY_MAX_RESPONSE_BYTES,
+    'GATEWAY_MAX_RESPONSE_BYTES',
+    20 * 1024 * 1024,
+  ),
 };

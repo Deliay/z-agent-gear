@@ -36,6 +36,7 @@
     "pino": "^10.4.0",
     "smol-toml": "^1.6.1",
     "socket.io-client": "^4.8.1",
+    "ws": "^8.18.0",
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {
@@ -43,6 +44,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.8.0",
+    "@types/ws": "^8.5.12",
     "@vitest/coverage-v8": "^4.1.6",
     "socket.io": "^4.8.4",
     "tsx": "^4.22.1",

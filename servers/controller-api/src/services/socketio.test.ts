@@ -16,6 +16,21 @@ vi.mock('./resource-scope-relay.js', () => ({
   },
 }));
 
+vi.mock('./gateway-relay.js', () => ({
+  gatewayRelayService: {
+    registerControllerSocket: vi.fn(),
+    unregisterControllerSocket: vi.fn(),
+    handleTunnelCreated: vi.fn(),
+    handleTunnelData: vi.fn().mockResolvedValue(undefined),
+    handleTunnelClose: vi.fn(),
+    handleTunnelError: vi.fn(),
+    handleHttpResponse: vi.fn().mockResolvedValue(undefined),
+    handleWsOpened: vi.fn().mockResolvedValue(undefined),
+    handleWsData: vi.fn().mockResolvedValue(undefined),
+    handleWsClose: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
 const mockRedis = {
   publish: vi.fn().mockResolvedValue(1),
   lrange: vi.fn().mockResolvedValue([]),
@@ -87,6 +102,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import bcrypt from 'bcryptjs';
 import { createTestLogger } from '../observability/testing.js';
 import { resourceScopeRelayService } from './resource-scope-relay.js';
+import { gatewayRelayService } from './gateway-relay.js';
 
 const fixturePath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1205,6 +1221,127 @@ describe('register.resourceScopeCapabilities 归一化与 scope 中继接线（T
     mockSocket._trigger('disconnect', 'transport close');
     await vi.waitFor(() => {
       expect(resourceScopeRelayService.unregisterControllerSocket).toHaveBeenCalledWith('ctrl123', mockSocket);
+    });
+  });
+});
+
+describe('register.gatewayCapabilities 归一化与端口网关中继接线（Issue #891）', () => {
+  async function registerWithGateway(payloadExtra: Record<string, unknown>) {
+    const mockSocket = createMockSocket();
+    const mockIO = createMockIO();
+    vi.mocked(lookupKey).mockResolvedValue({
+      keyId: 'key123',
+      keyHash: 'hashed-key',
+      userId: 'user1',
+      status: 'active',
+      type: 'local',
+    } as never);
+    vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
+    vi.mocked(sessionService.takeoverSession).mockResolvedValue(null);
+    vi.mocked(Controller.findOneAndUpdate).mockResolvedValue({
+      _id: { toString: () => 'ctrl123' },
+    } as never);
+    vi.mocked(ControllerKey.updateOne).mockResolvedValue({} as never);
+
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(mockSocket);
+    mockSocket._trigger('register', {
+      key: 'zag_k_1_abc123',
+      hostname: 'dev-machine',
+      version: '2.0.0',
+      ...payloadExtra,
+    });
+    await vi.waitFor(() => {
+      expect(gatewayRelayService.registerControllerSocket).toHaveBeenCalled();
+    });
+    return mockSocket;
+  }
+
+  it('新版上报 gatewayCapabilities 归一化后注册到连接内存表', async () => {
+    const socket = await registerWithGateway({
+      gatewayCapabilities: { concurrentHttp: true, wsProxy: true },
+    });
+    expect(gatewayRelayService.registerControllerSocket).toHaveBeenCalledWith(
+      'ctrl123',
+      socket,
+      { concurrentHttp: true, wsProxy: true },
+    );
+  });
+
+  it('旧版缺省/非法 gatewayCapabilities 归一为双 false', async () => {
+    const legacy = await registerWithGateway({});
+    expect(gatewayRelayService.registerControllerSocket).toHaveBeenCalledWith(
+      'ctrl123',
+      legacy,
+      { concurrentHttp: false, wsProxy: false },
+    );
+    vi.mocked(gatewayRelayService.registerControllerSocket).mockClear();
+    const invalid = await registerWithGateway({
+      gatewayCapabilities: { concurrentHttp: 'true', wsProxy: 1 },
+    });
+    expect(gatewayRelayService.registerControllerSocket).toHaveBeenCalledWith(
+      'ctrl123',
+      invalid,
+      { concurrentHttp: false, wsProxy: false },
+    );
+  });
+
+  it('port-forward:http:response / ws:* 上行事件转发到 relay；未认证忽略', async () => {
+    const socket = await registerWithGateway({});
+    socket._trigger('port-forward:http:response', {
+      requestId: 'req-1', statusCode: 200, headers: {}, body: 'ok',
+    });
+    socket._trigger('port-forward:ws:opened', {
+      streamId: 's1', accepted: true, headers: { 'sec-websocket-protocol': 'vite-hmr' },
+    });
+    socket._trigger('port-forward:ws:data', { streamId: 's1', data: 'AA==', isBinary: true });
+    socket._trigger('port-forward:ws:close', { streamId: 's1', code: 1000, reason: 'bye' });
+    await vi.waitFor(() => {
+      expect(gatewayRelayService.handleHttpResponse).toHaveBeenCalledWith(
+        'ctrl123',
+        socket,
+        expect.objectContaining({ requestId: 'req-1' }),
+      );
+      expect(gatewayRelayService.handleWsOpened).toHaveBeenCalledWith(
+        'ctrl123',
+        socket,
+        expect.objectContaining({ streamId: 's1', accepted: true }),
+      );
+      expect(gatewayRelayService.handleWsData).toHaveBeenCalledWith(
+        'ctrl123',
+        socket,
+        expect.objectContaining({ streamId: 's1', isBinary: true }),
+      );
+      expect(gatewayRelayService.handleWsClose).toHaveBeenCalledWith(
+        'ctrl123',
+        socket,
+        expect.objectContaining({ streamId: 's1', code: 1000 }),
+      );
+    });
+
+    vi.clearAllMocks();
+    const anon = createMockSocket();
+    const mockIO = createMockIO();
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(anon);
+    anon._trigger('port-forward:http:response', { requestId: 'req-2' });
+    anon._trigger('port-forward:ws:opened', { streamId: 's2' });
+    anon._trigger('port-forward:ws:data', { streamId: 's2' });
+    anon._trigger('port-forward:ws:close', { streamId: 's2' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(gatewayRelayService.handleHttpResponse).not.toHaveBeenCalled();
+    expect(gatewayRelayService.handleWsOpened).not.toHaveBeenCalled();
+    expect(gatewayRelayService.handleWsData).not.toHaveBeenCalled();
+    expect(gatewayRelayService.handleWsClose).not.toHaveBeenCalled();
+  });
+
+  it('disconnect 注销 gateway relay 控制器 socket（带 socket 所有权判定）', async () => {
+    const socket = await registerWithGateway({});
+    socket._trigger('disconnect', 'transport close');
+    await vi.waitFor(() => {
+      expect(gatewayRelayService.unregisterControllerSocket).toHaveBeenCalledWith('ctrl123', socket);
     });
   });
 });
