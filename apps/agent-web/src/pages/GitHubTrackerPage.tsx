@@ -174,12 +174,13 @@ export default function GitHubTrackerPage() {
     (accountsLoading && !accountsData) || (contextLoading && !contextRepoData && Boolean(context))
   const loadError = accountsError ?? contextError
   const loadErrorInfo = loadError ? extractGitHubTrackerError(loadError) : null
-  const managementLink = loadErrorInfo
-    ? resolveGitHubManagementUrl(
-        loadErrorInfo,
-        managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
-      ) ?? null
-    : null
+  const managementLink =
+    loadErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT'
+      ? resolveGitHubManagementUrl(
+          loadErrorInfo,
+          managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
+        ) ?? null
+      : null
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-background" data-testid="github-tracker-page">
@@ -295,6 +296,26 @@ export default function GitHubTrackerPage() {
           <div className="space-y-3 p-6" aria-busy="true" data-testid="github-page-loading">
             <div className="h-6 w-48 animate-pulse rounded bg-muted" />
             <div className="h-40 w-full animate-pulse rounded-lg bg-muted" />
+          </div>
+        ) : loadErrorInfo && repoOptions.length === 0 ? (
+          <div
+            className="flex h-full min-h-0 flex-col items-center justify-center gap-3 p-6 text-center"
+            role="alert"
+            data-testid="github-page-error-state"
+          >
+            <GitPullRequest className="size-8 text-muted-foreground/50" aria-hidden />
+            <p className="text-sm font-medium text-foreground">仓库列表加载失败</p>
+            <p className="max-w-md text-xs text-muted-foreground wrap-anywhere">{loadErrorInfo.message}</p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                void refetchAccounts()
+                if (context) void refetchContextRepo()
+              }}
+            >
+              重试
+            </Button>
           </div>
         ) : explicitRepoUnauthorized ? (
           <div

@@ -309,14 +309,17 @@ export function serializeGitHubTrackerSearchParams(input: GitHubTrackerSearchPar
   return params.toString()
 }
 
-/** 反馈补充说明草稿 key：会话页签、项目 PR 详情与会话彼此隔离。 */
+/** 反馈补充说明草稿 key：按会话 + 仓库 + PR 号隔离，同会话换 PR/仓库不串草稿。 */
 export function prFeedbackDraftKey(input: {
   sessionId?: string | null
   repoFullName: string
   pullRequestNumber: number
 }): string {
-  if (input.sessionId) return `zag:github-pr-feedback-draft:session:${input.sessionId}`
-  return `zag:github-pr-feedback-draft:repo:${input.repoFullName.toLowerCase()}:pr:${input.pullRequestNumber}`
+  const repo = input.repoFullName.toLowerCase()
+  if (input.sessionId) {
+    return `zag:github-pr-feedback-draft:session:${input.sessionId}:repo:${repo}:pr:${input.pullRequestNumber}`
+  }
+  return `zag:github-pr-feedback-draft:repo:${repo}:pr:${input.pullRequestNumber}`
 }
 
 const READ_ONLY_REASON_MESSAGES: Record<SessionReadOnlyReason, string> = {

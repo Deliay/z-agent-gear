@@ -18,6 +18,7 @@ import type {
 import type { SessionReadOnlyReason } from '@/graphql/types'
 import {
   extractGitHubTrackerError,
+  resolveGitHubManagementUrl,
 } from '@/lib/github-tracker-errors'
 import {
   EMPTY_PR_FEEDBACK_SELECTION,
@@ -36,6 +37,8 @@ export interface PrDetailPanelProps {
   readOnlyReason?: SessionReadOnlyReason | null
   sessionStatus?: string
   workspaceReadOnly?: boolean
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的账号安装兜底地址 */
+  managementUrlFallback?: string | null
   /** 低频静默刷新间隔；0 关闭（测试/配置可关闭） */
   pollingIntervalMs?: number
 }
@@ -45,6 +48,7 @@ export default function PrDetailPanel({
   readOnlyReason = null,
   sessionStatus = '',
   workspaceReadOnly = false,
+  managementUrlFallback = null,
   pollingIntervalMs = 30000,
 }: PrDetailPanelProps) {
   const previewStore = usePreviewStore(sessionId)
@@ -53,6 +57,7 @@ export default function PrDetailPanel({
   )
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [refreshManagementUrl, setRefreshManagementUrl] = useState<string | null>(null)
   const [selection, setSelection] = useState<PrFeedbackSelection>(EMPTY_PR_FEEDBACK_SELECTION)
   const detailKeyRef = useRef<string | null>(null)
 
@@ -75,6 +80,19 @@ export default function PrDetailPanel({
   const detail = data?.sessionPullRequestDetails ?? null
   const detailErrorInfo = error ? extractGitHubTrackerError(error) : null
   const refreshingState = refreshing || networkStatus === 4
+  const managementLinkForInfo = useCallback(
+    (info: ReturnType<typeof extractGitHubTrackerError> | null): string | null => {
+      if (!info || info.code !== 'GITHUB_SCOPE_INSUFFICIENT') return null
+      return (
+        resolveGitHubManagementUrl(
+          info,
+          managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
+        ) ?? null
+      )
+    },
+    [managementUrlFallback],
+  )
+  const detailManagementLink = managementLinkForInfo(detailErrorInfo)
 
   useEffect(() => {
     if (!detail) {
@@ -92,15 +110,18 @@ export default function PrDetailPanel({
     if (refreshing) return
     setRefreshing(true)
     setRefreshError(null)
+    setRefreshManagementUrl(null)
     try {
       const result = await refetch()
       if (result.error) throw result.error
     } catch (err) {
-      setRefreshError(extractGitHubTrackerError(err).message)
+      const info = extractGitHubTrackerError(err)
+      setRefreshError(info.message)
+      setRefreshManagementUrl(managementLinkForInfo(info))
     } finally {
       setRefreshing(false)
     }
-  }, [refetch, refreshing])
+  }, [managementLinkForInfo, refetch, refreshing])
 
   const [dispatchPrFeedback] = useMutation<
     DispatchPrFeedbackToSessionMutation,
@@ -155,23 +176,38 @@ export default function PrDetailPanel({
     [readOnlyReason, sessionStatus, workspaceReadOnly],
   )
 
-  if (loading && !data?.sessionPullRequestDetails) {
+  const detailMissing = !data?.sessionPullRequestDetails
+
+  if (error && detailMissing) {
+    return (
+      <div className="flex flex-col gap-2 p-4 text-sm" role="alert" data-testid="pr-detail-error">
+        <p className="text-destructive-text wrap-anywhere">{detailErrorInfo?.message ?? 'PR 详情加载失败'}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => void refreshDetail()}>
+            重试
+          </Button>
+          {detailManagementLink && (
+            <a
+              href={detailManagementLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs text-info-text underline"
+              data-testid="pr-detail-management-link"
+            >
+              前往更新 GitHub 授权
+            </a>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  if (loading && detailMissing) {
     return (
       <div className="animate-pulse space-y-3 p-4" data-testid="pr-detail-skeleton">
         <div className="h-5 w-2/3 rounded bg-muted" />
         <div className="h-4 w-1/3 rounded bg-muted" />
         <div className="h-32 w-full rounded bg-muted" />
-      </div>
-    )
-  }
-
-  if (error && !data) {
-    return (
-      <div className="flex flex-col gap-2 p-4 text-sm" role="alert" data-testid="pr-detail-error">
-        <p className="text-destructive-text wrap-anywhere">{detailErrorInfo?.message ?? 'PR 详情加载失败'}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => void refreshDetail()}>
-          重试
-        </Button>
       </div>
     )
   }
@@ -195,6 +231,8 @@ export default function PrDetailPanel({
     repoFullName: detail.repoFullName,
     pullRequestNumber: detail.pullRequest.number,
   })
+  const inlineRefreshError = refreshError ?? (error ? detailErrorInfo?.message ?? 'PR 详情刷新失败' : null)
+  const inlineRefreshManagementUrl = refreshError ? refreshManagementUrl : detailManagementLink
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="pr-detail-panel">
@@ -244,7 +282,8 @@ export default function PrDetailPanel({
           selectionDisabled={Boolean(feedbackReadOnlyReason)}
           onRefresh={() => void refreshDetail()}
           refreshing={refreshingState}
-          refreshError={refreshError ?? (error ? detailErrorInfo?.message ?? 'PR 详情刷新失败' : null)}
+          refreshError={inlineRefreshError}
+          refreshManagementUrl={inlineRefreshManagementUrl}
           feedbackSlot={
             <PrFeedbackSelector
               detail={detail}
@@ -253,6 +292,7 @@ export default function PrDetailPanel({
               draftKey={draftKey}
               readOnlyReason={feedbackReadOnlyReason}
               deliveryBusy={refreshing}
+              managementUrlFallback={managementUrlFallback}
               onDispatch={handleDispatch}
               onRefresh={refreshDetail}
               onSuccess={handleFeedbackSuccess}

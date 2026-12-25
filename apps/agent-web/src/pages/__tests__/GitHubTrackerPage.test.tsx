@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import GitHubTrackerPage from '../GitHubTrackerPage'
 import { GET_GITHUB_ACCOUNTS } from '@/graphql/queries'
@@ -376,13 +376,69 @@ describe('GitHubTrackerPage', () => {
       },
     })
     renderPage('/github')
-    expect(await screen.findByTestId('github-page-load-error')).toHaveTextContent('GitHub 授权权限不足')
-    expect(screen.getByText('前往更新 GitHub 授权')).toHaveAttribute(
+    const banner = await screen.findByTestId('github-page-load-error')
+    expect(banner).toHaveTextContent('GitHub 授权权限不足')
+    expect(within(banner).getByText('前往更新 GitHub 授权')).toHaveAttribute(
       'href',
       'https://github.com/settings/installations/123',
     )
-    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    fireEvent.click(within(banner).getByRole('button', { name: '重试' }))
     expect(accountsRefetch).toHaveBeenCalled()
+  })
+
+  it('加载失败且无仓库时不渲染空态：展示可重试错误态；限流即使有账号兜底地址也不渲染授权链接', async () => {
+    setupQueries({
+      accounts: accountsData.githubAccounts,
+      accountsError: {
+        graphQLErrors: [
+          {
+            message: 'rate',
+            extensions: { code: 'GITHUB_RATE_LIMITED', retryAfterSeconds: 17 },
+          },
+        ],
+      },
+    })
+    renderPage('/github')
+    const banner = await screen.findByTestId('github-page-load-error')
+    expect(banner).toHaveTextContent('GitHub 请求过于频繁')
+    expect(banner).toHaveTextContent('17')
+    expect(screen.queryByText('前往更新 GitHub 授权')).toBeNull()
+    expect(screen.queryByText('暂无可浏览的 GitHub 仓库')).toBeNull()
+    // 已有缓存仓库池时保留页面内容与错误横幅，不阻塞展示
+    expect(screen.getByTestId('mock-panel')).toBeInTheDocument()
+  })
+
+  it('仓库池为空且加载失败展示错误态（非空态）；GH_UNAVAILABLE/工作目录不存在不渲染授权链接', async () => {
+    setupQueries({
+      accounts: [],
+      accountsError: {
+        graphQLErrors: [
+          {
+            message: 'gh unavailable',
+            extensions: { code: 'GITHUB_GH_UNAVAILABLE', managementUrl: 'https://github.com/settings/installations/123' },
+          },
+        ],
+      },
+    })
+    const first = renderPage('/github')
+    expect(await screen.findByTestId('github-page-error-state')).toHaveTextContent('仓库列表加载失败')
+    expect(screen.getByTestId('github-page-error-state')).toHaveTextContent('本地只读来源不可用')
+    expect(screen.queryByText('暂无可浏览的 GitHub 仓库')).toBeNull()
+    expect(screen.queryByText('前往更新 GitHub 授权')).toBeNull()
+    fireEvent.click(within(screen.getByTestId('github-page-error-state')).getByRole('button', { name: '重试' }))
+    expect(accountsRefetch).toHaveBeenCalled()
+    first.unmount()
+
+    setupQueries({
+      accounts: [],
+      contextRepo: null,
+      contextError: new Error('Working directory not found'),
+    })
+    renderPage('/github?controllerId=ctrl-1&workingDirectoryId=wd-1')
+    const contextErrorState = await screen.findByTestId('github-page-error-state')
+    expect(contextErrorState).toHaveTextContent('工作目录不存在或不可见')
+    expect(screen.queryByText('暂无可浏览的 GitHub 仓库')).toBeNull()
+    expect(screen.queryByText('前往更新 GitHub 授权')).toBeNull()
   })
 
   it('初始加载展示骨架而非空态', () => {

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { GraphQLError } from 'graphql';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockLink } from '@apollo/client/testing';
@@ -482,23 +483,67 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     expect(screen.queryByTestId('git-open-pr-details')).not.toBeInTheDocument();
   });
 
-  it('PR 详情汇总加载失败展示内联错误且不阻塞 Git 面板其余区域', async () => {
+  it('PR 详情汇总加载失败展示内联错误且不阻塞 Git 面板其余区域；非权限错误不显示授权链接', async () => {
     const [prMock, ...rest] = baseMocks();
+    const managementUrlFallback = 'https://github.com/settings/installations/123';
     renderPanel(
-      {},
+      { managementUrlFallback },
       [
         { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
         {
           request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
-          result: { errors: [{ message: 'rate limited', extensions: { code: 'GITHUB_RATE_LIMITED' } }] },
+          error: new GraphQLError('rate limited', { extensions: { code: 'GITHUB_RATE_LIMITED' } }),
         },
         ...rest,
       ],
     );
     expect(await screen.findByTestId('git-pr-summary-error')).toHaveTextContent('CI 与 Review 汇总加载失败');
+    expect(screen.queryByTestId('git-pr-summary-management-link')).toBeNull();
     expect(screen.getByTestId('git-view-pr')).toHaveTextContent('查看 PR #9');
     expect(screen.getByTestId('git-refresh')).toBeInTheDocument();
     expect(screen.getByTestId('git-open-pr-details')).toBeInTheDocument();
+  });
+
+  it('PR 详情汇总权限不足时展示授权更新链接（优先 extensions.managementUrl，缺失用兜底）', async () => {
+    const fallback = 'https://github.com/settings/installations/123';
+    const [prMock, ...rest] = baseMocks();
+    const first = renderPanel(
+      { managementUrlFallback: fallback },
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+          error: new GraphQLError('forbidden', {
+            extensions: {
+              code: 'GITHUB_SCOPE_INSUFFICIENT',
+              managementUrl: 'https://github.com/settings/installations/ext',
+            },
+          }),
+        },
+        ...rest,
+      ],
+    );
+    const link = await screen.findByTestId('git-pr-summary-management-link');
+    expect(link).toHaveAttribute('href', 'https://github.com/settings/installations/ext');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    first.unmount();
+
+    renderPanel(
+      { managementUrlFallback: fallback },
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+          error: new GraphQLError('forbidden', {
+            extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' },
+          }),
+        },
+        ...rest,
+      ],
+    );
+    const fallbackLink = await screen.findByTestId('git-pr-summary-management-link');
+    expect(fallbackLink).toHaveAttribute('href', fallback);
   });
 
   it('MM 文件：选中未暂存侧暂存后自动切到已暂存侧并展示已暂存差异', async () => {

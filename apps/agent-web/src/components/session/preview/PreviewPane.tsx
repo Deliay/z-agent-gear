@@ -43,6 +43,8 @@ export interface PreviewPaneProps {
   sessionStatus?: string;
   /** 团队全局工作区只读（可显式传入；缺省从 WorkspaceAccess 读取） */
   workspaceReadOnly?: boolean;
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 managementUrl 时的账号安装兜底地址 */
+  managementUrlFallback?: string | null;
   /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
   gitStatus?: SessionGitStatusQuery['sessionGitStatus'] | null;
   gitStatusLoading?: boolean;
@@ -99,6 +101,7 @@ export function PreviewPane({
   readOnlyReason = null,
   sessionStatus = '',
   workspaceReadOnly,
+  managementUrlFallback = null,
   gitStatus,
   gitStatusLoading,
   gitStatusError,
@@ -183,6 +186,7 @@ export function PreviewPane({
               readOnly={readOnly}
               onRefreshStatus={onRefreshGitStatus}
               onOpenPrDetails={() => store.openPr()}
+              managementUrlFallback={managementUrlFallback}
             />
           </div>
         )}
@@ -194,6 +198,7 @@ export function PreviewPane({
               readOnlyReason={readOnlyReason}
               sessionStatus={sessionStatus}
               workspaceReadOnly={effectiveWorkspaceReadOnly}
+              managementUrlFallback={managementUrlFallback}
             />
           </div>
         )}
@@ -344,6 +349,7 @@ type GitChangesPanelComponent = React.ComponentType<{
   readOnly?: boolean;
   onRefreshStatus?: () => void | Promise<unknown>;
   onOpenPrDetails?: () => void;
+  managementUrlFallback?: string | null;
 }>;
 
 type PrDetailPanelComponent = React.ComponentType<{
@@ -351,6 +357,7 @@ type PrDetailPanelComponent = React.ComponentType<{
   readOnlyReason?: SessionReadOnlyReason | null;
   sessionStatus?: string;
   workspaceReadOnly?: boolean;
+  managementUrlFallback?: string | null;
 }>;
 
 /** 会话 PR 详情页签动态懒加载（仅打开 PR 页签时加载） */

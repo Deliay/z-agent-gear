@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import PrDetailPanel from '../PrDetailPanel'
 import type { SessionReadOnlyReason } from '@/graphql/types'
 import type { RepoPullRequestDetailData } from '@/lib/github-tracker'
@@ -78,6 +78,14 @@ function setupQuery(options: {
 
 function renderPanel(overrides: Partial<React.ComponentProps<typeof PrDetailPanel>> = {}) {
   return render(<PrDetailPanel sessionId="sess-1" pollingIntervalMs={0} {...overrides} />)
+}
+
+interface GraphQLErrorLike {
+  graphQLErrors: Array<{ message: string; extensions: Record<string, unknown> }>
+}
+
+function graphQLError(code: string, extensions: Record<string, unknown> = {}): GraphQLErrorLike {
+  return { graphQLErrors: [{ message: 'error', extensions: { code, ...extensions } }] }
 }
 
 describe('PrDetailPanel', () => {
@@ -199,6 +207,42 @@ describe('PrDetailPanel', () => {
     const { unmount } = renderPanel()
     expect(screen.getByTestId('pr-detail-error')).toHaveTextContent('PR 不存在或不可见')
     unmount()
+  })
+
+  it('详情曾成功返回 null 后刷新失败不吞错误：展示错误态与重试，不落到空态', async () => {
+    setupQuery({ detail: null, error: graphQLError('GITHUB_RATE_LIMITED', { retryAfterSeconds: 5 }) })
+    renderPanel()
+    expect(screen.getByTestId('pr-detail-error')).toHaveTextContent('GitHub 请求过于频繁')
+    expect(screen.queryByTestId('pr-detail-empty')).toBeNull()
+    fireEvent.click(within(screen.getByTestId('pr-detail-error')).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(refetchMock).toHaveBeenCalled())
+  })
+
+  it('权限不足错误展示授权更新链接（含兜底），限流/gh 不可用不误显示链接', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    setupQuery({ detail: null, error: graphQLError('GITHUB_SCOPE_INSUFFICIENT') })
+    const scope = renderPanel({ managementUrlFallback: fallback })
+    const link = await screen.findByTestId('pr-detail-management-link')
+    expect(link).toHaveAttribute('href', fallback)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    scope.unmount()
+
+    setupQuery({ detail: null, error: graphQLError('GITHUB_GH_UNAVAILABLE') })
+    const gh = renderPanel({ managementUrlFallback: fallback })
+    const ghError = await screen.findByTestId('pr-detail-error')
+    expect(ghError).toHaveTextContent('本地只读来源不可用')
+    expect(within(ghError).queryByTestId('pr-detail-management-link')).toBeNull()
+    gh.unmount()
+
+    setupQuery()
+    renderPanel({ managementUrlFallback: fallback })
+    refetchMock.mockRejectedValueOnce(graphQLError('GITHUB_SCOPE_INSUFFICIENT'))
+    fireEvent.click(screen.getByTestId('pr-detail-refresh'))
+    const refreshLink = await screen.findByTestId('github-pr-refresh-management-link')
+    expect(refreshLink).toHaveAttribute('href', fallback)
+    expect(refreshLink).toHaveAttribute('target', '_blank')
+    expect(refreshLink).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
   it('低频轮询：页面可见时使用配置间隔，0 表示关闭', () => {

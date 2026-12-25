@@ -159,11 +159,17 @@ describe('github-tracker helpers', () => {
     expect(parseGitHubTrackerSearchParams('?labels=a&labels=a,b&repo=owner/repo').labels).toEqual(['a', 'b'])
   })
 
-  it('反馈草稿键按会话/项目 PR 隔离', () => {
+  it('反馈草稿键按会话/项目 PR 隔离（含仓库与 PR 号，同会话换 PR/仓库不串草稿）', () => {
     const sessionKey = prFeedbackDraftKey({ sessionId: 'sess-1', repoFullName: 'Owner/Repo', pullRequestNumber: 42 })
+    const sessionOtherPr = prFeedbackDraftKey({ sessionId: 'sess-1', repoFullName: 'Owner/Repo', pullRequestNumber: 43 })
+    const sessionOtherRepo = prFeedbackDraftKey({ sessionId: 'sess-1', repoFullName: 'Owner/Other', pullRequestNumber: 42 })
+    const otherSession = prFeedbackDraftKey({ sessionId: 'sess-2', repoFullName: 'Owner/Repo', pullRequestNumber: 42 })
     const projectKey = prFeedbackDraftKey({ repoFullName: 'Owner/Repo', pullRequestNumber: 42 })
     const otherPrKey = prFeedbackDraftKey({ repoFullName: 'Owner/Repo', pullRequestNumber: 43 })
-    expect(sessionKey).toContain('session:sess-1')
+    expect(sessionKey).toBe('zag:github-pr-feedback-draft:session:sess-1:repo:owner/repo:pr:42')
+    expect(sessionKey).not.toBe(sessionOtherPr)
+    expect(sessionKey).not.toBe(sessionOtherRepo)
+    expect(sessionKey).not.toBe(otherSession)
     expect(projectKey).toBe('zag:github-pr-feedback-draft:repo:owner/repo:pr:42')
     expect(projectKey).not.toBe(otherPrKey)
     expect(projectKey).not.toBe(sessionKey)

@@ -48,7 +48,7 @@ import {
   countUnresolvedReviewThreads,
   formatCiSummary,
 } from '../../../lib/github-tracker';
-import { extractGitHubTrackerError } from '../../../lib/github-tracker-errors';
+import { extractGitHubTrackerError, resolveGitHubManagementUrl } from '../../../lib/github-tracker-errors';
 import { SESSION_PULL_REQUEST_DETAILS } from '../../../graphql/github-tracker';
 import type { SessionPullRequestDetailsQuery } from '../../../graphql/generated/operations';
 import CreatePrDialog from './CreatePrDialog';
@@ -70,6 +70,8 @@ export interface GitChangesPanelProps {
   onRefreshStatus?: () => void | Promise<unknown>;
   /** 打开预览区 PR 详情页签（单例） */
   onOpenPrDetails?: () => void;
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的账号安装兜底地址 */
+  managementUrlFallback?: string | null;
 }
 
 interface GitSelection {
@@ -165,6 +167,7 @@ export default function GitChangesPanel({
   readOnly = false,
   onRefreshStatus,
   onOpenPrDetails,
+  managementUrlFallback = null,
 }: GitChangesPanelProps) {
   const client = useApolloClient();
   const [statusOverride, setStatusOverride] = useState<GitStatusData | null>(null);
@@ -229,6 +232,14 @@ export default function GitChangesPanel({
   const prDetail =
     rawPrDetail && pullRequest && rawPrDetail.pullRequest.number === pullRequest.number ? rawPrDetail : null;
   const prDetailErrorMessage = prDetailError ? extractGitHubTrackerError(prDetailError).message : null;
+  const prDetailErrorInfo = prDetailError ? extractGitHubTrackerError(prDetailError) : null;
+  const prDetailManagementLink =
+    prDetailErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT'
+      ? resolveGitHubManagementUrl(
+          prDetailErrorInfo,
+          managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
+        ) ?? null
+      : null;
 
   // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前运行目录
   const selectedCheckpointIndex = checkpointId ? checkpoints.findIndex((item) => item.id === checkpointId) : -1;
@@ -635,6 +646,17 @@ export default function GitChangesPanel({
             >
               重试
             </button>
+          )}
+          {prDetailManagementLink && (
+            <a
+              href={prDetailManagementLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 text-info-text underline"
+              data-testid="git-pr-summary-management-link"
+            >
+              前往更新 GitHub 授权
+            </a>
           )}
           <button
             type="button"

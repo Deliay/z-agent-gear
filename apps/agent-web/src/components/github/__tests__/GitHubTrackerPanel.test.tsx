@@ -107,6 +107,7 @@ interface HarnessProps {
   readOnly?: boolean
   onCreateSession?: (detail: RepoIssueDetailData) => void
   context?: { controllerId: string; workingDirectoryId: string } | null
+  managementUrlFallback?: string | null
 }
 
 function Harness({
@@ -114,6 +115,7 @@ function Harness({
   readOnly = false,
   onCreateSession = vi.fn(),
   context = { controllerId: 'ctrl-1', workingDirectoryId: 'wd-1' },
+  managementUrlFallback = null,
 }: HarnessProps) {
   const [tab, setTab] = useState<'issues' | 'pulls'>(initialTab)
   const [state, setState] = useState<RepoListState>('OPEN')
@@ -130,6 +132,7 @@ function Harness({
       onStateChange={setState}
       onLabelsChange={setLabels}
       readOnly={readOnly}
+      managementUrlFallback={managementUrlFallback}
       onCreateSession={onCreateSession}
     />
   )
@@ -530,5 +533,95 @@ describe('GitHubTrackerPanel', () => {
     expect(options).toHaveLength(1)
     fireEvent.click(screen.getByTestId('github-pr-check-checkbox-fail'))
     expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled()
+  })
+
+  it('已加载第 2 页后手动刷新重置第 1 页并替换列表：更新已有条目、移除消失项、清理失效选中', async () => {
+    render(<Harness />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-load-more'))
+    expect(await screen.findByTestId('github-list-item-44')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('github-list-item-44'))
+    expect(await screen.findByTestId('github-issue-detail')).toBeInTheDocument()
+
+    issueRefetch.mockResolvedValueOnce({
+      data: {
+        repoIssues: {
+          items: [issueSummary(42, { title: '更新后的 Issue 42' }), issueSummary(45)],
+          page: 1,
+          perPage: 20,
+          hasMore: false,
+          source: 'GITHUB_APP',
+          fetchedAt: '2026-12-25T00:00:00.000Z',
+        },
+      },
+    })
+    fireEvent.click(screen.getByTestId('github-refresh'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('github-list-item-42')).toHaveTextContent('更新后的 Issue 42')
+    })
+    expect(screen.queryByTestId('github-list-item-43')).toBeNull()
+    expect(screen.queryByTestId('github-list-item-44')).toBeNull()
+    expect(screen.getByTestId('github-list-item-45')).toBeInTheDocument()
+    expect(screen.queryByTestId('github-load-more')).toBeNull()
+    expect(screen.getByTestId('github-detail-placeholder')).toBeInTheDocument()
+    expect(issueRefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: 'owner/repo', page: 1, refresh: true }),
+    )
+  })
+
+  it('刷新失败展示内联错误；重试携带 refresh:true（限流即使有兜底地址也不渲染授权链接）', async () => {
+    render(<Harness managementUrlFallback="https://github.com/settings/installations/123" />)
+    await screen.findByTestId('github-list-item-42')
+
+    issueRefetch.mockRejectedValueOnce(queueError('GITHUB_RATE_LIMITED', { retryAfterSeconds: 17 }))
+    fireEvent.click(screen.getByTestId('github-refresh'))
+    const error = await screen.findByTestId('github-refresh-error')
+    expect(error).toHaveTextContent('GitHub 请求过于频繁')
+    expect(error).toHaveTextContent('17')
+    expect(screen.queryByText('前往更新 GitHub 授权')).toBeNull()
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+
+    issueRefetch.mockResolvedValueOnce({
+      data: {
+        repoIssues: {
+          items: [issueSummary(42), issueSummary(46)],
+          page: 1,
+          perPage: 20,
+          hasMore: false,
+          source: 'GITHUB_APP',
+          fetchedAt: '2026-12-25T00:00:00.000Z',
+        },
+      },
+    })
+    fireEvent.click(screen.getByTestId('github-refresh-retry'))
+    await waitFor(() => expect(issueRefetch).toHaveBeenCalledTimes(2))
+    expect(issueRefetch.mock.calls[issueRefetch.mock.calls.length - 1]?.[0]).toMatchObject({
+      repoFullName: 'owner/repo',
+      page: 1,
+      refresh: true,
+    })
+    expect(await screen.findByTestId('github-list-item-46')).toBeInTheDocument()
+  })
+
+  it('权限不足（含兜底地址）展示授权更新链接；非权限错误即使有兜底地址也不渲染链接', async () => {
+    setupQueries({ issueDetailData: null, issueDetailError: queueError('GITHUB_GH_UNAVAILABLE') })
+    const first = render(<Harness managementUrlFallback="https://github.com/settings/installations/123" />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-list-item-42'))
+    const detailError = await screen.findByTestId('github-detail-error')
+    expect(detailError).toHaveTextContent('本地只读来源不可用')
+    expect(within(detailError).queryByText('前往更新 GitHub 授权')).toBeNull()
+    first.unmount()
+
+    setupQueries({
+      issueConnection: { items: [], error: queueError('GITHUB_SCOPE_INSUFFICIENT') },
+    })
+    render(<Harness managementUrlFallback="https://github.com/settings/installations/123" />)
+    const listError = await screen.findByTestId('github-list-error')
+    const link = within(listError).getByText('前往更新 GitHub 授权')
+    expect(link).toHaveAttribute('href', 'https://github.com/settings/installations/123')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 })

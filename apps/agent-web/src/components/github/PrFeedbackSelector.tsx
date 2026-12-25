@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   extractGitHubTrackerError,
   githubTrackerErrorMessage,
+  resolveGitHubManagementUrl,
 } from '@/lib/github-tracker-errors'
 import {
   isSelectableCheckRun,
@@ -33,6 +34,8 @@ export interface PrFeedbackSelectorProps {
   /** 具体中文只读原因；非 null 时展示原因并禁用回传按钮 */
   readOnlyReason?: string | null
   deliveryBusy?: boolean
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的账号安装兜底地址 */
+  managementUrlFallback?: string | null
   onDispatch: (input: PrFeedbackDispatchInput) => Promise<unknown> | unknown
   onRefresh?: () => void | Promise<unknown>
   showTargetSelector?: boolean
@@ -70,6 +73,7 @@ export default function PrFeedbackSelector({
   draftKey,
   readOnlyReason = null,
   deliveryBusy = false,
+  managementUrlFallback = null,
   onDispatch,
   onRefresh,
   showTargetSelector = false,
@@ -83,12 +87,14 @@ export default function PrFeedbackSelector({
   const [instruction, setInstruction] = useState(() => readDraft(draftKey))
   const [submittingMode, setSubmittingMode] = useState<'QUEUE' | 'STEER' | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [errorManagementUrl, setErrorManagementUrl] = useState<string | null>(null)
   const [staleNotice, setStaleNotice] = useState(false)
   const [removedNotice, setRemovedNotice] = useState<string | null>(null)
 
   useEffect(() => {
     setInstruction(readDraft(draftKey))
     setErrorMessage(null)
+    setErrorManagementUrl(null)
     setStaleNotice(false)
     setRemovedNotice(null)
   }, [draftKey])
@@ -157,6 +163,7 @@ export default function PrFeedbackSelector({
       if (disabled) return
       setSubmittingMode(deliveryMode)
       setErrorMessage(null)
+      setErrorManagementUrl(null)
       setStaleNotice(false)
       try {
         await onDispatch({
@@ -176,17 +183,40 @@ export default function PrFeedbackSelector({
         if (info.code === 'GITHUB_FEEDBACK_STALE' || info.rawMessage === 'GITHUB_FEEDBACK_STALE') {
           setStaleNotice(true)
           setErrorMessage(githubTrackerErrorMessage('GITHUB_FEEDBACK_STALE'))
+          setErrorManagementUrl(null)
           toast.error(githubTrackerErrorMessage('GITHUB_FEEDBACK_STALE'))
           void onRefresh?.()
         } else {
           setErrorMessage(info.message)
+          if (info.code === 'GITHUB_SCOPE_INSUFFICIENT') {
+            setErrorManagementUrl(
+              resolveGitHubManagementUrl(
+                info,
+                managementUrlFallback
+                  ? [{ installations: [{ managementUrl: managementUrlFallback }] }]
+                  : undefined,
+              ) ?? null,
+            )
+          } else {
+            setErrorManagementUrl(null)
+          }
           toast.error(info.message)
         }
       } finally {
         setSubmittingMode(null)
       }
     },
-    [disabled, draftKey, onDispatch, onRefresh, onSelectionChange, onSuccess, selection, trimmedInstruction],
+    [
+      disabled,
+      draftKey,
+      managementUrlFallback,
+      onDispatch,
+      onRefresh,
+      onSelectionChange,
+      onSuccess,
+      selection,
+      trimmedInstruction,
+    ],
   )
 
   return (
@@ -217,11 +247,22 @@ export default function PrFeedbackSelector({
       )}
       {errorMessage && !staleNotice && (
         <div
-          className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive-text wrap-anywhere"
+          className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive-text wrap-anywhere"
           role="alert"
           data-testid="pr-feedback-error"
         >
-          {errorMessage}
+          <span className="min-w-0 flex-1 wrap-anywhere">{errorMessage}</span>
+          {errorManagementUrl && (
+            <a
+              href={errorManagementUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 text-info-text underline"
+              data-testid="pr-feedback-management-link"
+            >
+              前往更新 GitHub 授权
+            </a>
+          )}
         </div>
       )}
 

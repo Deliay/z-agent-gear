@@ -37,6 +37,8 @@ export interface GitHubPullRequestDetailProps {
   onRefresh?: () => void
   refreshing?: boolean
   refreshError?: string | null
+  /** 刷新失败的权限不足管理链接（仅 GITHUB_SCOPE_INSUFFICIENT 由父级计算） */
+  refreshManagementUrl?: string | null
 }
 
 function badgeVariant(variant: TrackerBadgeVariant): 'success' | 'warning' | 'info' | 'destructive' | 'secondary' | 'outline' {
@@ -93,6 +95,7 @@ export default function GitHubPullRequestDetail({
   onRefresh,
   refreshing = false,
   refreshError,
+  refreshManagementUrl = null,
 }: GitHubPullRequestDetailProps) {
   const pullRequest = detail.pullRequest
   const stateVisual = pullRequestStateVisual(pullRequest.state, pullRequest.draft)
@@ -186,11 +189,22 @@ export default function GitHubPullRequestDetail({
           </div>
           {refreshError && (
             <div
-              className="flex min-w-0 items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive-text"
+              className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive-text"
               role="alert"
               data-testid="github-pr-refresh-error"
             >
               <span className="min-w-0 flex-1 wrap-anywhere">{refreshError}</span>
+              {refreshManagementUrl && (
+                <a
+                  href={refreshManagementUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1 text-info-text underline"
+                  data-testid="github-pr-refresh-management-link"
+                >
+                  前往更新 GitHub 授权
+                </a>
+              )}
             </div>
           )}
         </header>

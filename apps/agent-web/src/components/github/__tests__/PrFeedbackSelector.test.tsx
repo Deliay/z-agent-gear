@@ -278,6 +278,79 @@ describe('PrFeedbackSelector', () => {
     expect(screen.getAllByTestId('pr-feedback-queue')[1]).not.toBeDisabled()
   })
 
+  it('权限不足回传失败展示授权更新链接（优先 extension，缺失用兜底）；非权限错误不展示链接', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    const scopeError = {
+      graphQLErrors: [
+        {
+          message: 'forbidden',
+          extensions: {
+            code: 'GITHUB_SCOPE_INSUFFICIENT',
+            managementUrl: 'https://github.com/settings/installations/ext',
+          },
+        },
+      ],
+    }
+    const onDispatch = vi.fn().mockRejectedValueOnce(scopeError)
+    const first = render(
+      <Harness
+        detail={makeDetail()}
+        draftKey="scope-link-key"
+        managementUrlFallback={fallback}
+        onDispatch={onDispatch}
+        initialSelection={{ checkRunIds: ['fail'], reviewThreadIds: [] }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('pr-feedback-queue'))
+    const link = await screen.findByTestId('pr-feedback-management-link')
+    expect(link).toHaveAttribute('href', 'https://github.com/settings/installations/ext')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    first.unmount()
+
+    const fallbackDispatch = vi.fn().mockRejectedValueOnce({
+      graphQLErrors: [{ message: 'forbidden', extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' } }],
+    })
+    const second = render(
+      <Harness
+        detail={makeDetail()}
+        draftKey="scope-fallback-key"
+        managementUrlFallback={fallback}
+        onDispatch={fallbackDispatch}
+        initialSelection={{ checkRunIds: ['fail'], reviewThreadIds: [] }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('pr-feedback-queue'))
+    expect(await screen.findByTestId('pr-feedback-management-link')).toHaveAttribute('href', fallback)
+    second.unmount()
+
+    const rateDispatch = vi.fn().mockRejectedValueOnce({
+      graphQLErrors: [
+        {
+          message: 'rate',
+          extensions: {
+            code: 'GITHUB_RATE_LIMITED',
+            retryAfterSeconds: 9,
+            managementUrl: fallback,
+          },
+        },
+      ],
+    })
+    render(
+      <Harness
+        detail={makeDetail()}
+        draftKey="rate-no-link-key"
+        managementUrlFallback={fallback}
+        onDispatch={rateDispatch}
+        initialSelection={{ checkRunIds: ['fail'], reviewThreadIds: [] }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('pr-feedback-queue'))
+    const error = await screen.findByTestId('pr-feedback-error')
+    expect(error).toHaveTextContent('GitHub 请求过于频繁')
+    expect(within(error).queryByTestId('pr-feedback-management-link')).toBeNull()
+  })
+
   it('详情刷新后自动取消失效勾选并提示', async () => {
     const onSelectionChange = vi.fn()
     render(

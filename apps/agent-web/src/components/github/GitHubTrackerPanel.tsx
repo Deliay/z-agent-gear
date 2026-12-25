@@ -49,6 +49,7 @@ import {
   filterPrTargetSessions,
   formatFetchedAt,
   issueStateVisual,
+  prFeedbackDraftKey,
   pullRequestStateVisual,
   selectDefaultTargetSession,
   sourceLabel,
@@ -140,6 +141,18 @@ function sameListItemList(
   })
 }
 
+function listConnectionSignature(
+  page: number,
+  connection: { fetchedAt: string; items: ReadonlyArray<IssueListItem | PullRequestListItem> },
+): string {
+  return `${page}|${connection.fetchedAt}|${connection.items
+    .map((item) => {
+      const draft = 'draft' in item ? String((item as PullRequestListItem).draft) : ''
+      return `${item.id}:${item.number}:${item.title}:${item.state}:${item.updatedAt}:${draft}`
+    })
+    .join(',')}`
+}
+
 function contextVariables(
   source: GitHubTrackerSource,
   context: { controllerId: string; workingDirectoryId: string } | null,
@@ -170,6 +183,7 @@ export default function GitHubTrackerPanel({
   const [page, setPage] = useState(1)
   const [items, setItems] = useState<Array<IssueListItem | PullRequestListItem>>([])
   const [selectedNumber, setSelectedNumber] = useState<number | null>(null)
+  const [hasMore, setHasMore] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [refreshManagementUrl, setRefreshManagementUrl] = useState<string | null>(null)
@@ -180,6 +194,9 @@ export default function GitHubTrackerPanel({
   const [targetSessionId, setTargetSessionId] = useState<string | null>(null)
   const [selectedRepoKey, setSelectedRepoKey] = useState(`${repo}|${tab}|${state}|${labels.join(',')}`)
   const prKeyRef = useRef<string | null>(null)
+  const syncSuppressedRef = useRef(false)
+  const lastListSyncSigRef = useRef('')
+  const lastListFailureKindRef = useRef<'refresh' | 'loadMore' | null>(null)
 
   const ctxVars = useMemo(() => contextVariables(source, context), [source, context])
   const labelsKey = labels.join(',')
@@ -191,10 +208,14 @@ export default function GitHubTrackerPanel({
     setSelectedRepoKey(currentListKey)
     setPage(1)
     setItems([])
+    setHasMore(false)
     setSelectedNumber(null)
     setRefreshError(null)
     setRefreshManagementUrl(null)
     setLabelError(null)
+    syncSuppressedRef.current = false
+    lastListSyncSigRef.current = ''
+    lastListFailureKindRef.current = null
   }, [currentListKey, selectedRepoKey])
 
   const issuesQuery = useQuery<RepoIssuesQuery, RepoIssuesQueryVariables>(REPO_ISSUES, {
@@ -231,8 +252,19 @@ export default function GitHubTrackerPanel({
   const listError = tab === 'issues' ? issuesQuery.error : pullRequestsQuery.error
 
   // 第一页覆盖、后续页按 id 去重追加；同签名列表不重复写 state（避免缓存刷新空转）
+  // 手动刷新成功后由 refreshList 直接替换整表，这里抑制紧随其后的旧连接同步
   useEffect(() => {
     if (!activeConnection) return
+    const signature = listConnectionSignature(page, activeConnection)
+    if (syncSuppressedRef.current) {
+      syncSuppressedRef.current = false
+      lastListSyncSigRef.current = signature
+      return
+    }
+    if (signature === lastListSyncSigRef.current) return
+    lastListSyncSigRef.current = signature
+    lastListFailureKindRef.current = null
+    setHasMore(activeConnection.hasMore)
     const nextItems = activeConnection.items as Array<IssueListItem | PullRequestListItem>
     if (page === 1) {
       setItems((prev) => (sameListItemList(prev, nextItems) ? prev : nextItems))
@@ -245,6 +277,11 @@ export default function GitHubTrackerPanel({
       return appended.length === 0 ? prev : [...prev, ...appended]
     })
   }, [activeConnection, page])
+
+  // 显式刷新替换列表后，确保一次性同步抑制标志不会遗留到后续分页/查询更新
+  useEffect(() => {
+    syncSuppressedRef.current = false
+  }, [items])
 
   // 切换页签/仓库后，如果已选编号不在当前类型中则清空
   useEffect(() => {
@@ -326,16 +363,22 @@ export default function GitHubTrackerPanel({
     DispatchPrFeedbackToSessionMutationVariables
   >(DISPATCH_PR_FEEDBACK_TO_SESSION)
 
-  const showManagementLink = useCallback(
-    (error: unknown): string | null => {
-      const info = extractGitHubTrackerError(error)
-      if (info.code !== 'GITHUB_SCOPE_INSUFFICIENT') return info.managementUrl ?? null
-      return resolveGitHubManagementUrl(
-        info,
-        managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
-      ) ?? null
+  const managementLinkForInfo = useCallback(
+    (info: ReturnType<typeof extractGitHubTrackerError> | null): string | null => {
+      if (!info || info.code !== 'GITHUB_SCOPE_INSUFFICIENT') return null
+      return (
+        resolveGitHubManagementUrl(
+          info,
+          managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
+        ) ?? null
+      )
     },
     [managementUrlFallback],
+  )
+
+  const showManagementLink = useCallback(
+    (error: unknown): string | null => managementLinkForInfo(extractGitHubTrackerError(error)),
+    [managementLinkForInfo],
   )
 
   const refreshList = useCallback(async () => {
@@ -343,34 +386,52 @@ export default function GitHubTrackerPanel({
     setRefreshing(true)
     setRefreshError(null)
     setRefreshManagementUrl(null)
+    lastListFailureKindRef.current = 'refresh'
     try {
+      let refreshedConnection: RepoIssuesQuery['repoIssues'] | RepoPullRequestsQuery['repoPullRequests'] | undefined
       if (tab === 'issues') {
         const result = await issuesQuery.refetch({
           repoFullName: repo,
           state,
           ...(labels.length > 0 ? { labels } : {}),
-          page,
+          page: 1,
           perPage: PER_PAGE,
           refresh: true,
           ...ctxVars,
         })
         if (result.error) throw result.error
+        refreshedConnection = result.data?.repoIssues
       } else {
         const result = await pullRequestsQuery.refetch({
           repoFullName: repo,
           state,
-          page,
+          page: 1,
           perPage: PER_PAGE,
           refresh: true,
           ...ctxVars,
         })
         if (result.error) throw result.error
+        refreshedConnection = result.data?.repoPullRequests
       }
-      if (selectedNumber != null) {
+      if (!refreshedConnection) {
+        throw new Error('empty refresh response')
+      }
+      const nextItems = refreshedConnection.items as Array<IssueListItem | PullRequestListItem>
+      const currentSelected = selectedNumber
+      // 手动刷新重置到第 1 页并完整替换列表；成功前保留旧内容
+      syncSuppressedRef.current = true
+      lastListFailureKindRef.current = null
+      setPage(1)
+      setItems(nextItems)
+      setHasMore(refreshedConnection.hasMore)
+      if (currentSelected != null && !nextItems.some((item) => item.number === currentSelected)) {
+        // 清理越界分页后不存在的选中项
+        setSelectedNumber(null)
+      } else if (currentSelected != null) {
         if (tab === 'issues') {
           const result = await selectedIssueDetailQuery.refetch({
             repoFullName: repo,
-            number: selectedNumber,
+            number: currentSelected,
             refresh: true,
             ...ctxVars,
           })
@@ -378,7 +439,7 @@ export default function GitHubTrackerPanel({
         } else {
           const result = await selectedPullRequestDetailQuery.refetch({
             repoFullName: repo,
-            number: selectedNumber,
+            number: currentSelected,
             refresh: true,
             ...ctxVars,
           })
@@ -386,6 +447,7 @@ export default function GitHubTrackerPanel({
         }
       }
     } catch (error) {
+      lastListFailureKindRef.current = 'refresh'
       const info = extractGitHubTrackerError(error)
       setRefreshError(info.message)
       setRefreshManagementUrl(showManagementLink(error))
@@ -396,7 +458,6 @@ export default function GitHubTrackerPanel({
     ctxVars,
     issuesQuery,
     labels,
-    page,
     pullRequestsQuery,
     refreshing,
     repo,
@@ -410,30 +471,51 @@ export default function GitHubTrackerPanel({
 
   const retryLoadMore = useCallback(async () => {
     if (listLoading) return
+    lastListFailureKindRef.current = 'loadMore'
     setRefreshError(null)
     setRefreshManagementUrl(null)
     try {
-      const result =
-        tab === 'issues'
-          ? await issuesQuery.refetch({
-              repoFullName: repo,
-              state,
-              ...(labels.length > 0 ? { labels } : {}),
-              page,
-              perPage: PER_PAGE,
-              refresh: false,
-              ...ctxVars,
-            })
-          : await pullRequestsQuery.refetch({
-              repoFullName: repo,
-              state,
-              page,
-              perPage: PER_PAGE,
-              refresh: false,
-              ...ctxVars,
-            })
-      if (result.error) throw result.error
+      let connection: RepoIssuesQuery['repoIssues'] | RepoPullRequestsQuery['repoPullRequests'] | undefined
+      if (tab === 'issues') {
+        const result = await issuesQuery.refetch({
+          repoFullName: repo,
+          state,
+          ...(labels.length > 0 ? { labels } : {}),
+          page,
+          perPage: PER_PAGE,
+          refresh: false,
+          ...ctxVars,
+        })
+        if (result.error) throw result.error
+        connection = result.data?.repoIssues
+      } else {
+        const result = await pullRequestsQuery.refetch({
+          repoFullName: repo,
+          state,
+          page,
+          perPage: PER_PAGE,
+          refresh: false,
+          ...ctxVars,
+        })
+        if (result.error) throw result.error
+        connection = result.data?.repoPullRequests
+      }
+      if (connection) {
+        const nextItems = connection.items as Array<IssueListItem | PullRequestListItem>
+        if (page <= 1) {
+          setItems((prev) => (sameListItemList(prev, nextItems) ? prev : nextItems))
+        } else {
+          setItems((prev) => {
+            const seen = new Set(prev.map((item) => item.id))
+            const appended = nextItems.filter((item) => !seen.has(item.id))
+            return appended.length === 0 ? prev : [...prev, ...appended]
+          })
+        }
+        setHasMore(connection.hasMore)
+        lastListFailureKindRef.current = null
+      }
     } catch (error) {
+      lastListFailureKindRef.current = 'loadMore'
       const info = extractGitHubTrackerError(error)
       setRefreshError(info.message)
       setRefreshManagementUrl(showManagementLink(error))
@@ -450,6 +532,19 @@ export default function GitHubTrackerPanel({
     state,
     tab,
   ])
+
+  const handleInlineRetry = useCallback(() => {
+    if (lastListFailureKindRef.current === 'refresh' || refreshError) {
+      void refreshList()
+    } else {
+      void retryLoadMore()
+    }
+  }, [refreshError, refreshList, retryLoadMore])
+
+  const handleLoadMore = useCallback(() => {
+    lastListFailureKindRef.current = 'loadMore'
+    setPage((prev) => prev + 1)
+  }, [])
 
   const refreshIssueDetail = useCallback(async () => {
     if (selectedNumber == null || detailRefreshing) return
@@ -499,6 +594,7 @@ export default function GitHubTrackerPanel({
     if (next === tab) return
     setPage(1)
     setItems([])
+    setHasMore(false)
     setSelectedNumber(null)
     setRefreshError(null)
     onTabChange(next)
@@ -508,6 +604,7 @@ export default function GitHubTrackerPanel({
     if (next === state) return
     setPage(1)
     setItems([])
+    setHasMore(false)
     setSelectedNumber(null)
     setRefreshError(null)
     onStateChange(next)
@@ -527,6 +624,7 @@ export default function GitHubTrackerPanel({
     if (!labels.includes(value)) {
       setPage(1)
       setItems([])
+      setHasMore(false)
       setSelectedNumber(null)
       onLabelsChange([...labels, value])
     }
@@ -537,6 +635,7 @@ export default function GitHubTrackerPanel({
   const removeLabel = (label: string) => {
     setPage(1)
     setItems([])
+    setHasMore(false)
     setSelectedNumber(null)
     onLabelsChange(labels.filter((entry) => entry !== label))
   }
@@ -586,26 +685,10 @@ export default function GitHubTrackerPanel({
   const detailError = selectedNumber != null ? detailQuery.error : undefined
   const detailLoading = selectedNumber != null ? detailQuery.loading : false
   const detailErrorInfo = detailError ? extractGitHubTrackerError(detailError) : null
-  const managementLink =
-    listErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT' ||
-    detailErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT' ||
-    refreshError
-      ? refreshManagementUrl ??
-        (detailErrorInfo
-          ? resolveGitHubManagementUrl(
-              detailErrorInfo,
-              managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
-            ) ?? null
-          : listErrorInfo
-            ? resolveGitHubManagementUrl(
-                listErrorInfo,
-                managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
-              ) ?? null
-            : null)
-      : null
+  const listManagementLink = managementLinkForInfo(listErrorInfo)
+  const detailManagementLink = managementLinkForInfo(detailErrorInfo)
 
   const isFiltered = labels.length > 0 || state !== 'OPEN'
-  const hasMore = activeConnection?.hasMore ?? false
   const creatingDisallowedReason = workspaceReadOnly
     ? '当前工作区只读，无法创建会话'
     : readOnly
@@ -644,9 +727,9 @@ export default function GitHubTrackerPanel({
             >
               重试
             </Button>
-            {detailErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT' && managementLink && (
+            {detailManagementLink && (
               <a
-                href={managementLink}
+                href={detailManagementLink}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-info-text underline"
@@ -676,7 +759,10 @@ export default function GitHubTrackerPanel({
     }
 
     if (tab === 'pulls' && pullRequestDetail) {
-      const draftKey = `zag:github-pr-feedback-draft:repo:${pullRequestDetail.repoFullName.toLowerCase()}:pr:${pullRequestDetail.pullRequest.number}`
+      const draftKey = prFeedbackDraftKey({
+        repoFullName: pullRequestDetail.repoFullName,
+        pullRequestNumber: pullRequestDetail.pullRequest.number,
+      })
       return (
         <GitHubPullRequestDetail
           detail={pullRequestDetail}
@@ -696,6 +782,7 @@ export default function GitHubTrackerPanel({
               draftKey={draftKey}
               readOnlyReason={creatingDisallowedReason}
               deliveryBusy={false}
+              managementUrlFallback={managementUrlFallback}
               onDispatch={handleDispatch}
               onRefresh={refreshPullRequestDetail}
               onSuccess={handlePrFeedbackSuccess}
@@ -827,9 +914,19 @@ export default function GitHubTrackerPanel({
             data-testid="github-refresh-error"
           >
             <span className="min-w-0 flex-1 wrap-anywhere">{refreshError}（已保留当前内容）</span>
-            {managementLink && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void refreshList()}
+              disabled={refreshing}
+              data-testid="github-refresh-retry"
+            >
+              重试
+            </Button>
+            {refreshManagementUrl && (
               <a
-                href={managementLink}
+                href={refreshManagementUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 underline"
@@ -857,9 +954,9 @@ export default function GitHubTrackerPanel({
                 <Button type="button" variant="outline" size="sm" onClick={() => void refreshList()}>
                   重试
                 </Button>
-                {listErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT' && managementLink && (
+                {listManagementLink && (
                   <a
-                    href={managementLink}
+                    href={listManagementLink}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-info-text underline"
@@ -962,7 +1059,7 @@ export default function GitHubTrackerPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setPage((prev) => prev + 1)}
+                onClick={handleLoadMore}
                 disabled={listLoading}
                 data-testid="github-load-more"
               >
@@ -985,15 +1082,15 @@ export default function GitHubTrackerPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => void retryLoadMore()}
+                onClick={handleInlineRetry}
                 disabled={listLoading || refreshing}
                 data-testid="github-list-inline-retry"
               >
                 重试
               </Button>
-              {listErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT' && managementLink && (
+              {listManagementLink && (
                 <a
-                  href={managementLink}
+                  href={listManagementLink}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 underline"
