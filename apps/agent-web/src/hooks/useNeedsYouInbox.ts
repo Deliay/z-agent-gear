@@ -9,6 +9,7 @@ import type {
   NeedsYouInboxQueryVariables,
 } from '../graphql/types';
 import { emitUserEvent, subscribeUserEvent } from '../lib/user-event-bus';
+import { useWorkspaceStore } from '../stores/workspace';
 
 /**
  * Needs You 收件箱查询与本地收敛（提案 §5.3.2 / 实现方案 F20）。
@@ -60,18 +61,19 @@ export function useNeedsYouInbox(options: UseNeedsYouInboxOptions = {}): UseNeed
   const { limit = 50, enabled = true, pollIntervalMs = NEEDS_YOU_POLL_INTERVAL_MS } = options;
   const client = useApolloClient();
   const visible = useDocumentVisible();
+  const workspaceId = useWorkspaceStore().current?.id ?? '';
   const variables = useMemo<NeedsYouInboxQueryVariables>(() => ({ limit }), [limit]);
   const pollInterval = enabled && visible ? pollIntervalMs : 0;
-
   const { data, loading, error, refetch } = useQuery<
     NeedsYouInboxQuery,
     NeedsYouInboxQueryVariables
   >(NEEDS_YOU_INBOX, {
     variables,
-    fetchPolicy: 'cache-and-network',
-    nextFetchPolicy: 'cache-first',
+    // 待办实时读：禁止 cache-and-network/nextFetchPolicy cache-first 返回陈旧权限数据
+    fetchPolicy: 'network-only',
     notifyOnNetworkStatusChange: false,
     pollInterval,
+    skip: !enabled,
   });
 
   const refetchRef = useRef(refetch);
@@ -86,6 +88,36 @@ export function useNeedsYouInbox(options: UseNeedsYouInboxOptions = {}): UseNeed
       // 轮询/事件失效失败由 GraphQL error 状态呈现，不产生未处理拒绝
     }
   }, []);
+
+  // 工作区隔离：切换工作区立即隐藏旧工作区结果、清空 inbox 缓存并等待新请求完成后才展示
+  const [workspaceState, setWorkspaceState] = useState<{ workspaceId: string; ready: boolean }>({
+    workspaceId,
+    ready: true,
+  });
+  const previousWorkspaceRef = useRef(workspaceId);
+  const clientRef = useRef(client);
+  useEffect(() => {
+    clientRef.current = client;
+  }, [client]);
+  useEffect(() => {
+    if (previousWorkspaceRef.current === workspaceId) return;
+    previousWorkspaceRef.current = workspaceId;
+    let cancelled = false;
+    setWorkspaceState({ workspaceId, ready: false });
+    try {
+      clientRef.current.cache.evict({ fieldName: 'needsYouInbox' });
+      clientRef.current.cache.gc?.();
+    } catch {
+      // 缓存清理失败不阻断重新查询
+    }
+    void safeRefetch().finally(() => {
+      if (!cancelled) setWorkspaceState({ workspaceId, ready: true });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [safeRefetch, workspaceId]);
+  const workspaceReady = workspaceState.workspaceId === workspaceId && workspaceState.ready;
 
   // 页面由隐藏恢复可见：立即刷新
   const previousVisibleRef = useRef(visible);
@@ -116,34 +148,52 @@ export function useNeedsYouInbox(options: UseNeedsYouInboxOptions = {}): UseNeed
   }, [enabled, safeRefetch]);
 
   const removedKeysRef = useRef<Set<string>>(new Set());
+  const currentItems = useMemo(() => data?.needsYouInbox?.items ?? [], [data?.needsYouInbox?.items]);
+
+  // 已消解 key 在离开当前结果集后清理，允许后续复发（节点返工/成员再次停滞）再次消解
+  useEffect(() => {
+    if (removedKeysRef.current.size === 0) return;
+    const currentKeys = new Set(currentItems.map((item) => item.key));
+    for (const key of Array.from(removedKeysRef.current)) {
+      if (!currentKeys.has(key)) removedKeysRef.current.delete(key);
+    }
+  }, [currentItems]);
 
   const removeItem = useCallback(
     (key: string) => {
       if (!key || removedKeysRef.current.has(key)) return;
+      const exists = currentItems.some((item) => item.key === key);
+      if (!exists) return;
       removedKeysRef.current.add(key);
 
+      let removedFromInbox = false;
       client.cache.updateQuery<NeedsYouInboxQuery, NeedsYouInboxQueryVariables>(
         { query: NEEDS_YOU_INBOX, variables },
         (existing) => {
           if (!existing?.needsYouInbox) return existing;
           const current = existing.needsYouInbox;
-          const exists = current.items.some((item) => item.key === key);
-          if (!exists && current.totalCount <= 0) return existing;
-          const items = current.items.filter((item) => item.key !== key);
-          const totalCount = Math.max(0, current.totalCount - (exists ? 1 : 0));
+          const currentExists = current.items.some((item) => item.key === key);
+          if (!currentExists) return existing;
+          removedFromInbox = true;
+          const nextItems = current.items.filter((item) => item.key !== key);
+          const totalCount = Math.max(0, current.totalCount - 1);
           return {
             ...existing,
             needsYouInbox: {
               ...current,
-              items,
+              items: nextItems,
               totalCount,
-              truncated: totalCount > items.length,
+              truncated: totalCount > nextItems.length,
             },
           };
         },
       );
+      if (!removedFromInbox) {
+        removedKeysRef.current.delete(key);
+        return;
+      }
 
-      // 同步首页/移动端概览徽标计数（不触发整页 loading）
+      // 仅当 inbox 项真实存在并已移除时同步首页/移动端概览计数
       client.cache.updateQuery<HomeOverviewQuery>({ query: HOME_OVERVIEW }, (existing) => {
         if (!existing?.homeOverview) return existing;
         const current = existing.homeOverview as HomeOverviewData;
@@ -156,20 +206,20 @@ export function useNeedsYouInbox(options: UseNeedsYouInboxOptions = {}): UseNeed
         };
       });
 
+      // 单一路径刷新：广播失效事件由本 hook 订阅器与页面统一 refetch，避免双倍请求
       emitUserEvent('needs-you-invalidate', { reason: 'local-resolve' });
-      void safeRefetch();
     },
-    [client, safeRefetch, variables],
+    [client, currentItems, variables],
   );
 
-  const inbox = data?.needsYouInbox;
+  const inbox = workspaceReady ? data?.needsYouInbox : undefined;
   return {
     items: inbox?.items ?? [],
     totalCount: inbox?.totalCount ?? 0,
     truncated: inbox?.truncated ?? false,
     partial: inbox?.partial ?? false,
-    loading: loading && !data,
-    error: (error as Error | undefined) ?? null,
+    loading: enabled && ((loading && !data) || !workspaceReady),
+    error: workspaceReady ? (error as Error | undefined) ?? null : null,
     refetch: safeRefetch,
     removeItem,
     markResolved: removeItem,

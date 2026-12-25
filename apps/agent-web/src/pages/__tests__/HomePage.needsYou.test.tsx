@@ -143,4 +143,15 @@ describe('NeedsYouHomeCard 首页置顶聚合卡（F23）', () => {
     renderCard(0);
     expect(screen.getByTestId('home-needs-you-card').querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
   });
+
+  it('已有总数且摘要首次加载时显示骨架而非「暂无待处理」矛盾空态', () => {
+    state.hook.totalCount = 3;
+    state.hook.loading = true;
+    state.hook.items = [];
+    renderCard(3);
+    expect(screen.getByTestId('home-needs-you-count')).toHaveTextContent('3 项');
+    expect(screen.queryByTestId('home-needs-you-empty')).toBeNull();
+    expect(screen.getByTestId('home-needs-you-card').querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+  });
+
 });

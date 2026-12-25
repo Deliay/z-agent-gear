@@ -25,6 +25,8 @@ export interface NeedsYouCardProps {
   headerAction?: ReactNode;
   /** 过期覆盖（默认按服务端 expiresAt 本地计算） */
   expiredOverride?: boolean;
+  /** 外部已由卡片持有定时器时注入当前时间，避免同卡双 1s 定时器 */
+  now?: number;
 }
 
 /**
@@ -41,8 +43,14 @@ export function NeedsYouCard({
   onRetry,
   headerAction,
   expiredOverride,
+  now: injectedNow,
 }: NeedsYouCardProps) {
-  const now = useNowTick(1000, Boolean(item.expiresAt) && !expiredOverride);
+  // 有 expiresAt 由具体卡片注入 now（单定时器）；无 expiresAt 时仍需慢 tick 推进「已等待」时长
+  const internalNow = useNowTick(
+    item.expiresAt ? 1000 : 30_000,
+    injectedNow === undefined,
+  );
+  const now = injectedNow ?? internalNow;
   const expired = expiredOverride ?? isExpired(item.expiresAt, now);
   const countdown = formatCountdown(item.expiresAt, now);
   const wait = formatWaitDuration(item.createdAt, now);

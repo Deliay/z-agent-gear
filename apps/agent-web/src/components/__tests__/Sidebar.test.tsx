@@ -277,6 +277,7 @@ function renderSidebar(props: { mobile?: boolean; activeDomain?: 'sessions' | 'w
 describe('Sidebar 集成测试', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockNavigate.mockReset();
     localStorage.clear();
     document.body.className = '';
     mockArchived();
@@ -1188,6 +1189,9 @@ describe('Sidebar 集成测试', () => {
         ],
       });
       window.history.replaceState({}, '', '/sessions?workingDirectoryId=ws-1');
+      mockNavigate.mockImplementation((to: string) => {
+        if (typeof to === 'string') window.history.replaceState({}, '', to);
+      });
       render(<Sidebar name="testuser" activeDomain="sessions" />);
       expect(screen.getByTestId('working-directory-filter-chip')).toHaveTextContent('project');
       const links = within(screen.getByTestId('sidebar-session-list'))
@@ -1213,6 +1217,9 @@ describe('Sidebar 集成测试', () => {
         ],
       });
       window.history.replaceState({}, '', '/sessions?workingDirectoryId=missing-dir');
+      mockNavigate.mockImplementation((to: string) => {
+        if (typeof to === 'string') window.history.replaceState({}, '', to);
+      });
       render(<Sidebar name="testuser" activeDomain="sessions" />);
       await waitFor(() => expect(window.location.search).not.toContain('workingDirectoryId'));
       expect(screen.queryByTestId('working-directory-filter-chip')).toBeNull();

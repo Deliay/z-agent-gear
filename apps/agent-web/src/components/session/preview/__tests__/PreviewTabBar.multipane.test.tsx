@@ -32,7 +32,7 @@ describe('PreviewTabBar 多窗格扩展（F9）', () => {
     expect(first).toHaveAttribute('data-tab-id', 't1');
     expect(first).toHaveAttribute('draggable', 'true');
     fireEvent.contextMenu(first, { clientX: 10, clientY: 20 });
-    expect(onContextMenu).toHaveBeenCalledWith(expect.objectContaining({ id: 't1' }), expect.anything());
+    expect(onContextMenu).toHaveBeenCalledWith(expect.objectContaining({ id: 't1' }), expect.anything(), first);
     const dataTransfer = {
       data: '',
       effectAllowed: '',
@@ -74,5 +74,24 @@ describe('PreviewTabBar 多窗格扩展（F9）', () => {
       />,
     );
     expect(screen.getByTestId('preview-new-terminal')).toHaveAttribute('aria-label', '新建终端');
+  });
+});
+
+describe('PreviewTabBar 未知标签类型兜底（P1-7）', () => {
+  it('未知 kind 不因 filePath 缺失崩溃，显示未知标签与菜单 aria', () => {
+    const unknownTab = { id: 'future-tab', kind: 'future-kind' } as unknown as PreviewTab;
+    render(
+      <PreviewTabBar
+        tabs={[unknownTab]}
+        activeTabId="future-tab"
+        reviewStatuses={{}}
+        onActivate={vi.fn()}
+        onClose={vi.fn()}
+        onTabContextMenu={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('未知标签（future-kind）')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /关闭未知标签/ })).toBeInTheDocument();
+    expect(screen.getByTestId('preview-tab').querySelector('button')).toHaveAttribute('aria-haspopup', 'menu');
   });
 });

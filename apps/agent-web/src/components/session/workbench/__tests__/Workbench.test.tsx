@@ -211,4 +211,80 @@ describe('Workbench 多窗格工作台视图（F8）', () => {
     await waitFor(() => expect(screen.getByTestId('workbench').getAttribute('data-effective-mode')).toBe('mobile'));
     expect(screen.queryByTestId('workbench-toolbar')).toBeNull();
   });
+
+  it('托管会话仅渲染 review 标签与内容，隐藏非 review 标签/空窗格/预设控件', async () => {
+    const store = getPreviewStore('wb-s');
+    store.setFocusMode(false);
+    store.openGit();
+    store.openFile({ filePath: 'secret.ts', pinned: true });
+    store.openTerminal('secret-pty');
+    store.openReview('review-1');
+    render(<Workbench sessionId="wb-s" userId={undefined} hosted onAnnotation={vi.fn()} reviewStatuses={{}} />);
+    await waitFor(() => expect(screen.getAllByTestId(/^wc-/).length).toBe(1));
+    const tabs = screen.getAllByTestId('preview-tab');
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toHaveAttribute('data-tab-kind', 'review');
+    expect(screen.queryByTestId('workbench-presets')).toBeNull();
+    expect(screen.queryByTestId('workbench-toolbar')).toBeNull();
+    expect(screen.queryByTestId('wc-tab-git')).toBeNull();
+    expect(screen.queryByTestId('wc-tab-app')).toBeNull();
+    // 非 review 内容不得被 TabContentHost 挂载
+    expect(screen.getAllByTestId(/^wc-/)[0]).toHaveTextContent('review');
+  });
+
+  it('传入 onApplyPreset 时由父级单点执行 applyPreset（Workbench 不重复套用导致 activePane 漂移）', async () => {
+    const store = getPreviewStore('wb-s');
+    store.setFocusMode(false);
+    store.openGit();
+    const onApplyPreset = vi.fn();
+    render(<Workbench sessionId="wb-s" onApplyPreset={onApplyPreset} onAnnotation={vi.fn()} reviewStatuses={{}} />);
+    await screen.findByTestId('wc-tab-git');
+    fireEvent.click(screen.getByTestId('workbench-preset-frontend'));
+    expect(onApplyPreset).toHaveBeenCalledTimes(1);
+    expect(onApplyPreset).toHaveBeenCalledWith('frontend');
+    expect(store.getSnapshot().panes).toHaveLength(1);
+    expect(store.getSnapshot().presetId).toBeNull();
+  });
+
+  it('标签键盘菜单：ContextMenu 打开聚焦首项、ArrowDown 移动、Esc 关闭并恢复焦点', async () => {
+    const store = getPreviewStore('wb-s');
+    store.setFocusMode(false);
+    store.openGit();
+    render(<Workbench sessionId="wb-s" onAnnotation={vi.fn()} reviewStatuses={{}} />);
+    await screen.findByTestId('wc-tab-git');
+    const tabButton = screen.getByTestId('preview-tab').querySelector('button')!;
+    expect(tabButton).toHaveAttribute('aria-haspopup', 'menu');
+    tabButton.focus();
+    fireEvent.keyDown(tabButton, { key: 'ContextMenu' });
+    const splitRight = await screen.findByTestId('workbench-context-split-right');
+    await waitFor(() => expect(splitRight).toHaveFocus());
+    fireEvent.keyDown(splitRight, { key: 'ArrowDown' });
+    expect(screen.getByTestId('workbench-context-split-down')).toHaveFocus();
+    fireEvent.keyDown(screen.getByTestId('workbench-context-split-down'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('workbench-tab-context-menu')).toBeNull());
+    expect(tabButton).toHaveFocus();
+  });
+
+  it('拖拽取消/外部空 dataTransfer 不移动旧标签，拖拽态清理', async () => {
+    const store = getPreviewStore('wb-s');
+    store.setFocusMode(false);
+    store.openGit();
+    store.openFile({ filePath: 'a.ts', pinned: true });
+    const fileId = store.getSnapshot().tabs.find((tab) => tab.kind === 'file')!.id;
+    store.splitTab(fileId, 'right');
+    const paneA = store.getSnapshot().panes[0].id;
+    const paneB = store.getSnapshot().panes[1].id;
+    render(<Workbench sessionId="wb-s" onAnnotation={vi.fn()} reviewStatuses={{}} />);
+    const gitTab = (await screen.findAllByTestId('preview-tab')).find((tab) => tab.getAttribute('data-tab-kind') === 'git')!;
+    const transfer = { data: '', setData(_t: string, v: string) { this.data = v; }, getData() { return this.data; } };
+    fireEvent.dragStart(gitTab, { dataTransfer: transfer });
+    fireEvent.dragEnd(gitTab);
+    const paneBEl = screen.getByTestId(`workbench-pane-${paneB}`);
+    fireEvent.dragOver(paneBEl, { dataTransfer: { getData: () => '' } });
+    fireEvent.drop(paneBEl, { dataTransfer: { getData: () => '' } });
+    expect(screen.getByTestId(`workbench-pane-${paneA}`).querySelector('[data-tab-kind="git"]')).toBeTruthy();
+    expect(screen.getByTestId(`workbench-pane-${paneB}`).querySelector('[data-tab-kind="git"]')).toBeNull();
+    expect(screen.getByTestId(`workbench-pane-${paneB}`)).not.toHaveAttribute('data-drop-target');
+  });
+
 });

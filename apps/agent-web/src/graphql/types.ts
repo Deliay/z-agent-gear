@@ -2636,9 +2636,9 @@ export interface NeedsYouWorkflowHumanNodePayloadData {
   instanceName: string
   nodeName: string
   nodeDescription?: string | null
-  nodeStatus: 'READY' | 'RUNNING' | 'REWORK'
+  nodeStatus: 'INITIALIZING' | 'READY' | 'QUEUED' | 'RUNNING' | 'DONE' | 'REJECT' | 'REWORK' | 'FAILED' | 'RETRY_FAILED'
   canReject: boolean
-  unavailableReason?: 'CONTROLLER_OFFLINE' | 'CONTROLLER_DELETED' | null
+  unavailableReason?: string | null
 }
 
 export interface NeedsYouWorkgroupStalledPayloadData {

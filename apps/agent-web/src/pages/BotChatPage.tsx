@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
@@ -43,6 +44,9 @@ export default function BotChatPage() {
     refetchBotRef.current = refetchBot;
   }, [refetchBot]);
   const bot = data?.bot ?? null;
+  useQuickJumpRecentVisit(
+    bot && id ? { kind: 'BOT', id, title: bot.name, subtitle: bot.slug ?? null, route: `/bots/${id}` } : null,
+  );
   const botId = bot?.id ?? null;
 
   const requestSession = useCallback(

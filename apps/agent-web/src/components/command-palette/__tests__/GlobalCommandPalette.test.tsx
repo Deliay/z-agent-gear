@@ -1,16 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
 import GlobalCommandPalette from '../GlobalCommandPalette';
 import { resetWorkspaceStore, selectWorkspace, syncWorkspaceContext, type WorkspaceStoreState } from '../../../stores/workspace';
 import { readRecentVisits, recordRecentVisit } from '../../../lib/quick-jump-recents';
+import { optionDomId } from '../../../lib/command-palette';
 import type { WorkspaceData } from '../../../graphql/types';
 
 const mocks = vi.hoisted(() => {
   const query = vi.fn();
+  const resetStore = vi.fn();
   return {
     query,
-    client: { query },
+    resetStore,
+    client: { query, resetStore },
     navigate: vi.fn(),
     location: { pathname: '/sessions/s1' },
     homeData: {
@@ -93,6 +96,8 @@ describe('GlobalCommandPalette（F16）', () => {
     resetWorkspaceStore();
     seedWorkspace('w1');
     mocks.location.pathname = '/sessions/s1';
+    mocks.resetStore.mockReset();
+    mocks.resetStore.mockResolvedValue(undefined);
     mocks.query.mockResolvedValue({
       data: { quickJumpSearch: { items: [], truncated: false, partial: false } },
     });
@@ -228,6 +233,7 @@ describe('GlobalCommandPalette（F16）', () => {
     fireEvent.click(screen.getByTestId('command-workspace-w2'));
     await waitFor(() => expect(screen.queryByTestId('command-palette')).toBeNull());
     expect(localStorage.getItem('zag:current-workspace:u1')).toBe('w2');
+    expect(mocks.client.resetStore).toHaveBeenCalledTimes(1);
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     fireEvent.click(screen.getByTestId('command-action-instantiate-workflow'));
@@ -265,4 +271,211 @@ describe('GlobalCommandPalette（F16）', () => {
     fireEvent.keyDown(last, { key: 'Tab' });
     expect(input).toHaveFocus();
   });
+
+  it('搜索态实体结果优先：同时命中动作与结果时 Enter 直达实体而非执行动作', async () => {
+    mocks.query.mockResolvedValue({
+      data: {
+        quickJumpSearch: {
+          items: [
+            {
+              id: 's-hit',
+              kind: 'SESSION',
+              title: '会话实体',
+              subtitle: '主机',
+              route: '/sessions/s-hit',
+              workspaceId: 'w1',
+              updatedAt: '2026-12-25T03:04:00Z',
+            },
+          ],
+          truncated: false,
+          partial: false,
+        },
+      },
+    });
+    renderPalette();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = screen.getByTestId('command-palette-input');
+    fireEvent.change(input, { target: { value: '会话' } });
+    const resultButton = await screen.findByTestId('command-result-SESSION:s-hit');
+    const option = resultButton.closest('[role="option"]')!;
+    expect(input).toHaveAttribute('aria-activedescendant', option.id);
+    expect(option.id).not.toContain('/');
+    expect(option.id).not.toContain(' ');
+    expect(option.id).toBe(optionDomId('SESSION:s-hit'));
+    // updatedAt 展示
+    expect(resultButton.querySelector('time')?.textContent).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
+    // 动作仍存在但不抢默认选中
+    expect(screen.getByTestId('command-action-new-session')).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/sessions/s-hit'));
+    expect(screen.queryByTestId('mock-new-session-dialog')).toBeNull();
+  });
+
+  it('工作区切换后旧在途响应到达被丢弃；不展示旧工作区结果', async () => {
+    let resolveOld!: (value: unknown) => void;
+    const oldPromise = new Promise((resolve) => {
+      resolveOld = resolve;
+    });
+    mocks.query.mockReturnValueOnce(oldPromise);
+    renderPalette();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = screen.getByTestId('command-palette-input');
+    fireEvent.change(input, { target: { value: '旧查询' } });
+    await waitFor(() => expect(mocks.query).toHaveBeenCalledTimes(1));
+    act(() => {
+      selectWorkspace('w2');
+    });
+    await waitFor(() => expect(input).toHaveValue(''));
+    await act(async () => {
+      resolveOld({
+        data: {
+          quickJumpSearch: {
+            items: [
+              {
+                id: 'old-1',
+                kind: 'SESSION',
+                title: '旧工作区结果',
+                subtitle: null,
+                route: '/sessions/old-1',
+                workspaceId: 'w1',
+                updatedAt: null,
+              },
+            ],
+            truncated: true,
+            partial: true,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('command-result-SESSION:old-1')).toBeNull();
+    expect(screen.queryByText('旧工作区结果')).toBeNull();
+    expect(screen.queryByTestId('command-palette-truncated')).toBeNull();
+  });
+
+  it('旧快捷新建事件聚焦动作区（首次与已打开重定位），且不绕过 blocking modal', async () => {
+    recordRecentVisit('u1', 'w1', {
+      kind: 'SESSION',
+      id: 's-recent',
+      title: '最近会话',
+      subtitle: null,
+      route: '/sessions/s-recent',
+    });
+    renderPalette();
+    fireEvent(window, new CustomEvent('agent-web:open-quick-create'));
+    const input = await screen.findByTestId('command-palette-input');
+    await waitFor(() =>
+      expect(input).toHaveAttribute('aria-activedescendant', optionDomId('action-new-session')),
+    );
+    expect(document.getElementById(optionDomId('action-new-session'))).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.change(input, { target: { value: '重构' } });
+    await waitFor(() => expect(input).toHaveValue('重构'));
+    fireEvent(window, new CustomEvent('agent-web:open-quick-create'));
+    await waitFor(() => expect(input).toHaveValue(''));
+    await waitFor(() =>
+      expect(input).toHaveAttribute('aria-activedescendant', optionDomId('action-new-session')),
+    );
+    cleanup();
+
+    const blocker = document.createElement('div');
+    blocker.setAttribute('aria-modal', 'true');
+    document.body.appendChild(blocker);
+    renderPalette();
+    fireEvent(window, new CustomEvent('agent-web:open-quick-create'));
+    expect(screen.queryByTestId('command-palette')).toBeNull();
+    blocker.remove();
+  });
+
+  it('实体跳转后不恢复旧焦点；Esc 在焦点移出面板时仍可关闭；快捷键忽略 repeat', async () => {
+    mocks.query.mockResolvedValue({
+      data: {
+        quickJumpSearch: {
+          items: [
+            {
+              id: 's-nav',
+              kind: 'SESSION',
+              title: '可跳转',
+              subtitle: null,
+              route: '/sessions/s-nav',
+              workspaceId: 'w1',
+              updatedAt: null,
+            },
+          ],
+          truncated: false,
+          partial: false,
+        },
+      },
+    });
+    renderPalette();
+    const origin = screen.getByTestId('origin-button');
+    origin.focus();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true, repeat: true });
+    expect(screen.queryByTestId('command-palette')).toBeNull();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    const input = screen.getByTestId('command-palette-input');
+    fireEvent.change(input, { target: { value: '可跳转' } });
+    const result = await screen.findByTestId('command-result-SESSION:s-nav');
+    fireEvent.click(result);
+    await waitFor(() => expect(screen.queryByTestId('command-palette')).toBeNull());
+    expect(origin).not.toHaveFocus();
+
+    cleanup();
+    renderPalette();
+    const origin2 = screen.getByTestId('origin-button');
+    origin2.focus();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    origin2.focus();
+    fireEvent.keyDown(origin2, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('command-palette')).toBeNull());
+  });
+
+  it('安全 option id / option focus 更新 activeIndex / 清空按钮 44px / 动作描述不参与匹配', async () => {
+    mocks.query.mockResolvedValue({
+      data: {
+        quickJumpSearch: {
+          items: [
+            {
+              id: 'kb1:/a b/c',
+              kind: 'KNOWLEDGE_BASE_DOCUMENT',
+              title: '文档 A',
+              subtitle: null,
+              route: '/knowledge-bases/kb1/a%20b/c',
+              workspaceId: 'w1',
+              updatedAt: null,
+            },
+            {
+              id: 's-2',
+              kind: 'SESSION',
+              title: '第二个实体',
+              subtitle: null,
+              route: '/sessions/s-2',
+              workspaceId: 'w1',
+              updatedAt: null,
+            },
+          ],
+          truncated: false,
+          partial: false,
+        },
+      },
+    });
+    renderPalette();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = screen.getByTestId('command-palette-input');
+    fireEvent.change(input, { target: { value: '实体' } });
+    const second = await screen.findByTestId('command-result-SESSION:s-2');
+    const first = screen.getByTestId('command-result-KNOWLEDGE_BASE_DOCUMENT:kb1:/a b/c');
+    expect(first.closest('[role="option"]')!.id).not.toContain('/');
+    expect(first.closest('[role="option"]')!.id).not.toContain(' ');
+    expect(screen.getByTestId('command-palette-clear').className).toContain('size-11');
+    second.focus();
+    await waitFor(() =>
+      expect(input).toHaveAttribute('aria-activedescendant', optionDomId('SESSION:s-2')),
+    );
+    // 仅 description 命中（Harness/开始对话）不再匹配动作
+    expect(screen.queryByTestId('command-action-new-session')).toBeNull();
+  });
+
 });

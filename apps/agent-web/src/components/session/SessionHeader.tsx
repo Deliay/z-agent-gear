@@ -184,7 +184,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     && (capabilities?.isBlocked('session.load') ?? false);
   const continueDisabled = resuming || !controllerOnline || continueBlocked;
 
-  const showSplitOptions = Boolean(onSplitModeChange && splitMode);
+  // 移动端（<768px）不展示多窗格拆分/预设编排入口；桌面 overflow 仍保留拆分
+  const showSplitOptions = Boolean(onSplitModeChange && splitMode) && !isMobile;
   const showTerminal = !isHosted && (Boolean(onOpenTerminal) || ptyAvailable !== undefined);
   const terminalDisabledReason = readOnly
     ? '会话无写权限'
@@ -213,6 +214,12 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const reviewPendingCount = reviewRecords?.pending ?? 0;
   const gitChangeCount = gitChanges?.totalCount ?? 0;
   const showAppPreview = Boolean(onOpenAppPreview);
+  const appPreviewDisabledReason = !session?.controllerId
+    ? '当前会话无可用控制器'
+    : controllerOnline === false
+      ? '控制器离线'
+      : null;
+  const appPreviewDisabled = Boolean(appPreviewDisabledReason);
   const appPreviewBadgeCount = activeGatewayCount > 0 ? activeGatewayCount : 0;
 
   const startTitleEdit = () => {
@@ -478,7 +485,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               能力清单
             </DropdownMenuItem>
             {showAppPreview && (
-              <DropdownMenuItem data-testid="overflow-app-preview" onClick={onOpenAppPreview}>
+              <DropdownMenuItem data-testid="overflow-app-preview" disabled={appPreviewDisabled} onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}>
                 <AppWindow className="size-4" />
                 应用预览
                 {appPreviewBadgeCount > 0 && (
@@ -562,7 +569,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                   <Rows2 className="size-4" />
                   上下分栏
                 </DropdownMenuItem>
-                {onApplyPreset && (
+                {!isMobile && wideEnoughForHorizontal !== false && onApplyPreset && (
                   <>
                     <DropdownMenuSeparator />
                     {([
@@ -717,8 +724,9 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             variant="ghost"
             size="sm"
             aria-label="应用预览"
-            title="应用预览"
-            onClick={onOpenAppPreview}
+            title={appPreviewDisabledReason ?? '应用预览'}
+            disabled={appPreviewDisabled}
+            onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}
             data-testid="session-app-preview"
             className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
           >

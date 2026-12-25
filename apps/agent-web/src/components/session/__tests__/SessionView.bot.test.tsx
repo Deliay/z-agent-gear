@@ -5,6 +5,7 @@ import { GET_SESSION, GET_CONTROLLERS, GET_MODELS } from '../../../graphql/queri
 import { GET_BOT, GET_PROJECT_BOT_MEMORY } from '../../../graphql/bot';
 import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import type { BotData, SessionData } from '../../../graphql/types';
+import { destroyPreviewStore, getPreviewStore } from '../../../stores/preview';
 import { toast } from 'sonner';
 
 const mockUseQuery = vi.fn();
@@ -70,7 +71,7 @@ vi.mock('../preview/PreviewPane', () => ({
   },
   PreviewTabContent: (props: Record<string, unknown>) => {
     previewProps.value = props;
-    return <div data-testid="preview-stub" />;
+    return <div data-testid="preview-stub" data-tab-kind={(props as { tab?: { kind?: string } }).tab?.kind} />;
   },
 }));
 vi.mock('../QueuedPromptBar', () => ({ default: () => null }));
@@ -351,6 +352,23 @@ describe('SessionView Bot 对话集成', () => {
     expect(previewProps.value?.gitStatus).toBeNull();
     expect(previewProps.value?.terminalAccess).toBeUndefined();
     expect(previewProps.value?.onNewTerminal).toBeUndefined();
+  });
+
+  it('桌面托管会话 Workbench 仅渲染 Review 标签（文件/Git/终端不挂载，预设控件隐藏）', async () => {
+    setupQueries();
+    destroyPreviewStore('sess-bot');
+    const store = getPreviewStore('sess-bot');
+    store.openGit();
+    store.openFile({ filePath: 'secret.ts', pinned: true });
+    store.openTerminal('secret-pty');
+    store.openReview('review-1');
+    render(<SessionView sessionId="sess-bot" />);
+    fireEvent.click(screen.getByTestId('review-nudge-view'));
+    await waitFor(() => expect(screen.getAllByTestId('preview-stub').length).toBeGreaterThan(0));
+    const stubs = screen.getAllByTestId('preview-stub');
+    expect(stubs.every((stub) => stub.getAttribute('data-tab-kind') === 'review')).toBe(true);
+    expect(screen.getByTestId('session-preview-column')).toHaveAttribute('data-collapsed', 'false');
+    expect(screen.queryByTestId('workbench-presets')).toBeNull();
   });
 
   it('托管会话通过 Bot 默认模型真实数据流展示模型徽标', () => {

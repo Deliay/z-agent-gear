@@ -367,4 +367,32 @@ export const NEEDS_YOU_INBOX = gql`
       partial
     }
   }
+  ${NEEDS_YOU_ITEM_FIELDS}
 `
+
+/**
+ * 运行时守卫：确保 NEEDS_YOU_INBOX 真实 DocumentNode 内含被引用的 fragment 定义。
+ * graphql-codegen 仅校验 SDL/gql 模板字符串，漏插 `${FRAGMENT}` 时类型仍生成但服务端会报
+ * Unknown fragment；useNeedsYouInbox 查询前调用此守卫提前暴露配置错误。
+ */
+export function assertNeedsYouInboxDocument(): void {
+  const fragmentNames = new Set(
+    NEEDS_YOU_INBOX.definitions
+      .filter((definition) => definition.kind === 'FragmentDefinition')
+      .map((definition) => definition.name.value),
+  );
+  for (const definition of NEEDS_YOU_INBOX.definitions) {
+    if (definition.kind !== 'OperationDefinition') continue;
+    const visitSelection = (selection: { kind: string; name?: { value: string }; selectionSet?: { selections: unknown[] } }): void => {
+      if (selection.kind === 'FragmentSpread' && selection.name && !fragmentNames.has(selection.name.value)) {
+        throw new Error(`NEEDS_YOU_INBOX missing fragment definition: ${selection.name.value}`);
+      }
+      for (const nested of selection.selectionSet?.selections ?? []) {
+        visitSelection(nested as { kind: string; name?: { value: string }; selectionSet?: { selections: unknown[] } });
+      }
+    };
+    visitSelection(definition as unknown as { kind: string; selectionSet?: { selections: unknown[] } });
+  }
+}
+
+assertNeedsYouInboxDocument();

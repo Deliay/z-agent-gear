@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { QuickJumpItemData } from '../../graphql/types';
-import { highlightSegments, resolveQuickJumpItem } from '../../lib/command-palette';
+import { formatQuickJumpUpdatedAt, highlightSegments, optionDomId, resolveQuickJumpItem } from '../../lib/command-palette';
 
 export interface QuickJumpResultListProps {
   items: QuickJumpItemData[];
@@ -47,11 +47,13 @@ export function QuickJumpResultList({
         const key = `${item.kind}:${item.id}`;
         const selected = key === selectedKey;
         return (
-          <li key={key} role="option" aria-selected={selected} id={`command-palette-option-result-${key}`}>
+          <li key={key} role="option" aria-selected={selected} id={optionDomId(key)}>
             <button
               type="button"
               data-testid={`command-result-${key}`}
+              aria-label={`${item.title}，${kindLabel(item.kind)}`}
               onMouseEnter={() => onHover(key)}
+              onFocus={() => onHover(key)}
               onClick={() => onSelect(item)}
               className={`flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 selected ? 'bg-accent text-foreground' : 'text-foreground hover:bg-accent/60'
@@ -70,6 +72,15 @@ export function QuickJumpResultList({
                   </span>
                 )}
               </span>
+              {formatQuickJumpUpdatedAt(item.updatedAt) && (
+                <time
+                  dateTime={item.updatedAt ?? undefined}
+                  className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground"
+                  aria-label={`更新于 ${formatQuickJumpUpdatedAt(item.updatedAt)}`}
+                >
+                  {formatQuickJumpUpdatedAt(item.updatedAt)}
+                </time>
+              )}
               <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                 {kindLabel(item.kind)}
               </span>

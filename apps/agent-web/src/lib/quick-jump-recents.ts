@@ -160,12 +160,20 @@ export function recentVisitTargetFromPath(
   for (const { kind, pattern } of RECENT_VISIT_ROUTES) {
     const match = pattern.exec(pathname);
     if (!match) continue;
-    if (kind === 'KNOWLEDGE_BASE_DOCUMENT') {
-      const decoded = decodeURIComponent(match[2] || '');
-      const path = decoded.startsWith('/') ? decoded : `/${decoded}`;
-      return { kind, id: `${match[1]}:${path}` };
+    try {
+      if (kind === 'KNOWLEDGE_BASE_DOCUMENT') {
+        const kbId = decodeURIComponent(match[1] || '');
+        const decoded = decodeURIComponent(match[2] || '');
+        if (!kbId) return null;
+        const path = decoded.startsWith('/') ? decoded : `/${decoded}`;
+        return { kind, id: `${kbId}:${path}` };
+      }
+      const id = decodeURIComponent(match[1]);
+      return id ? { kind, id } : null;
+    } catch {
+      // 畸形百分比编码（URIError）安全忽略，不记录最近访问
+      return null;
     }
-    return { kind, id: decodeURIComponent(match[1]) };
   }
   return null;
 }

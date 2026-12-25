@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { Mic, MessageCircleQuestion } from 'lucide-react';
 import type {
@@ -16,9 +16,10 @@ import { useNowTick } from '../../hooks/useNowTick';
 import {
   buildElicitationDefaults,
   collectElicitationValues,
+  isSupportedElicitationSchema,
   missingRequiredFields,
 } from '../../lib/elicitation-form';
-import { classifyNeedsYouActionError, isExpired, needsYouActionErrorMessage } from '../../lib/needs-you';
+import { classifyNeedsYouActionError, isExpired, needsYouActionErrorMessage, needsYouRoute } from '../../lib/needs-you';
 import { NeedsYouCard, type NeedsYouResolvedHandler } from './NeedsYouCard';
 
 function isPlainSchema(value: unknown): value is ElicitationRequestedSchema {
@@ -56,9 +57,14 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
   const [activeField, setActiveField] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const formRef = useRef<HTMLDivElement | null>(null);
+  const pendingCaretRef = useRef<{ field: string; caret: number } | null>(null);
+  const lastSubmitRef = useRef<{ action: ElicitationAction; valuesPayload?: Record<string, unknown> | null } | null>(null);
 
   const rawSchema = payload?.requestedSchema;
-  const schema = useMemo(() => (isPlainSchema(rawSchema) ? rawSchema : null), [rawSchema]);
+  const schema = useMemo(
+    () => (isPlainSchema(rawSchema) && isSupportedElicitationSchema(rawSchema) ? rawSchema : null),
+    [rawSchema],
+  );
   const values = useMemo(() => ({ ...buildElicitationDefaults(schema), ...edits }), [edits, schema]);
   const missing = missingRequiredFields(schema, values);
   const properties = schema?.properties ?? {};
@@ -72,26 +78,55 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
   const dictationText = dictationField && typeof values[dictationField] === 'string'
     ? (values[dictationField] as string)
     : '';
-  const setValue = useCallback((name: string, value: unknown) => {
-    setActiveField(name);
-    setEdits((prev) => ({ ...prev, [name]: value }));
-  }, []);
+  const fieldIdPrefix = `needs-you-elicitation-${item.key}`;
+  const findFieldElement = (name: string): HTMLElement | null => {
+    const form = formRef.current;
+    if (!form) return null;
+    return (
+      Array.from(form.querySelectorAll<HTMLElement>('[data-elicitation-field]')).find(
+        (element) => element.dataset.elicitationField === name,
+      ) ?? null
+    );
+  };
   const dictation = useDictation({
     value: dictationText,
     getCaret: () => {
-      if (!dictationField || typeof document === 'undefined') return dictationText.length;
-      const element = document.getElementById(dictationField) as HTMLInputElement | null;
+      if (!dictationField) return dictationText.length;
+      const element = findFieldElement(dictationField) as HTMLInputElement | null;
       return element?.selectionStart ?? dictationText.length;
     },
-    getElement: () => (dictationField && typeof document !== 'undefined' ? document.getElementById(dictationField) : null),
-    onValueChange: (next) => {
-      if (dictationField) setEdits((prev) => ({ ...prev, [dictationField]: next }));
+    getElement: () => (dictationField ? findFieldElement(dictationField) : null),
+    onValueChange: (next, caret) => {
+      const targetField = dictationField;
+      if (!targetField) return;
+      setEdits((prev) => ({ ...prev, [targetField]: next }));
+      pendingCaretRef.current = { field: targetField, caret };
     },
     sessionId: item.key,
     disabled: submitting || expired,
   });
 
+  const setValue = useCallback(
+    (name: string, value: unknown) => {
+      if (dictation.status === 'idle') setActiveField(name);
+      setEdits((prev) => ({ ...prev, [name]: value }));
+    },
+    [dictation.status],
+  );
+
+  // 语音写回后恢复光标（受控字段渲染完成后再 setSelectionRange）
+  useEffect(() => {
+    const pending = pendingCaretRef.current;
+    if (!pending) return;
+    const element = findFieldElement(pending.field) as HTMLInputElement | null;
+    if (!element) return;
+    pendingCaretRef.current = null;
+    element.focus();
+    element.setSelectionRange?.(pending.caret, pending.caret);
+  }, [edits]);
+
   const disabled = submitting || expired || !payload?.requestId;
+  const route = needsYouRoute(item);
 
   const submit = async (action: ElicitationAction, valuesPayload?: Record<string, unknown> | null) => {
     if (disabled || submittingRef.current || !payload) return;
@@ -99,6 +134,7 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
       setError(`请填写必填项：${missing.map((name) => properties[name]?.title || name).join('、')}`);
       return;
     }
+    lastSubmitRef.current = { action, valuesPayload };
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -123,6 +159,15 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
     }
   };
 
+  const retry = () => {
+    const last = lastSubmitRef.current;
+    if (last) {
+      void submit(last.action, last.valuesPayload);
+    } else {
+      setError(null);
+    }
+  };
+
   const mode = payload?.mode;
   const httpUrl = mode === 'url' ? safeHttpUrl(payload?.url) : null;
 
@@ -133,6 +178,8 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
       removing={removing}
       expiredOverride={expired}
       error={error}
+      onRetry={retry}
+      now={item.expiresAt ? now : undefined}
       headerAction={
         <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-info/15 text-info-text">
           <MessageCircleQuestion className="size-4" aria-hidden="true" />
@@ -148,9 +195,9 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
             <p className="break-all font-mono text-xs text-foreground">{httpUrl ?? '链接地址无效或不安全'}</p>
             <p className="mt-1 text-xs text-muted-foreground">仅允许 http/https 外链，打开时将使用 noopener,noreferrer。</p>
           </div>
-          {!httpUrl && item.route && (
+          {!httpUrl && route && (
             <a
-              href={item.route}
+              href={route}
               className="inline-flex min-h-11 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               前往会话处理
@@ -194,12 +241,27 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
         </div>
       ) : mode === 'form' && schema ? (
         <div className="space-y-3" ref={formRef} onFocusCapture={(event) => {
-          const target = event.target as { id?: string } | null;
-          if (target?.id && properties[target.id]) setActiveField(target.id);
+          const target = event.target as HTMLElement | null;
+          const fieldName = target?.dataset?.elicitationField;
+          if (!fieldName || !properties[fieldName]) return;
+          if (dictation.status !== 'idle' && dictationField && fieldName !== dictationField) {
+            dictation.stop();
+          }
+          setActiveField(fieldName);
         }}>
           <p className="min-w-0 break-words text-sm text-foreground">{payload.message || '请填写以下信息'}</p>
           <div className="min-w-0">
-            <ElicitationFields schema={schema} values={values} disabled={submitting || expired} onChange={setValue} />
+            <ElicitationFields
+              idPrefix={fieldIdPrefix}
+              schema={schema}
+              values={values}
+              disabled={submitting || expired}
+              onChange={(name, value, caret) => {
+                const previous = typeof values[name] === 'string' ? (values[name] as string) : '';
+                if (typeof value === 'string') dictation.handleManualChange(previous, value, caret);
+                setValue(name, value);
+              }}
+            />
           </div>
           {!dictation.supported ? (
             <p className="text-xs text-muted-foreground" data-testid="needs-you-dictation-unsupported">
@@ -266,9 +328,9 @@ export function ElicitationCard({ item, focused, removing, onResolved }: Elicita
         <div className="space-y-3">
           <p className="min-w-0 break-words text-sm text-foreground">{payload.message || '当前问询类型暂不支持在收件箱处理。'}</p>
           <p className="text-xs text-muted-foreground">复杂或未识别的问询请前往会话处理。</p>
-          {item.route ? (
+          {route ? (
             <a
-              href={item.route}
+              href={route}
               className="inline-flex min-h-11 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               前往会话处理

@@ -75,6 +75,8 @@ describe('RECENT_VISIT_ROUTES 可补记详情路由识别', () => {
       id: 'kb1:/a b/c',
     });
     expect(recentVisitTargetFromPath('/settings')).toBeNull();
+    expect(recentVisitTargetFromPath('/sessions/%E0%A4%A')).toBeNull();
+    expect(recentVisitTargetFromPath('/knowledge-bases/kb1/%E0%A4%A')).toBeNull();
     expect(recentVisitTargetFromPath('/sessions')).toBeNull();
   });
 });

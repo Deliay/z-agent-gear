@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
@@ -117,6 +118,11 @@ export default function WorkflowInstancePage() {
   }, [refetch])
 
   const instance = data?.workflowInstance
+  useQuickJumpRecentVisit(
+    instance && id
+      ? { kind: 'WORKFLOW_INSTANCE', id, title: instance.name, subtitle: null, route: `/workflows/${id}` }
+      : null,
+  )
   const nodes = instance?.nodes
   const unavailable = Boolean(instance?.unavailableReason)
 

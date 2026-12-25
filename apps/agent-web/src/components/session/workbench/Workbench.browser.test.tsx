@@ -90,4 +90,27 @@ describe('Workbench 多窗格真实浏览器布局（F8）', () => {
     await setViewport({ width: 360, height: 800 });
     expectNoHorizontalOverflow(document.documentElement);
   });
+
+  it('真实浏览器键盘菜单：Shift+F10 打开并聚焦首项、ArrowDown/Esc 关闭恢复焦点', async () => {
+    const store = getPreviewStore('wb-browser');
+    store.setFocusMode(false);
+    store.openGit();
+    render(
+      <div className="h-[720px] w-full min-w-0">
+        <Workbench sessionId="wb-browser" onAnnotation={vi.fn()} reviewStatuses={{}} />
+      </div>,
+    );
+    await expect.element(page.getByTestId('preview-tab').first()).toBeVisible();
+    const tabButton = document.querySelector('[data-testid="preview-tab"] button') as HTMLButtonElement;
+    tabButton.focus();
+    await userEvent.keyboard('{Shift>}{F10}{/Shift}');
+    await expect.element(page.getByTestId('workbench-tab-context-menu')).toBeVisible();
+    await expect.poll(() => document.activeElement?.getAttribute('data-testid')).toBe('workbench-context-split-right');
+    await userEvent.keyboard('{ArrowDown}');
+    await expect.poll(() => document.activeElement?.getAttribute('data-testid')).toBe('workbench-context-split-down');
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByTestId('workbench-tab-context-menu')).not.toBeInTheDocument();
+    await expect.poll(() => document.activeElement === tabButton).toBe(true);
+  });
+
 });

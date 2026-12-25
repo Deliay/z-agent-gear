@@ -43,6 +43,7 @@ interface ContextMenuState {
   paneId: PaneId;
   x: number;
   y: number;
+  returnFocus: HTMLElement | null;
 }
 
 function useViewportWidth(): number {
@@ -96,10 +97,35 @@ export default function Workbench({
 }: WorkbenchProps) {
   const store = usePreviewStore(sessionId, userId);
   const snapshot = store;
+  const hosted = Boolean(previewProps.hosted);
   const viewportWidth = useViewportWidth();
+  const displayPanes = useMemo<PreviewPaneState[]>(() => {
+    if (!hosted) return snapshot.panes;
+    const filtered: PreviewPaneState[] = [];
+    for (const pane of snapshot.panes) {
+      const tabs = pane.tabs.filter((tab) => tab.kind === 'review');
+      if (tabs.length === 0) continue;
+      const activeTabId = tabs.some((tab) => tab.id === pane.activeTabId)
+        ? pane.activeTabId
+        : tabs[tabs.length - 1].id;
+      filtered.push({ ...pane, tabs, activeTabId, explicitEmpty: undefined });
+    }
+    return filtered;
+  }, [hosted, snapshot.panes]);
+  const viewLayout = useMemo(
+    () => ({
+      ...snapshot,
+      panes: displayPanes,
+      activePaneId: displayPanes.some((pane) => pane.id === snapshot.activePaneId)
+        ? snapshot.activePaneId
+        : displayPanes[0]?.id ?? null,
+      previewSplit: displayPanes.length > 1 ? snapshot.previewSplit : null,
+    }),
+    [displayPanes, snapshot],
+  );
   const effective = useMemo(
-    () => projectEffectiveLayout(snapshot, viewportWidth),
-    [snapshot, viewportWidth],
+    () => projectEffectiveLayout(viewLayout, viewportWidth),
+    [viewLayout, viewportWidth],
   );
 
   const [slots, setSlots] = useState<Record<string, HTMLElement | undefined>>({});
@@ -109,12 +135,13 @@ export default function Workbench({
   }, []);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverPaneId, setDragOverPaneId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const previewRootRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -130,16 +157,27 @@ export default function Workbench({
     };
   }, []);
 
-  // 右键菜单点击外部/滚动/Esc 关闭
+  const closeContextMenu = useCallback((restoreFocus = false) => {
+    const target = returnFocusRef.current;
+    returnFocusRef.current = null;
+    setContextMenu(null);
+    if (restoreFocus && target && typeof document !== 'undefined' && document.contains(target)) {
+      target.focus?.();
+    }
+  }, []);
+
+  // 右键菜单点击外部/Esc 关闭；打开后聚焦首个菜单项（键盘可操作）
   useEffect(() => {
     if (!contextMenu) return;
+    const first = contextMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    first?.focus();
     const onMouseDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest('[data-testid="workbench-tab-context-menu"]')) return;
-      setContextMenu(null);
+      closeContextMenu(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setContextMenu(null);
+      if (event.key === 'Escape') closeContextMenu(true);
     };
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKeyDown);
@@ -147,42 +185,83 @@ export default function Workbench({
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [contextMenu]);
+  }, [closeContextMenu, contextMenu]);
 
   const visiblePaneIds = useMemo(
     () => new Set(effective.panes.map((pane) => pane.id)),
     [effective.panes],
   );
 
-  const terminalCount = snapshot.tabs.filter((tab) => tab.kind === 'terminal').length;
+  const terminalCount = displayPanes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === 'terminal').length;
 
-  const openContextMenu = useCallback((paneId: PaneId, tab: PreviewTab, x: number, y: number) => {
-    setContextMenu({ tab, paneId, x: Math.min(x, window.innerWidth - 220), y: Math.min(y, window.innerHeight - 200) });
+  const openContextMenu = useCallback((paneId: PaneId, tab: PreviewTab, x: number, y: number, anchor?: HTMLElement | null) => {
+    const returnFocus = anchor ?? (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null);
+    returnFocusRef.current = returnFocus;
+    setContextMenu({
+      tab,
+      paneId,
+      x: Math.max(0, Math.min(x, window.innerWidth - 220)),
+      y: Math.max(0, Math.min(y, window.innerHeight - 200)),
+      returnFocus,
+    });
   }, []);
 
   const applyPresetFromWorkbench = (presetId: PresetId) => {
+    // 有会话级回调时由 SessionView 单点执行 applyPreset + 副作用，避免重复套用导致 activePane 漂移
+    if (onApplyPreset) {
+      onApplyPreset(presetId);
+      return;
+    }
     store.applyPreset(presetId);
-    onApplyPreset?.(presetId);
   };
 
   const handleMoveFromContext = () => {
     if (!contextMenu) return;
-    const other = snapshot.panes.find((pane) => pane.id !== contextMenu.paneId);
-    setContextMenu(null);
+    const other = displayPanes.find((pane) => pane.id !== contextMenu.paneId);
+    const menu = contextMenu;
+    closeContextMenu(true);
     if (!other) return;
-    if (tabsConflict(contextMenu.tab, other)) {
+    if (tabsConflict(menu.tab, other)) {
       showNotice('目标窗格已有同类型单例标签，无法移动');
       return;
     }
-    store.moveTab(contextMenu.tab.id, other.id);
+    store.moveTab(menu.tab.id, other.id);
   };
 
   const handleSplitFromContext = (direction: 'right' | 'down') => {
     if (!contextMenu) return;
-    const paneCount = snapshot.panes.length;
-    store.splitTab(contextMenu.tab.id, direction);
-    setContextMenu(null);
+    const menu = contextMenu;
+    const paneCount = displayPanes.length;
+    closeContextMenu(true);
+    store.splitTab(menu.tab.id, direction);
     if (paneCount >= 2) showNotice('最多 2 个预览窗格，已切换拆分方向并移动标签');
+  };
+
+  const handleContextMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const menuEl = contextMenuRef.current;
+    if (!menuEl) return;
+    const items = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
+    if (items.length === 0) return;
+    const activeIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(activeIndex + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(activeIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeContextMenu(true);
+    }
   };
 
   // 根分隔条（对话 / 预览区）拖拽与键盘
@@ -292,16 +371,16 @@ export default function Workbench({
   const handleDropOnPane = (paneId: PaneId, event: React.DragEvent) => {
     event.preventDefault();
     setDragOverPaneId(null);
-    let tabId = draggingTabId;
+    let tabId = '';
     try {
-      tabId = event.dataTransfer?.getData('text/plain') || tabId;
+      tabId = event.dataTransfer?.getData('text/plain') || '';
     } catch {
       // 忽略 dataTransfer 异常
     }
-    setDraggingTabId(null);
+    // 空 dataTransfer（外部拖入/取消残留）不得回退旧标签状态移动标签
     if (!tabId) return;
-    const target = snapshot.panes.find((pane) => pane.id === paneId);
-    const located = snapshot.panes
+    const target = displayPanes.find((pane) => pane.id === paneId);
+    const located = displayPanes
       .flatMap((pane) => pane.tabs.map((tab) => ({ paneId: pane.id, tab })))
       .find((entry) => entry.tab.id === tabId);
     if (!target || !located) return;
@@ -357,8 +436,18 @@ export default function Workbench({
               onNewTerminal={previewProps.hosted ? undefined : previewProps.onNewTerminal}
               terminalLimitReached={terminalCount >= 2}
               paneId={pane.id}
-              onTabContextMenu={(tab, event) => openContextMenu(pane.id, tab, event.clientX, event.clientY)}
-              onTabDragStart={(tab) => setDraggingTabId(tab.id)}
+              onTabContextMenu={(tab, event, anchor) => {
+                if ('clientX' in event && event.type === 'contextmenu') {
+                  openContextMenu(pane.id, tab, event.clientX, event.clientY, anchor ?? null);
+                } else {
+                  const rect = anchor?.getBoundingClientRect?.();
+                  openContextMenu(pane.id, tab, rect?.left ?? 0, (rect?.bottom ?? 0) + 4, anchor ?? null);
+                }
+              }}
+              onTabDragStart={() => undefined}
+              onTabDragEnd={() => {
+                setDragOverPaneId(null);
+              }}
               alwaysRender
             />
           </div>
@@ -396,8 +485,8 @@ export default function Workbench({
     );
   };
 
-  const panesToRender = view_panes(effective.panes, snapshot.panes, visiblePaneIds, effective.mode === 'full' ? 'full' : 'single');
-  const allPanes = snapshot.panes.length > 0 ? snapshot.panes : panesToRender;
+  const panesToRender = view_panes(effective.panes, displayPanes, visiblePaneIds, effective.mode === 'full' ? 'full' : 'single');
+  const allPanes = displayPanes.length > 0 ? displayPanes : panesToRender;
   const fullTwoSplit = Boolean(
     effective.mode === 'full' &&
       effective.showPreview &&
@@ -440,7 +529,7 @@ export default function Workbench({
         </div>
       )}
 
-      {effective.mode !== 'mobile' && (
+      {effective.mode !== 'mobile' && !hosted && (effective.mode === 'full' || effective.canSwitchPane) && (
         <div
           className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card/40 px-2 py-1"
           data-testid="workbench-toolbar"
@@ -543,7 +632,7 @@ export default function Workbench({
         </div>
       )}
 
-      {effective.showPreview && snapshot.panes.length > 0 && (
+      {effective.showPreview && allPanes.length > 0 && (
         <div
           role="separator"
           tabIndex={0}
@@ -590,9 +679,11 @@ export default function Workbench({
 
       {contextMenu && (
         <div
+          ref={contextMenuRef}
           role="menu"
           data-testid="workbench-tab-context-menu"
           aria-label="标签操作"
+          onKeyDown={handleContextMenuKeyDown}
           className="fixed z-50 min-w-44 rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
@@ -634,7 +725,7 @@ export default function Workbench({
             data-testid="workbench-context-close"
             onClick={() => {
               store.closeTab(contextMenu.tab.id, contextMenu.paneId);
-              setContextMenu(null);
+              closeContextMenu(false);
             }}
             className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-destructive-text hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >

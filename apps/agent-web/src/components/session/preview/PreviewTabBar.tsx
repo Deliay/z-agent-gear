@@ -1,7 +1,7 @@
-import type { MouseEvent as ReactMouseEvent, DragEvent as ReactDragEvent } from 'react';
+import type { MouseEvent as ReactMouseEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { PreviewTab } from '../../../stores/preview';
 import type { SessionReviewStatus } from '../../../graphql/preview';
-import { AppWindow, GitBranch, GitPullRequest } from 'lucide-react';
+import { AppWindow, CircleHelp, GitBranch, GitPullRequest } from 'lucide-react';
 import { REVIEW_STATUS_CLASSES } from './review-status';
 
 /**
@@ -24,15 +24,18 @@ export interface PreviewTabBarProps {
   terminalLimitReached?: boolean;
   /** 所属预览窗格 id（多窗格上下文） */
   paneId?: string;
-  /** 标签右键菜单（移动/拆分/关闭） */
-  onTabContextMenu?: (tab: PreviewTab, event: ReactMouseEvent) => void;
+  /** 标签右键菜单（移动/拆分/关闭）；键盘 ContextMenu / Shift+F10 同时触发 */
+  onTabContextMenu?: (tab: PreviewTab, event: ReactMouseEvent | ReactKeyboardEvent, anchor?: HTMLElement) => void;
   /** 标签拖拽开始（跨窗格移动） */
   onTabDragStart?: (tab: PreviewTab, event: ReactDragEvent) => void;
+  /** 标签拖拽结束/取消（清理拖拽态） */
+  onTabDragEnd?: (tab: PreviewTab) => void;
   /** 窗格为空时也渲染标签栏（供拖放目标/新建终端） */
   alwaysRender?: boolean;
 }
 
 function tabLabel(tab: PreviewTab): string {
+  const kind = (tab as { kind?: string }).kind;
   // Review 标签对齐 Stitch「变更审查」语义，并以会话内稳定序号区分多个评审
   if (tab.kind === 'review') return `变更审查 #${tab.reviewOrdinal}`;
   if (tab.kind === 'git') return 'Git 变更';
@@ -40,8 +43,12 @@ function tabLabel(tab: PreviewTab): string {
   // 终端 Tab 使用独立序号标题（终端 1 / 终端 2）
   if (tab.kind === 'terminal') return tab.title;
   if (tab.kind === 'app') return tab.gatewayName ? `应用预览 · ${tab.gatewayName}` : '应用预览';
-  const name = tab.filePath.split('/').pop() ?? tab.filePath;
-  return name;
+  if (kind === 'file') {
+    const fileTab = tab as Extract<PreviewTab, { kind: 'file' }>;
+    if (typeof fileTab.filePath !== 'string' || fileTab.filePath.length === 0) return '未知文件';
+    return fileTab.filePath.split('/').pop() || fileTab.filePath;
+  }
+  return kind ? `未知标签（${kind}）` : '未知预览标签';
 }
 
 export function PreviewTabBar({
@@ -55,6 +62,7 @@ export function PreviewTabBar({
   paneId,
   onTabContextMenu,
   onTabDragStart,
+  onTabDragEnd,
   alwaysRender = false,
 }: PreviewTabBarProps) {
   if (tabs.length === 0 && !alwaysRender) return null;
@@ -92,19 +100,34 @@ export function PreviewTabBar({
               }
               onTabDragStart(tab, event);
             }}
+            onDragEnd={() => onTabDragEnd?.(tab)}
             onContextMenu={(event) => {
               if (!onTabContextMenu) return;
               event.preventDefault();
-              onTabContextMenu(tab, event);
+              onTabContextMenu(tab, event, event.currentTarget);
             }}
           >
-            <button type="button" className="inline-flex min-w-0 items-center gap-1.5 truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onActivate(tab.id)}>
+            <button
+              type="button"
+              aria-haspopup={onTabContextMenu ? 'menu' : undefined}
+              className="inline-flex min-w-0 items-center gap-1.5 truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => onActivate(tab.id)}
+              onKeyDown={(event) => {
+                if (!onTabContextMenu) return;
+                if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                event.preventDefault();
+                onTabContextMenu(tab, event, event.currentTarget);
+              }}
+            >
               {tab.kind === 'file' && isActive && (
                 <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
               )}
               {tab.kind === 'git' && <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />}
               {tab.kind === 'app' && <AppWindow className="size-3.5 shrink-0" aria-hidden="true" />}
               {tab.kind === 'pr' && <GitPullRequest className="size-3.5 shrink-0" aria-hidden="true" />}
+              {!['file', 'git', 'app', 'pr', 'review', 'terminal'].includes((tab as { kind?: string }).kind ?? '') && (
+                <CircleHelp className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
               {tab.kind === 'review' && (
                 <span
                   className={REVIEW_STATUS_CLASSES[reviewStatuses[tab.reviewId] ?? 'PENDING']}

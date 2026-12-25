@@ -616,7 +616,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         // 新 PENDING：取消该条的「稍后处理」，使引导条重新可见
         setDismissedReviewId((prev) => (prev === reviewId ? null : prev));
         if (!isMobile) {
-          const store = getPreviewStore(id);
+          const store = getPreviewStore(id, previewUserId);
           const alreadyOpen = store
             .getSnapshot()
             .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId);
@@ -643,7 +643,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更 / 应用预览标签后回退 chat
   const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     const hasTransientTab = (): boolean =>
       store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git' || tab.kind === 'app');
     setHasPreviewTab(hasTransientTab());
@@ -662,7 +662,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     const read = (): void => {
       const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
       setTerminalTabCount(terminalTabs.length);
@@ -713,7 +713,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       return;
     }
 
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
       // 已打开（重复深链）：仅清参
       setDismissedReviewId(reviewId);
@@ -739,7 +739,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setMobileReviewId(nudgeReview.id);
       return;
     }
-    getPreviewStore(id).openReview(nudgeReview.id);
+    getPreviewStore(id, previewUserId).openReview(nudgeReview.id);
     if (previewStore.getSnapshot().presetId === 'focus') {
       previewStore.setFocusMode(false);
       setTempSplit(true);
@@ -764,7 +764,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // 「Git 变更」入口：幂等打开/激活单例页签；chat 时按宽度临时分屏（不写偏好）
   const handleOpenGitChanges = useCallback(() => {
-    getPreviewStore(id).openGit();
+    getPreviewStore(id, previewUserId).openGit();
     if (previewStore.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
   }, [id, previewStore, revealPreviewTemporarily]);
 
@@ -776,7 +776,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         setDismissedReviewId(reviewId);
         return;
       }
-      const store = getPreviewStore(id);
+      const store = getPreviewStore(id, previewUserId);
       // 幂等打开/激活；即使标签已存在，chat 态也按宽度临时分屏，保证「打开记录即看到评审区域」
       store.openReview(reviewId);
       setDismissedReviewId(reviewId);
@@ -799,11 +799,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // 卸载清理（裁决 1）：预览 / 片段 store 按会话销毁
   useEffect(() => {
     return () => {
-      destroyPreviewStore(id);
+      destroyPreviewStore(id, previewUserId);
       destroyPromptComposer(id);
       destroySessionQueue(id);
     };
-  }, [id]);
+  }, [id, previewUserId]);
 
   const isWorking = status === 'running';
 
@@ -1019,7 +1019,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     }
   }, [createSessionPtyToken, id]);
 
-  const handleNewTerminal = useCallback(async () => {
+  const handleNewTerminal = useCallback(async (targetPaneId?: string) => {
     if (openingTerminal) return;
     if (terminalTabCount >= 2) {
       toast.error(PTY_ERROR_MESSAGES.PTY_LIMIT_SESSION);
@@ -1029,20 +1029,20 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     try {
       const payload = await requestPtyToken();
       if (!payload) return;
-      getPreviewStore(id).openTerminal(payload.ptyId);
+      getPreviewStore(id, previewUserId).openTerminal(payload.ptyId, undefined, targetPaneId);
       // chat 态打开终端按宽度临时分屏（不写偏好），与 Review 深链同口径
       if (previewStore.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
     } finally {
       setOpeningTerminal(false);
     }
-  }, [id, openingTerminal, previewStore, requestPtyToken, revealPreviewTemporarily, terminalTabCount]);
+  }, [id, openingTerminal, previewStore, previewUserId, requestPtyToken, revealPreviewTemporarily, terminalTabCount]);
 
   /**
    * 会话头部「终端」入口：已有终端 Tab 时仅激活复用（不新建、不重复申请令牌）；
    * 仅当尚无终端时创建第一个。多终端新建由 Tab 栏「+」入口承担（上限 2）。
    */
   const handleOpenTerminal = useCallback(async () => {
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
     if (terminalTabs.length > 0) {
       const active = terminalTabs.find((tab) => tab.id === store.getSnapshot().activeTabId) ?? terminalTabs[terminalTabs.length - 1];
@@ -2078,7 +2078,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   }, [client, homeOverviewData, refetchHomeOverview, sessionControllerId]);
   // 「应用预览」入口：单例页签幂等打开/激活，chat 态按宽度临时分屏（不写偏好）
   const handleOpenAppPreview = useCallback(() => {
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     const existing = store.getSnapshot().tabs.find((tab) => tab.kind === 'app');
     if (existing) {
       const targetGateway = existing.controllerId === sessionControllerId
@@ -2160,13 +2160,16 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setTempSplit(false);
       const snapshot = previewStore.getSnapshot();
       const tabs = snapshot.tabs;
+      // 预设后窗格布局固定：paneA 承接评审/应用预览，paneB 承接终端
+      const paneAId = snapshot.panes[0]?.id;
+      const paneBId = snapshot.panes[1]?.id ?? paneAId;
       if (presetId === 'coding') {
         if (!isHosted && gitStatus?.isGitRepo && !tabs.some((tab) => tab.kind === 'git')) {
-          previewStore.openGit();
+          previewStore.openGit(paneAId);
         }
       } else if (presetId === 'review') {
         if (!tabs.some((tab) => tab.kind === 'review') && pendingForSession[0]) {
-          previewStore.openReview(pendingForSession[0].id);
+          previewStore.openReview(pendingForSession[0].id, paneAId);
         }
       } else if (presetId === 'frontend') {
         if (sessionControllerId && !tabs.some((tab) => tab.kind === 'app')) {
@@ -2174,10 +2177,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             controllerId: sessionControllerId,
             gatewayName: activeGateways[0]?.name ?? null,
             path: '/',
+            paneId: paneAId,
           });
         }
         if (!isHosted && ptyAvailable && !tabs.some((tab) => tab.kind === 'terminal') && terminalTabCount < 2) {
-          void handleNewTerminal();
+          void handleNewTerminal(paneBId);
         }
       }
     },
@@ -2209,13 +2213,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           : openingTerminal
             ? '终端正在开启'
             : null;
+    // 与 SessionHeader 应用预览入口一致：仅控制器存在/在线门控，只读/ended 不阻断打开预览
     const appPreviewDisabledReason = !sessionControllerId
       ? '当前会话无可用控制器'
       : !controllerOnline
         ? '控制器离线'
-        : previewWriteDisabled
-          ? '当前会话不可用'
-          : null;
+        : null;
     registerSessionCommands(id, {
       openTerminal: {
         execute: () => {
@@ -2236,11 +2239,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     id,
     isHosted,
     openingTerminal,
-    previewWriteDisabled,
     ptyAvailable,
     readOnly,
     sessionControllerId,
-    sessionData?.session,
+    Boolean(sessionData?.session),
     terminalTabCount,
     workspaceReadOnly,
   ]);
@@ -2718,7 +2720,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               terminalAccess={isHosted ? undefined : getTerminalAccess}
               onNewTerminal={isHosted ? undefined : handleNewTerminal}
               terminalLimitReached={terminalTabCount >= 2}
-              onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+              onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id, previewUserId).updateTerminalPtyId(tabId, nextPtyId)}
               controllerId={sessionControllerId}
               controllerOnline={controllerOnline}
               activeGateways={isHosted ? [] : activeGateways}
@@ -2753,7 +2755,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               terminalAccess={isHosted ? undefined : getTerminalAccess}
               onNewTerminal={isHosted ? undefined : handleNewTerminal}
               terminalLimitReached={terminalTabCount >= 2}
-              onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+              onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id, previewUserId).updateTerminalPtyId(tabId, nextPtyId)}
               controllerId={sessionControllerId}
               controllerOnline={controllerOnline}
               activeGateways={isHosted ? [] : activeGateways}

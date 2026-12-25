@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import MainLayout from '../MainLayout';
 import { HOME_OVERVIEW } from '../../graphql/home';
-import { persistWorkspaceId, readPersistedWorkspaceId } from '../../stores/workspace';
+import { persistWorkspaceId, readPersistedWorkspaceId, resetWorkspaceStore } from '../../stores/workspace';
+import { readRecentVisits } from '../../lib/quick-jump-recents';
 import { subscribeSessionReviewRefresh } from '../../components/sidebar/review-refresh';
 import { subscribeUserEvent } from '../../lib/user-event-bus';
 
@@ -605,6 +606,66 @@ describe('MainLayout · 用户级 SSE 收口（T-RXP-WEB17）', () => {
     rerender(<MainLayout />);
     expect(screen.getByTestId('activity-rail')).toBeInTheDocument();
     expect(screen.queryByTestId('mobile-bottom-nav')).toBeNull();
+  });
+
+
+  it('详情路由补记最近访问：MainLayout 依据 HOME_OVERVIEW 标题写入当前用户+工作区', async () => {
+    resetWorkspaceStore();
+    mockPathname.value = '/sessions/s1';
+    const workspace = {
+      id: 'w1',
+      name: '默认工作区',
+      type: 'global',
+      tenant: { id: 't1', name: '个人', type: 'personal', memberCount: 1 },
+      memberCount: 1,
+      myRole: 'admin',
+      readOnly: false,
+      createdAt: '',
+    };
+    mockUseQuery.mockReturnValue({
+      data: {
+        homeOverview: {
+          ...homeData.homeOverview,
+          needsYouCount: 0,
+          sessions: [
+            {
+              id: 's1',
+              title: '真实会话标题',
+              controllerName: '主控机',
+              cwd: '/ws',
+            },
+          ],
+          workspaceContext: {
+            myWorkspaces: [workspace],
+            myTenants: [{ tenant: workspace.tenant, role: 'admin' }],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+      refetch: mockRefetch,
+    });
+    render(<MainLayout />);
+    await waitFor(() => expect(readRecentVisits('user-1', 'w1')).toHaveLength(1));
+    expect(readRecentVisits('user-1', 'w1')[0]).toMatchObject({
+      kind: 'SESSION',
+      id: 's1',
+      title: '真实会话标题',
+      route: '/sessions/s1',
+    });
+  });
+
+  it('加载失败早期返回仍挂载全局命令面板（桌面 Ctrl+K 可唤起）', async () => {
+    mockUseQuery.mockReturnValue({
+      data: undefined,
+      loading: false,
+      error: new Error('boom'),
+      refetch: mockRefetch,
+    });
+    render(<MainLayout />);
+    expect(screen.getByText('首页数据加载失败')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(await screen.findByTestId('command-palette')).toBeInTheDocument();
   });
 
 });

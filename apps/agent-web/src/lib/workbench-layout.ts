@@ -186,6 +186,10 @@ export interface LayoutSnapshot {
   nextReviewOrdinal: number;
   reviewOrdinals: Record<string, number>;
   activeTabIndexes: Array<number | null>;
+  /** 稳定 descriptor key（跨过滤/忽略 terminal 后仍能定位激活项） */
+  activeTabKeys?: Array<string | null>;
+  /** 显式拆分空窗格标记（保持空放置区不自动回收） */
+  explicitEmpty?: boolean[];
   hadTerminalTabs?: boolean;
 }
 
@@ -269,7 +273,16 @@ function ensureTargetPane(
 ): { state: WorkbenchLayoutState; paneIndex: number; created: boolean } {
   const existing = findPaneIndex(state, paneId);
   if (existing >= 0) return { state, paneIndex: existing, created: false };
-  const pane: PreviewPaneState = { id: paneId ?? nextPaneId(state), tabs: [], activeTabId: null };
+  // 已达最大窗格数（2）：绝不追加第 3 个；显式 paneId 失效时回退 active/已有窗格
+  if (state.panes.length >= MAX_PREVIEW_PANES) {
+    const fallback = findPaneIndex(state, undefined);
+    return { state, paneIndex: fallback, created: false };
+  }
+  const pane: PreviewPaneState = {
+    id: paneId && paneId.trim().length > 0 ? paneId : nextPaneId(state),
+    tabs: [],
+    activeTabId: null,
+  };
   const panes = [...state.panes, pane];
   return {
     state: { ...state, panes, activePaneId: state.activePaneId ?? pane.id },
@@ -399,6 +412,8 @@ export function reduceWorkbenchLayout(
       const prepared = ensureTargetPane(state, input.paneId);
       let next = prepared.state;
       const targetIndex = prepared.paneIndex;
+      const targetPaneId = prepared.state.panes[targetIndex]?.id;
+      if (targetIndex < 0) return state;
       if (input.pinned) {
         const existing = singletonTab(
           next,
@@ -452,9 +467,11 @@ export function reduceWorkbenchLayout(
         // 跨窗格移动共享预览标签
         const removed = removeTabFromPane(next, existing.paneIndex, existing.tab.id);
         next = removed.state;
-        let target = next.panes.findIndex((pane) => pane.id === state.panes[targetIndex]?.id);
+        // 使用移除后在 next 中的同一 paneId 重新定位（源窗格回收时索引会变化）
+        let target = targetPaneId ? next.panes.findIndex((pane) => pane.id === targetPaneId) : -1;
         if (target < 0) target = findPaneIndex(next, input.paneId);
         if (target < 0) target = ensureTargetPane(next, input.paneId).paneIndex;
+        if (target < 0) return state;
         return appendTabToTarget(next, target, updated, activate);
       }
       const tab: PreviewFileTab = {
@@ -1054,6 +1071,25 @@ function descriptorForTab(tab: PreviewTab): TabDescriptor {
   }
 }
 
+function descriptorKey(descriptor: TabDescriptor): string {
+  switch (descriptor.kind) {
+    case 'file':
+      return `file:${descriptor.pinned ? 'pinned' : 'preview'}:${descriptor.filePath}`;
+    case 'review':
+      return `review:${descriptor.reviewId}`;
+    case 'app':
+      return `app:${descriptor.controllerId}`;
+    case 'git':
+      return 'git';
+    case 'pr':
+      return 'pr';
+    case 'terminal':
+      return 'terminal';
+    default:
+      return String(descriptor.kind);
+  }
+}
+
 /** 序列化为版本化本地存储结构（不存 PTY 令牌/临时 diff 正文/终端标题）。 */
 export function serializeWorkbenchLayout(layout: WorkbenchLayoutState): PersistedWorkbenchLayout {
   const all = allTabs(layout);
@@ -1077,6 +1113,12 @@ export function serializeWorkbenchLayout(layout: WorkbenchLayoutState): Persiste
       const index = pane.tabs.findIndex((tab) => tab.id === pane.activeTabId);
       return index >= 0 ? index : null;
     }),
+    activeTabKeys: layout.panes.map((pane) => {
+      if (!pane.activeTabId) return null;
+      const tab = pane.tabs.find((item) => item.id === pane.activeTabId);
+      return tab ? descriptorKey(descriptorForTab(tab)) : null;
+    }),
+    explicitEmpty: layout.panes.map((pane) => pane.explicitEmpty === true),
     hadTerminalTabs: all.some((tab) => tab.kind === 'terminal') || undefined,
   };
   return {
@@ -1127,10 +1169,15 @@ export function restoreWorkbenchLayout(
     const paneId = paneIds[paneIndex];
     const descriptors = raw.tabs[paneIndex];
     if (!Array.isArray(descriptors)) return null;
-    const tabs: PreviewTab[] = [];
-    for (const descriptor of descriptors) {
+    const kept: Array<{ tab: PreviewTab; key: string; originalIndex: number }> = [];
+    const pushKept = (tab: PreviewTab, key: string, originalIndex: number): void => {
+      kept.push({ tab, key, originalIndex });
+    };
+    for (let originalIndex = 0; originalIndex < descriptors.length; originalIndex += 1) {
+      const descriptor = descriptors[originalIndex];
       if (!descriptor || typeof descriptor !== 'object') continue;
       const kind = (descriptor as TabDescriptor).kind;
+      const key = descriptorKey(descriptor as TabDescriptor);
       if (kind === 'terminal') {
         droppedTerminal = true;
         continue;
@@ -1139,59 +1186,80 @@ export function restoreWorkbenchLayout(
         const filePath = (descriptor as TabDescriptor).filePath;
         if (typeof filePath !== 'string' || filePath.length === 0) continue;
         const pinned = (descriptor as TabDescriptor).pinned === true;
-        // 去重：pinned 按 filePath，未固定全工作台唯一
         const exists = allTabs({ panes }).some((tab) =>
           tab.kind === 'file' && tab.pinned === pinned && (pinned ? tab.filePath === filePath : !tab.pinned),
-        ) || tabs.some((tab) =>
+        ) || kept.some(({ tab }) =>
           tab.kind === 'file' && tab.pinned === pinned && (pinned ? tab.filePath === filePath : !tab.pinned),
         );
         if (exists) continue;
-        tabs.push({
+        pushKept({
           id: nextId('tab'),
           kind: 'file',
           filePath,
           pinned,
           focusLine: typeof (descriptor as TabDescriptor).focusLine === 'number' ? (descriptor as TabDescriptor).focusLine : undefined,
-        });
+        }, key, originalIndex);
       } else if (kind === 'review') {
         const reviewId = (descriptor as TabDescriptor).reviewId;
         if (typeof reviewId !== 'string' || reviewId.length === 0) continue;
         const exists = allTabs({ panes }).some((tab) => tab.kind === 'review' && tab.reviewId === reviewId) ||
-          tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId);
+          kept.some(({ tab }) => tab.kind === 'review' && tab.reviewId === reviewId);
         if (exists) continue;
         const ordinal = reviewOrdinals[reviewId];
         if (ordinal === undefined) continue;
         maxOrdinal = Math.max(maxOrdinal, ordinal);
-        tabs.push({ id: nextId('tab'), kind: 'review', reviewId, reviewOrdinal: ordinal });
+        pushKept({ id: nextId('tab'), kind: 'review', reviewId, reviewOrdinal: ordinal }, key, originalIndex);
       } else if (kind === 'git') {
-        if (allTabs({ panes }).some((tab) => tab.kind === 'git') || tabs.some((tab) => tab.kind === 'git')) continue;
-        tabs.push({ id: 'tab-git', kind: 'git' });
+        if (allTabs({ panes }).some((tab) => tab.kind === 'git') || kept.some(({ tab }) => tab.kind === 'git')) continue;
+        pushKept({ id: 'tab-git', kind: 'git' }, key, originalIndex);
       } else if (kind === 'pr') {
-        if (allTabs({ panes }).some((tab) => tab.kind === 'pr') || tabs.some((tab) => tab.kind === 'pr')) continue;
-        tabs.push({ id: 'tab-pr', kind: 'pr' });
+        if (allTabs({ panes }).some((tab) => tab.kind === 'pr') || kept.some(({ tab }) => tab.kind === 'pr')) continue;
+        pushKept({ id: 'tab-pr', kind: 'pr' }, key, originalIndex);
       } else if (kind === 'app') {
         const controllerId = (descriptor as TabDescriptor).controllerId;
         if (typeof controllerId !== 'string' || controllerId.length === 0) continue;
-        if (allTabs({ panes }).some((tab) => tab.kind === 'app') || tabs.some((tab) => tab.kind === 'app')) continue;
+        if (allTabs({ panes }).some((tab) => tab.kind === 'app') || kept.some(({ tab }) => tab.kind === 'app')) continue;
         const path = (descriptor as TabDescriptor).path;
-        tabs.push({
+        pushKept({
           id: 'tab-app',
           kind: 'app',
           controllerId,
           gatewayName: (descriptor as TabDescriptor).gatewayName ?? null,
           path: typeof path === 'string' && path.startsWith('/') ? path : '/',
-        });
+        }, key, originalIndex);
       }
     }
+    const tabs = kept.map((entry) => entry.tab);
+    const activeKey = snapshot.activeTabKeys?.[paneIndex];
     const activeIndex = snapshot.activeTabIndexes?.[paneIndex];
-    const activeTabId = typeof activeIndex === 'number' && tabs[activeIndex]
-      ? tabs[activeIndex].id
-      : tabs[0]?.id ?? null;
-    panes.push({ id: paneId, tabs, activeTabId });
-  }
-  if (panes.length > 0 && panes.every((pane) => pane.tabs.length === 0)) {
-    // 无有效可恢复标签：安全回退默认布局
-    return null;
+    let activeTabId: string | null = null;
+    if (typeof activeKey === 'string') {
+      activeTabId = kept.find((entry) => entry.key === activeKey)?.tab.id ?? null;
+    }
+    if (!activeTabId && typeof activeKey === 'string') {
+      const targetOriginalIndex = descriptors.findIndex(
+        (descriptor) => descriptor && typeof descriptor === 'object' && descriptorKey(descriptor as TabDescriptor) === activeKey,
+      );
+      if (targetOriginalIndex >= 0) {
+        const nextKept = kept.find((entry) => entry.originalIndex > targetOriginalIndex)
+          ?? [...kept].reverse().find((entry) => entry.originalIndex < targetOriginalIndex)
+          ?? kept[0];
+        activeTabId = nextKept?.tab.id ?? null;
+      }
+    }
+    if (!activeTabId && typeof activeIndex === 'number') {
+      const exact = kept.find((entry) => entry.originalIndex === activeIndex);
+      if (exact) activeTabId = exact.tab.id;
+      else {
+        const nextKept = kept.find((entry) => entry.originalIndex > activeIndex)
+          ?? [...kept].reverse().find((entry) => entry.originalIndex < activeIndex)
+          ?? kept[0];
+        activeTabId = nextKept?.tab.id ?? null;
+      }
+    }
+    if (!activeTabId) activeTabId = kept[0]?.tab.id ?? null;
+    const explicitEmpty = snapshot.explicitEmpty?.[paneIndex] === true ? true : undefined;
+    panes.push({ id: paneId, tabs, activeTabId, explicitEmpty });
   }
   const activePaneId = typeof snapshot.activePaneId === 'string' && panes.some((pane) => pane.id === snapshot.activePaneId)
     ? snapshot.activePaneId

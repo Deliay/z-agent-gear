@@ -425,4 +425,145 @@ describe('Needs You 卡片的操作与状态（F21）', () => {
     expect(screen.getByTestId('needs-you-workgroup-nudge')).toBeDisabled();
     expect(screen.getByText('当前工作区只读，无法催促成员')).toBeInTheDocument();
   });
+
+  it('工作流不可用错误保留卡片并提供重试；未知 unavailableReason 也禁用（fail-closed）', async () => {
+    const onResolved = vi.fn();
+    const item = base({
+      key: 'workflow:i1:n1',
+      kind: 'WORKFLOW_HUMAN_NODE',
+      permission: null,
+      workflowHumanNode: {
+        instanceId: 'i1',
+        nodeId: 'n1',
+        instanceName: '发布',
+        nodeName: '人工审核',
+        nodeStatus: 'READY',
+        canReject: true,
+        unavailableReason: null,
+      },
+    });
+    apollo.mutation.mockRejectedValueOnce(new Error('工作流实例不可用（控制器离线或已删除），请先接续后再操作'));
+    apollo.mutation.mockResolvedValueOnce({ data: {} });
+    render(<WorkflowHumanNodeCard item={item} onResolved={onResolved} />);
+    fireEvent.click(screen.getByTestId('needs-you-workflow-complete'));
+    await waitFor(() => expect(screen.getByTestId('needs-you-card-error')).toHaveTextContent('工作流实例不可用'));
+    expect(onResolved).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(onResolved).toHaveBeenCalledWith('workflow:i1:n1'));
+    expect(apollo.mutation).toHaveBeenCalledTimes(2);
+
+    cleanup();
+    render(
+      <WorkflowHumanNodeCard
+        item={base({
+          key: 'workflow:unknown',
+          kind: 'WORKFLOW_HUMAN_NODE',
+          permission: null,
+          workflowHumanNode: { ...item.workflowHumanNode!, unavailableReason: 'CONTROLLER_MAINTENANCE' },
+        })}
+        onResolved={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('needs-you-workflow-unavailable')).toHaveTextContent('CONTROLLER_MAINTENANCE');
+    expect(screen.getByTestId('needs-you-workflow-complete')).toBeDisabled();
+    expect(screen.getByTestId('needs-you-workflow-reject')).toBeDisabled();
+  });
+
+  it('卡片链接统一校验站内相对路径：javascript:/https:// route 不落 href', () => {
+    const badRoute = 'javascript:alert(1)';
+    render(
+      <PermissionCard
+        item={base({ route: badRoute, permission: { requestId: 'p1', toolCall: null, options: [] } })}
+        onResolved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+    cleanup();
+    render(
+      <ElicitationCard
+        item={base({ key: 'elicitation:bad', kind: 'ELICITATION', route: badRoute, permission: null, elicitation: { requestId: 'e', mode: 'form', message: '复杂', requestedSchema: null, url: null } })}
+        onResolved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+    cleanup();
+    render(
+      <SessionReviewCard
+        item={base({ key: 'review:bad', kind: 'SESSION_REVIEW', route: badRoute, sessionId: null, permission: null, review: { reviewId: 'r', files: [], summary: null } })}
+        onResolved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+    cleanup();
+    render(
+      <WorkflowHumanNodeCard
+        item={base({ key: 'wf:bad', kind: 'WORKFLOW_HUMAN_NODE', route: badRoute, permission: null, workflowHumanNode: null })}
+        onResolved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+    cleanup();
+    render(
+      <WorkgroupStalledCard
+        item={base({
+          key: 'wg:bad',
+          kind: 'WORKGROUP_STALLED',
+          route: badRoute,
+          permission: null,
+          workgroupStalled: { workgroupId: 'g1', workgroupName: 'G', memberId: 'm1', memberSlug: 'dev' },
+        })}
+        onResolved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('复杂/不支持问询 schema 降级前往会话；多卡片同名字段 DOM id 作用域隔离', () => {
+    for (const requestedSchema of [
+      { type: 'object', properties: { nested: { type: 'object', properties: { inner: { type: 'string' } } } } },
+      { type: 'object', properties: { tags: { type: 'array', items: { type: 'string' } } } },
+      { type: 'object', properties: { choice: { type: 'string', anyOf: [{ const: 'a' }, { const: 'b' }] } } },
+    ] as unknown as Array<import('../../../graphql/types').ElicitationRequestedSchema>) {
+      cleanup();
+      render(
+        <ElicitationCard
+          item={base({
+            key: `elicitation:complex-${Math.random()}`,
+            kind: 'ELICITATION',
+            permission: null,
+            elicitation: { requestId: 'e', mode: 'form', message: '复杂', requestedSchema, url: null },
+          })}
+          onResolved={vi.fn()}
+        />,
+      );
+      expect(screen.getByText('复杂或未识别的问询请前往会话处理。')).toBeInTheDocument();
+      expect(screen.getByText('前往会话处理')).toHaveAttribute('href', '/sessions/s1');
+      expect(document.querySelectorAll('[data-elicitation-field]').length).toBe(0);
+    }
+    cleanup();
+    const schema = { type: 'object', properties: { note: { type: 'string', title: '说明' } }, required: [] } as unknown as import('../../../graphql/types').ElicitationRequestedSchema;
+    const { container } = render(
+      <>
+        <ElicitationCard
+          item={base({ key: 'elicitation:one', kind: 'ELICITATION', permission: null, elicitation: { requestId: 'e1', mode: 'form', message: '一', requestedSchema: schema, url: null } })}
+          onResolved={vi.fn()}
+        />
+        <ElicitationCard
+          item={base({ key: 'elicitation:two', kind: 'ELICITATION', permission: null, elicitation: { requestId: 'e2', mode: 'form', message: '二', requestedSchema: schema, url: null } })}
+          onResolved={vi.fn()}
+        />
+      </>,
+    );
+    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('[data-elicitation-field="note"]'));
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0].id).not.toBe(inputs[1].id);
+    for (const input of inputs) {
+      expect(input.id).toContain('needs-you-elicitation-');
+      expect(container.querySelector(`label[for="${input.id}"]`)).toBeTruthy();
+    }
+    fireEvent.change(inputs[0], { target: { value: '只改第一张' } });
+    expect(inputs[0]).toHaveValue('只改第一张');
+    expect(inputs[1]).toHaveValue('');
+  });
+
 });

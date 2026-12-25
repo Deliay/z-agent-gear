@@ -90,13 +90,13 @@ describe('needs-you 纯函数（F19）', () => {
   it('错误归类映射既有服务端文案与错误码', () => {
     expect(classifyNeedsYouActionError(new Error('Todo item not found or already handled'))).toBe('already_resolved');
     expect(classifyNeedsYouActionError(new Error('Review not found or already resolved'))).toBe('already_resolved');
-    expect(classifyNeedsYouActionError(new Error('工作流实例不可用（控制器离线或已删除）'))).toBe('already_resolved');
+    expect(classifyNeedsYouActionError(new Error('工作流实例不可用（控制器离线或已删除）'))).toBe('unavailable');
     expect(
       classifyNeedsYouActionError({ errors: [{ message: 'x', extensions: { code: 'INVALID_STATE' } }] }),
-    ).toBe('already_resolved');
+    ).toBe('unavailable');
     expect(
       classifyNeedsYouActionError({ errors: [{ message: 'x', extensions: { code: 'NOT_FOUND' } }] }),
-    ).toBe('already_resolved');
+    ).toBe('unavailable');
     expect(
       classifyNeedsYouActionError({ errors: [{ message: 'bad', extensions: { code: 'BAD_USER_INPUT' } }] }),
     ).toBe('validation');
@@ -123,6 +123,8 @@ describe('needs-you 纯函数（F19）', () => {
     expect(needsYouSourceContext(item('x'))).toBe('会话权限审批');
     expect(needsYouRoute(item('x'))).toBe('/sessions/s?focus=x');
     expect(needsYouRoute(item('x', { route: 'https://evil.example' }))).toBeNull();
+    expect(needsYouRoute('javascript:alert(1)')).toBeNull();
+    expect(needsYouRoute('/sessions/s1?review=r1')).toBe('/sessions/s1?review=r1');
     expect(MOBILE_COUNT_LABEL(0)).toBe('');
     expect(MOBILE_COUNT_LABEL(42)).toBe('42');
     expect(MOBILE_COUNT_LABEL(120)).toBe('99+');

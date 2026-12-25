@@ -90,9 +90,8 @@ export function matchCommandActions(query: string): CommandAction[] {
   const tokens = tokenize(query);
   if (tokens.length === 0) return [...COMMAND_ACTIONS];
   const scored = COMMAND_ACTIONS.map((action, index) => {
-    const haystack = normalize(
-      [action.label, action.description, ...action.keywords].join(' '),
-    );
+    // 动作仅按 label + keywords 匹配；description 仅用于说明，避免长描述抢占搜索实体结果
+    const haystack = normalize([action.label, ...action.keywords].join(' '));
     if (!tokens.every((token) => haystack.includes(token))) return null;
     const label = normalize(action.label);
     let score = 0;
@@ -207,4 +206,21 @@ export function quickJumpKindLabel(kind: QuickJumpKind): string {
     case 'KNOWLEDGE_BASE_DOCUMENT':
       return '知识库文档';
   }
+}
+
+/** 生成安全 DOM option id：实体 key 含 `/`、空格等字符时仍满足 aria-activedescendant 引用。 */
+export function optionDomId(key: string): string {
+  const safe = Array.from(key)
+    .map((char) => (/[a-zA-Z0-9_-]/.test(char) ? char : `_${char.codePointAt(0)?.toString(16) ?? '0'}_`))
+    .join('');
+  return `command-palette-option-${safe}`;
+}
+
+/** 结果/最近访问 updatedAt 展示格式（本地时间 MM-DD HH:mm）；无效返回 null。 */
+export function formatQuickJumpUpdatedAt(updatedAt: string | null | undefined): string | null {
+  if (!updatedAt) return null;
+  const date = new Date(updatedAt);
+  if (Number.isNaN(date.getTime())) return null;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

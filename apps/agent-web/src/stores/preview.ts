@@ -125,7 +125,16 @@ export interface PreviewStoreApi {
   destroy: () => void;
 }
 
-const stores = new Map<string, PreviewStoreApi>();
+type InternalPreviewStoreApi = PreviewStoreApi & {
+  bindUser: (userId: string) => void;
+  isDestroyed: () => boolean;
+};
+
+const stores = new Map<string, InternalPreviewStoreApi>();
+
+function storeKey(sessionId: string, userId?: string): string {
+  return userId ? `${userId}:${sessionId}` : sessionId;
+}
 
 function initialLayoutFor(sessionId: string, userId?: string): {
   layout: WorkbenchLayoutState;
@@ -144,7 +153,9 @@ function initialLayoutFor(sessionId: string, userId?: string): {
   return { layout: base, droppedTerminal: false };
 }
 
-function createStore(sessionId: string, userId?: string): PreviewStoreApi {
+function createStore(sessionId: string, userId?: string): InternalPreviewStoreApi {
+  let boundUserId = userId;
+  let destroyed = false;
   const initial = initialLayoutFor(sessionId, userId);
   let layout: WorkbenchLayoutState = initial.layout;
   let droppedTerminal = initial.droppedTerminal;
@@ -157,27 +168,32 @@ function createStore(sessionId: string, userId?: string): PreviewStoreApi {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
-    if (!userId) return;
-    writeStoredWorkbenchLayout(userId, sessionId, layout);
+    const userIdForWrite = boundUserId;
+    if (!userIdForWrite || destroyed) return;
+    writeStoredWorkbenchLayout(userIdForWrite, sessionId, layout);
   };
 
   const schedulePersist = (): void => {
-    if (!userId) return;
+    if (!boundUserId || destroyed) return;
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
-      writeStoredWorkbenchLayout(userId, sessionId, layout);
+      const userIdForWrite = boundUserId;
+      if (destroyed || !userIdForWrite) return;
+      writeStoredWorkbenchLayout(userIdForWrite, sessionId, layout);
     }, 100);
   };
 
   const emit = (next: WorkbenchLayoutState, options: { persist?: boolean; liveOnly?: boolean } = {}): void => {
+    if (destroyed) return;
     layout = next;
     snapshot = { ...derivePreviewState(next), droppedTerminal };
     if (options.persist !== false && !options.liveOnly) schedulePersist();
-    for (const listener of listeners) listener();
+    for (const listener of Array.from(listeners)) listener();
   };
 
   const dispatch = (action: WorkbenchAction, options?: { persist?: boolean; liveOnly?: boolean }): void => {
+    if (destroyed) return;
     const next = reduceWorkbenchLayout(layout, action);
     if (next === layout) return;
     emit(next, options);
@@ -185,6 +201,7 @@ function createStore(sessionId: string, userId?: string): PreviewStoreApi {
 
   return {
     subscribe(listener) {
+      if (destroyed) return () => undefined;
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -252,8 +269,16 @@ function createStore(sessionId: string, userId?: string): PreviewStoreApi {
     setRootDirection(direction) {
       dispatch({ type: 'setRootDirection', direction });
     },
+    bindUser(nextUserId: string) {
+      if (destroyed || !nextUserId || boundUserId === nextUserId) return;
+      boundUserId = nextUserId;
+      schedulePersist();
+    },
+    isDestroyed: () => destroyed,
     destroy() {
+      if (destroyed) return;
       persistNow();
+      destroyed = true;
       listeners.clear();
       droppedTerminal = false;
       logger.debug({ sessionId }, 'preview store destroyed');
@@ -261,22 +286,63 @@ function createStore(sessionId: string, userId?: string): PreviewStoreApi {
   };
 }
 
-/** 按 sessionId 获取（或创建）预览 store；userId 提供时接入按用户隔离的布局恢复与持久化 */
+/** 读取当前登录用户 id：所有预览 store 调用点统一传入，避免同会话跨用户共享/匿名不持久化。 */
+export function readCurrentPreviewUserId(): string | undefined {
+  if (typeof localStorage === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem('auth_user');
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { id?: unknown };
+    return typeof parsed.id === 'string' && parsed.id ? parsed.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 按 userId+sessionId 获取（或创建）预览 store；无 userId 的匿名 store 首次绑定用户时原地迁移并启用持久化 */
 export function getPreviewStore(sessionId: string, userId?: string): PreviewStoreApi {
+  if (userId) {
+    const key = storeKey(sessionId, userId);
+    const existing = stores.get(key);
+    if (existing && !existing.isDestroyed()) return existing;
+    if (existing) stores.delete(key);
+    // 兼容先无 userId 调用：迁移同一实例而非新建，避免标签丢失/永不持久化
+    const anonymous = stores.get(sessionId);
+    if (anonymous && !anonymous.isDestroyed()) {
+      stores.delete(sessionId);
+      anonymous.bindUser(userId);
+      stores.set(key, anonymous);
+      return anonymous;
+    }
+    const store = createStore(sessionId, userId);
+    stores.set(key, store);
+    return store;
+  }
   let store = stores.get(sessionId);
-  if (!store) {
-    store = createStore(sessionId, userId);
+  if (!store || store.isDestroyed()) {
+    if (store) stores.delete(sessionId);
+    store = createStore(sessionId);
     stores.set(sessionId, store);
   }
   return store;
 }
 
-/** SessionView 卸载清理（仅清理订阅与内存，不主动删除布局存储） */
-export function destroyPreviewStore(sessionId: string): void {
-  const store = stores.get(sessionId);
-  if (store) {
-    store.destroy();
-    stores.delete(sessionId);
+/** SessionView 卸载清理（仅清理订阅与内存，不主动删除布局存储）；指定 userId 仅清理该用户实例，未指定清理该会话全部实例 */
+export function destroyPreviewStore(sessionId: string, userId?: string): void {
+  if (userId) {
+    const key = storeKey(sessionId, userId);
+    const store = stores.get(key);
+    if (store) {
+      store.destroy();
+      stores.delete(key);
+    }
+    return;
+  }
+  for (const [key, store] of Array.from(stores.entries())) {
+    if (key === sessionId || key.endsWith(`:${sessionId}`)) {
+      store.destroy();
+      stores.delete(key);
+    }
   }
 }
 

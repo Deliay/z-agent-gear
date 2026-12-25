@@ -201,30 +201,24 @@ export default function Sidebar({
     [allWorkingDirectories, workingDirectoryIdFilter],
   );
 
-  // 参数指向不存在/不可见/已删除目录时清空参数并回退完整列表；不报错
+  const clearWorkingDirectoryParam = useCallback(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has('workingDirectoryId')) return;
+    params.delete('workingDirectoryId');
+    const search = params.toString();
+    navigate(`${window.location.pathname}${search ? `?${search}` : ''}`, { replace: true });
+  }, [navigate]);
+
+  // 参数指向不存在/不可见/已删除目录时清空参数并回退完整列表；不报错（经 router navigate 保留状态）
   useEffect(() => {
     if (!workingDirectoryIdFilter || !data) return;
     if (filteredWorkingDirectory) return;
-    try {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('workingDirectoryId') === workingDirectoryIdFilter) {
-        url.searchParams.delete('workingDirectoryId');
-        window.history.replaceState(window.history.state, '', url.toString());
-      }
-    } catch {
-      // 测试/非浏览器环境忽略地址清理
-    }
-  }, [data, filteredWorkingDirectory, workingDirectoryIdFilter]);
+    clearWorkingDirectoryParam();
+  }, [clearWorkingDirectoryParam, data, filteredWorkingDirectory, workingDirectoryIdFilter]);
 
   const clearWorkingDirectoryFilter = useCallback(() => {
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('workingDirectoryId');
-      window.history.replaceState(window.history.state, '', url.toString());
-    } catch {
-      // 忽略地址写入异常
-    }
-  }, []);
+    clearWorkingDirectoryParam();
+  }, [clearWorkingDirectoryParam]);
 
   const filteredSessions = useMemo(() => {
     if (!filteredWorkingDirectory) return sessions;

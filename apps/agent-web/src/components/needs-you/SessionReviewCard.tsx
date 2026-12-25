@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { FileCheck2, Mic } from 'lucide-react';
 import type { NeedsYouItemData } from '../../graphql/types';
@@ -10,7 +10,7 @@ import { ReviewDiffSummary } from './ReviewDiffSummary';
 import DictationStatusBar from '../session/DictationStatusBar';
 import { useDictation } from '../../hooks/useDictation';
 import { useNowTick } from '../../hooks/useNowTick';
-import { classifyNeedsYouActionError, isExpired, needsYouActionErrorMessage } from '../../lib/needs-you';
+import { classifyNeedsYouActionError, isExpired, needsYouActionErrorMessage, needsYouRoute } from '../../lib/needs-you';
 import { NeedsYouCard, type NeedsYouResolvedHandler } from './NeedsYouCard';
 
 type ReviewAction = 'approve' | 'reject' | 'comment';
@@ -33,15 +33,30 @@ export function SessionReviewCard({ item, focused, removing, onResolved }: Sessi
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingCaretRef = useRef<number | null>(null);
+  const lastActionRef = useRef<ReviewAction | null>(null);
 
   const dictation = useDictation({
     value: comment,
     getCaret: () => textareaRef.current?.selectionStart ?? comment.length,
     getElement: () => textareaRef.current,
-    onValueChange: (next) => setComment(next),
+    onValueChange: (next, caret) => {
+      setComment(next);
+      pendingCaretRef.current = caret;
+    },
     sessionId: item.key,
     disabled: submitting || expired,
   });
+
+  useEffect(() => {
+    if (pendingCaretRef.current === null) return;
+    const element = textareaRef.current;
+    if (!element) return;
+    const caret = pendingCaretRef.current;
+    pendingCaretRef.current = null;
+    element.focus();
+    element.setSelectionRange?.(caret, caret);
+  }, [comment]);
 
   const files = useMemo(() => (Array.isArray(payload?.files) ? payload!.files : []), [payload]);
   const emptyComment = comment.trim().length === 0;
@@ -53,6 +68,7 @@ export function SessionReviewCard({ item, focused, removing, onResolved }: Sessi
       setError('驳回或仅评论需填写意见');
       return;
     }
+    lastActionRef.current = action;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -80,9 +96,15 @@ export function SessionReviewCard({ item, focused, removing, onResolved }: Sessi
     }
   };
 
-  const reviewHref = item.sessionId
-    ? `/sessions/${item.sessionId}?review=${encodeURIComponent(payload?.reviewId ?? item.sourceId)}`
-    : item.route;
+  const reviewHrefCandidate = item.sessionId
+    ? `/sessions/${encodeURIComponent(item.sessionId)}?review=${encodeURIComponent(payload?.reviewId ?? item.sourceId)}`
+    : null;
+  const reviewHref = needsYouRoute(reviewHrefCandidate ?? item.route) ?? needsYouRoute(item);
+  const retry = () => {
+    const last = lastActionRef.current;
+    if (last) void submit(last);
+    else setError(null);
+  };
 
   return (
     <NeedsYouCard
@@ -90,7 +112,9 @@ export function SessionReviewCard({ item, focused, removing, onResolved }: Sessi
       focused={focused}
       removing={removing}
       expiredOverride={expired}
+      now={item.expiresAt ? now : undefined}
       error={error}
+      onRetry={retry}
       headerAction={
         <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-warning/15 text-warning-text">
           <FileCheck2 className="size-4" aria-hidden="true" />
@@ -127,7 +151,11 @@ export function SessionReviewCard({ item, focused, removing, onResolved }: Sessi
               rows={3}
               maxLength={10000}
               placeholder="填写总体评审意见，可语音听写后编辑确认"
-              onChange={(event) => setComment(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                dictation.handleManualChange(comment, next, event.target.selectionStart ?? next.length);
+                setComment(next);
+              }}
             />
             {!dictation.supported ? (
               <p className="text-xs text-muted-foreground" data-testid="needs-you-dictation-unsupported">

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useApolloClient } from '@apollo/client/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Inbox, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import type { NeedsYouItemData } from '../graphql/types';
 import { useNeedsYouInbox } from '../hooks/useNeedsYouInbox';
 import { useWorkspaceStore } from '../stores/workspace';
+import { useHomeOverview } from '../stores/homeOverview';
 import {
   canSwitchWorkspaceForFocus,
   findFocusItem,
@@ -65,56 +67,96 @@ function NeedsYouCardForItem({
 export default function NeedsYouPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const client = useApolloClient();
   const { current, myWorkspaces, select } = useWorkspaceStore();
+  const { refetch: refetchHomeOverview } = useHomeOverview();
   const { items, totalCount, truncated, partial, loading, error, refetch, removeItem } =
     useNeedsYouInbox({ limit: 50 });
-  const deepLink = parseNeedsYouDeepLink(location.search);
+  const [focusTarget, setFocusTarget] = useState<ReturnType<typeof parseNeedsYouDeepLink> | null>(() => parseNeedsYouDeepLink(location.search));
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [focusNotice, setFocusNotice] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
   const focusProcessedRef = useRef<string | null>(null);
+  const workspaceAttemptRef = useRef<string | null>(null);
+  const lastDeepLinkKeyRef = useRef<string | null>(null);
   const resolvingRef = useRef<Set<string>>(new Set());
   const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const rafCancelRef = useRef<(() => void) | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      rafCancelRef.current?.();
+      rafCancelRef.current = null;
     };
   }, []);
 
-  // 深链工作区切换 + focus 定位（不泄露不可见工作区）
+  // 深链参数消费：捕获 focus/workspaceId 后立即清理 query 参数，只对每个新 deep-link 消费一次
   useEffect(() => {
-    const { focus, workspaceId } = deepLink;
-    if (!focus) {
-      focusProcessedRef.current = null;
-      setFocusNotice(null);
+    const parsed = parseNeedsYouDeepLink(location.search);
+    if (!parsed.focus) {
+      lastDeepLinkKeyRef.current = null;
       return;
     }
+    const key = `${parsed.focus}|${parsed.workspaceId ?? ''}`;
+    if (lastDeepLinkKeyRef.current === key) return;
+    lastDeepLinkKeyRef.current = key;
+    setFocusTarget(parsed);
+    focusProcessedRef.current = null;
+    workspaceAttemptRef.current = null;
+    setFocusNotice(null);
+    navigate('/needs-you', { replace: true });
+  }, [location.search, navigate]);
+
+  // 深链工作区切换 + focus 定位（不泄露不可见工作区；消费后不因用户手动切工作区被拉回）
+  useEffect(() => {
+    const target = focusTarget;
+    if (!target || !target.focus) return;
     const currentId = current?.id ?? null;
-    if (workspaceId && workspaceId !== currentId) {
-      if (canSwitchWorkspaceForFocus(workspaceId, currentId, myWorkspaces)) {
-        if (select(workspaceId)) {
+    if (target.workspaceId && target.workspaceId !== currentId) {
+      if (canSwitchWorkspaceForFocus(target.workspaceId, currentId, myWorkspaces)) {
+        if (workspaceSwitching) return;
+        const attemptKey = `${target.focus}|${target.workspaceId}|${currentId}`;
+        if (workspaceAttemptRef.current === attemptKey) return;
+        workspaceAttemptRef.current = attemptKey;
+        if (select(target.workspaceId)) {
           setWorkspaceSwitching(true);
-          void refetch().finally(() => setWorkspaceSwitching(false));
+          setFocusNotice(null);
+          setFocusedKey(null);
+          // 沿用 WorkspaceSwitcher 切换链路：selectWorkspace + resetStore 清理跨工作区缓存，并刷新首页聚合与 inbox 后定位
+          const resetStore = (client as { resetStore?: () => Promise<unknown> }).resetStore;
+          const resetPromise = typeof resetStore === 'function'
+            ? Promise.resolve(resetStore()).catch(() => undefined)
+            : Promise.resolve();
+          void resetPromise
+            .then(() => Promise.all([Promise.resolve(refetchHomeOverview()), Promise.resolve(refetch())]))
+            .catch(() => undefined)
+            .finally(() => setWorkspaceSwitching(false));
         }
         return;
       }
-      const marker = `denied|${focus}|${workspaceId}|${currentId}`;
+      // loading / 首屏错误未就绪时不 finalize，等列表到达后再定位首项
+      if (loading || (Boolean(error) && items.length === 0)) return;
+      const marker = `denied|${target.focus}|${target.workspaceId}|${currentId}`;
       if (focusProcessedRef.current === marker) return;
       focusProcessedRef.current = marker;
       setFocusNotice(FOCUS_NOT_FOUND_MESSAGE);
       setFocusedKey(items[0]?.key ?? null);
+      setFocusTarget(null);
       return;
     }
     if (workspaceSwitching || loading) return;
-    const marker = `${focus}|${workspaceId ?? ''}|${currentId}`;
+    if (Boolean(error) && items.length === 0) return;
+    const marker = `${target.focus}|${target.workspaceId ?? ''}|${currentId}`;
     if (focusProcessedRef.current === marker) return;
     focusProcessedRef.current = marker;
-    const hit = findFocusItem(items, focus);
+    const hit = findFocusItem(items, target.focus);
     if (hit) {
       setFocusedKey(hit.key);
       setFocusNotice(null);
@@ -123,14 +165,41 @@ export default function NeedsYouPage() {
       setFocusedKey(items[0]?.key ?? null);
       setAnnouncement(items.length > 0 ? '该待办已消解，已定位到下一条' : '该待办已消解');
     }
-  }, [deepLink.focus, deepLink.workspaceId, current?.id, myWorkspaces, select, items, loading, workspaceSwitching, refetch]);
+    setFocusTarget(null);
+  }, [focusTarget, current?.id, myWorkspaces, select, loading, error, items, workspaceSwitching, client, refetch, refetchHomeOverview]);
 
-  // 聚焦项滚动到可见区域
+  // 聚焦项滚动只随 focusedKey 变化触发；轮询刷新 items 新数组不打断用户滚动/输入
   useEffect(() => {
     if (!focusedKey || typeof document === 'undefined') return;
     const element = document.getElementById(`needs-you-card-${focusedKey}`);
     element?.scrollIntoView?.({ block: 'center' });
-  }, [focusedKey, items]);
+  }, [focusedKey]);
+
+  const scheduleFocus = useCallback((nextKey: string | null) => {
+    if (typeof document === 'undefined') return;
+    rafCancelRef.current?.();
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      const targetElement = nextKey
+        ? document.getElementById(`needs-you-card-${nextKey}`)
+        : (listRef.current && listRef.current.isConnected ? listRef.current : pageRef.current);
+      targetElement?.focus?.();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      const frameId = requestAnimationFrame(run);
+      rafCancelRef.current = () => {
+        cancelled = true;
+        cancelAnimationFrame(frameId);
+      };
+    } else {
+      const timeoutId = setTimeout(run, 0);
+      rafCancelRef.current = () => {
+        cancelled = true;
+        clearTimeout(timeoutId);
+      };
+    }
+  }, []);
 
   const handleResolved = useCallback<NeedsYouResolvedHandler>(
     (key, info) => {
@@ -158,24 +227,23 @@ export default function NeedsYouPage() {
         setRemovingKey(null);
         setFocusedKey(next);
         resolvingRef.current.delete(key);
-        if (next && typeof document !== 'undefined') {
-          requestAnimationFrame(() => {
-            document.getElementById(`needs-you-card-${next}`)?.focus?.();
-          });
-        }
+        scheduleFocus(next);
       }, delay);
       timersRef.current.add(timer);
     },
-    [focusedKey, items, removeItem],
+    [focusedKey, items, removeItem, scheduleFocus],
   );
 
-  const showFullError = Boolean(error) && items.length === 0 && !loading;
-  const showInlineError = Boolean(error) && items.length > 0;
+  const displayLoading = loading || workspaceSwitching;
+  const showFullError = Boolean(error) && items.length === 0 && !displayLoading;
+  const showInlineError = Boolean(error) && items.length > 0 && !workspaceSwitching;
 
   return (
     <div
+      ref={pageRef}
+      tabIndex={-1}
       data-testid="needs-you-page"
-      className="mx-auto flex min-h-0 w-full min-w-0 max-w-3xl flex-col gap-4 overflow-x-hidden px-3 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6"
+      className="mx-auto flex min-h-0 w-full min-w-0 max-w-3xl flex-col gap-4 overflow-x-hidden px-3 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 focus-visible:outline-none"
     >
       <header className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border pb-3">
         <button
@@ -255,7 +323,7 @@ export default function NeedsYouPage() {
         </div>
       )}
 
-      {loading ? (
+      {displayLoading ? (
         <div className="space-y-3" data-testid="needs-you-loading">
           <Skeleton className="h-28 w-full rounded-lg" />
           <Skeleton className="h-28 w-full rounded-lg" />
@@ -288,7 +356,7 @@ export default function NeedsYouPage() {
           </Button>
         </div>
       ) : (
-        <div className="flex min-w-0 flex-col gap-3" data-testid="needs-you-list">
+        <div ref={listRef} tabIndex={-1} className="flex min-w-0 flex-col gap-3 focus-visible:outline-none" data-testid="needs-you-list">
           {items.map((item) => (
             <NeedsYouCardForItem
               key={item.key}

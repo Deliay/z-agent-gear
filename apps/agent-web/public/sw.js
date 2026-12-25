@@ -34,12 +34,15 @@ function needsYouUrl(needsYouKey, workspaceId) {
 
 function resolveClickUrl(data) {
   const serverUrl = sameOriginUrl(data && data.url);
-  if (serverUrl) return serverUrl;
-  const constructed = sameOriginUrl(
+  const keyUrl = sameOriginUrl(
     needsYouUrl(data && data.needsYouKey, data && data.workspaceId),
   );
-  if (constructed) return constructed;
-  return sameOriginUrl('/');
+  const rootUrl = sameOriginUrl('/');
+  // 显式非首页同源 url 优先；缺失 url 或仅有默认首页时优先 needsYouKey 深链兜底
+  if (serverUrl && serverUrl !== rootUrl) return serverUrl;
+  if (keyUrl) return keyUrl;
+  if (serverUrl) return serverUrl;
+  return rootUrl;
 }
 
 self.addEventListener('push', (event) => {
@@ -52,7 +55,7 @@ self.addEventListener('push', (event) => {
 
   const title = typeof payload.title === 'string' && payload.title ? payload.title : 'ZeroAsh Agent Gear';
   const body = typeof payload.body === 'string' && payload.body ? payload.body : '你有新的通知';
-  const url = typeof payload.url === 'string' && payload.url ? payload.url : '/';
+  const url = typeof payload.url === 'string' && payload.url ? payload.url : null;
 
   event.waitUntil(
     self.registration.showNotification(title, {
@@ -86,7 +89,10 @@ self.addEventListener('notificationclick', (event) => {
           await client.focus();
           if (typeof client.navigate === 'function') {
             await client.navigate(url);
+            return;
           }
+          // 旧客户端无 navigate：回退 openWindow 导航，避免只聚焦旧页不跳转
+          await self.clients.openWindow(url);
           return;
         } catch (error) {
           // 单个窗口聚焦/导航失败时继续尝试其他窗口

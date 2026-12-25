@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -32,7 +31,6 @@ import type {
   QuickJumpSearchQueryVariables,
 } from '../../graphql/types';
 import { useHomeOverview } from '../../stores/homeOverview';
-import { AuthContext } from '../../stores/auth';
 import {
   buildWorkspaceGroups,
   readAuthUserId,
@@ -46,6 +44,7 @@ import {
   COMMAND_ACTIONS,
   isSameOriginRoute,
   matchCommandActions,
+  optionDomId,
   quickJumpKindLabel,
   resolveQuickJumpItem,
   shouldAcceptWorkspaceResult,
@@ -117,9 +116,13 @@ function QuickCreateSessionDialog({
 function PaletteOverlay({
   onClose,
   onRequestDialog,
+  onEntityNavigate,
+  focusActionsNonce,
 }: {
   onClose: () => void;
   onRequestDialog: (kind: 'session' | 'workflow', controllerId?: string) => void;
+  onEntityNavigate: () => void;
+  focusActionsNonce: number;
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -128,8 +131,7 @@ function PaletteOverlay({
   const workspaceStore = useWorkspaceStore();
   const themeContext = useOptionalTheme();
   const sessionCommands = useSessionCommandState();
-  const authContext = useContext(AuthContext);
-  const userId = authContext?.user?.id ?? readAuthUserId() ?? '';
+  const userId = readAuthUserId() ?? '';
   const currentWorkspaceId = workspaceStore.current?.id ?? '';
   const onlineControllers = useMemo(
     () => (data?.controllers ?? []).filter((controller) => controller.status === 'online'),
@@ -157,6 +159,13 @@ function PaletteOverlay({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
   const previousWorkspaceRef = useRef<string | null>(null);
+  const skipNextSearchRef = useRef(false);
+  const activeSearchRef = useRef<{ seq: number; query: string; workspaceId: string }>({
+    seq: 0,
+    query: '',
+    workspaceId: currentWorkspaceId,
+  });
+  const [focusActionsOnce, setFocusActionsOnce] = useState(false);
 
   // 打开即聚焦输入框；卸载时递增序号丢弃在途搜索响应
   useEffect(() => {
@@ -166,16 +175,37 @@ function PaletteOverlay({
     };
   }, []);
 
+  // Esc 在焦点因外部点击/程序失焦离开面板时仍可关闭/返回
+  useEffect(() => {
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (shouldIgnoreComposition(event) || event.keyCode === 229) return;
+      if (event.key !== 'Escape') return;
+      const dialog = dialogRef.current;
+      if (dialog && event.target instanceof Node && dialog.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (view === 'search') onClose();
+      else {
+        setView('search');
+        setActiveIndex(0);
+      }
+    };
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
+  }, [onClose, view]);
+
   // 工作区隔离：切换工作区清空 query/results/在途结果并重读新工作区最近访问
   useEffect(() => {
     if (previousWorkspaceRef.current === currentWorkspaceId) return;
     const first = previousWorkspaceRef.current === null;
     previousWorkspaceRef.current = currentWorkspaceId;
-    requestSeqRef.current += 1;
+    const seq = ++requestSeqRef.current;
+    activeSearchRef.current = { seq, query: '', workspaceId: currentWorkspaceId };
     if (!first) {
+      skipNextSearchRef.current = true;
       setQuery('');
       setDebouncedQuery('');
-      setResults([]);
+      setResults((prev) => (prev.length === 0 ? prev : []));
       setSearching(false);
       setSearchError(null);
       setTruncated(false);
@@ -197,10 +227,13 @@ function PaletteOverlay({
     return () => clearTimeout(timer);
   }, [query]);
 
-  // 非空查询调用 quickJumpSearch（network/no-cache + requestSeq 丢弃陈旧响应）
+  // 非空查询调用 quickJumpSearch（network/no-cache + requestSeq + 当前 query/workspace 双重校验丢弃陈旧响应）
   useEffect(() => {
     const trimmed = debouncedQuery.trim();
-    if (!trimmed) {
+    if (skipNextSearchRef.current) {
+      skipNextSearchRef.current = false;
+      const seq = ++requestSeqRef.current;
+      activeSearchRef.current = { seq, query: '', workspaceId: currentWorkspaceId };
       setResults((prev) => (prev.length === 0 ? prev : []));
       setSearching(false);
       setSearchError(null);
@@ -209,9 +242,23 @@ function PaletteOverlay({
       return;
     }
     const seq = ++requestSeqRef.current;
+    activeSearchRef.current = { seq, query: trimmed, workspaceId: currentWorkspaceId };
+    if (!trimmed) {
+      setResults((prev) => (prev.length === 0 ? prev : []));
+      setSearching(false);
+      setSearchError(null);
+      setTruncated(false);
+      setPartial(false);
+      return;
+    }
     setSearching(true);
     setSearchError(null);
     const requestedWorkspace = currentWorkspaceId || null;
+    const currentRequestMatches = () =>
+      requestSeqRef.current === seq &&
+      activeSearchRef.current.seq === seq &&
+      activeSearchRef.current.query === trimmed &&
+      activeSearchRef.current.workspaceId === currentWorkspaceId;
     void client
       .query<QuickJumpSearchQuery, QuickJumpSearchQueryVariables>({
         query: QUICK_JUMP_SEARCH,
@@ -219,7 +266,7 @@ function PaletteOverlay({
         fetchPolicy: 'no-cache',
       })
       .then((response) => {
-        if (requestSeqRef.current !== seq) return;
+        if (!currentRequestMatches()) return;
         const payload = response.data?.quickJumpSearch;
         if (!payload) {
           setResults((prev) => (prev.length === 0 ? prev : []));
@@ -236,16 +283,17 @@ function PaletteOverlay({
         setResults(accepted);
         setTruncated(Boolean(payload.truncated));
         setPartial(Boolean(payload.partial));
+        setActiveIndex(0);
       })
       .catch(() => {
-        if (requestSeqRef.current !== seq) return;
+        if (!currentRequestMatches()) return;
         setResults((prev) => (prev.length === 0 ? prev : []));
         setTruncated(false);
         setPartial(false);
         setSearchError('搜索失败，请检查网络后重试');
       })
       .finally(() => {
-        if (requestSeqRef.current === seq) setSearching(false);
+        if (currentRequestMatches()) setSearching(false);
       });
   }, [debouncedQuery, retryNonce, client, currentWorkspaceId]);
 
@@ -325,7 +373,8 @@ function PaletteOverlay({
       type: 'result',
       item,
     }));
-    return [...actionEntries, ...resultEntries];
+    // 搜索态实体结果优先，默认 Enter 直达首个实体而不是本地动作
+    return [...resultEntries, ...actionEntries];
   }, [
     actionMatches,
     currentWorkspaceId,
@@ -343,13 +392,7 @@ function PaletteOverlay({
 
   const selectedEntry = entries[Math.min(activeIndex, Math.max(0, entries.length - 1))] ?? null;
   const selectedKey = selectedEntry?.key ?? null;
-  const activeDescendant = selectedEntry
-    ? selectedEntry.type === 'action'
-      ? `command-palette-option-${selectedEntry.key}`
-      : selectedEntry.type === 'workspace' || selectedEntry.type === 'controller'
-        ? `command-palette-option-${selectedEntry.key}`
-        : `command-palette-option-result-${selectedEntry.key}`
-    : undefined;
+  const activeDescendant = selectedEntry ? optionDomId(selectedEntry.key) : undefined;
 
   useEffect(() => {
     if (!selectedKey || typeof document === 'undefined') return;
@@ -358,6 +401,30 @@ function PaletteOverlay({
     const element = document.getElementById(id);
     element?.scrollIntoView?.({ block: 'nearest' });
   }, [activeDescendant, selectedKey]);
+
+  // 旧快捷新建事件：定位快捷动作区并聚焦首个动作（面板已打开也重新定位）
+  useEffect(() => {
+    if (!focusActionsNonce) return;
+    const seq = ++requestSeqRef.current;
+    activeSearchRef.current = { seq, query: '', workspaceId: currentWorkspaceId };
+    setQuery('');
+    setDebouncedQuery('');
+    setResults((prev) => (prev.length === 0 ? prev : []));
+    setSearching(false);
+    setSearchError(null);
+    setTruncated(false);
+    setPartial(false);
+    setView('search');
+    setFocusActionsOnce(true);
+  }, [currentWorkspaceId, focusActionsNonce]);
+
+  useEffect(() => {
+    if (!focusActionsOnce || trimmedQuery.length > 0 || view !== 'search') return;
+    const firstActionIndex = entries.findIndex((entry) => entry.type === 'action');
+    setActiveIndex(firstActionIndex >= 0 ? firstActionIndex : 0);
+    setFocusActionsOnce(false);
+    inputRef.current?.focus();
+  }, [entries, focusActionsOnce, trimmedQuery, view]);
 
   const selectRecentOrResult = useCallback(
     (item: QuickJumpItemData) => {
@@ -372,10 +439,11 @@ function PaletteOverlay({
           route: resolved.route,
         });
       }
+      onEntityNavigate();
       navigate(resolved.route);
       onClose();
     },
-    [currentWorkspaceId, navigate, onClose, userId],
+    [currentWorkspaceId, navigate, onClose, onEntityNavigate, userId],
   );
 
   const executeAction = useCallback(
@@ -424,6 +492,24 @@ function PaletteOverlay({
     [actionDisabledReason, onlineControllers, onClose, onRequestDialog, themeContext],
   );
 
+  const commitWorkspaceSwitch = useCallback(
+    (workspaceId: string) => {
+      if (workspaceId === currentWorkspaceId) {
+        onClose();
+        return;
+      }
+      if (!workspaceStore.select(workspaceId)) return;
+      // 复用 WorkspaceSwitcher 切换链路：切换后清空 Apollo 缓存并等待活跃查询重置后关闭，避免跨工作区残留
+      const resetStore = (client as { resetStore?: () => Promise<unknown> }).resetStore;
+      if (typeof resetStore === 'function') {
+        void Promise.resolve(resetStore()).catch(() => undefined).finally(onClose);
+        return;
+      }
+      onClose();
+    },
+    [client, currentWorkspaceId, onClose, workspaceStore],
+  );
+
   const executeEntry = useCallback(
     (entry: Entry | null) => {
       if (!entry) return;
@@ -436,20 +522,20 @@ function PaletteOverlay({
         return;
       }
       if (entry.type === 'workspace') {
-        workspaceStore.select(entry.workspace.id);
-        onClose();
+        commitWorkspaceSwitch(entry.workspace.id);
         return;
       }
       if (entry.type === 'controller') {
         onRequestDialog('workflow', entry.controller.id);
       }
     },
-    [executeAction, onClose, onRequestDialog, selectRecentOrResult, workspaceStore],
+    [commitWorkspaceSwitch, executeAction, onRequestDialog, selectRecentOrResult],
   );
 
   const handleQueryChange = (value: string) => {
     const next = value.slice(0, 100);
-    requestSeqRef.current += 1;
+    const seq = ++requestSeqRef.current;
+    activeSearchRef.current = { seq, query: '', workspaceId: currentWorkspaceId };
     setQuery(next);
     setResults([]);
     setSearchError(null);
@@ -547,6 +633,7 @@ function PaletteOverlay({
           <input
             ref={inputRef}
             role="combobox"
+            aria-label="全局快速跳转搜索"
             aria-expanded="true"
             aria-controls="command-palette-listbox"
             aria-autocomplete="list"
@@ -567,16 +654,19 @@ function PaletteOverlay({
               aria-label="清空搜索"
               data-testid="command-palette-clear"
               onClick={() => {
-                requestSeqRef.current += 1;
+                const seq = ++requestSeqRef.current;
+                activeSearchRef.current = { seq, query: '', workspaceId: currentWorkspaceId };
                 setQuery('');
                 setDebouncedQuery('');
-                setResults([]);
+                setResults((prev) => (prev.length === 0 ? prev : []));
                 setSearching(false);
                 setSearchError(null);
+                setTruncated(false);
+                setPartial(false);
                 setActiveIndex(0);
                 inputRef.current?.focus();
               }}
-              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -599,7 +689,7 @@ function PaletteOverlay({
                 <span>切换工作区</span>
                 <button
                   type="button"
-                  className="rounded-md px-1.5 py-0.5 text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-11 items-center rounded-md px-2.5 text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => {
                     setView('search');
                     setActiveIndex(0);
@@ -623,15 +713,13 @@ function PaletteOverlay({
                         const entryIndex = entries.findIndex((entry) => entry.key === key);
                         const selected = entryIndex === activeIndex;
                         return (
-                          <li key={workspace.id} role="option" aria-selected={selected} id={`command-palette-option-${key}`}>
+                          <li key={workspace.id} role="option" aria-selected={selected} id={optionDomId(key)}>
                             <button
                               type="button"
                               data-testid={`command-workspace-${workspace.id}`}
                               onMouseEnter={() => entryIndex >= 0 && setActiveIndex(entryIndex)}
-                              onClick={() => {
-                                workspaceStore.select(workspace.id);
-                                onClose();
-                              }}
+                              onFocus={() => entryIndex >= 0 && setActiveIndex(entryIndex)}
+                              onClick={() => commitWorkspaceSwitch(workspace.id)}
                               className={`flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                                 selected ? 'bg-accent text-foreground' : 'text-foreground hover:bg-accent/60'
                               }`}
@@ -658,7 +746,7 @@ function PaletteOverlay({
                 <span>选择实例化目标控制器（仅在线可用）</span>
                 <button
                   type="button"
-                  className="rounded-md px-1.5 py-0.5 text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-11 items-center rounded-md px-2.5 text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => {
                     setView('search');
                     setActiveIndex(0);
@@ -673,11 +761,12 @@ function PaletteOverlay({
                   const key = `controller-${controller.id}`;
                   const entryIndex = entries.findIndex((entry) => entry.key === key);
                   return (
-                    <li key={controller.id} role="option" aria-selected={entryIndex === activeIndex} id={`command-palette-option-${key}`}>
+                    <li key={controller.id} role="option" aria-selected={entryIndex === activeIndex} id={optionDomId(key)}>
                       <button
                         type="button"
                         data-testid={`command-controller-${controller.id}`}
                         onMouseEnter={() => entryIndex >= 0 && setActiveIndex(entryIndex)}
+                        onFocus={() => entryIndex >= 0 && setActiveIndex(entryIndex)}
                         onClick={() => onRequestDialog('workflow', controller.id)}
                         className={`flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                           entryIndex === activeIndex ? 'bg-accent text-foreground' : 'hover:bg-accent/60'
@@ -721,25 +810,7 @@ function PaletteOverlay({
                 </div>
               )}
 
-              {(trimmedQuery ? actionMatches : COMMAND_ACTIONS).length > 0 && (
-                <div className="min-w-0">
-                  <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
-                    {!trimmedQuery ? '快捷动作' : '匹配的动作'}
-                  </p>
-                  <QuickJumpActionPanel
-                    actions={trimmedQuery ? actionMatches : COMMAND_ACTIONS}
-                    selectedId={selectedKey && selectedKey.startsWith('action-') ? selectedKey : null}
-                    onSelect={executeAction}
-                    onHover={(key) => {
-                      const index = entries.findIndex((entry) => entry.key === key);
-                      if (index >= 0) setActiveIndex(index);
-                    }}
-                    disabledReasonOf={actionDisabledReason}
-                  />
-                </div>
-              )}
-
-              {trimmedQuery && (
+              {trimmedQuery && (searching || searchError || results.length > 0) && (
                 <div className="min-w-0">
                   <p className="px-2 py-1 text-xs font-medium text-muted-foreground">搜索结果</p>
                   {searching && results.length === 0 ? (
@@ -781,6 +852,24 @@ function PaletteOverlay({
                       kindLabel={quickJumpKindLabel}
                     />
                   ) : null}
+                </div>
+              )}
+
+              {(trimmedQuery ? actionMatches : COMMAND_ACTIONS).length > 0 && (
+                <div className="min-w-0">
+                  <p className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                    {!trimmedQuery ? '快捷动作' : '匹配的动作'}
+                  </p>
+                  <QuickJumpActionPanel
+                    actions={trimmedQuery ? actionMatches : COMMAND_ACTIONS}
+                    selectedId={selectedKey && selectedKey.startsWith('action-') ? selectedKey : null}
+                    onSelect={executeAction}
+                    onHover={(key) => {
+                      const index = entries.findIndex((entry) => entry.key === key);
+                      if (index >= 0) setActiveIndex(index);
+                    }}
+                    disabledReasonOf={actionDisabledReason}
+                  />
                 </div>
               )}
             </div>
@@ -836,6 +925,7 @@ export default function GlobalCommandPalette() {
   const [activeDialog, setActiveDialog] = useState<'session' | null>(null);
   const [workflowControllerId, setWorkflowControllerId] = useState<string | null>(null);
   const [controllersSnapshot, setControllersSnapshot] = useState<ComponentProps<typeof NewSessionDialog>['controllers']>([]);
+  const [focusActionsNonce, setFocusActionsNonce] = useState(0);
   const openRef = useRef(false);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const skipRestoreRef = useRef(false);
@@ -844,20 +934,27 @@ export default function GlobalCommandPalette() {
     openRef.current = open;
   }, [open]);
 
-  const openPalette = useCallback(() => {
-    if (isMobile || openRef.current) return;
+  const openPalette = useCallback((focusActions = false) => {
+    if (isMobile) return;
+    if (openRef.current) {
+      if (focusActions) setFocusActionsNonce((value) => value + 1);
+      return;
+    }
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     returnFocusRef.current = active instanceof HTMLElement ? active : null;
     skipRestoreRef.current = false;
+    setFocusActionsNonce(focusActions ? (value) => value + 1 : 0);
     setOpen(true);
   }, [isMobile]);
 
   const closePalette = useCallback(() => {
+    setFocusActionsNonce(0);
     setOpen(false);
   }, []);
 
   const requestDialog = useCallback((kind: 'session' | 'workflow', controllerId?: string) => {
     skipRestoreRef.current = true;
+    setFocusActionsNonce(0);
     setOpen(false);
     if (kind === 'session') setActiveDialog('session');
     if (kind === 'workflow' && controllerId) setWorkflowControllerId(controllerId);
@@ -866,12 +963,12 @@ export default function GlobalCommandPalette() {
   useEffect(() => {
     if (isMobile) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (shouldIgnoreComposition(event)) return;
+      if (shouldIgnoreComposition(event) || event.repeat) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
       if (openRef.current) {
         event.preventDefault();
         event.stopPropagation();
-        setOpen(false);
+        closePalette();
         return;
       }
       // 更高优先级模态（登录引导/确认框/其他 Dialog）打开时不抢占
@@ -884,13 +981,23 @@ export default function GlobalCommandPalette() {
       openPalette();
     };
     window.addEventListener('keydown', handleKeyDown, true);
-    const handleOpenEvent = () => openPalette();
+    const handleOpenEvent = () => {
+      if (openRef.current) {
+        openPalette(true);
+        return;
+      }
+      if (typeof document !== 'undefined') {
+        const blocking = document.querySelector('[data-command-palette-blocked], [aria-modal="true"]');
+        if (blocking) return;
+      }
+      openPalette(true);
+    };
     window.addEventListener('agent-web:open-quick-create', handleOpenEvent);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('agent-web:open-quick-create', handleOpenEvent);
     };
-  }, [isMobile, openPalette]);
+  }, [closePalette, isMobile, openPalette]);
 
   // 关闭后恢复原焦点（若仍存在）；打开弹窗动作由弹窗承接焦点
   useEffect(() => {
@@ -918,6 +1025,11 @@ export default function GlobalCommandPalette() {
           onRequestDialog={(kind, controllerId) => {
             if (kind === 'workflow') requestDialog(kind, controllerId);
             else requestDialog(kind);
+          }}
+          focusActionsNonce={focusActionsNonce}
+          onEntityNavigate={() => {
+            skipRestoreRef.current = true;
+            returnFocusRef.current = null;
           }}
         />
       )}

@@ -33,6 +33,8 @@ import { useWorkspaceContextSync } from '../hooks/useWorkspaceContextSync';
 import { emitSessionReviewRefresh } from '../components/sidebar/review-refresh';
 import { emitUserEvent, type UserSessionReviewEvent } from '../lib/user-event-bus';
 import { MOBILE_COUNT_LABEL } from '../lib/needs-you';
+import { recentVisitTargetFromPath } from '../lib/quick-jump-recents';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 
 /** 工作区上下文同步桥：必须在 HomeOverviewContext.Provider 内（消费聚合数据）。 */
 function WorkspaceContextSyncBridge() {
@@ -162,6 +164,38 @@ export default function MainLayout() {
     },
   });
 
+  // 详情路由补记最近访问（仅标题已知时写入；侧栏/通知/直达详情页统一走此入口）
+  const recentPathTarget = recentVisitTargetFromPath(location.pathname);
+  const recentDetailTarget = (() => {
+    if (!recentPathTarget || !homeData) return null;
+    if (recentPathTarget.kind === 'SESSION') {
+      const session = homeData.sessions.find((item) => item.id === recentPathTarget.id);
+      const title = session?.title?.trim();
+      if (!session || !title) return null;
+      return {
+        kind: recentPathTarget.kind,
+        id: recentPathTarget.id,
+        title,
+        subtitle: session.controllerName ?? session.cwd ?? null,
+        route: location.pathname,
+      };
+    }
+    if (recentPathTarget.kind === 'WORKFLOW_INSTANCE') {
+      const workflow = homeData.workflowInstances.find((item) => item.id === recentPathTarget.id);
+      const title = workflow?.name?.trim();
+      if (!workflow || !title) return null;
+      return {
+        kind: recentPathTarget.kind,
+        id: recentPathTarget.id,
+        title,
+        subtitle: null,
+        route: location.pathname,
+      };
+    }
+    return null;
+  })();
+  useQuickJumpRecentVisit(recentDetailTarget, { userId: user?.id ?? null });
+
   // 在线活跃心跳（全局唯一实例）：SSE 已连接 + 页面可见时续约，供服务端抑制重复外部推送
   useNotificationPresence({
     connected: sseConnected,
@@ -200,6 +234,7 @@ export default function MainLayout() {
       <HomeOverviewContext.Provider value={homeContextValue}>
         <WorkspaceContextSyncBridge />
         <FullPageSpinner />
+        <GlobalCommandPalette />
       </HomeOverviewContext.Provider>
     );
   }
@@ -214,6 +249,7 @@ export default function MainLayout() {
           {error.message && <p className="max-w-md text-xs text-muted-foreground">{error.message}</p>}
           <Button onClick={() => void refetch()}>重试</Button>
         </div>
+        <GlobalCommandPalette />
       </HomeOverviewContext.Provider>
     );
   }

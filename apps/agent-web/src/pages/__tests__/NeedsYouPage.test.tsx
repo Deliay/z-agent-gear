@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import NeedsYouPage from '../NeedsYouPage';
 import type { NeedsYouItemData } from '../../graphql/types';
 import { resetWorkspaceStore, selectWorkspace, syncWorkspaceContext, getWorkspaceState } from '../../stores/workspace';
@@ -18,6 +18,11 @@ const state = vi.hoisted(() => ({
     markResolved: vi.fn(),
   },
   toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
+  client: { resetStore: vi.fn().mockResolvedValue(undefined), cache: { evict: vi.fn(), gc: vi.fn() } },
+}));
+
+vi.mock('@apollo/client/react', () => ({
+  useApolloClient: () => state.client,
 }));
 
 vi.mock('../../hooks/useNeedsYouInbox', () => ({
@@ -26,7 +31,7 @@ vi.mock('../../hooks/useNeedsYouInbox', () => ({
 vi.mock('sonner', () => ({ toast: state.toast }));
 vi.mock('../../components/needs-you/PermissionCard', () => ({
   PermissionCard: ({ item, focused, removing, onResolved }: { item: NeedsYouItemData; focused?: boolean; removing?: boolean; onResolved: (key: string, info?: { alreadyResolved?: boolean }) => void }) => (
-    <div data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>
+    <div id={`needs-you-card-${item.key}`} data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>
       {item.title}
       <button type="button" onClick={() => onResolved(item.key)}>处理</button>
       <button type="button" onClick={() => onResolved(item.key, { alreadyResolved: true })}>已处理冲突</button>
@@ -35,22 +40,22 @@ vi.mock('../../components/needs-you/PermissionCard', () => ({
 }));
 vi.mock('../../components/needs-you/ElicitationCard', () => ({
   ElicitationCard: ({ item, focused, removing }: { item: NeedsYouItemData; focused?: boolean; removing?: boolean }) => (
-    <div data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
+    <div id={`needs-you-card-${item.key}`} data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
   ),
 }));
 vi.mock('../../components/needs-you/SessionReviewCard', () => ({
   SessionReviewCard: ({ item, focused, removing }: { item: NeedsYouItemData; focused?: boolean; removing?: boolean }) => (
-    <div data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
+    <div id={`needs-you-card-${item.key}`} data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
   ),
 }));
 vi.mock('../../components/needs-you/WorkflowHumanNodeCard', () => ({
   WorkflowHumanNodeCard: ({ item, focused, removing }: { item: NeedsYouItemData; focused?: boolean; removing?: boolean }) => (
-    <div data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
+    <div id={`needs-you-card-${item.key}`} data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
   ),
 }));
 vi.mock('../../components/needs-you/WorkgroupStalledCard', () => ({
   WorkgroupStalledCard: ({ item, focused, removing }: { item: NeedsYouItemData; focused?: boolean; removing?: boolean }) => (
-    <div data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
+    <div id={`needs-you-card-${item.key}`} data-testid={`card-${item.key}`} data-focused={focused} data-removing={removing}>{item.title}</div>
   ),
 }));
 
@@ -89,12 +94,22 @@ const workspace = (id: string, name: string) => ({
   workflow: undefined,
 });
 
-function renderPage(initialEntry = '/needs-you') {
-  return render(
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-probe">{location.search}</div>;
+}
+
+function pageElement(initialEntry = '/needs-you') {
+  return (
     <MemoryRouter initialEntries={[initialEntry]}>
       <NeedsYouPage />
-    </MemoryRouter>,
+      <LocationProbe />
+    </MemoryRouter>
   );
+}
+
+function renderPage(initialEntry = '/needs-you') {
+  return render(pageElement(initialEntry));
 }
 
 describe('NeedsYouPage（F22）', () => {
@@ -123,6 +138,8 @@ describe('NeedsYouPage（F22）', () => {
     state.hook.loading = false;
     state.hook.error = null;
     state.hook.refetch.mockResolvedValue(undefined);
+    state.client.resetStore.mockReset();
+    state.client.resetStore.mockResolvedValue(undefined);
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: () => ({
@@ -188,10 +205,14 @@ describe('NeedsYouPage（F22）', () => {
     await waitFor(() => expect(getWorkspaceState().current?.id).toBe('w2'));
     await waitFor(() => expect(screen.getByTestId('card-review:r1')).toHaveAttribute('data-focused', 'true'));
     expect(state.hook.refetch).toHaveBeenCalled();
+    expect(state.client.resetStore).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('');
     cleanup();
 
     selectWorkspace('w1');
     state.hook.refetch.mockResolvedValue(undefined);
+    state.client.resetStore.mockReset();
+    state.client.resetStore.mockResolvedValue(undefined);
     renderPage('/needs-you?focus=review:r1&workspaceId=w3');
     await waitFor(() => expect(screen.getByTestId('needs-you-focus-notice')).toBeInTheDocument());
     expect(getWorkspaceState().current?.id).toBe('w1');
@@ -213,4 +234,76 @@ describe('NeedsYouPage（F22）', () => {
     );
     expect(state.toast.info).toHaveBeenCalledWith('该待办已处理或已过期，已自动消解');
   });
+
+  it('深链参数只消费一次并清理；消费后用户手动切换工作区不被拉回', async () => {
+    renderPage('/needs-you?focus=review:r1&workspaceId=w2');
+    await waitFor(() => expect(getWorkspaceState().current?.id).toBe('w2'));
+    await waitFor(() => expect(screen.getByTestId('card-review:r1')).toHaveAttribute('data-focused', 'true'));
+    await waitFor(() => expect(screen.getByTestId('location-probe')).toHaveTextContent(''));
+    selectWorkspace('w1');
+    await waitFor(() => expect(getWorkspaceState().current?.id).toBe('w1'));
+    // 等若干渲染周期确认没有被拉回 w2
+    await waitFor(() => expect(getWorkspaceState().current?.id).toBe('w1'));
+    expect(screen.getByTestId('card-review:r1')).toHaveAttribute('data-focused', 'true');
+  });
+
+  it('不可见工作区分支先等待 loading/error 就绪，列表到达后再聚焦首项；不提前 finalize', async () => {
+    state.hook.loading = true;
+    state.hook.items = [];
+    state.hook.totalCount = 0;
+    const view = renderPage('/needs-you?focus=review:r1&workspaceId=w3');
+    await waitFor(() => expect(screen.getByTestId('needs-you-loading')).toBeInTheDocument());
+    expect(screen.queryByTestId('needs-you-focus-notice')).toBeNull();
+    state.hook.loading = false;
+    state.hook.items = [makeItem('permission:p1', 'PERMISSION', '首项'), makeItem('review:r1', 'SESSION_REVIEW', '待办')];
+    state.hook.totalCount = 2;
+    view.rerender(pageElement('/needs-you?focus=review:r1&workspaceId=w3'));
+    await waitFor(() => expect(screen.getByTestId('needs-you-focus-notice')).toHaveTextContent('当前工作区未找到该待办'));
+    expect(screen.getByTestId('card-permission:p1')).toHaveAttribute('data-focused', 'true');
+  });
+
+  it('轮询刷新 items 新数组不重复触发 scrollIntoView，仅 focusedKey 变化滚动', async () => {
+    const scrollSpy = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollSpy });
+    const view = renderPage('/needs-you?focus=review:r1');
+    await waitFor(() => expect(screen.getByTestId('card-review:r1')).toHaveAttribute('data-focused', 'true'));
+    await waitFor(() => expect(scrollSpy.mock.calls.length).toBeGreaterThanOrEqual(1));
+    scrollSpy.mockClear();
+    state.hook.items = state.hook.items.map((item) => ({ ...item }));
+    view.rerender(pageElement('/needs-you?focus=review:r1'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(scrollSpy).not.toHaveBeenCalled();
+  });
+
+  it('最后一张消解后焦点落到列表容器（tabIndex=-1）', async () => {
+    state.hook.items = [makeItem('permission:only', 'PERMISSION', '唯一待办')];
+    state.hook.totalCount = 1;
+    renderPage();
+    fireEvent.click(screen.getByText('处理'));
+    await waitFor(() => expect(state.hook.removeItem).toHaveBeenCalledWith('permission:only'));
+    await waitFor(() => expect(screen.getByTestId('needs-you-list')).toHaveFocus());
+    expect(screen.getByTestId('needs-you-list')).toHaveAttribute('tabindex', '-1');
+  });
+
+
+  it('深链切工作区期间隐藏旧工作区卡片，待重置/刷新完成后再展示并定位新工作区', async () => {
+    let resolveRefetch!: () => void;
+    state.hook.refetch.mockReturnValueOnce(new Promise<void>((resolve) => {
+      resolveRefetch = resolve;
+    }));
+    renderPage('/needs-you?focus=review:r1&workspaceId=w2');
+    await waitFor(() => expect(getWorkspaceState().current?.id).toBe('w2'));
+    await waitFor(() => expect(screen.getByTestId('needs-you-loading')).toBeInTheDocument());
+    expect(screen.queryByTestId('card-permission:p1')).toBeNull();
+    expect(screen.queryByTestId('needs-you-list')).toBeNull();
+    expect(state.client.resetStore).toHaveBeenCalledTimes(1);
+    // 新工作区结果到达
+    state.hook.items = [makeItem('review:r1', 'SESSION_REVIEW', '新工作区评审')];
+    state.hook.totalCount = 1;
+    resolveRefetch();
+    await waitFor(() => expect(screen.getByTestId('card-review:r1')).toHaveAttribute('data-focused', 'true'));
+    expect(screen.queryByTestId('card-permission:p1')).toBeNull();
+    expect(screen.queryByTestId('needs-you-loading')).toBeNull();
+  });
+
 });

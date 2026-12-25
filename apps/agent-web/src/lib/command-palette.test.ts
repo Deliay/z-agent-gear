@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   COMMAND_ACTIONS,
+  formatQuickJumpUpdatedAt,
   highlightSegments,
+  optionDomId,
   isSameOriginRoute,
   matchCommandActions,
   resolveQuickJumpItem,
@@ -76,5 +78,28 @@ describe('command-palette 纯函数（F15）', () => {
     expect(shouldIgnoreComposition({ keyCode: 229 })).toBe(true);
     expect(shouldIgnoreComposition({ key: 'Process' })).toBe(true);
     expect(shouldIgnoreComposition({ key: 'k', isComposing: false, keyCode: 75 })).toBe(false);
+  });
+});
+
+describe('command-palette optionDomId / updatedAt / 动作匹配口径（P1-11/P1-17）', () => {
+  it('optionDomId 对 KB/空格/斜杠 key 生成合法且稳定的 DOM id', () => {
+    const id = optionDomId('KNOWLEDGE_BASE_DOCUMENT:kb1:/a b/c');
+    expect(id).toMatch(/^command-palette-option-[a-zA-Z0-9_-]+$/);
+    expect(id).not.toContain('/');
+    expect(id).not.toContain(' ');
+    expect(id).toBe(optionDomId('KNOWLEDGE_BASE_DOCUMENT:kb1:/a b/c'));
+    expect(id).not.toBe(optionDomId('KNOWLEDGE_BASE_DOCUMENT:kb1:/a_c'));
+  });
+
+  it('formatQuickJumpUpdatedAt 格式化有效时间并忽略无效值', () => {
+    expect(formatQuickJumpUpdatedAt('2026-12-25T03:04:00Z')).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(formatQuickJumpUpdatedAt(null)).toBeNull();
+    expect(formatQuickJumpUpdatedAt('not-a-date')).toBeNull();
+  });
+
+  it('动作匹配不再包含 description：仅描述命中的词不返回动作', () => {
+    expect(matchCommandActions('Harness')).toEqual([]);
+    expect(matchCommandActions('选择控制器')).toEqual([]);
+    expect(matchCommandActions('新建会话').map((a) => a.id)).toContain('new-session');
   });
 });

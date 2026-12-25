@@ -33,7 +33,7 @@ import {
   toggleFeedbackSelection,
   type PrFeedbackSelection,
 } from '@/lib/github-tracker'
-import { usePreviewStore } from '@/stores/preview'
+import { readCurrentPreviewUserId, usePreviewStore } from '@/stores/preview'
 
 export interface PrDetailPanelProps {
   sessionId: string
@@ -60,7 +60,7 @@ export default function PrDetailPanel({
   workingDirectoryId = null,
   pollingIntervalMs = 30000,
 }: PrDetailPanelProps) {
-  const previewStore = usePreviewStore(sessionId)
+  const previewStore = usePreviewStore(sessionId, readCurrentPreviewUserId())
   const [visible, setVisible] = useState(() =>
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
   )

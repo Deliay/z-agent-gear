@@ -305,3 +305,136 @@ describe('workbench-layout 多窗格状态机（F5）', () => {
     expect(localStorage.getItem(key)).toBeNull();
   });
 });
+
+describe('workbench-layout 返工边界（第 3 窗格 / 恢复 / 显式空窗格）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('已有 2 窗格 + 未知/失效 paneId 不创建第 3 窗格，回退 active 窗格', () => {
+    let layout = createDefaultLayout();
+    layout = openGit(layout);
+    layout = reduceWorkbenchLayout(layout, { type: 'openFile', input: { filePath: 'a.ts', pinned: true } });
+    const fileId = layout.panes[0].tabs.find((tab) => tab.kind === 'file')!.id;
+    layout = splitTab(layout, fileId, 'right');
+    expect(layout.panes).toHaveLength(2);
+    const activeBefore = layout.activePaneId!;
+    const afterReview = reduceWorkbenchLayout(layout, {
+      type: 'openReview',
+      reviewId: 'r-ghost',
+      paneId: 'pane-ghost',
+    });
+    expect(afterReview.panes).toHaveLength(2);
+    expect(afterReview.panes.some((pane) => pane.id === 'pane-ghost')).toBe(false);
+    expect(afterReview.panes.find((pane) => pane.id === activeBefore)?.tabs.some((tab) => tab.kind === 'review' && tab.reviewId === 'r-ghost')).toBe(true);
+    const afterOpenApp = reduceWorkbenchLayout(afterReview, {
+      type: 'openAppPreview',
+      input: { controllerId: 'c1', paneId: 'pane-unknown' },
+    });
+    expect(afterOpenApp.panes).toHaveLength(2);
+  });
+
+  it('共享未固定文件预览跨窗格移动且源窗格回收后在新 state 正确落位', () => {
+    let layout = createDefaultLayout();
+    layout = reduceWorkbenchLayout(layout, { type: 'openFile', input: { filePath: 'a.ts', pinned: false, paneId: undefined } });
+    // 强制拆分为 2 窗格：paneA 仅共享预览文件，paneB git
+    const fileId = layout.panes[0].tabs[0].id;
+    layout = splitTab(layout, fileId, 'right');
+    const fileTab = layout.panes.flatMap((pane) => pane.tabs).find((tab) => tab.kind === 'file')!;
+    const targetPane = layout.panes.find((pane) => pane.id !== layout.panes.find((p) => p.tabs.some((t) => t.id === fileTab.id))?.id)!;
+    const moved = reduceWorkbenchLayout(layout, {
+      type: 'openFile',
+      input: { filePath: 'b.ts', pinned: false, paneId: targetPane.id },
+    });
+    const tabs = moved.panes.flatMap((pane) => pane.tabs);
+    expect(tabs.filter((tab) => tab.kind === 'file' && !tab.pinned)).toHaveLength(1);
+    expect(tabs.find((tab) => tab.kind === 'file' && !tab.pinned)).toMatchObject({ filePath: 'b.ts', nonce: 1 });
+    expect(moved.panes.find((pane) => pane.id === targetPane.id)?.tabs.some((tab) => tab.kind === 'file' && !tab.pinned && tab.filePath === 'b.ts')).toBe(true);
+  });
+
+  it('仅终端持久化恢复保留结构并 returned droppedTerminal；空结构预设/仅比例也可恢复', () => {
+    const terminalLayout = createDefaultLayout({ presetId: 'coding' });
+    const withTerminal = reduceWorkbenchLayout(terminalLayout, { type: 'openTerminal', ptyId: 'secret-pty' });
+    const serializedTerminal = serializeWorkbenchLayout(withTerminal);
+    expect(serializedTerminal.layout.hadTerminalTabs).toBe(true);
+    const restoredTerminal = restoreWorkbenchLayout(serializedTerminal)!;
+    expect(restoredTerminal).not.toBeNull();
+    expect(restoredTerminal.droppedTerminal).toBe(true);
+    expect(restoredTerminal.layout.panes).toHaveLength(1);
+    expect(restoredTerminal.layout.panes[0].tabs).toHaveLength(0);
+    expect(restoredTerminal.layout.presetId).toBe('coding');
+
+    const emptyPreset = {
+      version: 1,
+      layout: {
+        rootDirection: 'vertical',
+        chatRatio: 0.42,
+        previewSplit: { direction: 'vertical', ratio: 0.6, firstPaneId: 'pane-1' },
+        paneIds: ['pane-1', 'pane-2'],
+        activePaneId: 'pane-2',
+        presetId: 'frontend',
+        nextReviewOrdinal: 1,
+        reviewOrdinals: {},
+        activeTabIndexes: [null, null],
+        activeTabKeys: [null, null],
+        explicitEmpty: [true, true],
+      },
+      tabs: [[], []],
+    };
+    const restoredEmpty = restoreWorkbenchLayout(emptyPreset)!;
+    expect(restoredEmpty).not.toBeNull();
+    expect(restoredEmpty.droppedTerminal).toBe(false);
+    expect(restoredEmpty.layout.panes).toHaveLength(2);
+    expect(restoredEmpty.layout.panes.every((pane) => pane.tabs.length === 0 && pane.explicitEmpty === true)).toBe(true);
+    expect(restoredEmpty.layout.chatRatio).toBe(0.42);
+    expect(restoredEmpty.layout.presetId).toBe('frontend');
+    const roundTrip = restoreWorkbenchLayout({
+      version: 1,
+      layout: serializeWorkbenchLayout(restoredEmpty.layout).layout,
+      tabs: serializeWorkbenchLayout(restoredEmpty.layout).tabs,
+    })!;
+    expect(roundTrip.layout.panes.map((pane) => pane.explicitEmpty)).toEqual([true, true]);
+  });
+
+  it('activeTabIndexes 按 descriptor 原始索引映射，跳过 terminal/未知/重复不偏移；activeTabKeys 稳定匹配', () => {
+    const payload = {
+      version: 1,
+      layout: {
+        rootDirection: 'horizontal',
+        chatRatio: 0.4,
+        previewSplit: null,
+        paneIds: ['pane-1'],
+        activePaneId: 'pane-1',
+        presetId: null,
+        nextReviewOrdinal: 1,
+        reviewOrdinals: {},
+        activeTabIndexes: [2],
+      },
+      tabs: [
+        [
+          { kind: 'git' },
+          { kind: 'terminal' },
+          { kind: 'file', filePath: 'a.ts', pinned: true },
+        ],
+      ],
+    };
+    const restored = restoreWorkbenchLayout(payload)!;
+    expect(restored.layout.panes[0].activeTabId).toBe(
+      restored.layout.panes[0].tabs.find((tab) => tab.kind === 'file')!.id,
+    );
+    const activeSkipped = restoreWorkbenchLayout({
+      ...payload,
+      layout: { ...payload.layout, activeTabIndexes: [1] },
+    })!;
+    expect(activeSkipped.layout.panes[0].activeTabId).toBe(
+      activeSkipped.layout.panes[0].tabs.find((tab) => tab.kind === 'file')!.id,
+    );
+    const keyed = restoreWorkbenchLayout({
+      ...payload,
+      layout: { ...payload.layout, activeTabIndexes: [0], activeTabKeys: ['file:pinned:a.ts'] },
+    })!;
+    expect(keyed.layout.panes[0].activeTabId).toBe(
+      keyed.layout.panes[0].tabs.find((tab) => tab.kind === 'file')!.id,
+    );
+  });
+});

@@ -9,7 +9,7 @@ import type {
 import { RESPOND_PERMISSION } from '../../graphql/mutations';
 import { Button } from '../ui/button';
 import { useNowTick } from '../../hooks/useNowTick';
-import { classifyNeedsYouActionError, isExpired, needsYouActionErrorMessage } from '../../lib/needs-you';
+import { classifyNeedsYouActionError, isExpired, needsYouActionErrorMessage, needsYouRoute } from '../../lib/needs-you';
 import { NeedsYouCard, type NeedsYouResolvedHandler } from './NeedsYouCard';
 
 const SUMMARY_MAX = 200;
@@ -69,6 +69,7 @@ export function PermissionCard({ item, focused, removing, onResolved }: Permissi
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  const lastOptionRef = useRef<NeedsYouPermissionOptionData | null>(null);
 
   const options = useMemo(() => normalizeOptions(payload?.options), [payload?.options]);
   const allowOnce = options.find((option) => option.kind === 'allow_once');
@@ -80,6 +81,7 @@ export function PermissionCard({ item, focused, removing, onResolved }: Permissi
 
   const submit = async (option: NeedsYouPermissionOptionData) => {
     if (disabled || submittingRef.current || !payload) return;
+    lastOptionRef.current = option;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -104,7 +106,12 @@ export function PermissionCard({ item, focused, removing, onResolved }: Permissi
     }
   };
 
-  const route = item.route;
+  const route = needsYouRoute(item);
+  const retry = () => {
+    const last = lastOptionRef.current;
+    if (last) void submit(last);
+    else setError(null);
+  };
 
   return (
     <NeedsYouCard
@@ -112,7 +119,9 @@ export function PermissionCard({ item, focused, removing, onResolved }: Permissi
       focused={focused}
       removing={removing}
       expiredOverride={expired}
+      now={item.expiresAt ? now : undefined}
       error={error}
+      onRetry={retry}
       headerAction={
         <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-warning/15 text-warning-text">
           <ShieldAlert className="size-4" aria-hidden="true" />

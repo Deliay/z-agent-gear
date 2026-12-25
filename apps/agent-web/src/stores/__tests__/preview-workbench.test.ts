@@ -127,3 +127,77 @@ describe('preview store 多窗格扩展与持久化（F6/F5）', () => {
     expect(state.activeTabId).toBe('tab-git');
   });
 });
+
+describe('preview store 用户隔离 / userId 迁移 / StrictMode 销毁守卫', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    destroyPreviewStore('sess-users');
+    destroyPreviewStore('sess-migrate');
+    destroyPreviewStore('sess-strict');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('同 sessionId 不同用户内存标签与持久化完全隔离', () => {
+    const u1 = getPreviewStore('sess-users', 'u1');
+    const u2 = getPreviewStore('sess-users', 'u2');
+    expect(u1).not.toBe(u2);
+    u1.openGit();
+    u1.openFile({ filePath: 'a.ts', pinned: true });
+    expect(u1.getSnapshot().tabs).toHaveLength(2);
+    expect(u2.getSnapshot().tabs).toHaveLength(0);
+    vi.advanceTimersByTime(120);
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-users'))).toContain('a.ts');
+    expect(localStorage.getItem(workbenchLayoutKey('u2', 'sess-users'))).toBeNull();
+    destroyPreviewStore('sess-users', 'u1');
+    expect(getPreviewStore('sess-users', 'u1').getSnapshot().tabs.map((tab) => (tab.kind === 'file' ? tab.filePath : tab.kind)).sort()).toEqual(['a.ts', 'git']);
+    // 仅销毁 u2 不影响 u1
+    getPreviewStore('sess-users', 'u2').openGit();
+    destroyPreviewStore('sess-users', 'u2');
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-users'))).toContain('a.ts');
+  });
+
+  it('先无 userId 调用后补传 userId：原地迁移同一实例并启用持久化', () => {
+    const anonymous = getPreviewStore('sess-migrate');
+    anonymous.openGit();
+    anonymous.openFile({ filePath: 'm.ts', pinned: true });
+    vi.advanceTimersByTime(120);
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-migrate'))).toBeNull();
+    const bound = getPreviewStore('sess-migrate', 'u1');
+    expect(bound).toBe(anonymous);
+    expect(bound.getSnapshot().tabs).toHaveLength(2);
+    vi.advanceTimersByTime(120);
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-migrate'))).toContain('m.ts');
+    // 补传后可正常恢复
+    destroyPreviewStore('sess-migrate', 'u1');
+    expect(getPreviewStore('sess-migrate', 'u1').getSnapshot().tabs.some((tab) => tab.kind === 'terminal')).toBe(false);
+  });
+
+  it('destroy 后旧实例拒绝写入/调度持久化（StrictMode 重建不覆盖新 store）', () => {
+    const old = getPreviewStore('sess-strict', 'u1');
+    old.openGit();
+    vi.advanceTimersByTime(120);
+    const before = localStorage.getItem(workbenchLayoutKey('u1', 'sess-strict'));
+    destroyPreviewStore('sess-strict', 'u1');
+    // 旧闭包在销毁后继续 dispatch 不得写入存储或通知旧 listener
+    let notified = 0;
+    const listener = vi.fn(() => {
+      notified += 1;
+    });
+    old.subscribe(listener);
+    old.openFile({ filePath: 'stale.ts', pinned: true });
+    vi.advanceTimersByTime(200);
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-strict'))).toBe(before);
+    expect(notified).toBe(0);
+    const rebuilt = getPreviewStore('sess-strict', 'u1');
+    expect(rebuilt).not.toBe(old);
+    expect(rebuilt.getSnapshot().tabs.map((tab) => tab.kind)).toEqual(['git']);
+    rebuilt.openFile({ filePath: 'fresh.ts', pinned: true });
+    vi.advanceTimersByTime(120);
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-strict'))).toContain('fresh.ts');
+    expect(localStorage.getItem(workbenchLayoutKey('u1', 'sess-strict'))).not.toContain('stale.ts');
+    destroyPreviewStore('sess-strict', 'u1');
+  });
+});

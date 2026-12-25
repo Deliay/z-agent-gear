@@ -6,29 +6,18 @@ import { COMPLETE_HUMAN_NODE, REJECT_NODE } from '../../graphql/workflow';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import { useWorkspaceAccess } from '../../stores/workspace';
-import { classifyNeedsYouActionError, needsYouActionErrorMessage } from '../../lib/needs-you';
+import { classifyNeedsYouActionError, needsYouActionErrorMessage, needsYouRoute } from '../../lib/needs-you';
+import { workflowNodeStatusLabel } from '../../lib/status-matrix';
 import { NeedsYouCard, type NeedsYouResolvedHandler } from './NeedsYouCard';
 
 type CompleteNodeMutation = { completeHumanNode: { id: string; status: string } };
 type RejectNodeMutation = { rejectNode: { id: string; status: string } };
 
-function nodeStatusLabel(status: string): string {
-  switch (status) {
-    case 'READY':
-      return '待审批';
-    case 'RUNNING':
-      return '执行中';
-    case 'REWORK':
-      return '返工中';
-    default:
-      return status;
-  }
-}
-
 function unavailableReasonText(reason: string | null | undefined): string | null {
+  if (!reason) return null;
   if (reason === 'CONTROLLER_OFFLINE') return '工作流实例不可用：控制器离线';
   if (reason === 'CONTROLLER_DELETED') return '工作流实例不可用：控制器已删除';
-  return null;
+  return `工作流实例不可用（${reason}）`;
 }
 
 export interface WorkflowHumanNodeCardProps {
@@ -54,6 +43,7 @@ export function WorkflowHumanNodeCard({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  const lastModeRef = useRef<'complete' | 'reject' | null>(null);
 
   const unavailable = unavailableReasonText(payload?.unavailableReason);
   const readOnlyReason = workspaceAccess.readOnly ? '当前工作区只读，无法完成或打回节点' : null;
@@ -66,6 +56,7 @@ export function WorkflowHumanNodeCard({
       setError('打回需要填写理由');
       return;
     }
+    lastModeRef.current = mode;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -100,7 +91,12 @@ export function WorkflowHumanNodeCard({
     }
   };
 
-  const goWorkflow = payload ? `/workflows/${payload.instanceId}` : item.route;
+  const goWorkflow = needsYouRoute(payload ? `/workflows/${encodeURIComponent(payload.instanceId)}` : item.route) ?? needsYouRoute(item);
+  const retry = () => {
+    const last = lastModeRef.current;
+    if (last) void run(last);
+    else setError(null);
+  };
 
   return (
     <NeedsYouCard
@@ -108,6 +104,7 @@ export function WorkflowHumanNodeCard({
       focused={focused}
       removing={removing}
       error={error}
+      onRetry={retry}
       headerAction={
         <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-warning/15 text-warning-text">
           <GitBranch className="size-4" aria-hidden="true" />
@@ -119,7 +116,7 @@ export function WorkflowHumanNodeCard({
       ) : (
         <div className="space-y-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="rounded-full bg-muted px-2 py-0.5">{nodeStatusLabel(payload.nodeStatus)}</span>
+            <span className="rounded-full bg-muted px-2 py-0.5">{workflowNodeStatusLabel(payload.nodeStatus, 'HUMAN')}</span>
             <span className="min-w-0 break-words">{payload.instanceName} · {payload.nodeName}</span>
           </div>
           {payload.nodeDescription && (

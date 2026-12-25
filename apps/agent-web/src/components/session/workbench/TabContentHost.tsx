@@ -30,9 +30,11 @@ export function TabContentHost({
   panes,
   slots,
   visiblePaneIds,
+  hosted = false,
   ...contentProps
 }: TabContentHostProps) {
   const visiblePaneSet = new Set(visiblePaneIds);
+  const hostedFilter = Boolean(hosted);
   const [containers] = useState(() => new Map<string, HTMLDivElement>());
   const ensureContainer = (tabId: string): HTMLDivElement => {
     let container = containers.get(tabId);
@@ -49,6 +51,7 @@ export function TabContentHost({
   for (const pane of panes) {
     const paneVisible = visiblePaneSet.has(pane.id);
     for (const tab of pane.tabs) {
+      if (hostedFilter && tab.kind !== 'review') continue;
       const hidden = !paneVisible || pane.activeTabId !== tab.id;
       nodes.push(
         createPortal(
@@ -57,6 +60,7 @@ export function TabContentHost({
             tab={tab}
             hidden={hidden}
             active={!hidden}
+            hosted={hostedFilter}
             {...contentProps}
           />,
           ensureContainer(tab.id),
@@ -73,6 +77,7 @@ export function TabContentHost({
     for (const pane of panes) {
       const slot = slots[pane.id];
       for (const tab of pane.tabs) {
+        if (hostedFilter && tab.kind !== 'review') continue;
         activeIds.add(tab.id);
         const container = containers.get(tab.id);
         if (!container) continue;
@@ -87,7 +92,7 @@ export function TabContentHost({
       container.remove();
       containers.delete(tabId);
     }
-  }, [panes, slots]);
+  }, [containers, hostedFilter, panes, slots]);
 
   return <>{nodes}</>;
 }

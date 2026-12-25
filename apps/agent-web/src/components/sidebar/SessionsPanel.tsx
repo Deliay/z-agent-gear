@@ -213,7 +213,7 @@ export default function SessionsPanel({
               type="button"
               data-testid="working-directory-filter-clear"
               onClick={onClearWorkingDirectoryFilter}
-              className="min-h-7 shrink-0 rounded-md px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               清除
             </button>

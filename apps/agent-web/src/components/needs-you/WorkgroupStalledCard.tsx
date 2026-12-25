@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { Users } from 'lucide-react';
 import type { NeedsYouItemData } from '../../graphql/types';
@@ -7,7 +7,7 @@ import { NUDGE_WORKGROUP_MEMBER } from '../../graphql/workgroup';
 import { Button } from '../ui/button';
 import WorkgroupNudgeDialog from '../workgroup/WorkgroupNudgeDialog';
 import { useWorkspaceAccess } from '../../stores/workspace';
-import { classifyNeedsYouActionError, needsYouActionErrorMessage } from '../../lib/needs-you';
+import { classifyNeedsYouActionError, needsYouActionErrorMessage, needsYouRoute } from '../../lib/needs-you';
 import { NeedsYouCard, type NeedsYouResolvedHandler } from './NeedsYouCard';
 
 function formatMoment(iso: string | null | undefined): string {
@@ -36,7 +36,9 @@ export function WorkgroupStalledCard({
   const [nudgeMember] = useMutation<NudgeWorkgroupMemberMutation>(NUDGE_WORKGROUP_MEMBER);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastNoteRef = useRef<{ note?: string } | null>(null);
   const readOnlyReason = workspaceAccess.readOnly ? '当前工作区只读，无法催促成员' : null;
+  const route = needsYouRoute(item);
 
   const member = payload
     ? ({
@@ -54,6 +56,7 @@ export function WorkgroupStalledCard({
 
   const handleConfirm = async (note?: string) => {
     if (!payload) return;
+    lastNoteRef.current = { note };
     try {
       await nudgeMember({
         variables: {
@@ -81,6 +84,12 @@ export function WorkgroupStalledCard({
         focused={focused}
         removing={removing}
         error={error}
+        onRetry={() => {
+          setError(null);
+          const last = lastNoteRef.current;
+          if (last) void handleConfirm(last.note).catch(() => undefined);
+          else setDialogOpen(true);
+        }}
         headerAction={
           <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-info/15 text-info-text">
             <Users className="size-4" aria-hidden="true" />
@@ -133,12 +142,14 @@ export function WorkgroupStalledCard({
               >
                 催促成员
               </Button>
-              <a
-                href={item.route}
-                className="inline-flex min-h-11 w-full items-center justify-center rounded-md border border-input px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-auto"
-              >
-                前往工作组
-              </a>
+              {route && (
+                <a
+                  href={route}
+                  className="inline-flex min-h-11 w-full items-center justify-center rounded-md border border-input px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-auto"
+                >
+                  前往工作组
+                </a>
+              )}
             </div>
           </div>
         )}

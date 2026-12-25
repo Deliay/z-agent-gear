@@ -1,4 +1,4 @@
-import type { CommandAction } from '../../lib/command-palette';
+import { optionDomId, type CommandAction } from '../../lib/command-palette';
 
 /**
  * 快捷动作分区（提案 §5.2 / 实现方案 F16）。
@@ -33,13 +33,14 @@ export function QuickJumpActionPanel({
             role="option"
             aria-selected={selected}
             aria-disabled={disabled || undefined}
-            id={`command-palette-option-${key}`}
+            id={optionDomId(key)}
           >
             <button
               type="button"
               data-testid={`command-action-${action.id}`}
               aria-disabled={disabled || undefined}
               onMouseEnter={() => onHover(key)}
+              onFocus={() => onHover(key)}
               onClick={() => onSelect(action)}
               className={`flex min-h-11 w-full min-w-0 items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 disabled

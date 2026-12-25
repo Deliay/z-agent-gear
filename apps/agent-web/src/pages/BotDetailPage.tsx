@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -42,6 +43,9 @@ export default function BotDetailPage() {
   });
   const [deleteBot, deleteState] = useMutation<DeleteBotMutation>(DELETE_BOT);
   const bot = data?.bot ?? null;
+  useQuickJumpRecentVisit(
+    bot ? { kind: 'BOT', id: id ?? bot.id, title: bot.name, subtitle: bot.slug ?? null, route: `/bots/${id ?? bot.id}` } : null,
+  );
   const toolGroups = toolGroupsData?.botToolGroups ?? [];
   const defaultModelName = bot?.defaultModelId
     ? (modelsData?.models.find((model) => model.id === bot.defaultModelId)?.name ?? null)

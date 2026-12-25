@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { ExternalLink, Monitor } from 'lucide-react';
-import { usePreviewStore } from '../../../stores/preview';
+import { readCurrentPreviewUserId, usePreviewStore } from '../../../stores/preview';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { PreviewTabBar } from './PreviewTabBar';
 import { CodePreview } from './CodePreview';
@@ -147,7 +147,7 @@ export function PreviewPane({
   hosted = false,
 }: PreviewPaneProps) {
   const isMobile = useIsMobile();
-  const store = usePreviewStore(sessionId);
+  const store = usePreviewStore(sessionId, readCurrentPreviewUserId());
   const workspaceAccess = useWorkspaceAccess();
   const effectiveWorkspaceReadOnly = workspaceReadOnly ?? workspaceAccess.readOnly;
   const visibleTabs = hosted ? store.tabs.filter((tab) => tab.kind === 'review') : store.tabs;
@@ -357,6 +357,7 @@ export function PreviewTabContent({
   insertDisabled,
   insertDisabledReason,
   newGatewayDisabledReason,
+  hosted = false,
 }: PreviewTabContentProps) {
   const workspaceAccess = useWorkspaceAccess();
   const effectiveWorkspaceReadOnly = workspaceReadOnly ?? workspaceAccess.readOnly;
@@ -374,6 +375,8 @@ export function PreviewTabContent({
   }, [githubAccountsData]);
   const effectiveManagementUrlFallback = managementUrlFallback ?? derivedManagementUrlFallback;
   const wrapClass = hidden ? 'hidden' : 'h-full min-h-0';
+  // 托管会话只允许 Review 内容挂载，避免经由 Workbench/Portal 泄露控制器能力标签
+  if (hosted && tab.kind !== 'review') return null;
 
   if (tab.kind === 'file') {
     return (

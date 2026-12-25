@@ -74,5 +74,11 @@ describe('SessionHeader 布局预设入口（F12）', () => {
       </MemoryRouter>
     );
     expect(screen.queryByTestId('session-presets')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    expect(screen.queryByTestId('overflow-preset-coding')).toBeNull();
+    expect(screen.queryByTestId('overflow-preset-frontend')).toBeNull();
+    expect(screen.queryByTestId('overflow-split-mode-chat')).toBeNull();
+    expect(screen.queryByTestId('overflow-split-mode-horizontal')).toBeNull();
+    expect(screen.queryByTestId('overflow-split-mode-vertical')).toBeNull();
   });
 });

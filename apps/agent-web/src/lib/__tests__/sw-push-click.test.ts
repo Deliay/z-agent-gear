@@ -168,4 +168,46 @@ describe('sw.js Web Push 点击与 needsYouKey 深链（F26/F27）', () => {
     expect(working.navigate).toHaveBeenCalledWith('https://agent.example/needs-you');
     expect(sw.openWindow).not.toHaveBeenCalled();
   });
+
+  it('push 缺 url 存 null，notificationclick 优先 needsYouKey 兜底；无 navigate 的旧窗口回退 openWindow', async () => {
+    const sw = loadSw();
+    await sw.run('push', {
+      data: {
+        json: () => ({
+          title: '待审批',
+          body: '无 url 推送',
+          needsYouKey: 'permission:p-missing',
+          workspaceId: 'w9',
+        }),
+      },
+    });
+    expect(sw.showNotification.mock.calls[0][1].data.url).toBeNull();
+    const legacyClientNoNavigate = {
+      url: 'https://agent.example/sessions/s1',
+      focus: vi.fn(async () => undefined),
+    };
+    sw.matchAll.mockResolvedValue([legacyClientNoNavigate]);
+    await sw.run('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        data: { url: null, needsYouKey: 'permission:p-missing', workspaceId: 'w9' },
+      },
+    });
+    expect(legacyClientNoNavigate.focus).toHaveBeenCalled();
+    expect(sw.openWindow).toHaveBeenCalledWith(
+      'https://agent.example/needs-you?focus=permission%3Ap-missing&workspaceId=w9',
+    );
+
+    // 仅有默认首页同源 url 仍优先 needsYouKey 深链兜底
+    const sw2 = loadSw();
+    sw2.matchAll.mockResolvedValue([]);
+    await sw2.run('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        data: { url: 'https://agent.example/', needsYouKey: 'review:r9' },
+      },
+    });
+    expect(sw2.openWindow).toHaveBeenCalledWith('https://agent.example/needs-you?focus=review%3Ar9');
+  });
+
 });

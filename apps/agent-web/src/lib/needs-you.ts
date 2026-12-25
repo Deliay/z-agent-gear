@@ -132,7 +132,7 @@ export function needsYouSourceContext(item: NeedsYouItemData): string {
   }
 }
 
-export type NeedsYouActionErrorKind = 'already_resolved' | 'retryable' | 'validation' | 'auth';
+export type NeedsYouActionErrorKind = 'already_resolved' | 'unavailable' | 'retryable' | 'validation' | 'auth';
 
 interface GraphQLErrorLike {
   message?: string;
@@ -168,22 +168,33 @@ function collectErrorInfo(error: unknown): { messages: string[]; codes: string[]
 const ALREADY_RESOLVED_PHRASES = [
   'Todo item not found or already handled',
   'Review not found or already resolved',
-  '工作流实例不可用（控制器离线或已删除）',
   'already resolved',
   'already handled',
   '已处理',
   '已过期',
 ];
 
+const UNAVAILABLE_PHRASES = [
+  '工作流实例不可用',
+  '控制器离线',
+  '控制器已删除',
+];
+
+const UNAVAILABLE_CODES = ['INVALID_STATE', 'NOT_FOUND'];
+
 /** 将既有服务端文案/错误码映射为收敛类别（已消解 / 校验 / 鉴权 / 可重试）。 */
 export function classifyNeedsYouActionError(error: unknown): NeedsYouActionErrorKind {
   const { messages, codes } = collectErrorInfo(error);
   const joined = messages.join('\n');
+  if (UNAVAILABLE_PHRASES.some((phrase) => joined.includes(phrase))) {
+    return 'unavailable';
+  }
   if (ALREADY_RESOLVED_PHRASES.some((phrase) => joined.includes(phrase))) {
     return 'already_resolved';
   }
-  if (codes.includes('INVALID_STATE') || codes.includes('NOT_FOUND')) {
-    return 'already_resolved';
+  // 通用 NOT_FOUND/INVALID_STATE 不等于真实 CAS 冲突：保留卡片并展示不可用/可重试错误
+  if (UNAVAILABLE_CODES.some((code) => codes.includes(code))) {
+    return 'unavailable';
   }
   if (codes.includes('BAD_USER_INPUT') || joined.includes('BAD_USER_INPUT')) {
     return 'validation';
@@ -214,8 +225,9 @@ export const MOBILE_COUNT_LABEL = (count: number): string => {
   return count > 99 ? '99+' : String(Math.floor(count));
 };
 
-export function needsYouRoute(item: NeedsYouItemData): string | null {
-  return isInternalRoute(item.route) ? item.route : null;
+export function needsYouRoute(itemOrRoute: NeedsYouItemData | string): string | null {
+  const route = typeof itemOrRoute === 'string' ? itemOrRoute : itemOrRoute.route;
+  return isInternalRoute(route) ? route : null;
 }
 
 export function focusDeepLinkUrl(focus: string, workspaceId?: string | null): string {

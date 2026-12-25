@@ -119,7 +119,7 @@ function NeedsYouHomeCardWithApollo({
     <HomeCardView
       totalCount={displayCount}
       items={items}
-      loading={loading && count === 0}
+      loading={loading}
       error={Boolean(error)}
       onOpenAll={(focusKey) =>
         navigate(focusKey ? `/needs-you?focus=${encodeURIComponent(focusKey)}` : '/needs-you')
