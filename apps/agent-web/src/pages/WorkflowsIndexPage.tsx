@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { GitBranch, Loader2, Plus, RefreshCw } from 'lucide-react';
+import { GitBranch, Loader2, Plus, RefreshCw, Zap } from 'lucide-react';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../stores/auth';
 import { useHomeOverview } from '../stores/homeOverview';
@@ -147,7 +147,18 @@ export default function WorkflowsIndexPage() {
           </p>
         </div>
         <div className="flex min-w-0 flex-col items-end gap-1">
-          {instantiateButton()}
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="workflows-automations-link"
+              onClick={() => navigate('/workflows/automations')}
+            >
+              <Zap className="size-4" />
+              <span>自动化触发器</span>
+            </Button>
+            {instantiateButton()}
+          </div>
           {!canInstantiate && (
             <p className="text-xs text-muted-foreground" data-testid="workflows-no-online-controller">
               {NO_ONLINE_CONTROLLER_HINT}

@@ -2208,6 +2208,7 @@ export type NotificationCategoryValue =
   | 'SESSION_FAILED'
   | 'SESSION_DISCONNECTED'
   | 'SESSION_REVIEW_REQUESTED'
+  | 'AUTOMATION_FAILED'
 
 export type SuppressionModeValue = 'OFF' | 'DELAY' | 'SUPPRESS'
 

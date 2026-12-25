@@ -44,6 +44,90 @@ export type AuthProviderType =
   | 'github_oauth'
   | 'oidc';
 
+export type AutomationBotSessionStrategy =
+  | 'ALWAYS_NEW'
+  | 'REUSE_LATEST';
+
+export type AutomationBotTargetConfigInput = {
+  botId: string | number;
+  sessionStrategy?: AutomationBotSessionStrategy | null | undefined;
+};
+
+export type AutomationCreatedResourceType =
+  | 'BOT_SESSION'
+  | 'SESSION'
+  | 'WORKFLOW_INSTANCE'
+  | 'WORKGROUP';
+
+export type AutomationRunSource =
+  | 'CRON'
+  | 'MANUAL_TEST'
+  | 'WEBHOOK';
+
+export type AutomationRunStatus =
+  | 'FAILED'
+  | 'SKIPPED_COOLDOWN'
+  | 'SKIPPED_DEDUPE'
+  | 'SKIPPED_DISABLED'
+  | 'SKIPPED_RATE_LIMITED'
+  | 'SUCCEEDED';
+
+export type AutomationSessionTargetConfigInput = {
+  acpServerType: string;
+  controllerId: string | number;
+  initNewWorktree?: boolean | null | undefined;
+  modeId?: string | null | undefined;
+  modelId?: string | null | undefined;
+  systemPrompt?: string | null | undefined;
+  titleTemplate?: string | null | undefined;
+  workingDirectoryId: string | number;
+};
+
+export type AutomationSignatureFormat =
+  | 'BASE64'
+  | 'HEX'
+  | 'SHA256_HEX_PREFIXED';
+
+export type AutomationTargetConfigInput = {
+  bot?: AutomationBotTargetConfigInput | null | undefined;
+  session?: AutomationSessionTargetConfigInput | null | undefined;
+  workflow?: AutomationWorkflowTargetConfigInput | null | undefined;
+  workgroup?: AutomationWorkgroupTargetConfigInput | null | undefined;
+};
+
+export type AutomationTargetKind =
+  | 'BOT'
+  | 'SESSION'
+  | 'WORKFLOW'
+  | 'WORKGROUP';
+
+export type AutomationTriggerKind =
+  | 'CRON'
+  | 'WEBHOOK';
+
+export type AutomationWebhookAuthMode =
+  | 'BEARER_TOKEN'
+  | 'HMAC_SHA256';
+
+export type AutomationWorkflowTargetConfigInput = {
+  autoCompleteFirstHumanNode?: boolean | null | undefined;
+  configuredWorkflowId: string | number;
+  createWorkflowWorktree?: boolean | null | undefined;
+  instanceNameTemplate?: string | null | undefined;
+  workingDirectoryId: string | number;
+};
+
+export type AutomationWorkgroupDelivery =
+  | 'INTERRUPT'
+  | 'QUEUE';
+
+export type AutomationWorkgroupTargetConfigInput = {
+  delivery?: AutomationWorkgroupDelivery | null | undefined;
+  receiverSlugs?: Array<string> | null | undefined;
+  subjectTemplate?: string | null | undefined;
+  workgroupId: string | number;
+};
+
 export type BillingCategory =
   | 'container'
   | 'manual'
@@ -231,6 +315,25 @@ export type ControllerType =
   | 'cloud'
   | 'github'
   | 'local';
+
+export type CreateAutomationTriggerInput = {
+  authMode?: AutomationWebhookAuthMode | null | undefined;
+  cooldownSec?: number | null | undefined;
+  cronExpr?: string | null | undefined;
+  dedupeKeyExpr?: string | null | undefined;
+  dedupeWindowSec?: number | null | undefined;
+  description?: string | null | undefined;
+  enabled?: boolean | null | undefined;
+  kind: AutomationTriggerKind;
+  name: string;
+  payloadTemplate?: string | null | undefined;
+  rateLimitPerMinute?: number | null | undefined;
+  signatureFormat?: AutomationSignatureFormat | null | undefined;
+  signatureHeader?: string | null | undefined;
+  targetConfig: AutomationTargetConfigInput;
+  targetKind: AutomationTargetKind;
+  timezone?: string | null | undefined;
+};
 
 export type CreateBotInput = {
   autoDistillMemory?: boolean | null | undefined;
@@ -613,6 +716,7 @@ export type NodeHarnessMappingInput = {
 };
 
 export type NotificationCategory =
+  | 'AUTOMATION_FAILED'
   | 'ELICITATION_REQUEST'
   | 'HARNESS_LOGIN_REQUEST'
   | 'PERMISSION_REQUEST'
@@ -862,6 +966,12 @@ export type TenantType =
   | 'personal'
   | 'team';
 
+export type TestAutomationTriggerInput = {
+  dryRun?: boolean | null | undefined;
+  sampleHeaders?: unknown;
+  samplePayloadJson?: string | null | undefined;
+};
+
 export type TodoPriority =
   | 'immediate'
   | 'low'
@@ -872,6 +982,24 @@ export type TodoType =
   | 'elicitation_request'
   | 'harness_login_request'
   | 'permission_request';
+
+export type UpdateAutomationTriggerInput = {
+  authMode?: AutomationWebhookAuthMode | null | undefined;
+  cooldownSec?: number | null | undefined;
+  cronExpr?: string | null | undefined;
+  dedupeKeyExpr?: string | null | undefined;
+  dedupeWindowSec?: number | null | undefined;
+  description?: string | null | undefined;
+  enabled?: boolean | null | undefined;
+  name?: string | null | undefined;
+  payloadTemplate?: string | null | undefined;
+  rateLimitPerMinute?: number | null | undefined;
+  signatureFormat?: AutomationSignatureFormat | null | undefined;
+  signatureHeader?: string | null | undefined;
+  targetConfig?: AutomationTargetConfigInput | null | undefined;
+  targetKind?: AutomationTargetKind | null | undefined;
+  timezone?: string | null | undefined;
+};
 
 export type UpdateBotInput = {
   autoDistillMemory?: boolean | null | undefined;
@@ -1091,6 +1219,87 @@ export type RegenerateControllerKeyMutationVariables = Exact<{
 
 
 export type RegenerateControllerKeyMutation = { regenerateControllerKey: { rawKey: string, key: { id: string, name: string, type: ControllerType, keyPrefix: string, status: ControllerKeyStatus, rawKey: string | null, lastUsedAt: string | null, createdAt: string, updatedAt: string } } };
+
+export type AutomationTargetConfigFieldsFragment = { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null };
+
+export type AutomationTriggerFieldsFragment = { id: string, workspaceId: string, name: string, description: string | null, kind: AutomationTriggerKind, enabled: boolean, targetKind: AutomationTargetKind, cronExpr: string | null, timezone: string | null, authMode: AutomationWebhookAuthMode | null, signatureHeader: string | null, signatureFormat: AutomationSignatureFormat | null, webhookUrl: string | null, webhookSecretSet: boolean, webhookSecretHint: string | null, rateLimitPerMinute: number | null, payloadTemplate: string | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, lastTriggeredAt: string | null, lastRunStatus: AutomationRunStatus | null, nextRunAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, targetConfig: { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null } };
+
+export type AutomationRunFieldsFragment = { id: string, triggerId: string, workspaceId: string, source: AutomationRunSource, status: AutomationRunStatus, sourceSummary: string, dedupeKey: string | null, createdResourceType: AutomationCreatedResourceType | null, createdResourceId: string | null, errorCode: string | null, error: string | null, durationMs: number | null, createdAt: string };
+
+export type GetAutomationTriggersQueryVariables = Exact<{
+  kind?: AutomationTriggerKind | null | undefined;
+  enabled?: boolean | null | undefined;
+}>;
+
+
+export type GetAutomationTriggersQuery = { automationTriggers: Array<{ id: string, workspaceId: string, name: string, description: string | null, kind: AutomationTriggerKind, enabled: boolean, targetKind: AutomationTargetKind, cronExpr: string | null, timezone: string | null, authMode: AutomationWebhookAuthMode | null, signatureHeader: string | null, signatureFormat: AutomationSignatureFormat | null, webhookUrl: string | null, webhookSecretSet: boolean, webhookSecretHint: string | null, rateLimitPerMinute: number | null, payloadTemplate: string | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, lastTriggeredAt: string | null, lastRunStatus: AutomationRunStatus | null, nextRunAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, targetConfig: { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null } }> };
+
+export type GetAutomationTriggerQueryVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type GetAutomationTriggerQuery = { automationTrigger: { id: string, workspaceId: string, name: string, description: string | null, kind: AutomationTriggerKind, enabled: boolean, targetKind: AutomationTargetKind, cronExpr: string | null, timezone: string | null, authMode: AutomationWebhookAuthMode | null, signatureHeader: string | null, signatureFormat: AutomationSignatureFormat | null, webhookUrl: string | null, webhookSecretSet: boolean, webhookSecretHint: string | null, rateLimitPerMinute: number | null, payloadTemplate: string | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, lastTriggeredAt: string | null, lastRunStatus: AutomationRunStatus | null, nextRunAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, targetConfig: { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null } } | null };
+
+export type GetAutomationRunsQueryVariables = Exact<{
+  triggerId: string | number;
+  first?: number | null | undefined;
+  after?: string | null | undefined;
+}>;
+
+
+export type GetAutomationRunsQuery = { automationRuns: { nextCursor: string | null, hasNextPage: boolean, items: Array<{ id: string, triggerId: string, workspaceId: string, source: AutomationRunSource, status: AutomationRunStatus, sourceSummary: string, dedupeKey: string | null, createdResourceType: AutomationCreatedResourceType | null, createdResourceId: string | null, errorCode: string | null, error: string | null, durationMs: number | null, createdAt: string }> } };
+
+export type GetAutomationWebhookPresetsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GetAutomationWebhookPresetsQuery = { automationWebhookPresets: Array<{ key: string, label: string, description: string, authMode: AutomationWebhookAuthMode, signatureHeader: string, signatureFormat: AutomationSignatureFormat | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, payloadTemplate: string, samplePayloadJson: string }> };
+
+export type PreviewCronScheduleQueryVariables = Exact<{
+  cronExpr: string;
+  timezone: string;
+  count?: number | null | undefined;
+}>;
+
+
+export type PreviewCronScheduleQuery = { previewCronSchedule: { valid: boolean, error: string | null, nextRuns: Array<string>, minIntervalSeconds: number | null } };
+
+export type CreateAutomationTriggerMutationVariables = Exact<{
+  input: CreateAutomationTriggerInput;
+}>;
+
+
+export type CreateAutomationTriggerMutation = { createAutomationTrigger: { webhookSecret: string | null, trigger: { id: string, workspaceId: string, name: string, description: string | null, kind: AutomationTriggerKind, enabled: boolean, targetKind: AutomationTargetKind, cronExpr: string | null, timezone: string | null, authMode: AutomationWebhookAuthMode | null, signatureHeader: string | null, signatureFormat: AutomationSignatureFormat | null, webhookUrl: string | null, webhookSecretSet: boolean, webhookSecretHint: string | null, rateLimitPerMinute: number | null, payloadTemplate: string | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, lastTriggeredAt: string | null, lastRunStatus: AutomationRunStatus | null, nextRunAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, targetConfig: { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null } } } };
+
+export type UpdateAutomationTriggerMutationVariables = Exact<{
+  id: string | number;
+  input: UpdateAutomationTriggerInput;
+}>;
+
+
+export type UpdateAutomationTriggerMutation = { updateAutomationTrigger: { id: string, workspaceId: string, name: string, description: string | null, kind: AutomationTriggerKind, enabled: boolean, targetKind: AutomationTargetKind, cronExpr: string | null, timezone: string | null, authMode: AutomationWebhookAuthMode | null, signatureHeader: string | null, signatureFormat: AutomationSignatureFormat | null, webhookUrl: string | null, webhookSecretSet: boolean, webhookSecretHint: string | null, rateLimitPerMinute: number | null, payloadTemplate: string | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, lastTriggeredAt: string | null, lastRunStatus: AutomationRunStatus | null, nextRunAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, targetConfig: { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null } } };
+
+export type DeleteAutomationTriggerMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type DeleteAutomationTriggerMutation = { deleteAutomationTrigger: boolean };
+
+export type RotateAutomationWebhookSecretMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RotateAutomationWebhookSecretMutation = { rotateAutomationWebhookSecret: { webhookSecret: string, trigger: { id: string, workspaceId: string, name: string, description: string | null, kind: AutomationTriggerKind, enabled: boolean, targetKind: AutomationTargetKind, cronExpr: string | null, timezone: string | null, authMode: AutomationWebhookAuthMode | null, signatureHeader: string | null, signatureFormat: AutomationSignatureFormat | null, webhookUrl: string | null, webhookSecretSet: boolean, webhookSecretHint: string | null, rateLimitPerMinute: number | null, payloadTemplate: string | null, dedupeKeyExpr: string | null, dedupeWindowSec: number, cooldownSec: number, lastTriggeredAt: string | null, lastRunStatus: AutomationRunStatus | null, nextRunAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, targetConfig: { workflow: { configuredWorkflowId: string, workingDirectoryId: string, configuredWorkflowName: string | null, workingDirectoryName: string | null, instanceNameTemplate: string | null, createWorkflowWorktree: boolean, autoCompleteFirstHumanNode: boolean } | null, session: { controllerId: string, workingDirectoryId: string, controllerName: string | null, workingDirectoryName: string | null, acpServerType: string, modelId: string | null, modeId: string | null, titleTemplate: string | null, initNewWorktree: boolean, systemPrompt: string | null } | null, workgroup: { workgroupId: string, workgroupName: string | null, subjectTemplate: string | null, receiverSlugs: Array<string> | null, delivery: AutomationWorkgroupDelivery } | null, bot: { botId: string, botName: string | null, sessionStrategy: AutomationBotSessionStrategy } | null } } } };
+
+export type TestAutomationTriggerMutationVariables = Exact<{
+  id: string | number;
+  input?: TestAutomationTriggerInput | null | undefined;
+}>;
+
+
+export type TestAutomationTriggerMutation = { testAutomationTrigger: { dryRun: boolean, renderedPrompt: string, truncated: boolean, extractedDedupeKey: string | null, run: { id: string, triggerId: string, workspaceId: string, source: AutomationRunSource, status: AutomationRunStatus, sourceSummary: string, dedupeKey: string | null, createdResourceType: AutomationCreatedResourceType | null, createdResourceId: string | null, errorCode: string | null, error: string | null, durationMs: number | null, createdAt: string } | null } };
 
 export type BotFieldsFragment = { id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string };
 
