@@ -20,10 +20,36 @@ type GatewayList {
 }
 
 type Query {
+  # 列出控制器的端口网关（工作区上下文下校验 Controller 可见性并按租户/工作区共享查询；
+  # 无工作区上下文时保留个人 userId 过滤）。返回 limit 为每控制器上限。
   gateways(controllerId: ID!): GatewayList!
 }
 
+type GatewayPreviewToken {
+  # 服务端签发的短时预览令牌（HMAC-SHA256 JWT），用于 ?__zag_pt=<token> 或 X-Zag-Preview-Token
+  token: String!
+  # 本次预览会话的随机 postMessage 校验令牌（嵌入注入脚本属性，父子双向强校验）
+  previewNonce: String!
+  # 服务端派生的同源相对基础路径（恒以 / 开头与结尾）：/api/gateway/{controllerId}/{name}/
+  basePath: String!
+  # 服务端派生的完整对外地址（与 Gateway.endpoint 单一来源同口径，供「新窗口打开」使用）
+  endpoint: String!
+  # 预览令牌过期时间（ISO 8601）
+  expiresAt: String!
+}
+
 type Mutation {
+  # 创建端口网关（需当前工作区可写；全局工作区 developer 报错 FORBIDDEN「global workspace is read-only」；
+  # 每控制器网关上限按控制器级 countDocuments({controllerId}) 计数）。
   createGateway(controllerId: ID!, name: String!, port: Int!): Gateway!
+  # 删除端口网关（需当前工作区可写；全局工作区 developer 报错 FORBIDDEN「global workspace is read-only」；
+  # 工作区上下文下校验 Controller 可见性后按同租户删除）。
   deleteGateway(controllerId: ID!, name: String!): Boolean!
+  # 为会话内「应用预览」签发绑定当前用户、租户、工作区与目标网关的短时预览令牌；
+  # sessionId 可选（传入时校验会话可见且所属控制器一致）；只读工作区允许签发。
+  createGatewayPreviewToken(
+    sessionId: ID
+    controllerId: ID!
+    gatewayName: String!
+  ): GatewayPreviewToken!
 }

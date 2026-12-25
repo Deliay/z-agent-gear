@@ -665,7 +665,8 @@ describe('网关 MCP 工具 API（agent-gateway-tools）', () => {
     // 其他用户调用删除同一 controller 上的端点（经自身会话不可达；此处验证 GraphQL 归属口径零泄露）
     const otherList = await gqlRequest(GATEWAYS_QUERY, { controllerId }, other);
     const otherBody = await otherList.json() as any;
-    expect(otherBody.errors).toBeUndefined();
-    expect(otherBody.data.gateways.gateways).toEqual([]);
+    expect(otherBody.data?.gateways).toBeUndefined();
+    expect(otherBody.errors?.[0]?.message).toBe('Controller not found');
+    expect(otherBody.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
   });
 });

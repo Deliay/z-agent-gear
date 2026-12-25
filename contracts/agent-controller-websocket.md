@@ -59,6 +59,7 @@
 | `platform` | `string` | 否 | 控制器本机 `os.platform()`（`linux`/`darwin`/`win32`，用于路径归一化比较；旧版本控制器可不上报） |
 | `ptyAvailable` | `boolean` | 否 | 交互式 PTY 终端能力（agent-gear 动态 import `node-pty` 探测结果；严格布尔归一化写入 `controllers.ptyAvailable`，未上报/旧版本缺省 false） |
 | `resourceScopeCapabilities` | `object` | 否 | 资源进程域能力上报：`{ supported: boolean, cgroupV2: boolean, dockerProxy: boolean, platform?: 'linux' \| 'darwin' \| 'win32' }`；controller-api 白名单归一化（布尔严格 `=== true`、platform 仅枚举三值，非法/缺省/旧版归一 `null`）写入 `controllers.resourceScopeCapabilities`，不破坏既有握手 |
+| `gatewayCapabilities` | `object` | 否 | 端口网关连接级能力协商：`{ concurrentHttp?: boolean, wsProxy?: boolean }`；controller-api 仅保存在进程内存 `controllerSockets`（不落库，断连/注销/接管即清理），缺省/非法归一 `{ concurrentHttp: false, wsProxy: false }`（旧版 `agent-gear` 向后兼容，由 controller-api 走按需补建隧道 + per-tunnel FIFO 串行路径并即时回 `501 WS_PROXY_UNSUPPORTED`） |
 
 > 注：`homeDir`/`platform` 为可选字段，旧版本控制器不上报时服务端按字段缺失处理，不破坏既有握手。GraphQL 契约（`CreateSessionInput.existingWorktreePath`、错误码 `BAD_USER_INPUT`）不变。
 >

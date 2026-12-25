@@ -154,3 +154,62 @@ controller-api                     agent-controller
 | 本地端口无服务 | 回复 created(success=false, error="ECONNREFUSED") | 返回 502 |
 | 本地 socket 异常关闭 | 发送 close 或 error | 清理上下文，返回 502 |
 | 隧道不存在 | 忽略 data 事件 | 忽略 |
+
+---
+
+## 4. v1.1 扩展：连接级能力协商、并发 HTTP 与 WebSocket / HMR 透传
+
+> 兼容性声明：既有 `port-forward:create` / `created` / `data` / `close` / `error` 事件保持向后兼容；
+> 本节为追加式扩展。`agent-gear` 在 `register` 连接级上报
+> `gatewayCapabilities: { concurrentHttp: boolean, wsProxy: boolean }`（缺省/旧版视为双 `false`）。
+
+### 4.1 并发 HTTP 快路径（`controller-api ↔ agent-gear`，Socket.IO）
+
+当控制器连接能力 `concurrentHttp === true` 时，`controller-api` 不再预建 TCP 隧道，按 `requestId` 并发分发：
+
+| 方向 | 事件名 | 载荷 | 说明 |
+|------|--------|------|------|
+| Server → Controller | `port-forward:http:request` | `{ requestId, port, method, path, headers, body?, _meta? }` | `path` 含完整子路径与原始查询字符串（已剥离 `__zag_*`）；`body` 为 base64 原始字节；每条请求独立 `http.request` |
+| Controller → Server | `port-forward:http:response` | `{ requestId, statusCode, headers, body, error?, _meta? }` | `headers` 为 `Record<string, string \| string[]>`（保留多值 `set-cookie`）；`body` 为 base64；支持并发乱序返回不串包 |
+
+**响应上限与错误**：
+
+- 单响应体上限默认 `20 MiB`（`GATEWAY_MAX_RESPONSE_BYTES`，`20971520` 字节），超限中止并回 `502`；
+- 单个 HTTP 请求 30s 超时；本地端口未监听 / 连接拒绝回 `502`；
+- `controller-api` 收到响应后直接发布至 Redis `port-forward:response`
+  `{ requestId, statusCode, headers, body, _meta }`（`body` base64）。
+
+### 4.2 旧版回退路径（`concurrentHttp === false`）
+
+- 复用既有 `port-forward:create` / `created` / `data` / `close` 事件；
+- 当 `controller-api` 内存中缺失 `(controllerId, port)` 隧道记录（服务重启/控制器重连后）时，
+  自动按需补发 `port-forward:create` 并等待 `port-forward:created`（失败/5s 超时回 `502`）；
+- `controller-api` 对同一 `(controllerId, port)` 旧版隧道实施 **per-tunnel FIFO 串行排队**，
+  避免旧版 `agent-gear` 单一 `pendingRequestId` 导致并发浏览器请求响应串包。
+
+### 4.3 WebSocket / HMR 透传（单向 Redis 频道）
+
+Redis 侧强制拆分为两个单向频道，杜绝同一频道双向发布/订阅的自我回环：
+
+| 层 | 频道 / 事件 | 唯一发布方 → 唯一订阅方 | 载荷摘要 |
+|----|-------------|--------------------------|----------|
+| Redis | `port-forward:ws:c2s` | `agent-api` → `controller-api` | `open`: `{ type, streamId, controllerId, port, path, headers, protocols?, _meta? }`；`data`: `{ type, streamId, controllerId, data, isBinary? }`；`close`: `{ type, streamId, controllerId, code?, reason? }` |
+| Redis | `port-forward:ws:s2c` | `controller-api` → `agent-api` | `opened`: `{ type, streamId, accepted, statusCode?, headers?, error?, _meta? }`；`data`: `{ type, streamId, data, isBinary? }`；`close`: `{ type, streamId, code?, reason? }` |
+| Socket.IO | `port-forward:ws:open` / `data` / `close`（Server → Controller） | 点对点定向至目标控制器 socket | `open`: `{ streamId, port, path, headers, protocols?, _meta? }`；`data`: `{ streamId, data, isBinary? }`；`close`: `{ streamId, code?, reason? }` |
+| Socket.IO | `port-forward:ws:opened` / `data` / `close`（Controller → Server） | 目标控制器回传 | `opened`: `{ streamId, accepted, statusCode?, headers?, error?, _meta? }`；`data`: `{ streamId, data, isBinary? }`；`close`: `{ streamId, code?, reason? }` |
+
+**多副本与旧版降级不变量**：
+
+1. **非持有副本静默忽略**：`controller-api` 收到 `proxy:request` 或 `port-forward:ws:c2s` 的 `open` 时，
+   若本副本 `controllerSockets` 未持有目标 `controllerId` 的活跃连接，必须静默忽略（不得发布 `502` 或
+   `opened { accepted: false }`）；`data` / `close` 对未知 `streamId` 同样静默忽略。
+2. **旧版即时降级**：持有连接的副本判定 `wsProxy === false` 时，立即向 `port-forward:ws:s2c` 发布
+   `{ type: 'opened', streamId, accepted: false, statusCode: 501, error: 'WS_PROXY_UNSUPPORTED' }`，
+   `agent-api` 即时回 `HTTP/1.1 501 Not Implemented` 关闭连接，不空等 5s 握手超时。
+3. **离线/超时兜底**：无在线副本响应时，`agent-api` 在 5s 握手超时后回 `HTTP/1.1 502 Bad Gateway`。
+4. **并发与空闲回收**：单控制器并发 WS 代理连接默认上限 `16`（`GATEWAY_WS_MAX_PER_CONTROLLER`），
+   空闲超时默认 `10 min`（`GATEWAY_WS_IDLE_TIMEOUT_MS`）。
+5. **高频通道观测豁免**：`port-forward:ws:data` 高频帧流不逐条开 span、不打 info 日志；仅握手
+   （`open`）阶段传播一次 `_meta.traceparent`。
+6. **tunnel:close 双形态匹配**：`controller-api` 处理 `tunnel:close` 命令时同时支持 `tunnelId` 与
+   `{ controllerId, port }`，对称清理旧隧道与活跃 WS 流。

@@ -3,6 +3,11 @@ import { createBrotliCompress, createGzip } from 'node:zlib';
 
 export function compressionMiddleware(): express.RequestHandler {
   return (req, res, next) => {
+    // 被代理应用路径（含 /stream 子路径）绝不能被平台压缩中间件劫持响应流（Issue #891 裁决 C5）
+    if (req.path.startsWith('/api/gateway/')) {
+      next();
+      return;
+    }
     const acceptEncoding = req.headers['accept-encoding'] || '';
     const useBrotli = acceptEncoding.includes('br');
     const useGzip = acceptEncoding.includes('gzip');
