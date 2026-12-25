@@ -38,7 +38,7 @@ type: Permanent
 
 | 编号 | 目标 | 可验证结果 |
 |---|---|---|
-| G1 | Harness 注册表支持 `protocolMode` 与受控命令模板 | `CloudWorkload`（harness 定义）承载 `protocolMode`（`ACP` / `PTY_CLI`，默认 `ACP`）、`ptyCliCommand`、`hookEnvName`（内置预设锁定 ACP）；`harnessconfigs` 新增 `tuiAttachCommand`（对内置 3、保留内置 5 个 ACP CLI 如 `claude_code`/`codex` 与自定义 Harness 均可配置，PTY_CLI 禁止非空）；`HarnessConfig` 读模型聚合两表；`harness:specs` / `ZAG_HARNESS_SPECS` / agent-gear `HarnessSpec` 同步扩展（本地控制器经 controller-api 默认命名空间全量同步，云容器经 `/worker` 同步）；保存期、签发期、执行期三层校验 argv 与白名单占位符 |
+| G1 | Harness 注册表支持 `protocolMode` 与受控命令模板 | `CloudWorkload`（harness 定义）承载 `protocolMode`（`ACP` / `PTY_CLI`，默认 `ACP`）、`ptyCliCommand`、`hookEnvName`（内置预设锁定 ACP）；`harnessconfigs` 新增 `tuiAttachCommand`（对内置 3、保留内置 5 个 ACP CLI 如 `claude_code`/`codex` 与自定义 Harness 均可配置，PTY_CLI 禁止非空）；`HarnessConfig` 读模型聚合两表；`harness:specs` / `ZAG_HARNESS_SPECS` / agent-gear `HarnessSpec` 同步扩展（本地控制器经 controller-api 默认命名空间同步全部 cloudworkloads harness 行、云容器经 `/worker` 同步已安装集合；保留内置 5 个 ACP CLI 由 AcpDetector 静态内置，`tuiAttachCommand` 存 harnessconfigs 覆盖层）；保存期、签发期、执行期三层校验 argv 与白名单占位符 |
 | G2 | 轨道 A 接管互斥与无损恢复 | 新增 `beginSessionTerminalTakeover` / `endSessionTerminalTakeover` 与 `acp:suspend` 命令；仅 `idling` 且可写、已配置 `tuiAttachCommand`、控制器 `ptyAvailable && ptyFeatures.tuiAttach` 的 ACP 会话可接管；接管期间 `terminalTakeoverActive=true` 锁定 Chat/队列/回滚类写路径；TUI 进程先行退出、ACP 恢复成功后追加系统 `notice` 留痕 |
 | G3 | 轨道 A 超时/断连自动兜底 | Redis 租约 + 持久化标记 + 周期扫描器；`pty:exit` / `pty:error` / 浏览器断开 / 令牌过期未连接 / 租约超时 / 控制器离线均自动释放并触发恢复（幂等、不重复留痕） |
 | G4 | 轨道 B 受控 PTY CLI 托管 | `cli:start` / `cli:stop` 在会话级持久 PTY 中启动任意非 ACP CLI（cwd 锁定 `worktreePath ?? cwd`、剔除密钥 env、可带 `resourceScopeId` 入域）；浏览器断开不杀进程，重新打开经 `/pty` 令牌附着并回放有界最近输出 |
@@ -86,14 +86,14 @@ flowchart TB
     subgraph AdminAPI["admin-api"]
         AS["HarnessConfigService / CloudWorkloadService<br/>形态与 argv 模板校验"]
         AK[(cloudworkloads<br/>harness 定义)]
-        HC[(harnessconfigs<br/>compactCommand)]
+        HC[(harnessconfigs<br/>compactCommand + tuiAttachCommand)]
     end
 
     subgraph ControllerAPI["controller-api"]
         CR["register 能力归一化<br/>ptyAvailable / ptyFeatures"]
         PR["PtyRelay
 /pty 命名空间 + 定向中继<br/>launchMode 校验"]
-        SM["Session 状态写入 + statusSeq<br/>session:status / session:takeover"]
+        SM["Session 状态写入 + statusSeq + cliAttention* 原子更新<br/>session:status / session:takeover"]
         CV["CLI Hook 状态入站校验<br/>会话归属 + 协议形态 + ptyId/seq"]
     end
 
@@ -137,6 +137,8 @@ flowchart TB
     SES --> TDS
     TDS --> OB
     HCS --> AK
+    HCS --> HC
+    PTS --> HCS
     SM <--> RDS
     SM --> MDB
     CV --> SM
@@ -296,8 +298,9 @@ input UpdateCloudWorkloadInput {
 - **写路径与聚合**：`HarnessConfig` 读模型 = `cloudworkloads` 定义行（`protocolMode/ptyCliCommand/hookEnvName/displayName/source`）+ `harnessconfigs`（`compactCommand/tuiAttachCommand`）；`upsertHarnessConfig(..., runtime)` 先按合并后形态与命令规则校验全部字段，通过后分别写 `harnessconfigs`（`tuiAttachCommand`/`compactCommand`）与 `cloudworkloads`（仅自定义 harness 的 `protocolMode/ptyCliCommand/hookEnvName`，复用 `CloudWorkloadService`）；单字段失败按补偿保持最终一致，不产生半更新可见。
 - **运行期注册刷新**：工作负载/配置变更后：
   1. 云容器沿用既有 `POST /internal/harness-specs/refresh`（cloud-controller 从 `cloudworkloads` + `harnessconfigs` 合并装配并 `harness:specs` 全量推送已安装 key）；
-  2. 本地控制器（`type=local` / `github` 等非云控制器）新增 `agent-api → controller-api` 的 `session:command` `harness:specs:sync`（载荷 `{ requestId, controllerId, specs }`，由 `controller-api` 向该控制器默认命名空间 emit `harness:specs`，agent-gear 回 `harness:specs:result` 写结果键 `harness:specs:{requestId}` EX 60）；触发点：控制器 `register`/上线、`harnessconfigs` 或 harness 定义保存/删除、手动刷新（`refreshAcpCapabilities` 前的目录同步）；`agent-api` 始终装配**全量平台 Harness 定义**（不按租户过滤，租户可见性在目录读取与 `createSession` 裁决），使同一本地控制器可服务多租户。
+  2. 本地控制器（`type=local` / `github` 等非云控制器）新增 `agent-api → controller-api` 的 `session:command` `harness:specs:sync`（载荷 `{ requestId, controllerId, specs }`，由 `controller-api` 向该控制器默认命名空间 emit `harness:specs`，agent-gear 回 `harness:specs:result` 写结果键 `harness:specs:{requestId}` EX 60）；触发点：控制器 `register`/上线、`harnessconfigs` 或 harness 定义保存/删除、手动刷新（`refreshAcpCapabilities` 前的目录同步）；`agent-api` 装配 **`cloudworkloads(workloadKind='harness')` 全部行**（内置 3 预设 + 全部自定义 harness 工作负载；**不含 5 个保留内置 ACP key**——它们无工作负载行，探测/启动由 agent-gear `AcpDetector` 静态内置、`tuiAttachCommand` 由 `agent-api` 直读 `harnessconfigs` 写入令牌 claims），不按租户过滤（租户可见性在目录读取与 `createSession` 裁决），使同一本地控制器可服务多租户。
   3. 云容器不通过 controller-api 标准连接接收 `harness:specs`（避免与 `/worker` 通道冲突；仅 `/worker` 通道下发已安装 key 集合并保持全量替换语义）。
+  4. **能力缓存失效（保存后立即可见）**：`controller-api` 是 Redis `acp:capability:{controllerId}` 缓存（TTL 3600s）的唯一写方；Harness 配置/定义保存或删除、`refreshAcpCapabilities` 手动刷新、`/internal/harness-registry/refresh`（agent-api → cloud-controller）与云容器 `/internal/harness-specs/refresh` 完成后，`agent-api` 向受影响在线控制器发送 `session:command` `acp:capability:invalidate { requestId, controllerId }` → `controller-api` 校验控制器归属/在线后 `DEL acp:capability:{controllerId}`（幂等）；此外本地 `harness:specs:sync` 成功后 `controller-api` 立即清该控制器缓存、云容器 `/worker` `harness:specs:result success` 回调链同样触发失效，确保管理后台保存后新建会话选择器无需等待 1 小时缓存即可见新登记的 `PTY_CLI`/新配置 `tuiAttachCommand`。
 
 ### 3.2 `contracts/agent-session.graphql` 增量
 
@@ -482,14 +485,15 @@ type Controller {
 
 | 控制器形态 | 通道 | 装配范围 | 触发点 |
 |---|---|---|---|
-| 本地 / 非云控制器（`type=local` / `github` 等） | `agent-api` `session:command` `harness:specs:sync { controllerId, specs }` → `controller-api` 在默认命名空间 emit `harness:specs { requestId, harnessTypes, specs }` → agent-gear `harness:specs:result`；`controller-api` 写结果键 `harness:specs:{requestId}` EX 60 | **全量平台 Harness 定义**（内置 3 + 保留内置 5 + 所有 harness 工作负载；不按租户过滤，租户可见性由 agent-api 目录/创建裁决） | 控制器 `register` 上线后、`harnessconfigs`/harness 定义保存或删除后、`refreshAcpCapabilities` 前目录同步、重连对账 |
+| 本地 / 非云控制器（`type=local` / `github` 等） | `agent-api` `session:command` `harness:specs:sync { controllerId, specs }` → `controller-api` 在默认命名空间 emit `harness:specs { requestId, harnessTypes, specs }` → agent-gear `harness:specs:result`；`controller-api` 写结果键 `harness:specs:{requestId}` EX 60，成功后在结果处理中 `DEL acp:capability:{controllerId}` | **全部 `cloudworkloads(workloadKind='harness')` 行**（内置 3 预设 + 自定义 harness 工作负载；**不含 5 个保留内置 ACP key**——其探测/启动由 `AcpDetector` 静态内置，`tuiAttachCommand` 由 agent-api 直读 `harnessconfigs` 写入令牌 claims，不进动态注册表）；不按租户过滤，租户可见性由 agent-api 目录/创建裁决 | 控制器 `register` 上线后、`harnessconfigs`/harness 定义保存或删除后、`refreshAcpCapabilities` 前目录同步、重连对账；每次成功/变更同步失效 `acp:capability:{controllerId}` 缓存 |
 | 云容器（`/worker` 连接） | 既有 `cloud-controller` → `/worker` `harness:specs` 全量替换（`ZAG_HARNESS_SPECS` 仍为引导快照） | 该容器 `cloudcontainers.harnessTypes` 已安装 key 集合（从 `cloudworkloads` + `harnessconfigs` 合并装配） | 既有 register / 补装 / `/internal/harness-specs/refresh` 不变 |
 
-- 云容器不通过 controller-api 标准连接接收 `harness:specs`（避免与 `/worker` 通道互相覆盖）；`harness:specs:sync` 仅发往 `type !== 'cloud'` 的在线控制器；`controller-api` 校验目标控制器归属/在线后定向 emit，超时/失败仅告警不阻断（下次 register/刷新收敛）。
+- 云容器不通过 controller-api 标准连接接收 `harness:specs`（避免与 `/worker` 通道互相覆盖）；`harness:specs:sync` 仅发往 `type !== 'cloud'` 的在线控制器；`controller-api` 校验目标控制器归属/在线后定向 emit，超时/失败仅告警不阻断（下次 register/刷新收敛）。**能力缓存失效**：本地 `harness:specs` 应用成功（`harness:specs:result`）后 controller-api 清除 `acp:capability:{controllerId}`；云容器 `/worker` `harness:specs:result success` 完成后由 cloud-controller 回调链路触发 `agent-api` 发 `session:command` `acp:capability:invalidate { requestId, controllerId }`（controller-api 校验归属后 `DEL` 缓存）；Harness 配置/定义保存删除时对所有受影响在线控制器发送同一失效命令——保证管理后台保存后新建会话选择器立即反映新增/变更的 `PTY_CLI` Harness 与 `tuiAttachCommand`。
 - 装配函数（`agent-api` 与 `cloud-controller` 共享同一契约口径）：合并 `cloudworkloads`（`protocolMode/ptyCliCommand/hookEnvName/acpCommand/acpArgs/probeCommand/displayName`）与 `harnessconfigs`（`tuiAttachCommand`），按 key 组装 specs；缺失/非法字段项跳过该 key 并 warn，不阻断其他项；`harnessTypes` 与 `specs[].key` 集合一一对应。
 - **命令与探测规则（`packages/agent-controller` `specs.ts` / `detector.ts`）**：
   - `normalizeSpec`：`protocolMode=ACP` 时 `command` 必填；`protocolMode=PTY_CLI` 时 `ptyCliCommand` 必填（1~20 项）、`command/args` 允许空、`tuiAttachCommand` 必须为空；三类命令模板共用长度/占位符/元字符/解释器校验口径（见 §3.1.1）；
-  - `AcpDetector.detectDynamic`：ACP 动态项沿用 `probeCommand ?? command -v <command>`（管理员受信探测命令）；**PTY_CLI 项禁止 `command -v` 拼接**：若配置了 `probeCommand` 沿用既有受信探测（timeout 5s）；未配置时由 agent-gear 以**无 shell** 方式探测 `ptyCliCommand[0]` 可执行性（`fs.access(file, X_OK)`，不做 shell 分词/不执行完整 CLI 启动参数；可用 `available=true`、`version='unknown'`，不可用 `available=false`）；探测失败记录 key/耗时/超时可观测字段，不记录命令全文；
+  - **`normalizeHarnessSpecs` / `harness:specs` 逐项容错契约修订**：顶层非数组/结构非法整包拒绝（`invalid harness:specs payload`，保持既有）；`normalizeHarnessSpecs` 由「任一项非法整包返回 `null`」修订为返回 `{ specs, skipped: [{ key, reason }] }`，数组内**单项非法/未知字段值跳过该项并 `warn`**，剩余合法项仍原子替换注册表并回 `harness:specs:result { applied:true, count }`（count=合法项数，可附 skipped 摘要）；全量无合法项时以空表替换（等价清空并 warn）；`parseHarnessSpecsEnv`/`ZAG_HARNESS_SPECS` 引导快照保持「任一项非法整体回退 `[]`」不阻断启动（与运行时事件通道区分）；不得因 5 个保留内置 key 无定义而报错（它们本就不进入动态 specs，由 `AcpDetector` 静态映射提供）；
+  - `AcpDetector.detectDynamic`：ACP 动态项沿用 `probeCommand ?? command -v <command>`（管理员受信探测命令）；**PTY_CLI 项禁止 `command -v` 拼接**：若配置了 `probeCommand` 沿用既有受信探测（timeout 5s）；未配置时由 agent-gear 以**纯 Node 无 shell 可执行文件解析**探测 `ptyCliCommand[0]`：若首项含路径分隔符（`/` 或反斜杠 `\`）则直接 `stat.isFile() && fs.access(file, X_OK)`；否则按 `process.env.PATH.split(path.delimiter)` 逐目录拼接候选（Windows 结合 `PATHEXT` 逐扩展名探测）并做 `stat.isFile() + fs.access(X_OK)`；全程不经过 shell、不执行 CLI 参数、不做字符串拼接；命中即 `available=true`、`version='unknown'`，未命中 `available=false`；探测失败记录 key/耗时/超时可观测字段，不记录命令全文；
   - `DynamicHarnessRegistry` 过滤内置 5 个静态 key 仍不变（内置优先），动态项（含 PTY_CLI）进入 `acp:check` 结果；`agent-api` 组装 `AcpCapability`：`type=key`、`available/version` 取探测结果、`protocolMode/displayName` 取合并定义、`tuiAttachAvailable` 取 `Controller.ptyFeatures.tuiAttach && protocolMode==='ACP' && tuiAttachCommand非空 && externalSessionId 可用条件由会话侧判定`；
   - `acpCapabilities` / `refreshAcpCapabilities` **按当前请求租户可见性过滤**动态条目（`cloudWorkloadReader.findHarnessWorkload(key, tenantId)` 对存在工作负载行的条目不可见即剔除；5 个保留内置 ACP key 无工作负载行恒可见）；返回条目含 `protocolMode`/`displayName`/`tuiAttachAvailable`；`PTY_CLI` 动态条目与内置项同口径返回（`available` 取探测结果，前端可展示不可用原因）；创建会话仍服务端复核可见性与可用性。
 - **`createSession` 本地/云双路径准入（轨道 B）**：
@@ -681,7 +685,7 @@ type Controller {
 | `cli:hook:status`（agent-gear → controller-api） | 控制器 socket 注册身份 + 载荷 `sessionId/ptyId` 归属校验 + `protocolMode=PTY_CLI` + 活跃 `ptyId` + `seq`；**controller-api 为 `cliAttentionActive/Seq/Message` 唯一写方**，与 `Session.status`/`statusSeq` 同入口原子 CAS；Hook 本地令牌仅 agent-gear 校验，不进入控制面 | 仅作用于该控制器名下会话；事件携带的最小字段不落用户可读内容（`message` 仅摘要） |
 | 本地 Hook HTTP/UDS | 仅 loopback/UDS + 每会话一次性随机令牌（常量时间比较）+ 随机 route；不暴露公网；请求体上限/限流 | 令牌绑定单一会话与单次 PTY 进程；不跨会话、不跨租户 |
 | `cli_attention_request` 待办与通知 | 由 controller-api `session:status` 边沿（`cliAttentionEdge='entered'`）驱动 agent-api `TodoService.createCliAttentionTodo` 创建，继承会话 `userId/tenantId/workspaceId`；待办 `cliAttentionData` 强类型子字段；不设 `expiresAt`（防 TTL 删除）；通知出站沿用 `NotificationEventPublisher.enqueue()` 唯一入口 | 待办归属用户与会话租户；团队工作区账号继承会话租户，不越权；payload 仅摘要+深链+引用 id；`summary` ≤200 不含终端原文 |
-| 管理端配置写入 | 仅 admin JWT；表单隐藏不是边界，服务端强制校验；`tuiAttachCommand` 可写任意已知 Harness key（含 5 个保留内置 ACP key），`protocolMode/ptyCliCommand/hookEnvName` 仅自定义 harness 工作负载可写、内置预设/保留内置 ACP key 固定 ACP | 无租户可写边界；可见性服务端强制；本地控制器 `harness:specs:sync` 仅由 agent-api 内部触发、controller-api 校验目标控制器归属在线后下发全量平台定义（不按租户过滤，租户可见性在目录与创建裁决） |
+| 管理端配置写入 | 仅 admin JWT；表单隐藏不是边界，服务端强制校验；`tuiAttachCommand` 可写任意已知 Harness key（含 5 个保留内置 ACP key），`protocolMode/ptyCliCommand/hookEnvName` 仅自定义 harness 工作负载可写、内置预设/保留内置 ACP key 固定 ACP | 无租户可写边界；可见性服务端强制；本地控制器 `harness:specs:sync` 仅由 agent-api 内部触发、controller-api 校验目标控制器归属在线后下发全部 `cloudworkloads(workloadKind='harness')` 行定义（不含 5 个保留内置 ACP key；不按租户过滤，租户可见性在目录与创建裁决） |
 
 
 ## 4. 数据模型
@@ -731,7 +735,7 @@ type Controller {
 | `compactCommand` | String | 默认 `/compact` | 既有字段不变 |
 | `tuiAttachCommand` | [String] | 默认 `[]` | **Issue #893 方案新增**：原生 TUI 接管命令模板 argv（白名单占位符 `{{acpSessionId}}`、`{{cwd}}`）；所有 ACP 形态 key（含 5 个保留内置 ACP CLI）可配置；对应 Harness 有效 `protocolMode=PTY_CLI` 时恒 `[]`（禁止非空） |
 
-- `HarnessConfig` GraphQL 读模型聚合 `cloudworkloads`（`protocolMode/ptyCliCommand/hookEnvName/displayName/source`）与 `harnessconfigs`（`compactCommand/tuiAttachCommand`）；保留内置 5 个 ACP key 无工作负载行，读侧常量补齐 `displayName/source=BUILTIN/ACP`；`harness:specs` 装配同口径合并；内置 5 个保留 key 的启动命令/探测仍由 agent-gear `AcpDetector` 静态内置（不进动态注册表，`tuiAttachCommand` 由 agent-api 读取后写入令牌 claims 下发，不依赖 agent-gear 注册表）。
+- `HarnessConfig` GraphQL 读模型聚合 `cloudworkloads`（`protocolMode/ptyCliCommand/hookEnvName/displayName/source`）与 `harnessconfigs`（`compactCommand/tuiAttachCommand`）；保留内置 5 个 ACP key 无工作负载行，读侧常量补齐 `displayName/source=BUILTIN/ACP`；`harness:specs` 装配同口径合并；内置 5 个保留 key 的启动命令/探测仍由 agent-gear `AcpDetector` 静态内置（**不进动态注册表、不纳入 `harness:specs` / `harness:specs:sync`**，`tuiAttachCommand` 由 agent-api 读取 `harnessconfigs` 后写入令牌 claims 下发，不依赖 agent-gear 注册表）；`harness:specs` / `harness:specs:sync` 装配范围仅限 `cloudworkloads(workloadKind='harness')` 行（内置 3 预设 + 自定义 harness 工作负载）。
 
 #### 4.1.3 `controllers`（Controller）
 
@@ -978,7 +982,7 @@ sequenceDiagram
 ```
 
 - **`ptyId` 由 agent-gear 在 `cli:start` 首次分配**（`{sessionId}:{uuid}`，`cli:start:result.ptyId` 为准）；controller-api 原子写入 `Session.activePtyId` 后才可签发 `createSessionPtyToken`（前端在 `Session.status` 进入 `idling/running` 后申请；`connecting` 阶段申请返回 `cli session is not running`，SSE 状态收敛后重试）。一个 PTY_CLI 会话至多一个会话级 `activePtyId`（重启/恢复生成新 `ptyId`、旧绑定清理）。
-- **本地/云发现与准入**：`AcpCapability` 目录条目扩展 `protocolMode`/`displayName`/`tuiAttachAvailable`，`acpCapabilities` 按请求租户 `visibleFilter` 过滤动态 Harness（隐藏不出现）；本地控制器经 `controller-api` 默认命名空间 `harness:specs` 全量同步平台 Harness 定义并按无 shell 探测（`ptyCliCommand[0]` X_OK 或受信 `probeCommand`）得到 `available`；云容器沿用 `/worker` 已安装集合 + `host harnessKeys ∪ container harnessTypes` 白名单；`createSession` 对 PTY_CLI 同时校验 `Controller.ptyAvailable && Controller.ptyFeatures.ptyCliHook` 与共用 PTY 并发配额（见 §5.3.2），不满足返回可读错误并清理启动失败会话。
+- **本地/云发现与准入**：`AcpCapability` 目录条目扩展 `protocolMode`/`displayName`/`tuiAttachAvailable`，`acpCapabilities` 按请求租户 `visibleFilter` 过滤存在工作负载行的条目（5 个保留内置 ACP key 恒可见）；本地控制器经 `controller-api` 默认命名空间 `harness:specs` 同步全部 `cloudworkloads(workloadKind='harness')` 行（不含 5 个保留内置 ACP key），agent-gear 按无 shell 方式基于 PATH/`PATHEXT` 探测 `ptyCliCommand[0]` 可执行性（或受信 `probeCommand`）得到 `available`；保存/刷新后 `acp:capability:{controllerId}` 缓存失效（本地 sync 成功后 controller-api 清理 / `acp:capability:invalidate` 命令）；云容器沿用 `/worker` 已安装集合 + `host harnessKeys ∪ container harnessTypes` 白名单；`createSession` 对 PTY_CLI 同时校验 `Controller.ptyAvailable && Controller.ptyFeatures.ptyCliHook` 与共用 PTY 并发配额（见 §5.3.2），不满足返回可读错误并清理启动失败会话。
 - PTY_CLI 会话的 `resumeSession`（仅 `ended/disconnected` 允许，沿用既有守卫）：清空旧 `activePtyId`，状态 `connecting`，经 `cli:start` 重新启动 CLI（新 `ptyId`、新 Hook 令牌）；成功 `idling`，失败按既有 resume 失败终态。`closeSession`/`deleteSession`：先 `cli:stop`（等待 ack）→ 清 `activePtyId` → 会话 `ended`/删除；未 ack/控制器离线时保留待回收标记由既有控制器断开全量回收兜底。
 - PTY_CLI 会话的 Chat 写路径：`sendSessionMessage` / 队列 / 模式模型设置 / 回滚到轮次等统一拒绝并返回可读提示（如 `terminal cli session does not support chat input`）；前端以全屏终端 + 快捷提示词栏替代 Chat 输入。
 - PTY_CLI 会话的能力边界：不参与 ACP `processPrompt` 轮次快照捕获，因此不产生自动 `SessionCheckpoint`，也不提供 `revertSessionToCheckpoint`/`undoCheckpointRevert`（统一按 Chat 写路径拒绝）；顶栏 Checkpoint 入口保留并展示空态/能力不可用说明（「终端 CLI 会话不支持自动轮次快照」）；Git 变更（#722，含暂存/提交/推送/PR）与应用预览入口保留（均按既有只读/权限校验与会话运行目录口径执行，只读/不可用场景按既有规则拦截）；`tuiAttachAvailable=false`（PTY_CLI 不允许配置 `tuiAttachCommand`），不提供额外普通 Shell 临时终端入口（避免与 PTY_CLI 会话级进程并发写同一目录）；状态徽章由 Hook 状态驱动。
@@ -1083,6 +1087,7 @@ flowchart LR
 | 决策 | 选项 A | 选项 B | 最终选择 | 原因 |
 |---|---|---|---|---|
 | Harness 运行配置存储与 `tuiAttachCommand` 归属 | 全部字段放 `cloudworkloads`（5 个保留内置 ACP key 无行无法配置接管） / 全部放 `harnessconfigs`（工作负载校验与探测脱节） | 单字段单写方：`cloudworkloads` 存 `protocolMode/ptyCliCommand/hookEnvName`（仅自定义 harness 可变形态，内置预设锁定 ACP）；`harnessconfigs` 增 `tuiAttachCommand` 覆盖任意已知 key（含 5 个保留内置 ACP CLI），`HarnessConfig` 聚合读模型 | **B** | 不改内置 ACP 探测/启动/模型下发与不可变保护，同时覆盖需求点名的 Claude Code / Codex；`tuiAttachCommand` 与形态解耦；避免双写漂移；`harness:specs` 由同一合并口径装配 |
+| `harness:specs` 非法项处理与保留内置 5 key | 事件通道任一项非法整包拒绝并失败 / 把 5 个保留内置 key 塞入动态 specs | 顶层非法整包拒绝；数组内单项非法跳过并 warn、合法项仍原子替换；`ZAG_HARNESS_SPECS` 保持整体非法回退 `[]`；动态 specs 仅含 `cloudworkloads` harness 行，5 个保留内置 key 由 `AcpDetector` 静态内置并提供 `tuiAttachCommand` 独立覆盖层 | **B** | 避免单个管理员误配拖垮全部动态 Harness；保留内置 key 无工作负载行且硬填会触发 `normalizeSpec` 失败/覆盖 `getSpawnerConfig` 内置映射 |
 | 轨道 A 挂起原会话 | 复用 `acp:stop`（会结束会话） | 新增 `acp:suspend`（不 closeSession、不发 `acp:stopped`、不改状态） | **B** | `acp:stop` 语义是结束会话并发布 ended；接管需要保留 `externalSessionId` 且可 `acp:resume` 无损恢复，必须分离语义 |
 | TUI 接管命令来源 | 前端/管理员/用户输入经 `pty:open` 下发 | agent-api 按 Harness 模板替换占位符后下发 argv，controller-api 透传、agent-gear 复核，客户端永不接触命令 | **B** | 最小权限与命令注入防线；三层校验（保存/签发/执行）；前端只拿派生布尔 |
 | 命令执行方式 | 拼接 shell 字符串 / `shell:true` | argv 数组直接 spawn（node-pty），保存/执行双层拒绝 shell 元字符与解释器 `-c` 拼接 | **B** | 与既有 Git/Workbench 执行纪律一致，杜绝注入 |
@@ -1097,8 +1102,8 @@ flowchart LR
 | 能力门控 | semver 版本比较 | `register.ptyFeatures` 白名单布尔能力位（旧缺省 false） | **B** | 与现有 `ptyAvailable`/`resourceScopeCapabilities` 同一模式，无版本耦合、天然前向兼容 |
 | PTY CLI 会话的 Chat/队列能力 | 保留 Chat 输入映射到终端 | 不支持 Chat 消息/队列/模式模型设置；输入经终端与快捷提示词；`sendSessionMessage` 等拒绝 | **B** | 避免把终端字节错误纳入 ACP 结构化消息/队列/计费语义；架构红线明确 |
 | 会话协议形态变更 | 修改 Harness 即时影响所有会话 | `Session.protocolMode` 创建时快照，配置修改仅影响后续新建会话 | **B** | 运行中形态切换会造成状态/进程不一致；快照保证会话语义稳定与可回滚 |
-| 本地控制器 Harness 发现 | 仅云容器 `harness:specs`（本地控制器永远只见内置项） / 本地控制器拉取不经认证 | agent-api 经 `session:command` `harness:specs:sync` → controller-api 默认命名空间 emit 全量平台定义（与云 `/worker` 同 schema、分通道不冲突）；`AcpCapability` 扩展 `protocolMode/displayName/tuiAttachAvailable` 且按租户可见性过滤 | **B** | 本地控制器不连 cloud-controller，必须补通道；全量平台定义支持多租户控制器，可见性在 agent-api 裁决；旧 worker/旧控制器前向兼容 |
-| PTY_CLI 探测方式 | 复用 `command -v` 拼接 shell / 执行完整启动命令 | 配置 `probeCommand` 走既有受信探测；否则无 shell 检查 `ptyCliCommand[0]` 可执行性（`fs.access(X_OK)`，不执行 CLI 参数） | **B** | 避免 shell 拼接与启动副作用；PTY_CLI 无 `acpCommand` 时 `normalizeSpec` 不再要求 `command`；`--version` 仍可由管理员通过 `probeCommand` 显式配置 |
+| 本地控制器 Harness 发现与缓存失效 | 仅云容器 `harness:specs`（本地控制器永远只见内置项） / 本地控制器拉取不经认证 / 依赖 1h 能力缓存 | agent-api 经 `session:command` `harness:specs:sync` → controller-api 默认命名空间 emit 全部 `cloudworkloads(workloadKind='harness')` 行定义（内置 3 + 自定义 harness；不含 5 个保留内置 ACP key；与云 `/worker` 同 schema、分通道不冲突）；`AcpCapability` 扩展并按租户 `visibleFilter` 过滤；保存/刷新成功与 `harness:specs:result` 后以 `acp:capability:invalidate` 清 `acp:capability:{controllerId}` 缓存 | **B** | 本地控制器不连 cloud-controller 必须补通道；保留内置 5 key 由 AcpDetector 静态映射（不塞入动态注册表避免 normalize/覆盖）；缓存即时失效保证 PRD「保存后无需重启即可选」承诺 |
+| PTY_CLI 探测方式 | 复用 `command -v` 拼接 shell / 仅当前目录 `fs.access`（PATH 内裸命令名误判不可用） | 配置 `probeCommand` 走既有受信探测；否则纯 Node 无 shell 解析 `ptyCliCommand[0]`：含路径分隔符直接 `stat.isFile()+fs.access(X_OK)`，裸命令名遍历 `PATH`（Windows 结合 `PATHEXT`）逐项 `stat.isFile()+fs.access(X_OK)`，不执行 CLI 参数 | **B** | 避免 shell 拼接与启动副作用；正确命中 PATH 中的裸命令名（aider/goose 等）；PTY_CLI 无 `acpCommand` 时 `normalizeSpec` 不再要求 `command`；`--version` 可由管理员通过 `probeCommand` 显式配置 |
 | PTY_CLI 并发配额 | 独立配额不受上限 / 不占配额 | 与 `SHELL`/`TUI_ATTACH` 共用单控制器 8 并发，`PTY_CLI` 会话级进程占 1 配额（不空闲回收），超限 `PTY_LIMIT_CONTROLLER` 明确失败 | **B** | 防止持久终端无限占用控制器资源；配额与既有能力口径一致，失败提示明确、无半启动会话 |
 | `TodoItem` 承载关注待办与 TTL | 复用 `data: JSON`（破坏 `PermissionRequestData`）并设 `expiresAt`（TTL 物理删除） | 新增强类型 `cliAttentionData` 子字段（`data` 保持原类型）；待办不设 `expiresAt`；通知层 `INTERACTION_WINDOWS_MS.CLI_ATTENTION_REQUEST=5min` 并纳入 `INTERACTIVE_CATEGORIES`；`TodoType` 补齐 `workflow_intervention` | **B** | 保持既有前端查询/L1 Codegen 兼容；避免 TTL 索引删除待办导致收敛/幂等断裂；通知窗口与交互级语义由通知层承载 |
 | 关注状态与边沿写方 | agent-api 维护 `cliAttention*`（跨服务异步写、读滞后竞态） | **controller-api** 随 `Session.status`/`statusSeq` 同一入口 CAS 原子维护 `cliAttentionActive/Seq/Message`（镜像同步），agent-api 只读投影并消费 `cliAttentionEdge` 创建/收敛待办 | **B** | Hook 校验/边沿判定在 controller-api 本地完成，无跨服务回写竞态；`cliAttentionEdge` 跨副本稳定；与既有 `statusSeq` 单一写方口径一致 |
@@ -1183,7 +1188,7 @@ flowchart LR
 - [ ] 技术方案评审通过，范围与「不在范围」边界明确；不包含任务拆解/测试矩阵/上线单/文件级实现步骤。
 - [ ] 契约增量完整可落地：`admin-harness.graphql`（`HarnessConfig.tuiAttachCommand` 任意已知 key + 自定义 harness 运行字段）/ `admin-cloud-workload.graphql`（protocolMode/ptyCliCommand/hookEnvName 与内置预设锁定）/ `agent-session.graphql`（Session/AcpCapability/强类型 `cliAttentionData`、TodoType 含 `workflow_intervention`+`cli_attention_request`）/ `notification.graphql`（第 11 类 + 严格 11 类写校验）/ `notification-webhook.md`（11 值枚举、深链、摘要脱敏）/ `agent-controller.graphql`（ptyFeatures）/ `pty-websocket.md`（launchMode、claims `command`、`pty:bind` 唯一写方、多标签最新赢家、错误码）/ `agent-controller-websocket.md`（register 能力与本地 harness:specs 同步）/ `agent-session-websocket.md`（`acp:suspend` / `cli:start` / `cli:stop` / `cli:hook:status` / `session:takeover`）/ `cloud-controller-websocket.md`（harness:specs 扩展）/ `observability.md` 脱敏扩展。
 - [ ] 轨道 A 互斥语义闭环：只有 `idling` 且配置/能力/权限满足的 ACP 会话可接管；**前置校验（模板/externalSessionId/cwd/域/argv/claims）全部先于加锁与 `acp:suspend`**，挂起成功但令牌签发失败触发恢复补偿不落假 idling；`acp:suspend` 不结束会话；接管期间 Chat/队列/回滚等写路径服务端统一锁定；结束/超时必须等待 `pty:exit` 退出确认后才 CAS 释放并 `acp:resume`（超时 `TAKEOVER_CLEANUP_TIMEOUT` 不并发恢复）；成功恢复追加至多一条系统 Notice；无孤儿进程；内置预设不可切 PTY_CLI 且 5 个保留内置 ACP CLI 可配置接管命令。
-- [ ] 轨道 B 配置与运行闭环：管理员零代码维护 `protocolMode`/`tuiAttachCommand`/`ptyCliCommand`/`hookEnvName` 并即时刷新动态 Harness（本地控制器经 controller-api 同步、云容器经 `/worker` 同步）；`AcpCapability` 返回 `protocolMode/displayName/tuiAttachAvailable` 且按租户可见性过滤；`createSession` 双路径（本地/云容器白名单）准入与共用 PTY 配额（8）生效；PTY_CLI 会话在受控持久 PTY 中运行任意 CLI，浏览器断开不断进程、重连经令牌附着并回放有界输出；同 `activePtyId` 多标签最新赢家替换 + 旧连接 socketId 守卫不误发 `pty:close`。
+- [ ] 轨道 B 配置与运行闭环：管理员零代码维护 `protocolMode`/`tuiAttachCommand`/`ptyCliCommand`/`hookEnvName` 并即时刷新动态 Harness（本地控制器经 controller-api 同步全部 cloudworkloads harness 行、不含 5 保留内置 ACP key；云容器经 `/worker` 同步；保存/刷新成功清 `acp:capability:{controllerId}` 缓存）；`AcpDetector` 对 PTY_CLI 的 PATH/`PATHEXT` 无 shell 探测、`harness:specs` 逐项容错生效；`AcpCapability` 返回 `protocolMode/displayName/tuiAttachAvailable` 且按租户可见性过滤；`createSession` 双路径（本地/云容器白名单）准入与共用 PTY 配额（8）生效；PTY_CLI 会话在受控持久 PTY 中运行任意 CLI，浏览器断开不断进程、重连经令牌附着并回放有界输出；同 `activePtyId` 多标签最新赢家替换 + 旧连接 socketId 守卫不误发 `pty:close`。
 - [ ] Hook 闭环：本地回环/UDS + 一次性令牌鉴权；三种状态上报映射为 `session:status` 边沿，**controller-api 同入口原子写 `status/statusSeq/cliAttention*` 并同步镜像**；`needs_attention` 首次进入（`cliAttentionEdge='entered'`）创建 `cli_attention_request` 待办（强类型 `cliAttentionData`、幂等唯一索引、**不设 `expiresAt`** 不触发 TTL 删除）并经 `NotificationOutbox`（第 11 类、5 分钟窗口、高优先级、Webhook 契约同步）触发离席通知；离开关注/会话结束收敛待办；重复/乱序/伪造上报不影响状态。
 - [ ] 安全与权限闭环：argv 数组无 shell、三层校验与占位符白名单；cwd 锁定；环境剔除密钥；PTY 原始字节绝不进入 `acpmessages`/通知/日志；只读六场景与全局只读、归属隔离、管理员鉴权全覆盖。
 - [ ] 降级与兼容闭环：`node-pty` 不可用或旧控制器能力缺失时优雅隐藏/提示并拒绝执行；`SessionStatus` 不新增枚举；既有 `TodoItem.data`/`SessionStatus`/既有通知偏好语义不变；`NotificationPreferences` 写侧严格 11 类且旧端读侧兼容；既有 ACP 会话、队列、Checkpoint、Git 交付、工作流流转与通知偏好零回归；PTY_CLI Checkpoint 入口统一为空态/不支持说明。
@@ -1197,4 +1202,4 @@ flowchart LR
 - 领域模型文档：`docs/knowledges/domain/30-控制器/`、`docs/knowledges/domain/40-云资源与Harness/`、`docs/knowledges/domain/50-会话与交互/`、`docs/knowledges/domain/D0-渠道集成/`、`docs/knowledges/domain/E0-资源进程域/`、`docs/knowledges/domain/01-通用语言-术语表.md`、`docs/knowledges/domain/02-上下文地图.md`
 - 工程规范：[[common-rules.md]]、[[backend-rules.md]]、[[frontend-rules.md]]、[[ui-ux-standards.md]]、[[AGENTS.md]]
 - 既有参考提案：[[20261209-feat-notification-outbox.md]]、[[20261214-feat-workflow-resource-scope.md]]、[[20261209-feat-web-terminal.md]]（#725 交互式 PTY 终端）
-- 下游承接说明：项目结构映射、L1–L4 分层测试策略（`frontend-testing-architecture.md`）、任务拆解与上线单由下游「实现方案」节点按 `docs/engineering/AGENTS.md` 补齐，本提案不展开
+- 下游承接说明：项目结构映射、L1–L4 分层测试策略（`frontend-testing-architecture.md`）、任务拆解与上线单由下游「实现方案」节点按 `docs/engineering/AGENTS.md` 补齐，本提案不展开；重点回归用例须覆盖：`AcpDetector` 无 shell PATH/`PATHEXT` 探测、`TodoItem.cliAttentionData` 空对象归一化与不设 `expiresAt`、`pty:bind` 多标签 `ATTACH_REPLACED` + `socketId` 守卫、`TAKEOVER_CLEANUP_TIMEOUT` 互斥回归。
