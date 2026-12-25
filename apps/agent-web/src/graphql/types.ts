@@ -1314,6 +1314,24 @@ export interface CreateGatewayMutation {
   createGateway: GatewayData
 }
 
+export interface GatewayPreviewTokenData {
+  token: string
+  previewNonce: string
+  basePath: string
+  endpoint: string
+  expiresAt: string
+}
+
+export interface CreateGatewayPreviewTokenVariables {
+  sessionId?: string | null
+  controllerId: string
+  gatewayName: string
+}
+
+export interface CreateGatewayPreviewTokenMutation {
+  createGatewayPreviewToken: GatewayPreviewTokenData
+}
+
 export interface DeleteGatewayMutation {
   deleteGateway: boolean
 }

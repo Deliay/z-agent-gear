@@ -51,7 +51,22 @@ export interface PreviewTerminalTab {
   title: string;
 }
 
-export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab | PreviewPrTab | PreviewTerminalTab;
+/** 会话内「应用预览」单例页签：保留运行中 Web 应用与临时拾取/批注运行态 */
+export interface PreviewAppTab {
+  id: 'tab-app';
+  kind: 'app';
+  controllerId: string;
+  gatewayName: string | null;
+  path: string;
+}
+
+export type PreviewTab =
+  | PreviewFileTab
+  | PreviewReviewTab
+  | PreviewGitTab
+  | PreviewPrTab
+  | PreviewTerminalTab
+  | PreviewAppTab;
 
 export interface PreviewState {
   tabs: PreviewTab[];
@@ -77,8 +92,21 @@ export type PreviewAction =
   | { type: 'openPr' }
   | { type: 'openTerminal'; ptyId: string; title?: string }
   | { type: 'updateTerminalPtyId'; id: string; ptyId: string }
+  | { type: 'openAppPreview'; input: OpenAppPreviewInput }
+  | { type: 'updateAppPreview'; patch: UpdateAppPreviewPatch }
   | { type: 'closeTab'; id: string }
   | { type: 'setActive'; id: string };
+
+export interface OpenAppPreviewInput {
+  controllerId: string;
+  gatewayName?: string | null;
+  path?: string;
+}
+
+export interface UpdateAppPreviewPatch {
+  gatewayName?: string | null;
+  path?: string;
+}
 
 export const emptyPreviewState: PreviewState = {
   tabs: [],
@@ -229,6 +257,60 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
         ),
       };
     }
+    case 'openAppPreview': {
+      // 「应用预览」为单例页签（固定 id: tab-app），重复打开仅激活；显式新参数就地更新不重建
+      const existing = state.tabs.find((tab): tab is PreviewAppTab => tab.kind === 'app');
+      if (existing) {
+        const controllerChanged = existing.controllerId !== action.input.controllerId;
+        const gatewayName = controllerChanged
+          ? action.input.gatewayName ?? null
+          : action.input.gatewayName !== undefined
+            ? action.input.gatewayName
+            : existing.gatewayName;
+        const path = action.input.path !== undefined
+          ? action.input.path
+          : controllerChanged
+            ? '/'
+            : existing.path;
+        const updated: PreviewAppTab = {
+          ...existing,
+          controllerId: action.input.controllerId,
+          gatewayName,
+          path,
+        };
+        return {
+          ...state,
+          tabs: state.tabs.map((tab) => (tab.id === existing.id ? updated : tab)),
+          activeTabId: existing.id,
+        };
+      }
+      const tab: PreviewAppTab = {
+        id: 'tab-app',
+        kind: 'app',
+        controllerId: action.input.controllerId,
+        gatewayName: action.input.gatewayName ?? null,
+        path: action.input.path ?? '/',
+      };
+      return { ...state, tabs: [...state.tabs, tab], activeTabId: tab.id };
+    }
+    case 'updateAppPreview': {
+      const existing = state.tabs.find((tab): tab is PreviewAppTab => tab.kind === 'app');
+      if (!existing) return state;
+      const nextGatewayName = action.patch.gatewayName !== undefined
+        ? action.patch.gatewayName
+        : existing.gatewayName;
+      const nextPath = action.patch.path !== undefined ? action.patch.path : existing.path;
+      if (nextGatewayName === existing.gatewayName && nextPath === existing.path) return state;
+      const updated: PreviewAppTab = {
+        ...existing,
+        gatewayName: nextGatewayName,
+        path: nextPath,
+      };
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) => (tab.id === existing.id ? updated : tab)),
+      };
+    }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id);
       if (index < 0) return state;
@@ -262,6 +344,8 @@ export interface PreviewStoreApi {
   openPr: () => void;
   openTerminal: (ptyId: string, title?: string) => void;
   updateTerminalPtyId: (id: string, ptyId: string) => void;
+  openAppPreview: (input: OpenAppPreviewInput) => void;
+  updateAppPreview: (patch: UpdateAppPreviewPatch) => void;
   closeTab: (id: string) => void;
   setActive: (id: string) => void;
   setLive: (live: boolean) => void;
@@ -304,6 +388,12 @@ function createStore(): PreviewStoreApi {
     },
     updateTerminalPtyId(id, ptyId) {
       emit({ ...state, ...reduceTabs(state, { type: 'updateTerminalPtyId', id, ptyId }) });
+    },
+    openAppPreview(input) {
+      emit({ ...state, ...reduceTabs(state, { type: 'openAppPreview', input }) });
+    },
+    updateAppPreview(patch) {
+      emit({ ...state, ...reduceTabs(state, { type: 'updateAppPreview', patch }) });
     },
     closeTab(id) {
       emit({ ...state, ...reduceTabs(state, { type: 'closeTab', id }) });

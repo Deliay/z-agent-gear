@@ -602,6 +602,20 @@ export const CREATE_GATEWAY = gql`
       port
       status
       createdAt
+      endpoint
+    }
+  }
+`
+
+/** 为会话内「应用预览」签发绑定当前用户/租户/工作区与目标网关的短时预览令牌 */
+export const CREATE_GATEWAY_PREVIEW_TOKEN = gql`
+  mutation CreateGatewayPreviewToken($sessionId: ID, $controllerId: ID!, $gatewayName: String!) {
+    createGatewayPreviewToken(sessionId: $sessionId, controllerId: $controllerId, gatewayName: $gatewayName) {
+      token
+      previewNonce
+      basePath
+      endpoint
+      expiresAt
     }
   }
 `

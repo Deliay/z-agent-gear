@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Monitor } from 'lucide-react';
+import { ExternalLink, Monitor } from 'lucide-react';
 import { useQuery } from '@apollo/client/react';
 import { usePreviewStore } from '../../../stores/preview';
 import { useIsMobile } from '../../../hooks/useIsMobile';
@@ -9,11 +9,12 @@ import { HtmlPreview } from './HtmlPreview';
 import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
 import { type SessionReviewData, type SessionReviewStatus } from '../../../graphql/preview';
-import { type SessionPtyTokenData, type SessionReadOnlyReason, type GetGithubAccountsQuery } from '../../../graphql/types';
+import { type GatewayData, type SessionPtyTokenData, type SessionReadOnlyReason, type GetGithubAccountsQuery } from '../../../graphql/types';
 import { GET_GITHUB_ACCOUNTS } from '../../../graphql/queries';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
-import type { PreviewTerminalTab } from '../../../stores/preview';
+import type { PreviewAppTab, PreviewTerminalTab } from '../../../stores/preview';
+import type { AppPreviewProps } from './AppPreview';
 import type { InteractiveTerminalPanelProps } from '../InteractiveTerminalPanel';
 import { useWorkspaceAccess } from '../../../stores/workspace';
 
@@ -66,6 +67,19 @@ export interface PreviewPaneProps {
   terminalLimitReached?: boolean;
   /** 令牌自动补签/重开后回写 Tab 的 ptyId（单一事实源） */
   onTerminalPtyIdChange?: (tabId: string, ptyId: string) => void;
+  /** 应用预览：会话所属控制器与活跃网关列表（由 SessionView 聚合下传） */
+  controllerId?: string;
+  controllerOnline?: boolean;
+  activeGateways?: GatewayData[];
+  gatewaysLoading?: boolean;
+  onGatewaysChanged?: () => void | Promise<unknown>;
+  /** 当前 Agent 不支持图片输入（附带元素截图置灰，仅回传文本） */
+  imageBlocked?: boolean;
+  /** 会话已结束或只读：禁用「插入对话框」 */
+  insertDisabled?: boolean;
+  insertDisabledReason?: string;
+  /** 只读会话 / 已结束 / 只读工作区：禁用「新建端口映射」并说明原因 */
+  newGatewayDisabledReason?: string;
   /** 托管会话（HOSTED_TOOL_LOOP）：仅展示评审类标签，隐藏文件/Git/终端等控制器能力 */
   hosted?: boolean;
 }
@@ -121,6 +135,15 @@ export function PreviewPane({
   onNewTerminal,
   terminalLimitReached,
   onTerminalPtyIdChange,
+  controllerId,
+  controllerOnline,
+  activeGateways = [],
+  gatewaysLoading,
+  onGatewaysChanged,
+  imageBlocked,
+  insertDisabled,
+  insertDisabledReason,
+  newGatewayDisabledReason,
   hosted = false,
 }: PreviewPaneProps) {
   const isMobile = useIsMobile();
@@ -147,6 +170,7 @@ export function PreviewPane({
   const effectiveManagementUrlFallback = managementUrlFallback ?? derivedManagementUrlFallback;
 
   if (isMobile) {
+    const openGateways = (activeGateways ?? []).filter((gateway) => Boolean(gateway.endpoint));
     return (
       <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="preview-pane">
         <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -156,6 +180,28 @@ export function PreviewPane({
         <p className="max-w-xs text-xs text-muted-foreground">
           分屏代码预览、页面元素拾取与逐行批注仅桌面端提供；评审阅读与总体结论请在移动评审视图完成。
         </p>
+        {openGateways.length > 0 && (
+          <div className="mt-1 flex max-w-xs flex-wrap items-center justify-center gap-1.5" data-testid="preview-mobile-gateways">
+            {openGateways.map((gateway) => (
+              <button
+                key={gateway.id}
+                type="button"
+                data-testid={`preview-mobile-open-gateway-${gateway.name}`}
+                title={gateway.endpoint ?? undefined}
+                onClick={() => {
+                  if (gateway.endpoint) window.open(gateway.endpoint, '_blank', 'noopener,noreferrer');
+                }}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ExternalLink className="size-3.5 shrink-0" aria-hidden />
+                <span className="min-w-0 truncate">
+                  新窗口打开 {gateway.name}
+                  <span className="ml-1 font-mono tabular-nums text-muted-foreground">:{gateway.port}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -234,6 +280,34 @@ export function PreviewPane({
             />
           </div>
         )}
+        {/* 应用预览 Tab 常驻挂载（切走只隐藏）：iframe 运行态 / 选区 / 未插入批注不丢失 */}
+        {visibleTabs
+          .filter((tab): tab is PreviewAppTab => tab.kind === 'app')
+          .map((tab) => (
+            <div
+              key={tab.id}
+              className={tab.id === store.activeTabId ? 'h-full min-h-0' : 'hidden'}
+              data-testid="preview-app-tab"
+              data-active={tab.id === store.activeTabId}
+            >
+              <AppPreviewLazy
+                sessionId={sessionId}
+                controllerId={controllerId ?? tab.controllerId}
+                tab={tab}
+                controllerOnline={controllerOnline}
+                activeGateways={activeGateways}
+                gatewaysLoading={gatewaysLoading}
+                onGatewaysChanged={onGatewaysChanged}
+                onUpdateTab={(patch) => store.updateAppPreview(patch)}
+                onInsert={onAnnotation}
+                readOnly={readOnly}
+                imageBlocked={imageBlocked}
+                insertDisabled={insertDisabled}
+                insertDisabledReason={insertDisabledReason}
+                newGatewayDisabledReason={newGatewayDisabledReason}
+              />
+            </div>
+          ))}
         {/* 终端 Tab 常驻挂载（切走只隐藏），切回时连接不重建、终端不被回收 */}
         {visibleTabs
           .filter((tab): tab is PreviewTerminalTab => tab.kind === 'terminal')
@@ -428,6 +502,30 @@ function GitChangesPanelLazy(props: React.ComponentProps<GitChangesPanelComponen
   }, []);
   if (!Component) {
     return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="git-panel-skeleton">加载中…</div>;
+  }
+  return <Component {...props} />;
+}
+
+type AppPreviewComponent = React.ComponentType<AppPreviewProps>;
+
+/** 应用预览面板动态懒加载（仅在打开 app 页签时加载） */
+function AppPreviewLazy(props: AppPreviewProps) {
+  const [Component, setComponent] = useState<AppPreviewComponent | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    void import('./AppPreview').then((module: { AppPreview: AppPreviewComponent }) => {
+      if (!disposed) setComponent(() => module.AppPreview);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!Component) {
+    return (
+      <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="app-preview-skeleton">
+        应用预览加载中…
+      </div>
+    );
   }
   return <Component {...props} />;
 }

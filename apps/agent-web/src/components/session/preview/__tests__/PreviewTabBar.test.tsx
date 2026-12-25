@@ -161,4 +161,27 @@ describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
     );
     expect(screen.queryByTestId('preview-new-terminal')).toBeNull();
   });
+
+  it('应用预览 Tab 展示「应用预览 · 网关名」与图标，关闭 aria-label 带上文', () => {
+    const appTabs: PreviewTab[] = [
+      { id: 'tab-app', kind: 'app', controllerId: 'ctrl-1', gatewayName: 'app-main', path: '/' },
+    ];
+    render(
+      <PreviewTabBar tabs={appTabs} activeTabId="tab-app" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    const item = screen.getByTestId('preview-tab');
+    expect(item.getAttribute('data-tab-kind')).toBe('app');
+    expect(item.textContent).toContain('应用预览 · app-main');
+    expect(screen.getByTestId('preview-tab-close')).toHaveAttribute('aria-label', '关闭应用预览 · app-main');
+  });
+
+  it('应用预览未选择网关时展示「应用预览」', () => {
+    const appTabs: PreviewTab[] = [
+      { id: 'tab-app', kind: 'app', controllerId: 'ctrl-1', gatewayName: null, path: '/' },
+    ];
+    render(
+      <PreviewTabBar tabs={appTabs} activeTabId="tab-app" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.getByTestId('preview-tab').textContent).toContain('应用预览');
+  });
 });

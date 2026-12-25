@@ -25,6 +25,14 @@ beforeAll(async () => {
     res.end();
   });
 
+  // 被代理应用路径含 /stream 子路径：compressionMiddleware 必须豁免 /api/gateway/
+  app.get('/api/gateway/:controllerId/:name/api/stream', (_req, res) => {
+    const body = Buffer.from('{"items":[1,2,3]}');
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Length', String(body.byteLength));
+    res.end(body);
+  });
+
   server = app.listen(0);
   await new Promise<void>((resolve) => server.once('listening', resolve));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -85,5 +93,16 @@ describe('compressionMiddleware', () => {
     });
 
     expect(res.headers.get('content-encoding')).toBeNull();
+  });
+
+  it('should exempt /api/gateway/* from compression even when path contains /stream (C5)', async () => {
+    const res = await fetch(`${baseUrl}/api/gateway/ctrl1/app-main/api/stream`, {
+      headers: { Accept: 'application/json', 'Accept-Encoding': 'gzip, br' },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(res.headers.get('content-length')).toBe('17');
+    expect(await res.text()).toBe('{"items":[1,2,3]}');
   });
 });

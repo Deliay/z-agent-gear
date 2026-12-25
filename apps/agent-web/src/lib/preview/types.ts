@@ -10,6 +10,8 @@
  * 的既有预览行为（预览模式零回归）。
  */
 
+import type { ZagRect } from './html-protocol';
+
 export type MarkdownResolutionLevel = 'dom-exact' | 'search' | 'block';
 
 export interface MarkdownSelectionResolution {
@@ -22,10 +24,33 @@ export interface HtmlSelectionEntry {
   innerHtml: string;
 }
 
+export type AppScreenshotStatus = 'attached' | 'disabled' | 'tainted' | 'too-large' | 'unsupported';
+
+export interface AppElementScreenshot {
+  /** base64（不含 data: 前缀） */
+  data: string;
+  mimeType: 'image/png' | 'image/jpeg';
+  byteLength: number;
+}
+
 export type ReviewAnchor =
   | { kind: 'code'; filePath: string; startLine: number; endLine: number }
   | { kind: 'html'; selector: string; innerHtml: string }
-  | { kind: 'markdown'; text: string; startOffset: number; endOffset: number };
+  | { kind: 'markdown'; text: string; startOffset: number; endOffset: number }
+  | {
+      kind: 'app';
+      selector: string;
+      tagName: string;
+      id?: string;
+      classes: string[];
+      textSnippet: string;
+      outerHtmlSnippet: string;
+      computedStyles: Record<string, string>;
+      boundingRect: ZagRect | null;
+      routeUrl: string;
+      screenshot?: AppElementScreenshot | null;
+      screenshotStatus?: AppScreenshotStatus;
+    };
 
 export interface ReviewComment {
   id: string;
@@ -35,7 +60,13 @@ export interface ReviewComment {
 }
 
 export interface AnnotationBatch {
-  target: { filePath?: string; source: 'code' | 'html' | 'markdown' | 'review' };
+  target: {
+    filePath?: string;
+    source: 'code' | 'html' | 'markdown' | 'review' | 'app';
+    /** 应用预览来源附带（可选）：当前网关名 / 应用相对路由 */
+    gatewayName?: string;
+    routeUrl?: string;
+  };
   comments: ReviewComment[];
   summary?: string;
 }

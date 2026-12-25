@@ -26,17 +26,22 @@ describe('gateway-prompts', () => {
     expect(getGatewayPromptResource('zag://agent-gateway-tools/prompt/nope')).toBeNull();
   });
 
-  it('T-GP2: 含 Vite base / allowedHosts / hmr: false 示例', () => {
+  it('T-GP2: 含 Vite base / allowedHosts / 旧版 hmr: false 回退与 WebSocket / HMR 透传说明', () => {
     expect(text).toContain('vite.config.ts');
     expect(text).toContain('base:');
     expect(text).toContain('allowedHosts');
     expect(text).toContain('hmr: false');
+    expect(text).toContain('WebSocket / HMR 透传');
     expect(text).toContain('WebSocket upgrade');
+    expect(text).toContain('旧版控制器');
   });
 
-  it('T-GP3: 覆盖访问限制（登录鉴权 / 30 秒 / 上限 5 / 命名规则）', () => {
+  it('T-GP3: 覆盖访问限制（登录鉴权 / 多租户与工作区 403 / 30 秒 / 上限 5 / 命名规则）', () => {
     expect(text).toContain('登录');
     expect(text).toContain('401');
+    expect(text).toContain('403');
+    expect(text).toContain('跨租户');
+    expect(text).toContain('跨工作区');
     expect(text).toContain('30 秒');
     expect(text).toContain('502');
     expect(text).toContain('最多 5 个端点');

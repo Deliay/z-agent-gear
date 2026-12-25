@@ -2,19 +2,48 @@ import { Router, type Request, type Response } from 'express';
 import crypto from 'crypto';
 import { User } from '../models/user.js';
 import { verifyToken } from '../services/auth.js';
-import { Gateway } from '../models/gateway.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
+import { config } from '../config/index.js';
+import { ZAG_INSPECTOR_SCRIPT, ZAG_INSPECTOR_VERSION } from '../assets/zag-inspector.js';
+import {
+  GatewayAccessError,
+  authenticateGatewayRequest,
+  authorizeControllerGatewayAccess,
+  type GatewayAccessUser,
+  type GatewayAuthorizationGrant,
+} from '../services/gateway-auth.js';
+import {
+  decodeHtmlBodyIfCompressed,
+  injectInspectorScript,
+  isInjectableHtmlResponse,
+  rewritePreviewHeaders,
+  type HeaderMap,
+} from '../services/gateway-html-injector.js';
+import {
+  getRawQueryParam,
+  getRawQueryString,
+  sanitizeUpstreamHeaders,
+  stripInternalQuery,
+} from '../services/gateway-request-utils.js';
 
 const router = Router();
 
 const logger = rootLogger.child({ component: 'gateway-proxy' });
 
-const COMMAND_CHANNEL = 'port-forward:command';
-const RESPONSE_CHANNEL = 'port-forward:response';
-const PROXY_TIMEOUT_MS = 30_000;
+export const COMMAND_CHANNEL = 'port-forward:command';
+export const RESPONSE_CHANNEL = 'port-forward:response';
+export const GATEWAY_TIMEOUT_MS = 30_000;
+
+export interface GatewayProxyResponse {
+  requestId: string;
+  statusCode: number;
+  headers: HeaderMap;
+  body: string;
+  _meta?: unknown;
+}
 
 const gatewayResponseSubscriber = (() => {
   const sub = getRedisClient().duplicate();
@@ -24,49 +53,111 @@ const gatewayResponseSubscriber = (() => {
   return sub;
 })();
 
-export async function authenticateExpressUser(req: Request): Promise<{ id: string; username: string } | null> {
+/** 登录态鉴权（Express 路由与既有测试导入共用；返回 tenantId 供多租户授权）。 */
+export async function authenticateExpressUser(
+  req: Request,
+): Promise<GatewayAccessUser | null> {
+  // 兼容既有只 mock User.findById().select('username') 的测试：自行读取 tenantId 并兜底 userId。
+  const user = await authenticateGatewayRequest(req);
+  if (user) return user;
+  // 保留旧实现直接路径以兼容对 authenticateGatewayRequest 的局部 mock 场景
   let token: string | undefined;
-
   const header = req.headers.authorization;
-  if (header?.startsWith('Bearer ')) {
-    token = header.slice(7);
-  }
-
-  if (!token) {
-    token = req.cookies?.token;
-  }
-
+  if (header?.startsWith('Bearer ')) token = header.slice(7);
+  if (!token) token = req.cookies?.token;
   if (!token) return null;
-
   try {
     const payload = verifyToken(token);
-    const user = await User.findById(payload.userId).select('username');
-    if (!user) return null;
-    return { id: user._id.toString(), username: user.username };
+    const doc = await User.findById(payload.userId).select('username tenantId');
+    if (!doc) return null;
+    const id = doc._id.toString();
+    const tenantIdRaw = (doc as unknown as { tenantId?: unknown }).tenantId;
+    return {
+      id,
+      username: doc.username,
+      tenantId: tenantIdRaw ? String(tenantIdRaw) : id,
+    };
   } catch {
     return null;
   }
 }
 
-router.all('/gateway/:controllerId/:name/{*path}', async (req: Request, res: Response) => {
-  const currentUser = await authenticateExpressUser(req);
-  if (!currentUser) {
-    res.status(401).json({ error: 'Not authenticated' });
+function headerValue(req: Request, name: string): string | undefined {
+  const raw = req.headers[name];
+  if (Array.isArray(raw)) return typeof raw[0] === 'string' ? raw[0] : undefined;
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+export function extractPreviewParams(req: Request): { previewFlag: boolean; previewToken: string | null } {
+  const raw = rawQuery(req);
+  const previewFlag =
+    getRawQueryParam(raw, '__zag_preview') === '1' || headerValue(req, 'x-zag-preview') === '1';
+  const previewToken =
+    getRawQueryParam(raw, '__zag_pt') ?? headerValue(req, 'x-zag-preview-token') ?? null;
+  return { previewFlag, previewToken: previewToken || null };
+}
+
+function rawQuery(req: Request): string {
+  return getRawQueryString(req.originalUrl || req.url || '');
+}
+
+function buildSubPath(rawPath: unknown): string {
+  if (Array.isArray(rawPath)) {
+    return '/' + rawPath.join('/');
+  }
+  if (typeof rawPath === 'string' && rawPath.length > 0) {
+    return rawPath.startsWith('/') ? rawPath : '/' + rawPath;
+  }
+  return '/';
+}
+
+function sendAccessError(res: Response, err: unknown): void {
+  if (err instanceof GatewayAccessError) {
+    res.status(err.statusCode).json({ error: err.message });
     return;
   }
-
-  const controllerId = req.params.controllerId as string;
-  const name = req.params.name as string;
-  const subPath = (Array.isArray(req.params.path) ? '/' + (req.params.path as string[]).join('/') : (req.params.path as string) || '/');
-
-  const record = await Gateway.findOne({ controllerId, name, status: 'active' });
-  if (!record) {
-    res.status(404).json({ error: 'Gateway not found or not active' });
+  const statusCode = (err as { statusCode?: unknown } | null)?.statusCode;
+  const message = (err as { message?: unknown } | null)?.message;
+  if (typeof statusCode === 'number' && typeof message === 'string') {
+    res.status(statusCode).json({ error: message });
     return;
   }
+  logger.error({ err }, 'gateway proxy access check failed');
+  res.status(502).json({ error: 'Bad gateway' });
+}
 
-  const port = record.port;
+function sendProxyResponse(
+  res: Response,
+  statusCode: number,
+  headers: HeaderMap,
+  body: Buffer,
+): void {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'transfer-encoding') continue;
+    res.setHeader(key, value);
+  }
+  res.status(statusCode);
+  res.end(body);
+}
+
+async function forwardProxyRequest(
+  req: Request,
+  res: Response,
+  controllerId: string,
+  gatewayName: string,
+  subPath: string,
+  grant: GatewayAuthorizationGrant,
+  preview: GatewayAuthorizationGrant['preview'],
+): Promise<void> {
+  const startedAt = Date.now();
+  const port = grant.gateway.port;
   const requestId = crypto.randomUUID();
+  const upstreamPath = `${subPath}${(() => {
+    const query = stripInternalQuery(rawQuery(req));
+    return query ? `?${query}` : '';
+  })()}`;
+
+  const headers = sanitizeUpstreamHeaders(req.headers, { preview: Boolean(preview) });
 
   const bodyChunks: Buffer[] = [];
   for await (const chunk of req) {
@@ -79,41 +170,43 @@ router.all('/gateway/:controllerId/:name/{*path}', async (req: Request, res: Res
     requestId,
     controllerId,
     port,
-    path: subPath,
+    path: upstreamPath,
     method: req.method,
-    headers: req.headers,
-    body,
+    headers,
+    ...(body !== undefined ? { body } : {}),
   };
 
-  const responsePromise = new Promise<{ status: number; headers: Record<string, string>; body: string } | null>((resolve) => {
-    const timeout = setTimeout(() => resolve(null), PROXY_TIMEOUT_MS);
+  const responsePromise = new Promise<GatewayProxyResponse | null>((resolve) => {
+    let settled = false;
+    const finish = (value: GatewayProxyResponse | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      gatewayResponseSubscriber.off('message', onMessage);
+      resolve(value);
+    };
+    const timeout = setTimeout(() => finish(null), GATEWAY_TIMEOUT_MS);
+    timeout.unref?.();
 
     const onMessage = (channel: string, message: string) => {
       if (channel !== RESPONSE_CHANNEL) return;
       try {
-        const data = JSON.parse(message) as { requestId: string; statusCode: number; headers: Record<string, string>; body: string; _meta?: unknown };
-        if (data.requestId === requestId) {
-          clearTimeout(timeout);
-          gatewayResponseSubscriber.off('message', onMessage);
-          // 回程对称提取（contracts/mcp-forward-redis.md §7）：以回包 `_meta.traceparent` 为父链路
-          // 开 handle span，补齐 dispatch → 回包双向传播；`_meta` 缺失/非法时容忍（回退根链路）。
-          const parent = extractTraceparent(data._meta);
-          void withSpan(
-            `${RESPONSE_CHANNEL} handle`,
-            { 'messaging.destination.name': RESPONSE_CHANNEL, requestId },
-            () => {
-              resolve({ status: data.statusCode, headers: data.headers, body: data.body });
-            },
-            { parent },
-          );
-        }
+        const data = JSON.parse(message) as GatewayProxyResponse;
+        if (data.requestId !== requestId) return;
+        const parent = extractTraceparent(data._meta);
+        void withSpan(
+          `${RESPONSE_CHANNEL} handle`,
+          { 'messaging.destination.name': RESPONSE_CHANNEL, requestId },
+          () => {
+            finish(data);
+          },
+          { parent },
+        );
       } catch {
         // ignore parse errors
       }
     };
-
     gatewayResponseSubscriber.on('message', onMessage);
-    timeout.unref?.();
   });
 
   await publish(COMMAND_CHANNEL, command);
@@ -124,20 +217,173 @@ router.all('/gateway/:controllerId/:name/{*path}', async (req: Request, res: Res
     return;
   }
 
-  if (proxyResponse.headers) {
-    for (const [key, value] of Object.entries(proxyResponse.headers)) {
-      if (key.toLowerCase() !== 'transfer-encoding') {
-        res.setHeader(key, value);
-      }
-    }
+  const rawBody = proxyResponse.body
+    ? Buffer.from(proxyResponse.body, 'base64')
+    : Buffer.alloc(0);
+  if (rawBody.byteLength > config.gatewayMaxResponseBytes) {
+    logger.warn(
+      {
+        controllerId,
+        gatewayName,
+        requestId,
+        bodyBytes: rawBody.byteLength,
+        maxResponseBytes: config.gatewayMaxResponseBytes,
+      },
+      'gateway proxy response exceeds limit',
+    );
+    res.status(502).json({ error: 'Bad gateway' });
+    return;
   }
 
-  res.status(proxyResponse.status);
-  if (proxyResponse.body) {
-    res.send(Buffer.from(proxyResponse.body, 'base64'));
-  } else {
-    res.end();
+  const responseHeaders: HeaderMap = {};
+  for (const [key, value] of Object.entries(proxyResponse.headers ?? {})) {
+    if (value !== undefined) responseHeaders[key.toLowerCase()] = value;
   }
+  const statusCode = proxyResponse.statusCode;
+
+  if (preview) {
+    if (isInjectableHtmlResponse(statusCode, responseHeaders, rawBody)) {
+      const decoded = decodeHtmlBodyIfCompressed(responseHeaders, rawBody);
+      if (decoded && isInjectableHtmlResponse(statusCode, decoded.headers, decoded.buffer)) {
+        const injected = injectInspectorScript(decoded.buffer.toString('utf8'), {
+          token: preview.previewNonce,
+          basePath: preview.basePath,
+          version: ZAG_INSPECTOR_VERSION,
+        });
+        const outBuffer = Buffer.from(injected, 'utf8');
+        const rewritten = rewritePreviewHeaders(decoded.headers, outBuffer.byteLength, {
+          decompressed: decoded.decompressed,
+        });
+        sendProxyResponse(res, statusCode, rewritten, outBuffer);
+        logger.debug(
+          {
+            controllerId,
+            gatewayName,
+            injected: true,
+            durationMs: Date.now() - startedAt,
+          },
+          'gateway preview html processed',
+        );
+        return;
+      }
+      logger.debug(
+        {
+          controllerId,
+          gatewayName,
+          injected: false,
+          skipReason: decoded ? 'too_large' : 'decompress_failed',
+          durationMs: Date.now() - startedAt,
+        },
+        'gateway preview html skipped',
+      );
+    }
+    // 非 HTML / 跳过注入：原样透传，零改写
+    sendProxyResponse(res, statusCode, responseHeaders, rawBody);
+    return;
+  }
+
+  // 普通访问：原样透传，零注入、零安全头改写
+  sendProxyResponse(res, statusCode, responseHeaders, rawBody);
+}
+
+function gatewayLocation(controllerId: string, name: string, rawQueryString: string): string {
+  const base = `/api/gateway/${encodeURIComponent(controllerId)}/${encodeURIComponent(name)}/`;
+  return rawQueryString ? `${base}?${rawQueryString}` : base;
+}
+
+// 静态桥接脚本端点（仅登录态鉴权，无 controllerId）
+router.get('/gateway-assets/zag-inspector.js', async (req: Request, res: Response) => {
+  const currentUser = await authenticateExpressUser(req);
+  if (!currentUser) {
+    res.status(401).json({ error: 'Not authenticated' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.status(200);
+  res.end(ZAG_INSPECTOR_SCRIPT);
+});
+
+// 无尾斜杠根路径：GET/HEAD 鉴权/授权/网关检查通过后 302 归一；非 GET/HEAD 直接按 / 代理
+router.all('/gateway/:controllerId/:name', async (req: Request, res: Response, next) => {
+  // Express 默认对尾斜杠非严格匹配：带尾斜杠的根路径交给通配路由处理
+  if (req.path.length > 1 && req.path.endsWith('/')) {
+    next();
+    return;
+  }
+  const currentUser = await authenticateExpressUser(req);
+  if (!currentUser) {
+    res.status(401).json({ error: 'Not authenticated' });
+    return;
+  }
+  const controllerId = String(req.params.controllerId);
+  const name = String(req.params.name);
+  const previewParams = extractPreviewParams(req);
+  let grant: GatewayAuthorizationGrant;
+  try {
+    grant = await authorizeControllerGatewayAccess({
+      user: currentUser,
+      controllerId,
+      gatewayName: name,
+      workspaceHeader: headerValue(req, 'x-workspace-id'),
+      previewFlag: previewParams.previewFlag,
+      previewToken: previewParams.previewToken,
+    });
+  } catch (err) {
+    sendAccessError(res, err);
+    return;
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    res.redirect(302, gatewayLocation(controllerId, name, rawQuery(req)));
+    return;
+  }
+  await forwardProxyRequest(
+    req,
+    res,
+    controllerId,
+    name,
+    '/',
+    grant,
+    previewParams.previewFlag ? grant.preview : null,
+  );
+});
+
+router.all('/gateway/:controllerId/:name/{*path}', async (req: Request, res: Response) => {
+  const currentUser = await authenticateExpressUser(req);
+  if (!currentUser) {
+    res.status(401).json({ error: 'Not authenticated' });
+    return;
+  }
+  const controllerId = String(req.params.controllerId);
+  const name = String(req.params.name);
+  const subPath = buildSubPath((req.params as Record<string, unknown>).path);
+  const previewParams = extractPreviewParams(req);
+  let grant: GatewayAuthorizationGrant;
+  try {
+    grant = await authorizeControllerGatewayAccess({
+      user: currentUser,
+      controllerId,
+      gatewayName: name,
+      workspaceHeader: headerValue(req, 'x-workspace-id'),
+      previewFlag: previewParams.previewFlag,
+      previewToken: previewParams.previewToken,
+    });
+  } catch (err) {
+    sendAccessError(res, err);
+    return;
+  }
+
+  await forwardProxyRequest(
+    req,
+    res,
+    controllerId,
+    name,
+    subPath,
+    grant,
+    previewParams.previewFlag ? grant.preview : null,
+  );
 });
 
 export const gatewayProxyRouter = router;

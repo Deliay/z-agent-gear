@@ -1,6 +1,6 @@
 import type { PreviewTab } from '../../../stores/preview';
 import type { SessionReviewStatus } from '../../../graphql/preview';
-import { GitBranch, GitPullRequest } from 'lucide-react';
+import { AppWindow, GitBranch, GitPullRequest } from 'lucide-react';
 import { REVIEW_STATUS_CLASSES } from './review-status';
 
 /**
@@ -30,6 +30,7 @@ function tabLabel(tab: PreviewTab): string {
   if (tab.kind === 'pr') return 'PR';
   // 终端 Tab 使用独立序号标题（终端 1 / 终端 2）
   if (tab.kind === 'terminal') return tab.title;
+  if (tab.kind === 'app') return tab.gatewayName ? `应用预览 · ${tab.gatewayName}` : '应用预览';
   const name = tab.filePath.split('/').pop() ?? tab.filePath;
   return name;
 }
@@ -55,6 +56,7 @@ export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, o
                 <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
               )}
               {tab.kind === 'git' && <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />}
+              {tab.kind === 'app' && <AppWindow className="size-3.5 shrink-0" aria-hidden="true" />}
               {tab.kind === 'pr' && <GitPullRequest className="size-3.5 shrink-0" aria-hidden="true" />}
               {tab.kind === 'review' && (
                 <span

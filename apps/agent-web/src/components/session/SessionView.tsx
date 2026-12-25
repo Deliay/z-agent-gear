@@ -12,6 +12,7 @@ import {
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
   SESSION_GIT_STATUS,
+  GET_GATEWAYS,
   GET_MODELS,
 } from '../../graphql/queries';
 import {
@@ -73,6 +74,8 @@ import type {
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
   SessionPtyTokenData,
+  GatewayData,
+  GetGatewaysQuery,
   GetModelsQuery,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
@@ -98,12 +101,14 @@ import { threadToMarkdown, downloadThreadMarkdown } from '../../lib/export-threa
 import { collectFullHistory } from '../../lib/session-messages';
 import { PreviewPane } from './preview/PreviewPane';
 import { destroyPreviewStore, getPreviewStore } from '../../stores/preview';
-import { getPromptComposer, destroyPromptComposer } from '../../stores/prompt-composer';
+import { getPromptComposer, destroyPromptComposer, type ComposerPart } from '../../stores/prompt-composer';
 import { useSessionQueue, destroySessionQueue } from '../../stores/session-queue';
 import { getSplitMode, setSplitMode, type SplitMode } from '../../lib/split-prefs';
 import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
-import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
+import { checkPartSizes, mergeText, nextPartId, type PromptPart } from '../../lib/preview/prompt-parts';
+import { useHomeOverview } from '../../stores/homeOverview';
+import { useWorkspaceAccess } from '../../stores/workspace';
 import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
@@ -121,7 +126,6 @@ import { TerminalStreamContext } from './terminal-stream-context';
 import BotSessionControls from '../bot/BotSessionControls';
 import { GET_BOT } from '../../graphql/bot';
 import type { BotData, GetBotQuery } from '../../graphql/types';
-import { useWorkspaceAccess } from '../../stores/workspace';
 
 interface AcpMessage {
   id: string;
@@ -418,17 +422,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [terminalTabCount, setTerminalTabCount] = useState(0);
   const terminalTokensRef = useRef<Record<string, SessionPtyTokenData>>({});
 
-  // 批注回传 → 提示词片段区（来源徽标 origin）
-  const handleAnnotation = useCallback((batch: AnnotationBatch) => {
-    if (batch.comments.length === 0 && !batch.summary) return;
-    getPromptComposer(id).appendPart({
-      id: `ann-${Date.now()}`,
-      type: 'text',
-      text: annotationsToPartText(batch),
-      origin: batch,
-    });
-    toast.success('批注已回传到输入区');
-  }, [id]);
+  // 批注回传 → 提示词片段区（来源徽标 origin）；应用预览来源的状态化回传见下方 capabilities 之后的 handleAnnotation
 
   // A2：Review 标签状态色 + 当前会话触达数据源
   // （session_review_* SSE 即时 + sessionReviews 15s 轮询兜底；Apollo v4 无 onCompleted，改由 data + useEffect 同步）
@@ -622,12 +616,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     };
   }, [id, isMobile, wideEnoughForHorizontal, refetchReviewStatuses, refetchInteractions]);
 
-  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
+  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更 / 应用预览标签后回退 chat
   const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
     const store = getPreviewStore(id);
     const hasTransientTab = (): boolean =>
-      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git');
+      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git' || tab.kind === 'app');
     setHasPreviewTab(hasTransientTab());
     return store.subscribe(() => {
       setHasPreviewTab(hasTransientTab());
@@ -854,6 +848,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     pollInterval: 10000,
   });
 
+  const { data: homeOverviewData, loading: homeOverviewLoading, refetch: refetchHomeOverview } = useHomeOverview();
   // Bot 会话在通用会话页同样展示 Bot 顶栏与记忆入口（/bots/:id/chat 已注入 props 时跳过查询）
   const sessionBotId = sessionData?.session?.botId ?? null;
   const { data: botData } = useQuery<GetBotQuery>(GET_BOT, {
@@ -877,6 +872,45 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
+  const imageBlocked = capabilities.isBlocked('prompt.image');
+
+  // 批注回传 → 提示词片段区（来源徽标 origin）：应用预览按裁决 C2/C10 追加结构化文本 + 可选局部截图
+  const handleAnnotation = useCallback((batch: AnnotationBatch) => {
+    if (batch.comments.length === 0 && !batch.summary) return;
+    const composer = getPromptComposer(id);
+    composer.appendPart({
+      id: `ann-${Date.now()}`,
+      type: 'text',
+      text: annotationsToPartText(batch),
+      origin: batch,
+    });
+    let sizeDegraded = false;
+    if (batch.target.source === 'app' && !imageBlocked) {
+      for (const comment of batch.comments) {
+        if (comment.anchor.kind !== 'app') continue;
+        const screenshot = comment.anchor.screenshot;
+        if (!screenshot || !screenshot.data) continue;
+        const imagePart: ComposerPart = {
+          id: nextPartId('img'),
+          type: 'image',
+          data: screenshot.data,
+          mimeType: screenshot.mimeType,
+          name: `元素截图-${comment.anchor.tagName || 'element'}`,
+          origin: batch,
+        };
+        const nextParts = [...composer.getSnapshot().parts, imagePart];
+        if (!checkPartSizes(nextParts as PromptPart[]).ok) {
+          sizeDegraded = true;
+          continue;
+        }
+        composer.appendPart(imagePart);
+      }
+    }
+    if (sizeDegraded) {
+      toast.warning('部分元素截图超过附件总体积上限，已仅插入文本上下文');
+    }
+    toast.success(batch.target.source === 'app' ? '已插入到输入框' : '批注已回传到输入区');
+  }, [id, imageBlocked]);
 
   // 分叉来源标题（仅分叉会话）；源会话不可读时降级为「分叉自 会话」徽标
   const forkedFromSessionId = sessionData?.session?.forkedFromSessionId ?? null;
@@ -1959,6 +1993,99 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     (c) => c.id === sessionData?.session?.controllerId,
   );
   const controllerOnline = sessionController?.status === 'online';
+  const sessionControllerId = sessionData?.session?.controllerId ?? '';
+  const [refreshedGateways, setRefreshedGateways] = useState<{
+    controllerId: string;
+    gateways: GatewayData[];
+    /** 刷新时 HOME_OVERVIEW 网关签名：后续聚合内容变化即失效本地快照，避免陈旧覆盖 */
+    homeSignature: string;
+  } | null>(null);
+  const homeControllerGateways = (controllerId: string): GatewayData[] =>
+    homeOverviewData?.controllers.find((controller) => controller.id === controllerId)?.gateways.gateways ?? [];
+  const gatewaySignature = (list: GatewayData[]): string =>
+    list
+      .map((gateway) => `${gateway.id}:${gateway.name}:${gateway.port}:${gateway.status}`)
+      .sort()
+      .join('|');
+  // HOME_OVERVIEW 网关列表有变化（其他端新建/删除/轮询刷新）时丢弃本地按需刷新快照
+  useEffect(() => {
+    if (!refreshedGateways || refreshedGateways.controllerId !== sessionControllerId) return;
+    const homeGateways = homeControllerGateways(sessionControllerId);
+    if (homeGateways.length === 0 && refreshedGateways.gateways.length === 0) return;
+    if (!homeOverviewData) return;
+    if (gatewaySignature(homeGateways) !== refreshedGateways.homeSignature) {
+      setRefreshedGateways(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeOverviewData, refreshedGateways, sessionControllerId]);
+  // 活跃端口网关：优先复用 HOME_OVERVIEW 同源聚合（零额外轮询），新建/切换后按需 GET_GATEWAYS 刷新
+  const activeGateways: GatewayData[] = useMemo(() => {
+    const homeGateways = homeControllerGateways(sessionControllerId);
+    const refreshed =
+      refreshedGateways?.controllerId === sessionControllerId ? refreshedGateways.gateways : undefined;
+    const list = refreshed ?? homeGateways;
+    return list.filter((gateway) => gateway.status === 'active');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeOverviewData, refreshedGateways, sessionControllerId]);
+  const activeGatewayCount = activeGateways.length;
+  const refreshGateways = useCallback(async () => {
+    if (!sessionControllerId) return;
+    const signatureBefore = gatewaySignature(homeControllerGateways(sessionControllerId));
+    try {
+      const result = await client.query<GetGatewaysQuery>({
+        query: GET_GATEWAYS,
+        variables: { controllerId: sessionControllerId },
+        fetchPolicy: 'network-only',
+      });
+      const list = result.data?.gateways.gateways;
+      if (Array.isArray(list)) {
+        setRefreshedGateways({
+          controllerId: sessionControllerId,
+          gateways: list,
+          homeSignature: signatureBefore,
+        });
+      }
+    } catch (error) {
+      logger.error({ err: error, controllerId: sessionControllerId }, 'Failed to refresh gateways');
+    }
+    if (refetchHomeOverview) {
+      try {
+        await refetchHomeOverview();
+      } catch {
+        /* 首页聚合刷新失败不阻断预览侧新网关数据 */
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, homeOverviewData, refetchHomeOverview, sessionControllerId]);
+  // 「应用预览」入口：单例页签幂等打开/激活，chat 态按宽度临时分屏（不写偏好）
+  const handleOpenAppPreview = useCallback(() => {
+    const store = getPreviewStore(id);
+    const existing = store.getSnapshot().tabs.find((tab) => tab.kind === 'app');
+    if (existing) {
+      const targetGateway = existing.controllerId === sessionControllerId
+        ? undefined
+        : activeGateways[0]?.name ?? null;
+      if (existing.controllerId === sessionControllerId) {
+        store.openAppPreview({ controllerId: sessionControllerId });
+      } else {
+        store.openAppPreview({
+          controllerId: sessionControllerId,
+          gatewayName: targetGateway,
+          path: '/',
+        });
+      }
+    } else {
+      store.openAppPreview({
+        controllerId: sessionControllerId,
+        gatewayName: activeGateways[0]?.name ?? null,
+        path: '/',
+      });
+    }
+    if (splitMode === 'chat') {
+      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+      setTempSplit(true);
+    }
+  }, [id, sessionControllerId, activeGateways, splitMode, wideEnoughForHorizontal]);
   const hostedModelLabel = isHosted
     ? (sessionModelName ?? botDefaultModel?.name ?? (resolvedBot ? '默认模型' : null))
     : null;
@@ -1985,6 +2112,20 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       ? null
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
+  const sessionReadOnlyReason: string | null = readOnly
+    ? '会话只读'
+    : status === 'ended'
+      ? '会话已结束'
+      : workspaceReadOnly
+        ? '当前工作区只读'
+        : null;
+  const previewWriteDisabled = sessionReadOnlyReason != null;
+  const previewWriteDisabledReason = sessionReadOnlyReason
+    ? `${sessionReadOnlyReason}，无法插入对话框`
+    : undefined;
+  const previewNewGatewayDisabledReason = sessionReadOnlyReason
+    ? `${sessionReadOnlyReason}，无法新建端口映射`
+    : undefined;
   // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
   const ptyAvailable = sessionData?.session?.ptyAvailable === true;
 
@@ -2269,6 +2410,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         ptyAvailable={isHosted ? undefined : ptyAvailable}
         onOpenTerminal={isHosted ? undefined : handleOpenTerminal}
         terminalOpening={isHosted ? false : openingTerminal}
+        activeGatewayCount={isHosted ? 0 : activeGatewayCount}
+        onOpenAppPreview={isHosted ? undefined : handleOpenAppPreview}
       />
       <ReviewRecordsDialog
         open={reviewRecordsOpen}
@@ -2435,7 +2578,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             reviewStatuses={reviewStatuses}
             onReviewStatusChange={handleReviewStatusChange}
             onBackToSession={handleBackToSessionFromReview}
-            readOnly={isGitWriteDisabled(readOnly, status)}
+            readOnly={isGitWriteDisabled(readOnly, status) || workspaceReadOnly}
             readOnlyReason={readOnlyReason}
             sessionStatus={status}
             sessionControllerId={sessionData?.session?.controllerId ?? null}
@@ -2450,6 +2593,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             onNewTerminal={isHosted ? undefined : handleNewTerminal}
             terminalLimitReached={terminalTabCount >= 2}
             onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+            controllerId={sessionControllerId}
+            controllerOnline={controllerOnline}
+            activeGateways={isHosted ? [] : activeGateways}
+            gatewaysLoading={!isHosted && homeOverviewLoading && !homeOverviewData && activeGateways.length === 0}
+            onGatewaysChanged={refreshGateways}
+            imageBlocked={imageBlocked}
+            insertDisabled={previewWriteDisabled}
+            insertDisabledReason={previewWriteDisabledReason}
+            newGatewayDisabledReason={previewNewGatewayDisabledReason}
             hosted={isHosted}
           />
         </div>

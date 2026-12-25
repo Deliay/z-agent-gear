@@ -17,6 +17,14 @@ export const gatewayTypeDefs = `#graphql
     limit: Int!
   }
 
+  type GatewayPreviewToken {
+    token: String!
+    previewNonce: String!
+    basePath: String!
+    endpoint: String!
+    expiresAt: String!
+  }
+
   extend type Query {
     gateways(controllerId: ID!): GatewayList!
   }
@@ -24,5 +32,10 @@ export const gatewayTypeDefs = `#graphql
   extend type Mutation {
     createGateway(controllerId: ID!, name: String!, port: Int!): Gateway!
     deleteGateway(controllerId: ID!, name: String!): Boolean!
+    createGatewayPreviewToken(
+      sessionId: ID
+      controllerId: ID!
+      gatewayName: String!
+    ): GatewayPreviewToken!
   }
 `;

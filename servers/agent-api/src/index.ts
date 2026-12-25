@@ -19,6 +19,7 @@ import { compressionMiddleware } from './middleware/compression.js';
 import { getRedisClient } from './middleware/redis.js';
 import { sessionStreamRouter } from './routes/session-stream.js';
 import { gatewayProxyRouter } from './routes/gateway-proxy.js';
+import { handleGatewayWsUpgrade } from './routes/gateway-ws-proxy.js';
 import { githubRouter } from './routes/github.js';
 import { internalCloudHostRouter } from './routes/internal-cloud-host.js';
 import { internalCloudStorageRouter } from './routes/internal-cloud-storage.js';
@@ -137,6 +138,8 @@ app.use(cookieParser());
 // 事件回调需读取原始报文验签：必须在全局 express.json() 之前挂载
 app.use('/api', eventCallbackRouter);
 app.use('/api', githubWebhookRouter);
+// 端口网关代理：必须在全局 express.json() 之前挂载，避免消费被代理 POST JSON 请求体流（Issue #891 §5.2）
+app.use('/api', gatewayProxyRouter);
 app.use('/api', automationWebhookRouter);
 // 图片提示词片段（合计 ≤10MB，base64 ≈13.4MB）需要放宽 body 上限（裁决 8 / F22）；
 // webhook/事件回调路由在其之前挂载、读原始报文验签，不受影响。
@@ -227,7 +230,6 @@ app.use('/graphql', async (req, res, next) => {
 app.use('/graphql', yoga);
 
 app.use('/api', sessionStreamRouter);
-app.use('/api', gatewayProxyRouter);
 app.use('/api', githubRouter);
 app.use('/api', authOauthRouter);
 app.use('/internal/cloud-hosts', internalCloudHostRouter);
@@ -477,7 +479,7 @@ async function start() {
     process.exit(0);
   });
 
-  app.listen(config.port, () => {
+  const server = app.listen(config.port, () => {
     logger.info({ port: config.port }, 'Agent Gear API running');
     // 多租户一期：启动后轻量异步自检（不阻塞对外服务，异常仅告警）
     scheduleTenantSelfCheck();
@@ -492,6 +494,22 @@ async function start() {
       intervalMs: config.sessionReviewSweepIntervalMs,
       batchSize: config.sessionReviewSweepBatchSize,
     });
+  });
+  // 端口网关 WebSocket / HMR Upgrade 透传（Issue #891）
+  server.on('upgrade', (req, socket, head) => {
+    // 原始 Upgrade socket 在任何异步鉴权前先绑定 error 守卫，防止客户端 RST 触发未捕获异常
+    socket.on('error', (err: Error) => {
+      logger.warn({ err }, 'gateway ws upgrade socket error');
+      socket.destroy();
+    });
+    void handleGatewayWsUpgrade(req, socket, head)
+      .then((handled) => {
+        if (!handled) socket.destroy();
+      })
+      .catch((err: unknown) => {
+        logger.warn({ err }, 'gateway ws upgrade handler failed');
+        socket.destroy();
+      });
   });
 }
 

@@ -782,6 +782,10 @@ export function connectToServer(
       platform: platform(),
       ptyAvailable: ptyManager.isAvailable(),
     };
+    // 仅标准 controller-api 连接上报端口网关连接级能力（云容器 /worker 连接按既有惯例保持兼容）
+    if (options?.handleWorkload !== true) {
+      registerPayload.gatewayCapabilities = { concurrentHttp: true, wsProxy: true };
+    }
     if (scopeManager) {
       try {
         registerPayload.resourceScopeCapabilities = await scopeManager.getCapabilities();
@@ -2732,6 +2736,37 @@ export function connectToServer(
   socket.on('port-forward:close', (data: { tunnelId: string }) => {
     log.info({ event: 'gateway_tunnel_close', tunnelId: data.tunnelId }, 'gateway tunnel close');
     gatewayManager.closeTunnel(data.tunnelId);
+  });
+
+  // 新版并发 HTTP 与 WS/HMR 透传（Issue #891）
+  socket.on('port-forward:http:request', (data: {
+    requestId: string;
+    port: number;
+    method: string;
+    path: string;
+    headers?: unknown;
+    body?: string;
+  }) => {
+    gatewayManager.handleHttpRequest(data, socket);
+  });
+
+  socket.on('port-forward:ws:open', (data: {
+    streamId: string;
+    port: number;
+    path: string;
+    headers?: unknown;
+    protocols?: unknown;
+  }) => {
+    gatewayManager.handleWsOpen(data, socket);
+  });
+
+  // 高频帧流通道不逐条打日志/开 span（与 port-forward:data 同口径）
+  socket.on('port-forward:ws:data', (data: { streamId: string; data: string; isBinary?: boolean }) => {
+    gatewayManager.handleWsData(data);
+  });
+
+  socket.on('port-forward:ws:close', (data: { streamId: string; code?: number; reason?: string }) => {
+    gatewayManager.handleWsClose(data);
   });
 
   socket.on('acp:permission:response', (data: {
