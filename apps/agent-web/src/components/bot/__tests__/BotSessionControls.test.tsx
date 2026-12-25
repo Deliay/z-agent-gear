@@ -137,4 +137,18 @@ describe('BotSessionControls', () => {
     fireEvent.click(screen.getByTestId('bot-memory-button'));
     expect(screen.getByTestId('drawer-stub')).toBeInTheDocument();
   });
+
+  it('发送前唤醒/准备进度在 Bot 顶栏展示，并禁用新建会话', () => {
+    render(
+      <BotSessionControls
+        bot={bot()}
+        sessionId="sess-4"
+        preparingLabel="正在唤醒云电脑…"
+        newSessionStarting
+        onNewSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('bot-controls-preparing')).toHaveTextContent('正在唤醒云电脑…');
+    expect(screen.getByTestId('bot-new-session-button')).toBeDisabled();
+  });
 });

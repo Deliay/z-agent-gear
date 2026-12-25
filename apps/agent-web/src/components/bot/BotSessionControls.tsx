@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import BotMemoryDrawer from '@/components/bot/BotMemoryDrawer';
 import BotDistillDialog from '@/components/bot/BotDistillDialog';
 import type { BotData } from '@/graphql/types';
+import { isImageAvatar } from '@/lib/bot-avatar';
 
 export interface BotSessionControlsProps {
   bot: BotData;
@@ -14,6 +15,8 @@ export interface BotSessionControlsProps {
   /** 新建 Bot 会话（BotChatPage 注入） */
   onNewSession?: () => void;
   newSessionStarting?: boolean;
+  /** 发送前准备/云电脑唤醒进度提示（BotChatPage 注入） */
+  preparingLabel?: string | null;
 }
 
 /** Bot 对话顶栏集成：Bot 身份徽标 + 记忆抽屉 + 沉淀弹窗 + 项目绑定信息。 */
@@ -23,6 +26,7 @@ export default function BotSessionControls({
   readOnly = false,
   onNewSession,
   newSessionStarting = false,
+  preparingLabel = null,
 }: BotSessionControlsProps) {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [distillOpen, setDistillOpen] = useState(false);
@@ -40,7 +44,7 @@ export default function BotSessionControls({
       data-testid="bot-session-controls"
       className="flex min-w-0 flex-wrap items-center gap-1.5"
     >
-      {bot.avatar ? (
+      {isImageAvatar(bot.avatar) ? (
         <img
           src={bot.avatar}
           alt=""
@@ -97,6 +101,19 @@ export default function BotSessionControls({
             </p>
           </div>
         </details>
+      )}
+      {preparingLabel && (
+        <span
+          role="status"
+          data-testid="bot-controls-preparing"
+          className="inline-flex min-w-0 shrink items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs text-warning-text"
+        >
+          <span
+            aria-hidden="true"
+            className="size-3 shrink-0 rounded-full border-2 border-warning/40 border-t-warning motion-safe:animate-spin"
+          />
+          <span className="min-w-0 truncate">{preparingLabel}</span>
+        </span>
       )}
       <span className="mx-0.5 hidden h-4 w-px bg-border/60 sm:inline-block" aria-hidden="true" />
       {onNewSession && (

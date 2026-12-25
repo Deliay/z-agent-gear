@@ -1,7 +1,8 @@
 import { BookOpen, Bot as BotIcon, Pencil, Play, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import type { BotData } from '@/graphql/types';
+import type { BotData, BotToolGroupMetaData } from '@/graphql/types';
+import { isImageAvatar } from '@/lib/bot-avatar';
 
 export interface BotDetailHeaderProps {
   bot: BotData;
@@ -11,6 +12,10 @@ export interface BotDetailHeaderProps {
   onEdit: () => void;
   onDelete: () => void;
   onOpenKnowledgeBase?: () => void;
+  /** 工具组元数据（用于将 enabledToolGroups 展示为可读名称） */
+  toolGroups?: BotToolGroupMetaData[];
+  /** 默认模型展示名（GET_MODELS 解析；缺省回退 defaultModelId） */
+  defaultModelName?: string | null;
 }
 
 function formatTime(iso: string | null | undefined): string {
@@ -29,8 +34,13 @@ export default function BotDetailHeader({
   onEdit,
   onDelete,
   onOpenKnowledgeBase,
+  toolGroups = [],
+  defaultModelName = null,
 }: BotDetailHeaderProps) {
   const projectOffline = bot.scope === 'PROJECT' && bot.controllerOnline === false;
+  const toolGroupLabels = bot.enabledToolGroups.map(
+    (key) => toolGroups.find((group) => group.key === key)?.label ?? key,
+  );
   const startDisabled = readOnly && bot.scope === 'PROJECT';
 
   return (
@@ -40,7 +50,7 @@ export default function BotDetailHeader({
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          {bot.avatar ? (
+          {isImageAvatar(bot.avatar) ? (
             <img
               src={bot.avatar}
               alt=""
@@ -169,6 +179,68 @@ export default function BotDetailHeader({
           全局工作区为只读状态：可查看 Bot 配置与记忆，但无法编辑、删除或沉淀写入。
         </p>
       )}
+
+      <section
+        data-testid="bot-config-summary"
+        className="min-w-0 space-y-2 rounded-md border border-border bg-muted/30 p-3"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <div className="min-w-0" data-testid="bot-default-harness">
+            默认 Harness：
+            <span className="font-medium text-foreground">
+              {bot.defaultHarnessKey || '使用默认 Harness'}
+            </span>
+          </div>
+          <div className="min-w-0" data-testid="bot-default-model">
+            默认模型：
+            <span className="font-medium text-foreground">
+              {defaultModelName || bot.defaultModelId || '使用默认模型'}
+            </span>
+          </div>
+          <div className="min-w-0" data-testid="bot-default-mode">
+            默认模式：
+            <span className="font-medium text-foreground">
+              {bot.defaultModeId || '使用默认模式'}
+            </span>
+          </div>
+          <div className="min-w-0" data-testid="bot-auto-distill-status">
+            自动沉淀记忆：
+            <span className="font-medium text-foreground">
+              {bot.autoDistillMemory ? '已开启' : '已关闭'}
+            </span>
+          </div>
+          {bot.scope === 'PROJECT' && (
+            <div className="min-w-0" data-testid="bot-auto-wake-status">
+              自动唤醒云电脑：
+              <span className="font-medium text-foreground">
+                {bot.autoWakeCloudHost ? '已开启' : '已关闭'}
+              </span>
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <span>启用工具组</span>
+            <span
+              data-testid="bot-tool-group-count"
+              className="rounded-full bg-muted px-1.5 py-0.5 font-medium tabular-nums text-muted-foreground"
+            >
+              {bot.enabledToolGroups.length}
+            </span>
+          </div>
+          {toolGroupLabels.length > 0 ? (
+            <div className="flex min-w-0 flex-wrap gap-1.5" data-testid="bot-tool-group-summary">
+              {bot.enabledToolGroups.map((key, index) => (
+                <Badge key={key} variant="secondary" size="sm" className="px-1.5 text-xs">
+                  {toolGroupLabels[index]}
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">未启用工具组</p>
+          )}
+        </div>
+      </section>
     </header>
   );
 }

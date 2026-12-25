@@ -107,6 +107,8 @@ export default function WorkspaceBotMemoryPanel({
   const [olderEvents, setOlderEvents] = useState<WorkspaceBotMemoryEventData[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const initialEventsLoadedRef = useRef(false);
+  const lastRequestedBeforeRef = useRef<string | null>(null);
 
   useEffect(() => {
     draftDirtyRef.current = draftDirty;
@@ -122,10 +124,12 @@ export default function WorkspaceBotMemoryPanel({
     baselineVersionRef.current = memory.version;
   }, [memory]);
 
+  // 仅首屏数据到达时依据首页长度初始化 hasMore；后续只按实际返回页长度更新（避免 olderEvents 变化反复置回 true）
   useEffect(() => {
-    if (events.length >= EVENT_PAGE_SIZE) setHasMore(true);
-    else if (olderEvents.length === 0) setHasMore(false);
-  }, [events.length, olderEvents.length]);
+    if (!eventsData || initialEventsLoadedRef.current) return;
+    initialEventsLoadedRef.current = true;
+    setHasMore(eventsData.workspaceBotMemoryEvents.length >= EVENT_PAGE_SIZE);
+  }, [eventsData]);
 
   const previousBotIdRef = useRef(bot.id);
   useEffect(() => {
@@ -139,7 +143,12 @@ export default function WorkspaceBotMemoryPanel({
     setSummary('');
     setDraft('');
     setDraftDirty(false);
+    draftDirtyRef.current = false;
     baselineVersionRef.current = null;
+    initialEventsLoadedRef.current = false;
+    lastRequestedBeforeRef.current = null;
+    setHasMore(false);
+    setLoadingMore(false);
   }, [bot.id]);
 
   const displayEvents = useMemo(() => {
@@ -188,36 +197,61 @@ export default function WorkspaceBotMemoryPanel({
 
   const handleRevert = async () => {
     if (!rollbackTarget || readOnly || reverting) return;
+    const targetVersion = rollbackTarget.version;
     setActionError(null);
     try {
-      await revertMemory({
-        variables: { botId: bot.id, targetVersion: rollbackTarget.version },
+      const { data } = await revertMemory({
+        variables: { botId: bot.id, targetVersion },
       });
+      const payload = data?.revertWorkspaceBotMemory;
+      if (payload) {
+        // 立即以服务端返回的目标版本内容同步草稿与版本基线，避免 refetch 时序覆盖
+        baselineVersionRef.current = payload.version;
+        setDraft(payload.contentMarkdown);
+        setDraftDirty(false);
+        draftDirtyRef.current = false;
+      } else {
+        setDraftDirty(false);
+        draftDirtyRef.current = false;
+      }
       await Promise.all([refetchMemory(), refetchEvents()]);
-      toast.success(`已回滚到版本 v${rollbackTarget.version}`);
+      toast.success(`已回滚到版本 v${targetVersion}`);
       setRollbackTarget(null);
     } catch (error) {
-      const mapped = mapBotErrorMessage(error instanceof Error ? error.message : '');
+      // 回滚失败保留未保存草稿与脏标记（刷新时不得静默覆盖）
+      const raw =
+        error instanceof Error
+          ? error.message
+          : typeof error === 'string'
+            ? error
+            : String((error as { message?: unknown })?.message ?? '');
+      const mapped = mapBotErrorMessage(raw);
       setActionError(mapped ?? botErrorMessage(error, '回滚记忆失败，请重试'));
       setRollbackTarget(null);
-    } finally {
-      // 回滚后以服务端最新版本重新同步草稿
-      setDraftDirty(false);
     }
   };
 
   const handleLoadMore = async () => {
-    if (loadingMore || displayEvents.length === 0) return;
+    if (loadingMore || !hasMore || displayEvents.length === 0) return;
     const last = displayEvents[displayEvents.length - 1];
+    if (!last || lastRequestedBeforeRef.current === last.id) return;
+    lastRequestedBeforeRef.current = last.id;
     setLoadingMore(true);
     try {
       const result = await fetchMore({
         variables: { botId: bot.id, limit: EVENT_PAGE_SIZE, before: last.id },
       });
       const more = result.data?.workspaceBotMemoryEvents ?? [];
-      setOlderEvents((previous) => [...previous, ...more]);
-      if (more.length < EVENT_PAGE_SIZE) setHasMore(false);
+      setOlderEvents((previous) => {
+        const known = new Set([...events.map((item) => item.id), ...previous.map((item) => item.id)]);
+        return [...previous, ...more.filter((item) => !known.has(item.id))];
+      });
+      // 末页不足一页即无更多；游标已推进，下一页按新末项继续
+      if (more.length < EVENT_PAGE_SIZE) {
+        setHasMore(false);
+      }
     } catch (error) {
+      lastRequestedBeforeRef.current = null;
       toast.error(botErrorMessage(error, '加载历史版本失败，请重试'));
     } finally {
       setLoadingMore(false);

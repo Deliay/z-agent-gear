@@ -170,4 +170,56 @@ describe('BotDistillDialog', () => {
     expect(await screen.findByTestId('bot-distill-error')).toHaveTextContent('余额不足');
     expect(mutationState.fn).toHaveBeenCalledTimes(1);
   });
+
+  it('关闭/重开竞态：旧 preview 请求晚返回不覆盖新预览', async () => {
+    let resolveOld: (value: unknown) => void = () => {};
+    let resolveNew: (value: unknown) => void = () => {};
+    mutationState.fn
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNew = resolve;
+        }),
+      );
+    const { rerender } = render(
+      <BotDistillDialog open onOpenChange={vi.fn()} sessionId="sess-1" bot={bot()} />,
+    );
+    rerender(<BotDistillDialog open={false} onOpenChange={vi.fn()} sessionId="sess-1" bot={bot()} />);
+    rerender(<BotDistillDialog open onOpenChange={vi.fn()} sessionId="sess-1" bot={bot()} />);
+    expect(mutationState.fn).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('bot-distill-loading')).toBeInTheDocument();
+
+    resolveOld({
+      data: {
+        distillBotMemory: {
+          ...previewPayload,
+          proposalId: 'old-proposal',
+          proposedContentMarkdown: '旧预览',
+          diff: '@@ -1,1 +1,2 @@\n 旧\n+旧预览',
+        },
+      },
+    });
+    // 旧请求返回被忽略：仍停留在新请求加载态
+    expect(screen.getByTestId('bot-distill-loading')).toBeInTheDocument();
+    expect(screen.queryByText('旧预览')).toBeNull();
+
+    resolveNew({
+      data: {
+        distillBotMemory: {
+          ...previewPayload,
+          proposalId: 'new-proposal',
+          proposedContentMarkdown: '新预览',
+          diff: '@@ -1,1 +1,2 @@\n 旧\n+新预览',
+        },
+      },
+    });
+    const previews = await screen.findAllByText('新预览');
+    expect(previews.length).toBeGreaterThan(0);
+    expect(previews.every((node) => node.textContent?.includes('新预览'))).toBe(true);
+    expect(screen.queryByText('旧预览')).toBeNull();
+  });
 });

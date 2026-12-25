@@ -2,12 +2,19 @@ import { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import MobileBackButton from '@/components/MobileBackButton';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import BotDetailHeader from '@/components/bot/BotDetailHeader';
 import WorkspaceBotMemoryPanel from '@/components/bot/WorkspaceBotMemoryPanel';
 import ProjectBotMemoryPanel from '@/components/bot/ProjectBotMemoryPanel';
-import { DELETE_BOT, GET_BOT, GET_BOTS } from '@/graphql/bot';
-import type { DeleteBotMutation, GetBotQuery } from '@/graphql/types';
+import { DELETE_BOT, GET_BOT, GET_BOT_TOOL_GROUPS, GET_BOTS } from '@/graphql/bot';
+import { GET_MODELS } from '@/graphql/queries';
+import type {
+  DeleteBotMutation,
+  GetBotQuery,
+  GetBotToolGroupsQuery,
+  GetModelsQuery,
+} from '@/graphql/types';
 import { knowledgeBaseDocHref } from '@/lib/knowledge-base-path';
 import { projectBotKnowledgeBaseId } from '@/lib/repo-knowledge-base';
 import { useWorkspaceAccess } from '@/stores/workspace';
@@ -26,8 +33,19 @@ export default function BotDetailPage() {
     skip: !id,
     fetchPolicy: 'cache-and-network',
   });
+  const { data: toolGroupsData } = useQuery<GetBotToolGroupsQuery>(GET_BOT_TOOL_GROUPS, {
+    fetchPolicy: 'cache-and-network',
+  });
+  const { data: modelsData } = useQuery<GetModelsQuery>(GET_MODELS, {
+    skip: !data?.bot?.defaultModelId,
+    fetchPolicy: 'cache-and-network',
+  });
   const [deleteBot, deleteState] = useMutation<DeleteBotMutation>(DELETE_BOT);
   const bot = data?.bot ?? null;
+  const toolGroups = toolGroupsData?.botToolGroups ?? [];
+  const defaultModelName = bot?.defaultModelId
+    ? (modelsData?.models.find((model) => model.id === bot.defaultModelId)?.name ?? null)
+    : null;
 
   if (loading && !data) {
     return (
@@ -79,6 +97,9 @@ export default function BotDetailPage() {
 
   return (
     <div className="mx-auto min-w-0 max-w-5xl space-y-5 px-4 py-6 sm:px-6" data-testid="bot-detail-page">
+      <div className="md:hidden">
+        <MobileBackButton to="/bots" label="返回 Bot 列表" />
+      </div>
       <BotDetailHeader
         bot={bot}
         readOnly={readOnly}
@@ -87,6 +108,8 @@ export default function BotDetailPage() {
         onEdit={() => navigate(`/bots/${bot.id}/edit`)}
         onDelete={() => setDeleteOpen(true)}
         onOpenKnowledgeBase={kbHref ? () => navigate(kbHref) : undefined}
+        toolGroups={toolGroups}
+        defaultModelName={defaultModelName}
       />
 
       <div className="min-w-0 rounded-lg border border-border bg-card">

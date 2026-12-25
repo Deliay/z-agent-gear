@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { Sparkles } from 'lucide-react';
 import {
@@ -44,8 +44,11 @@ export default function BotDistillDialog({
   const [summary, setSummary] = useState('');
   const [generating, setGenerating] = useState(false);
   const [applying, setApplying] = useState(false);
+  const requestSeq = useRef(0);
 
   const generatePreview = useCallback(async () => {
+    const seq = requestSeq.current + 1;
+    requestSeq.current = seq;
     setGenerating(true);
     setError(null);
     setApplyError(null);
@@ -59,6 +62,7 @@ export default function BotDistillDialog({
           previewOnly: true,
         },
       });
+      if (seq !== requestSeq.current) return;
       const payload = result.data?.distillBotMemory;
       if (!payload) {
         setError('生成记忆预览失败，请重试');
@@ -66,14 +70,16 @@ export default function BotDistillDialog({
         setPreview(payload);
       }
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setError(botErrorMessage(err, '生成记忆预览失败，请重试'));
     } finally {
-      setGenerating(false);
+      if (seq === requestSeq.current) setGenerating(false);
     }
   }, [bot.id, distill, sessionId]);
 
   useEffect(() => {
     if (!open) {
+      requestSeq.current += 1;
       setPreview(null);
       setApplied(null);
       setError(null);
@@ -88,6 +94,7 @@ export default function BotDistillDialog({
 
   const handleConfirm = async () => {
     if (!preview?.proposalId || applying) return;
+    const seq = requestSeq.current;
     setApplying(true);
     setApplyError(null);
     try {
@@ -100,6 +107,7 @@ export default function BotDistillDialog({
           summary: summary.trim() ? summary.trim() : null,
         },
       });
+      if (seq !== requestSeq.current) return;
       const payload = result.data?.distillBotMemory;
       if (!payload) {
         setApplyError('保存记忆失败，请重试');
@@ -108,9 +116,10 @@ export default function BotDistillDialog({
       setApplied(payload);
       onApplied?.(payload);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setApplyError(botErrorMessage(err, '保存记忆失败，请重试'));
     } finally {
-      setApplying(false);
+      if (seq === requestSeq.current) setApplying(false);
     }
   };
 

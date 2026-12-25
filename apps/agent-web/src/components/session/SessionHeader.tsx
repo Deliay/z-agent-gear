@@ -145,11 +145,13 @@ interface SessionHeaderProps {
   hosted?: boolean;
   /** 托管会话保留的模型信息展示（当前/默认模型名） */
   modelLabel?: string | null;
+  /** 移动端返回按钮目标（默认 /sessions；Bot 对话传 /bots） */
+  mobileBackTo?: string;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions' }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const isHosted = hosted || session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const [capabilityOpen, setCapabilityOpen] = useState(false);
@@ -173,7 +175,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     && (capabilities?.isBlocked('session.load') ?? false);
   const continueDisabled = resuming || !controllerOnline || continueBlocked;
 
-  const showSplitOptions = !isHosted && Boolean(onSplitModeChange && splitMode);
+  const showSplitOptions = Boolean(onSplitModeChange && splitMode);
   const showTerminal = !isHosted && (Boolean(onOpenTerminal) || ptyAvailable !== undefined);
   const terminalDisabledReason = readOnly
     ? '会话无写权限'
@@ -246,7 +248,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   return (
     <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {isMobile && <MobileBackButton to="/sessions" />}
+        {isMobile && <MobileBackButton to={mobileBackTo} />}
         {botHeader && (
           <div data-testid="session-bot-header" className="flex min-w-0 shrink items-center">
             {botHeader}

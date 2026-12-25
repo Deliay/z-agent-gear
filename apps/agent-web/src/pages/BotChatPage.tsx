@@ -106,9 +106,10 @@ export default function BotChatPage() {
     );
   }
 
-  const waking =
-    opening && bot.scope === 'PROJECT' && bot.autoWakeCloudHost && bot.controllerOnline === false;
-  const openingLabel = waking ? '正在唤醒云电脑…' : '正在打开 Bot 会话…';
+  const wakingPossible =
+    bot.scope === 'PROJECT' && bot.autoWakeCloudHost && bot.controllerOnline === false;
+  const openingLabel = wakingPossible ? '正在唤醒云电脑…' : '正在打开 Bot 会话…';
+  const preparingLabel = wakingPossible ? '正在唤醒云电脑…' : '正在准备 Bot 会话…';
 
   if (!session) {
     return (
@@ -210,6 +211,9 @@ export default function BotChatPage() {
           void requestSession(true);
         }}
         newSessionStarting={opening}
+        sessionPreparing={opening}
+        sessionPreparingLabel={preparingLabel}
+        mobileBackTo="/bots"
         mapSendError={(err) => botErrorMessage(err, '发送消息失败，请重试')}
         onDeleted={() => navigate('/bots')}
       />

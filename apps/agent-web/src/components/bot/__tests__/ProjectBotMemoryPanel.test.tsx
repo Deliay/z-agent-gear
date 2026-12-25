@@ -208,4 +208,20 @@ describe('ProjectBotMemoryPanel', () => {
     expect(screen.getByTestId('project-bot-edit-soul')).toBeDisabled();
     expect(screen.getByTestId('project-bot-edit-memory')).toBeDisabled();
   });
+
+  it('保存写入失败映射旧控制器版本错误为升级提示', async () => {
+    setup();
+    mutationState.UpdateProjectBotMemory.fn.mockRejectedValue(
+      new Error('unsupported controller version'),
+    );
+    render(<ProjectBotMemoryPanel bot={bot()} />);
+    fireEvent.click(screen.getByTestId('project-bot-edit-memory'));
+    fireEvent.change(screen.getByTestId('project-bot-memory-editor'), {
+      target: { value: '新内容' },
+    });
+    fireEvent.click(screen.getByTestId('project-bot-save-memory'));
+    expect(await screen.findByTestId('project-bot-error')).toHaveTextContent(
+      '控制器版本过旧，请升级 agent-gear 后重试',
+    );
+  });
 });

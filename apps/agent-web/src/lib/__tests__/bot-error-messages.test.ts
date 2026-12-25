@@ -22,6 +22,9 @@ describe('bot-error-messages', () => {
     expect(mapBotErrorMessage('CLOUD_HOST_WAKE_FAILED')).toContain('唤醒失败');
     expect(mapBotErrorMessage('invalid bot slug')).toContain('短标识格式');
     expect(mapBotErrorMessage('harness not available: opencode')).toBe('Harness 不可用：opencode');
+    expect(mapBotErrorMessage('unsupported controller version')).toBe('控制器版本过旧，请升级 agent-gear 后重试');
+    expect(mapBotErrorMessage('Session not found')).toBe('会话不存在或无权访问');
+    expect(mapBotErrorMessage('workspace is not empty')).toBe('工作区非空，无法删除');
     expect(mapBotErrorMessage('invalid tool group: browser')).toBe('工具组无效：browser');
   });
 
@@ -52,5 +55,8 @@ describe('bot-error-messages', () => {
     expect(botOpenSessionErrorMessage('HARNESS_NOT_AVAILABLE', null)).toContain('Harness');
     expect(botOpenSessionErrorMessage(null, 'session is ended')).toBe('会话已结束，请重新打开 Bot 对话');
     expect(botOpenSessionErrorMessage(null, null)).toBe('打开 Bot 会话失败，请稍后重试');
+    expect(botErrorMessage(new Error('unsupported controller version'))).toBe(
+      '控制器版本过旧，请升级 agent-gear 后重试',
+    );
   });
 });

@@ -94,6 +94,7 @@ describe('BotFormPage', () => {
     await waitFor(() => expect(capturedForm.props).not.toBeNull());
     expect(capturedForm.props?.mode).toBe('create');
     expect(capturedForm.props?.initialValues).toMatchObject({ scope: 'PROJECT' });
+    expect(capturedForm.props?.draftKey).toBe('bot-form-draft:create:PROJECT');
     await (capturedForm.props?.onSubmit as (input: unknown) => Promise<void>)({
       scope: 'PROJECT',
       slug: 'p',
@@ -122,6 +123,7 @@ describe('BotFormPage', () => {
       soulMarkdown: '人设',
       enabledToolGroups: ['control_plane'],
     });
+    expect(capturedForm.props?.draftKey).toBe('bot-form-draft:edit:WORKSPACE:bot-1');
     await (capturedForm.props?.onSubmit as (input: unknown) => Promise<void>)({
       name: '新名称',
       soulMarkdown: '新人设',

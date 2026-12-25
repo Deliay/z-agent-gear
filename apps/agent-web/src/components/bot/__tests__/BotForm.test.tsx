@@ -322,4 +322,169 @@ describe('BotForm', () => {
     resolveSubmit();
     await waitFor(() => expect(screen.getByTestId('bot-form-submit')).not.toBeDisabled());
   });
+
+  it('离线项目 Bot 编辑非绑定字段（名称/描述/开关/工具组）可保存，修改人设仍阻断', async () => {
+    const offline = controller({ status: 'offline', name: '离线主机' });
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          onSubmit,
+          controllers: [offline],
+          draftKey: 'offline-edit-draft',
+          initialValues: {
+            id: 'bot-offline',
+            scope: 'PROJECT',
+            slug: 'proj-bot',
+            name: '项目助手',
+            runtimeMode: 'CONTROLLER',
+            controllerId: 'ctrl-1',
+            workingDirectoryId: 'wd-1',
+            soulMarkdown: '旧人设',
+            enabledToolGroups: ['control_plane'],
+          },
+        })}
+      />,
+    );
+    expect(screen.getByTestId('bot-controller-unavailable')).toHaveTextContent('控制器离线');
+    expect(screen.getByTestId('bot-form-submit')).not.toBeDisabled();
+    fireEvent.change(screen.getByTestId('bot-name-input'), { target: { value: '离线改名' } });
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      name: '离线改名',
+      runtimeMode: 'CONTROLLER',
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+      repoWriteAcknowledged: false,
+    });
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('soulMarkdown');
+
+    // 修改人设需要仓库写入确认且离线阻断
+    fireEvent.change(screen.getByTestId('bot-soul-input'), { target: { value: '新人设' } });
+    fireEvent.click(screen.getByTestId('project-bot-ack'));
+    expect(screen.getByTestId('bot-form-submit')).toBeDisabled();
+  });
+
+  it('跨形态草稿隔离：工作区与项目 Bot 创建草稿 key 独立且恢复时清理不兼容字段', async () => {
+    localStorage.setItem(
+      'bot-form-draft:create:WORKSPACE:new',
+      JSON.stringify({
+        scope: 'WORKSPACE',
+        slug: 'ws-draft',
+        name: '工作区草稿',
+        runtimeMode: 'HOSTED',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+        defaultHarnessKey: 'opencode',
+        defaultModeId: 'build',
+        enabledToolGroups: ['control_plane'],
+      }),
+    );
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = render(
+      <BotForm
+        {...baseProps({
+          onSubmit,
+          draftKey: 'bot-form-draft:create:WORKSPACE:new',
+          initialValues: { scope: 'WORKSPACE' },
+        })}
+      />,
+    );
+    expect(screen.getByTestId('bot-name-input')).toHaveValue('工作区草稿');
+    expect(screen.queryByTestId('bot-controller-select')).toBeNull();
+    const botMemory = screen.getByTestId('bot-tool-group-bot_memory');
+    expect(botMemory.querySelector('[role="checkbox"]')).toBeChecked();
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      scope: 'WORKSPACE',
+      runtimeMode: 'HOSTED',
+      controllerId: null,
+      workingDirectoryId: null,
+      defaultHarnessKey: null,
+      defaultModeId: null,
+    });
+    expect(onSubmit.mock.calls[0][0].enabledToolGroups).toContain('bot_memory');
+    unmount();
+
+    localStorage.setItem(
+      'bot-form-draft:create:PROJECT:new',
+      JSON.stringify({
+        scope: 'PROJECT',
+        slug: 'proj-draft',
+        name: '项目草稿',
+        runtimeMode: 'HOSTED',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+        enabledToolGroups: ['control_plane', 'bot_memory'],
+        autoWakeCloudHost: true,
+      }),
+    );
+    const onProjectSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          onSubmit: onProjectSubmit,
+          draftKey: 'bot-form-draft:create:PROJECT:new',
+          initialValues: { scope: 'PROJECT' },
+        })}
+      />,
+    );
+    expect(screen.getByTestId('bot-name-input')).toHaveValue('项目草稿');
+    expect(screen.getByTestId('bot-runtime-fixed')).toBeInTheDocument();
+    const projectBotMemory = screen.getByTestId('bot-tool-group-bot_memory');
+    expect(projectBotMemory.querySelector('[role="checkbox"]')).not.toBeChecked();
+    expect(screen.getByTestId('bot-form-submit')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('project-bot-ack'));
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onProjectSubmit).toHaveBeenCalledTimes(1));
+    expect(onProjectSubmit.mock.calls[0][0]).toMatchObject({
+      scope: 'PROJECT',
+      runtimeMode: 'CONTROLLER',
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+      repoWriteAcknowledged: true,
+    });
+    expect(onProjectSubmit.mock.calls[0][0].enabledToolGroups).not.toContain('bot_memory');
+  });
+
+  it('描述上限 2000 与头像格式/预设校验', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<BotForm {...baseProps({ onSubmit, draftKey: 'bounds-draft' })} />);
+    fillRequired();
+    fireEvent.change(screen.getByTestId('bot-description-input'), {
+      target: { value: '描'.repeat(2000) },
+    });
+    fireEvent.click(screen.getByTestId('bot-avatar-preset-preset:bot'));
+    expect(screen.getByTestId('bot-avatar-input')).toHaveValue('preset:bot');
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      description: '描'.repeat(2000),
+      avatar: 'preset:bot',
+    });
+
+    onSubmit.mockClear();
+    fireEvent.change(screen.getByTestId('bot-description-input'), {
+      target: { value: '描'.repeat(2001) },
+    });
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    expect(await screen.findByTestId('bot-form-error')).toHaveTextContent('描述不能超过 2000');
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('bot-description-input'), { target: { value: '正常描述' } });
+    fireEvent.change(screen.getByTestId('bot-avatar-input'), { target: { value: 'ftp://bad-avatar' } });
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    expect(await screen.findByTestId('bot-avatar-error')).toHaveTextContent('预设');
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('bot-avatar-input'), {
+      target: { value: 'https://example.com/avatar.png' },
+    });
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].avatar).toBe('https://example.com/avatar.png');
+  });
 });

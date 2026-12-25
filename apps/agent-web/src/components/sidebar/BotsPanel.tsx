@@ -9,6 +9,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatRelativeTime } from '@/lib/format';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
 import { useWorkspaceAccess } from '@/stores/workspace';
+import { isImageAvatar } from '@/lib/bot-avatar';
 
 export interface BotsPanelProps {
   mobile?: boolean;
@@ -31,6 +32,10 @@ function BotsPanelRow({ bot }: { bot: BotData }) {
         : [bot.controllerName ?? bot.controllerId ?? '未知控制器', bot.workingDirectoryName ?? bot.workingDirectoryId ?? '未知工作目录']
             .filter(Boolean)
             .join(' · ');
+  const projectSyncLabel =
+    bot.scope === 'PROJECT'
+      ? (formatRelativeTime(bot.memorySyncedAt ?? bot.soulSyncedAt) ?? '未同步')
+      : null;
 
   return (
     <li>
@@ -46,7 +51,7 @@ function BotsPanelRow({ bot }: { bot: BotData }) {
           }`
         }
       >
-        {bot.avatar ? (
+        {isImageAvatar(bot.avatar) ? (
           <img
             src={bot.avatar}
             alt=""
@@ -91,6 +96,15 @@ function BotsPanelRow({ bot }: { bot: BotData }) {
           <div className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate font-mono">@{bot.slug}</span>
             <span className="min-w-0 flex-1 truncate">{subtitle}</span>
+            {projectSyncLabel && (
+              <span
+                data-testid={`bot-sync-${bot.id}`}
+                className="shrink-0 truncate tabular-nums text-muted-foreground"
+                title="最近同步状态"
+              >
+                同步 {projectSyncLabel}
+              </span>
+            )}
           </div>
         </div>
       </NavLink>

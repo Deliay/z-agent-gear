@@ -256,4 +256,70 @@ describe('WorkspaceBotMemoryPanel', () => {
     expect(screen.queryByTestId('memory-event-rollback-2')).toBeNull();
     expect(screen.getByTestId('memory-editor')).toHaveAttribute('readonly');
   });
+
+  it('末页不足 20 条后隐藏加载更多且不以同一 before 重复请求', async () => {
+    const events = Array.from({ length: 20 }, (_, index) =>
+      event({ id: `ev-${20 - index}`, version: 20 - index, action: 'UPDATE' }),
+    );
+    setup({ events });
+    queryState.GetWorkspaceBotMemoryEvents.fetchMore = vi.fn().mockResolvedValue({
+      data: { workspaceBotMemoryEvents: [event({ id: 'ev-tail', version: 0 })] },
+    });
+    render(<WorkspaceBotMemoryPanel bot={bot()} />);
+    expect(screen.getByTestId('memory-history-load-more')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('memory-history-load-more'));
+    await waitFor(() => expect(queryState.GetWorkspaceBotMemoryEvents.fetchMore).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('memory-event-0')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('memory-history-load-more')).toBeNull());
+    expect(queryState.GetWorkspaceBotMemoryEvents.fetchMore).toHaveBeenCalledTimes(1);
+  });
+
+  it('脏草稿 + 回滚成功：立即同步目标版本内容并清除脏标记', async () => {
+    setup();
+    mutationState.RevertWorkspaceBotMemory.fn.mockResolvedValue({
+      data: {
+        revertWorkspaceBotMemory: {
+          botId: 'bot-1',
+          contentMarkdown: '回滚目标内容',
+          version: 4,
+          updatedAt: '2026-12-24T04:00:00Z',
+        },
+      },
+    });
+    render(<WorkspaceBotMemoryPanel bot={bot()} />);
+    fireEvent.change(screen.getByTestId('memory-editor'), { target: { value: '未保存草稿' } });
+    fireEvent.click(screen.getByTestId('memory-event-rollback-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认回滚' }));
+    await waitFor(() =>
+      expect(mutationState.RevertWorkspaceBotMemory.fn).toHaveBeenCalledWith({
+        variables: { botId: 'bot-1', targetVersion: 1 },
+      }),
+    );
+    expect(screen.getByTestId('memory-editor')).toHaveValue('回滚目标内容');
+  });
+
+  it('脏草稿 + 回滚失败：展示可读错误并保留草稿与脏标记（刷新不覆盖）', async () => {
+    setup();
+    mutationState.RevertWorkspaceBotMemory.fn.mockRejectedValue(new Error('CONTROLLER_OFFLINE'));
+    render(<WorkspaceBotMemoryPanel bot={bot()} />);
+    fireEvent.change(screen.getByTestId('memory-editor'), { target: { value: '未保存草稿' } });
+    fireEvent.click(screen.getByTestId('memory-event-rollback-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认回滚' }));
+    expect(await screen.findByTestId('memory-action-error')).toHaveTextContent(
+      '控制器离线，请启动控制器后重试',
+    );
+    expect(screen.getByTestId('memory-editor')).toHaveValue('未保存草稿');
+
+    // 模拟服务端版本更新触发渲染：脏草稿不得被静默覆盖
+    queryState.GetWorkspaceBotMemory.data = {
+      workspaceBotMemory: {
+        botId: 'bot-1',
+        contentMarkdown: '服务端新内容',
+        version: 5,
+        updatedAt: '2026-12-24T06:00:00Z',
+      },
+    };
+    fireEvent.click(screen.getByTestId('memory-event-view-2'));
+    expect(screen.getByTestId('memory-editor')).toHaveValue('未保存草稿');
+  });
 });

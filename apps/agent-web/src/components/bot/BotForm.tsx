@@ -27,6 +27,12 @@ import type {
   WorkingDirectoryData,
 } from '@/graphql/types';
 import { botErrorMessage } from '@/lib/bot-error-messages';
+import {
+  BOT_AVATAR_PRESETS,
+  isImageAvatar,
+  isValidBotAvatar,
+  normalizeBotAvatar,
+} from '@/lib/bot-avatar';
 
 export interface BotFormValues {
   scope: BotScopeValue;
@@ -65,7 +71,7 @@ export interface BotFormProps {
 export const BOT_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const BOT_NAME_MAX_LENGTH = 64;
 export const BOT_SOUL_MAX_LENGTH = 200000;
-const BOT_DESCRIPTION_MAX_LENGTH = 1000;
+const BOT_DESCRIPTION_MAX_LENGTH = 2000;
 
 function normalizeValues(
   initialValues: BotFormProps['initialValues'],
@@ -137,6 +143,43 @@ function clearDraft(key: string | undefined): void {
   }
 }
 
+/** 恢复草稿时按当前形态/运行方式清理不兼容字段，避免跨形态/遗留草稿污染。 */
+function sanitizeDraftValues(
+  initial: BotFormValues,
+  draft: StoredDraft,
+  toolGroups: BotToolGroupMetaData[],
+): BotFormValues {
+  const knownKeys = new Set(toolGroups.map((group) => group.key));
+  const knownGroups = (Array.isArray(draft.enabledToolGroups) ? draft.enabledToolGroups : []).filter(
+    (key) => knownKeys.has(key),
+  );
+  const next: BotFormValues = {
+    ...initial,
+    ...draft,
+    scope: initial.scope,
+    runtimeMode:
+      initial.scope === 'PROJECT'
+        ? 'CONTROLLER'
+        : draft.runtimeMode === 'CONTROLLER' || draft.runtimeMode === 'HOSTED'
+          ? draft.runtimeMode
+          : initial.runtimeMode,
+    autoWakeCloudHost: initial.scope === 'PROJECT' ? Boolean(draft.autoWakeCloudHost) : false,
+  };
+  if (next.scope === 'PROJECT') {
+    next.runtimeMode = 'CONTROLLER';
+    next.enabledToolGroups = knownGroups.filter((key) => key !== 'bot_memory');
+  } else if (next.runtimeMode === 'HOSTED') {
+    next.controllerId = '';
+    next.workingDirectoryId = '';
+    next.defaultHarnessKey = '';
+    next.defaultModeId = '';
+    next.enabledToolGroups = Array.from(new Set([...knownGroups, 'bot_memory']));
+  } else {
+    next.enabledToolGroups = knownGroups.filter((key) => key !== 'bot_memory');
+  }
+  return next;
+}
+
 function controllerUnavailableReason(controller: ControllerData | undefined): string | null {
   if (!controller) return '请选择控制器';
   if (controller.type === 'cloud') {
@@ -168,19 +211,16 @@ export default function BotForm({
   onSubmit,
   onCancel,
 }: BotFormProps) {
-  const effectiveDraftKey = draftKey ?? `bot-form-draft:${mode}:${initialValues?.id ?? initialValues?.slug ?? 'new'}`;
+  const draftScope = initialValues?.scope ?? (initialValues?.projectBot ? 'PROJECT' : 'WORKSPACE');
+  const effectiveDraftKey =
+    draftKey ?? `bot-form-draft:${mode}:${draftScope}:${initialValues?.id ?? initialValues?.slug ?? 'new'}`;
   const [baseline] = useState<BotFormValues>(() => normalizeValues(initialValues, toolGroups));
 
   const [values, setValues] = useState<BotFormValues>(() => {
     const initial = normalizeValues(initialValues, toolGroups);
     const draft = readDraft(effectiveDraftKey);
     if (!draft) return initial;
-    return {
-      ...initial,
-      ...draft,
-      scope: initial.scope,
-      runtimeMode: initial.scope === 'PROJECT' ? 'CONTROLLER' : draft.runtimeMode,
-    };
+    return sanitizeDraftValues(initial, draft, toolGroups);
   });
   const [acknowledged, setAcknowledged] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -344,11 +384,15 @@ export default function BotForm({
       if (!values.controllerId) next.controllerId = '请选择控制器';
       if (!values.workingDirectoryId) next.workingDirectoryId = '请选择工作目录';
     }
-    if (values.scope === 'PROJECT' && projectProjectUnavailableReason) {
+    if (values.scope === 'PROJECT' && needsProjectAck && projectProjectUnavailableReason) {
       next.controllerId = projectProjectUnavailableReason;
     }
     if (needsProjectAck && !acknowledged) {
       next.acknowledged = '请先勾选确认将人设与长期记忆写入项目仓库 .zag/bots/';
+    }
+    const normalizedAvatar = normalizeBotAvatar(values.avatar);
+    if (!isValidBotAvatar(normalizedAvatar)) {
+      next.avatar = '头像需为 http(s) URL 或 preset:<标识> 预设';
     }
     if (values.scope === 'WORKSPACE' && values.runtimeMode === 'HOSTED' && (values.controllerId || values.workingDirectoryId)) {
       next.controllerId = '服务端托管的工作区 Bot 不应绑定控制器';
@@ -371,7 +415,7 @@ export default function BotForm({
     const common = {
       name: values.name.trim(),
       description: values.description.trim() ? values.description.trim() : null,
-      avatar: values.avatar.trim() ? values.avatar.trim() : null,
+      avatar: normalizeBotAvatar(values.avatar) || null,
       runtimeMode: values.scope === 'PROJECT' ? 'CONTROLLER' : values.runtimeMode,
       controllerId:
         values.scope === 'PROJECT' || values.runtimeMode === 'CONTROLLER' ? values.controllerId || null : null,
@@ -430,7 +474,7 @@ export default function BotForm({
   const disabled = readOnly || busy || submitting;
   const submitDisabled =
     disabled ||
-    (values.scope === 'PROJECT' && projectProjectUnavailableReason !== null) ||
+    (values.scope === 'PROJECT' && needsProjectAck && projectProjectUnavailableReason !== null) ||
     (needsProjectAck && !acknowledged);
 
   const isHostedWorkspace = values.scope === 'WORKSPACE' && values.runtimeMode === 'HOSTED';
@@ -539,7 +583,7 @@ export default function BotForm({
             头像 URL（选填）
           </label>
           <div className="flex min-w-0 items-center gap-2">
-            {values.avatar ? (
+            {isImageAvatar(values.avatar) ? (
               <img
                 src={values.avatar}
                 alt=""
@@ -559,10 +603,39 @@ export default function BotForm({
               data-testid="bot-avatar-input"
               value={values.avatar}
               disabled={disabled}
-              placeholder="https://…"
+              placeholder="https://… 或 preset:bot"
+              aria-invalid={Boolean(errors.avatar)}
               onChange={(event) => update('avatar', event.target.value)}
             />
           </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="bot-avatar-presets">
+            <span className="text-xs text-muted-foreground">预设头像：</span>
+            {BOT_AVATAR_PRESETS.map((preset) => {
+              const active = normalizeBotAvatar(values.avatar) === preset.value;
+              return (
+                <button
+                  key={preset.value}
+                  type="button"
+                  data-testid={`bot-avatar-preset-${preset.value}`}
+                  aria-pressed={active}
+                  disabled={disabled}
+                  onClick={() => update('avatar', active ? '' : preset.value)}
+                  className={`rounded-full border px-2 py-0.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${
+                    active
+                      ? 'border-primary/40 bg-primary/10 text-primary'
+                      : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          {errors.avatar && (
+            <p role="alert" data-testid="bot-avatar-error" className="text-xs text-destructive-text">
+              {errors.avatar}
+            </p>
+          )}
         </div>
       </section>
 
@@ -654,6 +727,9 @@ export default function BotForm({
               {values.scope === 'PROJECT' && selectedController && projectProjectUnavailableReason && (
                 <p className="text-xs text-warning-text" data-testid="bot-controller-unavailable">
                   {projectProjectUnavailableReason}
+                  {mode === 'edit' && !needsProjectAck
+                    ? '（本次仅修改平台配置，可正常保存；绑定或人设变更需控制器在线/云电脑运行中）'
+                    : ''}
                 </p>
               )}
             </div>

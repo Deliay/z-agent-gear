@@ -12,6 +12,7 @@ import {
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
   SESSION_GIT_STATUS,
+  GET_MODELS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -72,6 +73,7 @@ import type {
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
   SessionPtyTokenData,
+  GetModelsQuery,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
@@ -249,9 +251,14 @@ interface SessionViewProps {
   newSessionStarting?: boolean;
   /** 发送失败文案映射（Bot 域错误码） */
   mapSendError?: (error: unknown) => string;
+  /** 发送前准备/唤醒进度（BotChatPage 注入；托管/项目 Bot 发送前 openBotSession 等待期间展示） */
+  sessionPreparing?: boolean;
+  sessionPreparingLabel?: string | null;
+  /** 移动端返回目标（Bot 对话传 /bots） */
+  mobileBackTo?: string;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken, bot: botProp = null, onBeforeSend, onNewSession, newSessionStarting = false, mapSendError }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken, bot: botProp = null, onBeforeSend, onNewSession, newSessionStarting = false, mapSendError, sessionPreparing = false, sessionPreparingLabel = null, mobileBackTo }: SessionViewProps) {
   const { readOnly: workspaceReadOnly } = useWorkspaceAccess();
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
@@ -855,6 +862,18 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     fetchPolicy: 'cache-and-network',
   });
   const resolvedBot = botProp ?? botData?.bot ?? null;
+  const isHostedSession = sessionData?.session?.runtimeKind === 'HOSTED_TOOL_LOOP';
+  const sessionModelName =
+    sessionData?.session?.currentModel?.name ??
+    sessionData?.session?.currentModelId ??
+    null;
+  const { data: hostedModelsData } = useQuery<GetModelsQuery>(GET_MODELS, {
+    skip: !isHostedSession || Boolean(sessionModelName) || !resolvedBot?.defaultModelId,
+    fetchPolicy: 'cache-and-network',
+  });
+  const botDefaultModel = hostedModelsData?.models?.find(
+    (model) => model.id === resolvedBot?.defaultModelId,
+  ) ?? null;
 
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
@@ -1941,7 +1960,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   );
   const controllerOnline = sessionController?.status === 'online';
   const hostedModelLabel = isHosted
-    ? (sessionData?.session?.currentModel?.name ?? sessionData?.session?.currentModelId ?? null)
+    ? (sessionModelName ?? botDefaultModel?.name ?? (resolvedBot ? '默认模型' : null))
+    : null;
+  const preparingText = sessionPreparing
+    ? (sessionPreparingLabel ?? '正在准备 Bot 会话…')
     : null;
   const botHeader = resolvedBot ? (
     <BotSessionControls
@@ -1950,6 +1972,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       readOnly={workspaceReadOnly}
       onNewSession={onNewSession}
       newSessionStarting={newSessionStarting}
+      preparingLabel={preparingText}
     />
   ) : undefined;
   // 只读判定收敛为服务端 readOnlyReason（D5：规则集中后端，前端零规则重复）：
@@ -2168,7 +2191,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     <div
       className="flex h-full min-h-0 min-w-0 flex-col"
       data-testid="session-split-root"
-      data-split-mode={(isHosted ? 'chat' : effectiveSplitMode)}
+      data-split-mode={effectiveSplitMode}
     >
       {/* 标题栏（含协议提示/只读提示）独立占一行 */}
       {protocolMismatch && (
@@ -2222,6 +2245,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         botHeader={botHeader}
         hosted={isHosted}
         modelLabel={hostedModelLabel}
+        mobileBackTo={mobileBackTo}
         archiving={archiving}
         onRenameTitle={readOnly ? undefined : handleRenameTitle}
         onFork={isHosted || readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
@@ -2233,11 +2257,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         handedOffFromSessionId={handedOffFromSessionId}
         handedOffFromTitle={handedOffFromTitle}
         onOpenHandedOffFrom={handleOpenHandedOffSource}
-        splitMode={isHosted ? undefined : splitMode}
-        onSplitModeChange={isHosted ? undefined : handleSplitModeChange}
+        splitMode={splitMode}
+        onSplitModeChange={handleSplitModeChange}
         live={live}
         onLiveChange={setLive}
-        wideEnoughForHorizontal={isHosted ? undefined : wideEnoughForHorizontal}
+        wideEnoughForHorizontal={wideEnoughForHorizontal}
         gitChanges={isHosted ? null : gitStatus}
         onOpenGitChanges={isHosted ? undefined : handleOpenGitChanges}
         reviewRecords={reviewRecords}
@@ -2286,6 +2310,19 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           )}
         </div>
       )}
+      {preparingText && (
+        <div
+          role="status"
+          data-testid="bot-session-preparing"
+          className="flex min-w-0 items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm text-warning-text"
+        >
+          <span
+            aria-hidden="true"
+            className="size-4 shrink-0 rounded-full border-2 border-warning/40 border-t-warning motion-safe:animate-spin"
+          />
+          <span className="min-w-0 wrap-anywhere">{preparingText}</span>
+        </div>
+      )}
       {/* 当前会话评审引导条（桌面/移动共用；单条 dismiss 不丢入口） */}
       {nudgeReview && (
         <ReviewNudgeBar
@@ -2306,9 +2343,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       ) : (
       <div
         className={`grid min-h-0 min-w-0 flex-1 ${
-          (isHosted ? 'chat' : effectiveSplitMode) === 'chat'
+          effectiveSplitMode === 'chat'
             ? 'grid-cols-1'
-            : (isHosted ? 'chat' : effectiveSplitMode) === 'horizontal'
+            : effectiveSplitMode === 'horizontal'
               ? 'grid-cols-[4fr_6fr]'
               : 'grid-cols-1 grid-rows-[3fr_7fr]'
         }`}
@@ -2383,14 +2420,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         {/* 预览列常驻挂载（chat 态仅隐藏）：折叠分屏不得卸载终端/回收 PTY，展开即恢复 */}
         <div
           className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
-            (isHosted ? 'chat' : effectiveSplitMode) === 'chat'
+            effectiveSplitMode === 'chat'
               ? 'hidden'
-              : (isHosted ? 'chat' : effectiveSplitMode) === 'horizontal'
+              : effectiveSplitMode === 'horizontal'
                 ? 'border-l'
                 : 'border-t'
           }`}
           data-testid="session-preview-column"
-          data-collapsed={(isHosted ? 'chat' : effectiveSplitMode) === 'chat'}
+          data-collapsed={effectiveSplitMode === 'chat'}
         >
           <PreviewPane
             sessionId={id}
@@ -2399,16 +2436,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             onReviewStatusChange={handleReviewStatusChange}
             onBackToSession={handleBackToSessionFromReview}
             readOnly={isGitWriteDisabled(readOnly, status)}
-            gitStatus={gitStatus}
-            gitStatusLoading={gitStatusLoading && !gitStatus}
-            gitStatusError={gitStatusError}
-            onRefreshGitStatus={() => {
+            gitStatus={isHosted ? null : gitStatus}
+            gitStatusLoading={!isHosted && gitStatusLoading && !gitStatus}
+            gitStatusError={isHosted ? null : gitStatusError}
+            onRefreshGitStatus={isHosted ? undefined : () => {
               if (refetchGitStatus) void refetchGitStatus();
             }}
-            terminalAccess={getTerminalAccess}
-            onNewTerminal={handleNewTerminal}
+            terminalAccess={isHosted ? undefined : getTerminalAccess}
+            onNewTerminal={isHosted ? undefined : handleNewTerminal}
             terminalLimitReached={terminalTabCount >= 2}
-            onTerminalPtyIdChange={(tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+            onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+            hosted={isHosted}
           />
         </div>
       </div>

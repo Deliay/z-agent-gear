@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SessionView from '../SessionView';
-import { GET_SESSION, GET_CONTROLLERS } from '../../../graphql/queries';
+import { GET_SESSION, GET_CONTROLLERS, GET_MODELS } from '../../../graphql/queries';
 import { GET_BOT } from '../../../graphql/bot';
+import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import type { BotData, SessionData } from '../../../graphql/types';
 import { toast } from 'sonner';
 
@@ -10,6 +11,7 @@ const mockUseQuery = vi.fn();
 const mockMutation = vi.fn();
 const headerProps: { value: Record<string, unknown> | null } = { value: null };
 const inputProps: { value: Record<string, unknown> | null } = { value: null };
+const previewProps: { value: Record<string, unknown> | null } = { value: null };
 
 vi.mock('sonner', () => ({
   toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
@@ -59,7 +61,12 @@ vi.mock('../InputBox', () => ({
     );
   },
 }));
-vi.mock('../preview/PreviewPane', () => ({ PreviewPane: () => <div data-testid="preview-stub" /> }));
+vi.mock('../preview/PreviewPane', () => ({
+  PreviewPane: (props: Record<string, unknown>) => {
+    previewProps.value = props;
+    return <div data-testid="preview-stub" />;
+  },
+}));
 vi.mock('../QueuedPromptBar', () => ({ default: () => null }));
 vi.mock('../QueuedPromptEditDialog', () => ({ default: () => null }));
 vi.mock('../ResumeConfirmDialog', () => ({ default: () => null }));
@@ -69,7 +76,13 @@ vi.mock('../ReviewRecordsDialog', () => ({ default: () => null }));
 vi.mock('../SubagentDrilldownPanel', () => ({ default: () => null }));
 vi.mock('../PendingElicitationBanner', () => ({ PendingElicitationBanner: () => null }));
 vi.mock('../HarnessLoginNudge', () => ({ default: () => null }));
-vi.mock('../preview/ReviewNudgeBar', () => ({ ReviewNudgeBar: () => null }));
+vi.mock('../preview/ReviewNudgeBar', () => ({
+  ReviewNudgeBar: ({ onView }: { onView: () => void }) => (
+    <button type="button" data-testid="review-nudge-view" onClick={onView}>
+      查看评审
+    </button>
+  ),
+}));
 vi.mock('../preview/MobileReviewView', () => ({ MobileReviewView: () => null }));
 vi.mock('@/hooks/useSessionTerminals', () => ({
   useSessionTerminals: () => ({
@@ -160,11 +173,50 @@ function session(overrides: Partial<SessionData> = {}): SessionData {
 }
 
 function setupQueries(sessionValue: SessionData = session(), botValue: BotData = bot()) {
-  mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean }) => {
+  const reviewsData = {
+    sessionReviews: [
+      {
+        id: 'rev-1',
+        sessionId: sessionValue.id,
+        files: ['src/a.ts'],
+        status: 'PENDING' as const,
+        fileReviews: null,
+        comment: null,
+        cancelReason: null,
+        createdAt: '2026-12-24T00:00:00Z',
+        resolvedAt: null,
+      },
+    ],
+  };
+  mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean; variables?: Record<string, unknown> }) => {
     if (options?.skip) return { data: undefined, loading: false };
     if (query === GET_SESSION) return { data: { session: sessionValue }, loading: false };
     if (query === GET_BOT) return { data: { bot: botValue }, loading: false };
     if (query === GET_CONTROLLERS) return { data: { controllers: [] }, loading: false };
+    if (query === GET_MODELS) {
+      return {
+        data: {
+          models: [
+            {
+              id: 'model-1',
+              providerId: null,
+              name: 'GPT-4o',
+              isCustom: false,
+              isEnabled: true,
+              sortOrder: 0,
+              scope: 'global',
+              workspaceId: null,
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+        loading: false,
+      };
+    }
+    if (query === GET_SESSION_REVIEWS) {
+      return { data: reviewsData, loading: false };
+    }
     return { data: null, loading: false };
   });
 }
@@ -173,6 +225,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   headerProps.value = null;
   inputProps.value = null;
+  previewProps.value = null;
   mockMutation.mockResolvedValue({ data: {} });
 });
 
@@ -190,7 +243,7 @@ describe('SessionView Bot 对话集成', () => {
     expect(props.onOpenTerminal).toBeUndefined();
     expect(props.onOpenGitChanges).toBeUndefined();
     expect(props.gitChanges).toBeNull();
-    expect(props.splitMode).toBeUndefined();
+    expect(props.splitMode).toBe('chat');
     expect(props.onContinue).toBeUndefined();
 
     const input = inputProps.value!;
@@ -259,5 +312,49 @@ describe('SessionView Bot 对话集成', () => {
     expect(props.onHandoff).toBeTypeOf('function');
     expect(props.onOpenTerminal).toBeTypeOf('function');
     expect(props.hosted).toBe(false);
+  });
+
+  it('托管会话桌面端评审入口可用：点击引导条后展开预览列并保持 Review 可见（hosted 过滤非评审标签）', () => {
+    setupQueries();
+    render(<SessionView sessionId="sess-bot" />);
+    // 初始 chat 态预览列隐藏
+    const column = screen.getByTestId('session-preview-column');
+    expect(column.className).toContain('hidden');
+
+    fireEvent.click(screen.getByTestId('review-nudge-view'));
+    expect(headerProps.value?.splitMode).not.toBe('chat');
+    const expandedColumn = screen.getByTestId('session-preview-column');
+    expect(expandedColumn.className).not.toContain('hidden');
+    expect(expandedColumn).toHaveAttribute('data-collapsed', 'false');
+    expect(previewProps.value?.hosted).toBe(true);
+    expect(previewProps.value?.gitStatus).toBeNull();
+    expect(previewProps.value?.terminalAccess).toBeUndefined();
+    expect(previewProps.value?.onNewTerminal).toBeUndefined();
+  });
+
+  it('托管会话通过 Bot 默认模型真实数据流展示模型徽标', () => {
+    setupQueries(session(), bot({ defaultModelId: 'model-1' }));
+    render(<SessionView sessionId="sess-bot" />);
+    expect(headerProps.value?.modelLabel).toBe('GPT-4o');
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      GET_MODELS,
+      expect.objectContaining({ skip: false }),
+    );
+  });
+
+  it('发送前唤醒/准备进度展示在 SessionView 提示条与 Bot 顶栏', () => {
+    setupQueries();
+    const { rerender } = render(
+      <SessionView
+        sessionId="sess-bot"
+        sessionPreparing
+        sessionPreparingLabel="正在唤醒云电脑…"
+      />,
+    );
+    expect(screen.getByTestId('bot-session-preparing')).toHaveTextContent('正在唤醒云电脑…');
+    expect(screen.getByTestId('bot-controls-preparing')).toHaveTextContent('正在唤醒云电脑…');
+
+    rerender(<SessionView sessionId="sess-bot" />);
+    expect(screen.queryByTestId('bot-session-preparing')).toBeNull();
   });
 });

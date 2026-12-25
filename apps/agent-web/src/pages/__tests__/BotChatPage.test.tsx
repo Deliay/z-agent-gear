@@ -255,4 +255,47 @@ describe('BotChatPage', () => {
     render(<BotChatPage />);
     expect(screen.getByTestId('bot-chat-unavailable')).toHaveTextContent('Bot 不存在或无权访问');
   });
+
+  it('发送消息触发云电脑唤醒时透传「正在唤醒云电脑…」进度状态', async () => {
+    queryState.GetBot = {
+      data: {
+        bot: bot({
+          scope: 'PROJECT',
+          runtimeMode: 'CONTROLLER',
+          slug: 'proj-bot',
+          controllerId: 'ctrl-1',
+          workingDirectoryId: 'wd-1',
+          controllerOnline: false,
+          autoWakeCloudHost: true,
+        }),
+      },
+      loading: false,
+    };
+    render(<BotChatPage />);
+    expect(await screen.findByTestId('session-view-stub')).toBeInTheDocument();
+    let resolveOpen: (value: unknown) => void = () => {};
+    mockOpen.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+      }),
+    );
+    const beforeSend = capturedSessionView.props?.onBeforeSend as (id: string) => Promise<string | null>;
+    const pending = beforeSend('sess-1');
+    await waitFor(() => {
+      expect(capturedSessionView.props?.sessionPreparing).toBe(true);
+      expect(capturedSessionView.props?.sessionPreparingLabel).toBe('正在唤醒云电脑…');
+    });
+    resolveOpen({
+      data: {
+        openBotSession: {
+          session: session({ runtimeKind: 'ACP_CONTROLLER', controllerId: 'ctrl-1' }),
+          reused: false,
+          errorCode: null,
+          errorMessage: null,
+        },
+      },
+    });
+    await expect(pending).resolves.toBe('sess-1');
+    await waitFor(() => expect(capturedSessionView.props?.sessionPreparing).toBe(false));
+  });
 });

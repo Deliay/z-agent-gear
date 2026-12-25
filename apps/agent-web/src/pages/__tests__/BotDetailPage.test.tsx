@@ -83,16 +83,51 @@ beforeEach(() => {
   for (const key of Object.keys(queryState)) delete queryState[key];
   for (const key of Object.keys(mutationState)) delete mutationState[key];
   queryState.GetBot = { data: { bot: bot() }, loading: false, refetch: vi.fn() };
+  queryState.GetBotToolGroups = {
+    data: {
+      botToolGroups: [
+        { key: 'control_plane', label: '平台控制面', description: '控制面', defaultEnabled: true, reserved: false },
+        { key: 'bot_memory', label: 'Bot 长期记忆', description: '记忆', defaultEnabled: false, reserved: false },
+      ],
+    },
+  };
+  queryState.GetModels = {
+    data: {
+      models: [
+        { id: 'model-1', providerId: null, name: 'GPT-4o', isCustom: false, isEnabled: true, sortOrder: 0, scope: 'global', workspaceId: null, createdAt: '', updatedAt: '' },
+      ],
+    },
+  };
   mutationState.DeleteBot = { fn: mockDelete, loading: false };
   mockDelete.mockResolvedValue({ data: { deleteBot: true } });
 });
 
 describe('BotDetailPage', () => {
   it('工作区 Bot：展示详情与独立记忆面板，开始对话/编辑跳转', () => {
+    queryState.GetBot = {
+      data: {
+        bot: bot({
+          defaultModelId: 'model-1',
+          defaultHarnessKey: 'opencode',
+          enabledToolGroups: ['control_plane', 'bot_memory'],
+          autoDistillMemory: true,
+        }),
+      },
+      loading: false,
+      refetch: vi.fn(),
+    };
     render(<BotDetailPage />);
     expect(screen.getByTestId('bot-detail-page')).toBeInTheDocument();
     expect(screen.getByTestId('bot-detail-header')).toHaveTextContent('运维助手');
     expect(screen.getByTestId('workspace-memory-stub')).toHaveTextContent('bot-1:false');
+    // 配置摘要：工具组名称/数量、默认模型/Harness/自动开关
+    expect(screen.getByTestId('bot-config-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-tool-group-count')).toHaveTextContent('2');
+    expect(screen.getByTestId('bot-tool-group-summary')).toHaveTextContent('平台控制面');
+    expect(screen.getByTestId('bot-tool-group-summary')).toHaveTextContent('Bot 长期记忆');
+    expect(screen.getByTestId('bot-default-model')).toHaveTextContent('GPT-4o');
+    expect(screen.getByTestId('bot-default-harness')).toHaveTextContent('opencode');
+    expect(screen.getByTestId('bot-auto-distill-status')).toHaveTextContent('已开启');
 
     fireEvent.click(screen.getByTestId('bot-start-chat'));
     expect(mockNavigate).toHaveBeenCalledWith('/bots/bot-1/chat');
@@ -135,6 +170,7 @@ describe('BotDetailPage', () => {
     expect(screen.getByTestId('project-memory-stub')).toHaveTextContent('bot-1:false');
     expect(screen.getByTestId('bot-project-binding')).toHaveTextContent('开发机');
     expect(screen.getByTestId('bot-project-binding')).toHaveTextContent('离线');
+    expect(screen.getByTestId('bot-auto-wake-status')).toHaveTextContent('已关闭');
     fireEvent.click(screen.getByTestId('bot-open-knowledge-base'));
     expect(mockNavigate).toHaveBeenCalledWith(
       '/knowledge-bases/repo:wd-1:zag-bots:ops-bot/SOUL.md',

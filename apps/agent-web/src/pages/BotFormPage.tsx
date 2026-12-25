@@ -170,7 +170,11 @@ export default function BotFormPage() {
         workingDirectories={workingDirectories}
         models={models}
         readOnly={readOnly}
-        draftKey={isEdit && id ? `bot-form-draft:${id}` : 'bot-form-draft:new'}
+        draftKey={
+          isEdit && id
+            ? `bot-form-draft:edit:${initialValues?.scope ?? 'WORKSPACE'}:${id}`
+            : `bot-form-draft:create:${initialValues?.scope ?? 'WORKSPACE'}`
+        }
         submitting={createState.loading || updateState.loading}
         onSubmit={handleSubmit}
         onCancel={() => navigate(isEdit && id ? `/bots/${id}` : '/bots')}

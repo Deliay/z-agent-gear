@@ -111,6 +111,8 @@ describe('BotsPanel', () => {
             controllerName: '开发机',
             workingDirectoryName: '主仓库',
             controllerOnline: false,
+            soulSyncedAt: '2026-12-24T03:00:00Z',
+            memorySyncedAt: '2026-12-24T03:30:00Z',
           }),
         ],
       },
@@ -124,6 +126,8 @@ describe('BotsPanel', () => {
     expect(await screen.findByTestId('bot-list-item-p-1')).toHaveTextContent('@proj-bot');
     expect(screen.getByTestId('bot-list-item-p-1')).toHaveTextContent('项目');
     expect(screen.getByTestId('bot-list-item-p-1')).toHaveTextContent('离线');
+    expect(screen.getByTestId('bot-sync-p-1')).toHaveTextContent('同步');
+    expect(screen.getByTestId('bot-sync-p-1')).not.toHaveTextContent('未同步');
   });
 
   it('搜索本地过滤与空态/清空筛选', () => {
