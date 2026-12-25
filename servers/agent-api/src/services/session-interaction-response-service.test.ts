@@ -22,7 +22,7 @@ function deps(overrides: Record<string, unknown> = {}) {
         order.push('resolve');
         return 1;
       }),
-      publish: vi.fn(async () => {
+      publishEvent: vi.fn(async () => {
         order.push('publish');
       }),
       pushToUser: vi.fn(() => {
@@ -47,7 +47,7 @@ describe('SessionInteractionResponseService', () => {
     });
     expect(result.ok).toBe(true);
     expect(order).toEqual(['cas', 'publish', 'todo', 'sse']);
-    expect(d.publish).toHaveBeenCalledWith('permission:response', {
+    expect(d.publishEvent).toHaveBeenCalledWith('permission:response', {
       requestId: 'int-1',
       outcome: { outcome: 'selected', optionId: 'allow_once' },
     });
@@ -68,7 +68,7 @@ describe('SessionInteractionResponseService', () => {
       values: { foo: 'bar' },
     });
     expect(result.ok).toBe(true);
-    expect(d.publish).toHaveBeenCalledWith('elicitation:response', {
+    expect(d.publishEvent).toHaveBeenCalledWith('elicitation:response', {
       requestId: 'el-1',
       action: 'accept',
       content: { foo: 'bar' },
@@ -80,7 +80,7 @@ describe('SessionInteractionResponseService', () => {
       action: 'decline',
     });
     expect(declined.ok).toBe(true);
-    expect(d.publish).toHaveBeenLastCalledWith('elicitation:response', {
+    expect(d.publishEvent).toHaveBeenLastCalledWith('elicitation:response', {
       requestId: 'el-2',
       action: 'decline',
     });
@@ -106,7 +106,7 @@ describe('SessionInteractionResponseService', () => {
     await expect(
       service.respondPermission({ userId: 'u1', interactionId: 'int-3', outcome: 'selected' }),
     ).resolves.toEqual({ ok: false, reason: 'already_handled' });
-    expect(d.publish).not.toHaveBeenCalled();
+    expect(d.publishEvent).not.toHaveBeenCalled();
     expect(d.markTodoAsResponded).not.toHaveBeenCalled();
     expect(d.pushToUser).not.toHaveBeenCalled();
   });

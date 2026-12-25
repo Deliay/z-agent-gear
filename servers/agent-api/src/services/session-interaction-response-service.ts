@@ -17,7 +17,7 @@ export interface SessionInteractionResponseDeps {
   respondElicitation?: typeof sessionInteractionService.respondElicitation.bind;
   markTodoAsResponded?: typeof todoService.markTodoAsResponded;
   markElicitationResolved?: typeof todoService.markElicitationResolved;
-  publish?: typeof publish;
+  publishEvent?: typeof publish;
   pushToUser?: typeof sessionSSEService.pushToUser;
   findInteraction?: (filter: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
   now?: () => Date;
@@ -37,7 +37,7 @@ export class SessionInteractionResponseService {
       respondElicitation: sessionInteractionService.respondElicitation.bind(sessionInteractionService),
       markTodoAsResponded: todoService.markTodoAsResponded.bind(todoService),
       markElicitationResolved: todoService.markElicitationResolved.bind(todoService),
-      publish,
+      publishEvent: publish,
       pushToUser: sessionSSEService.pushToUser.bind(sessionSSEService),
       findInteraction: defaultFindInteraction(),
       now: () => new Date(),
@@ -86,7 +86,7 @@ export class SessionInteractionResponseService {
         reason: await this.classifyMiss(input.userId, input.interactionId),
       };
     }
-    await this.deps.publish('permission:response', {
+    await this.deps.publishEvent('permission:response', {
       requestId: input.interactionId,
       outcome: { outcome: input.outcome, optionId: input.optionId },
     });
@@ -103,7 +103,7 @@ export class SessionInteractionResponseService {
         reason: await this.classifyMiss(input.userId, input.interactionId),
       };
     }
-    await this.deps.publish('elicitation:response', {
+    await this.deps.publishEvent('elicitation:response', {
       requestId: input.interactionId,
       action: input.action,
       ...(input.action === 'accept' && input.values ? { content: input.values } : {}),
