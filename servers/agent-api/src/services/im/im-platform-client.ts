@@ -110,10 +110,14 @@ export interface ImPlatformClient {
   ): Promise<ImOAuthExchangeResult>;
 }
 
-export async function platformFetch(url: string, init: RequestInit = {}): Promise<Response> {
+export async function platformFetch(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = config.imHttpTimeoutMs,
+): Promise<Response> {
   return fetch(url, {
     ...init,
-    signal: AbortSignal.timeout(config.imHttpTimeoutMs),
+    signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
   });
 }
 

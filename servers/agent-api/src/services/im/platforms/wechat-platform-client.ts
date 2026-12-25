@@ -137,14 +137,19 @@ export const wechatPlatformClient: ImPlatformClient = {
   async getUpdates(connection, credentials, cursor) {
     try {
       const token = credentials.botToken ?? botTokenFromCredential(credentials as Record<string, unknown>);
-      const response = await platformFetch(`${this.baseUrl()}/ilink/bot/getupdates`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
+      // 长轮询服务端可能挂起 25s：HTTP 超时必须大于服务端 timeout（避免每次空轮询必然超时）
+      const response = await platformFetch(
+        `${this.baseUrl()}/ilink/bot/getupdates`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ cursor: cursor ?? '', timeout: 25_000 }),
         },
-        body: JSON.stringify({ cursor: cursor ?? '', timeout: 25_000 }),
-      });
+        Math.max(config.imHttpTimeoutMs, 35_000),
+      );
       const json = await safeJson(response);
       const messages = Array.isArray(json.msgs) ? (json.msgs as Array<Record<string, unknown>>) : [];
       const nextCursor =

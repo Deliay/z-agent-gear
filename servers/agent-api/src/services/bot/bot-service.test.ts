@@ -6,6 +6,8 @@ import { WorkingDirectory } from '../../models/working-directory.js';
 import { Session } from '../../models/session.js';
 import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { WorkspaceBotMemoryEvent } from '../../models/workspace-bot-memory-event.js';
+import { BotImChannelBinding } from '../../models/bot-im-channel-binding.js';
+import { ImConversationMapping } from '../../models/im-conversation-mapping.js';
 import { billingClient } from '../billing-client.js';
 import { hostedRunner } from './hosted-runner.js';
 import { botService } from './bot-service.js';
@@ -228,6 +230,29 @@ describe('BotService', () => {
       expect(updated.workingDirectoryId).toBeNull();
       expect(updated.defaultHarnessKey).toBeNull();
       expect(updated.enabledToolGroups).toContain('bot_memory');
+    });
+  });
+
+  it('deletes IM channel bindings hard and closes conversation mappings on bot delete cascade', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const created = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE', slug: 'cascade-bot', name: 'Cascade', runtimeMode: 'HOSTED',
+      });
+      const binding = await BotImChannelBinding.create({
+        userId, tenantId, workspaceId: wsId, botId: created.id, appConnectionId: new mongoose.Types.ObjectId(),
+        platform: 'SLACK', routeType: 'DM', channelId: 'dm-cascade', enabled: true, redactSensitiveContent: true,
+      });
+      const mapping = await ImConversationMapping.create({
+        userId, tenantId, workspaceId: wsId, appConnectionId: binding.appConnectionId,
+        platform: 'SLACK', channelBindingId: binding._id, botId: created.id, routeType: 'DM',
+        channelId: 'dm-cascade', threadKey: null, conversationKey: 'dm-cascade:u1',
+        botSessionId: new mongoose.Types.ObjectId(), status: 'ACTIVE',
+      });
+      const deleted = await botService.delete(String(userId), created.id);
+      expect(deleted).toBe(true);
+      expect(await BotImChannelBinding.countDocuments({ botId: created.id })).toBe(0);
+      const afterMapping = await ImConversationMapping.findById(mapping._id).lean();
+      expect(afterMapping?.status).toBe('CLOSED');
     });
   });
 });

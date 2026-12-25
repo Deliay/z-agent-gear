@@ -152,7 +152,7 @@ function uniqueSeedFields(name: string, seed: number): Record<string, unknown> {
 }
 
 /**
- * T-WS 矩阵：11 集合 × 真实 Mongoose 查询中间件 × admin/developer 两档。
+ * T-WS 矩阵：15 集合 × 真实 Mongoose 查询中间件 × admin/developer 两档。
  * 断言：普通工作区仅见本工作区；共享型额外见本租户全局；全局上下文仅见全局；
  * 内置模板全工作区可见；角色不放大可见集（admin 通过切换工作区上下文直达）。
  */

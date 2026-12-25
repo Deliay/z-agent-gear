@@ -136,60 +136,36 @@ export class ImMessageRouter {
 
     const routeType = detectRouteType(event);
     const isPublicRoute = routeType === 'GROUP' || routeType === 'CHANNEL';
-    if (isPublicRoute && event.mentionBot !== true) {
+    const isSlashCommand = /^\//.test(trimmed);
+    if (isPublicRoute && event.mentionBot !== true && !isSlashCommand) {
       return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_CHANNEL_NOT_BOUND };
     }
 
-    // 未绑定用户（DM 或群/频道 @Bot）仅回一次性绑定引导，不读工作区/Bot
+    // 绑定解析先行：/help、审批快捷指令与未知斜杠指令不依赖 Bot 频道绑定（通知卡片 DM 可直接审批）
     const binding = await imUserBindingService.resolveActiveByExternal(
       tenantId,
       connectionId,
       platform,
       externalUserId,
     );
-    if (!binding) {
-      await imReplyService.sendBindingGuide(
-        replyTargetFor({ connection, binding: null, event }),
-      );
-      return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_UNBOUND_USER };
-    }
 
-    // 频道路由匹配：DM 启用精确 > 启用默认 *；存在停用精确时不回落默认
-    const exact = await BotImChannelBinding.findOne({
-      tenantId,
-      appConnectionId: connectionId,
-      platform,
-      routeType,
-      channelId,
-    }).lean();
-    let channelBinding: Record<string, unknown> | null = null;
-    if (exact) {
-      if (exact.enabled) channelBinding = exact as unknown as Record<string, unknown>;
-    } else if (routeType === 'DM') {
-      const fallback = await BotImChannelBinding.findOne({
-        tenantId,
-        appConnectionId: connectionId,
-        platform,
-        routeType: 'DM',
-        channelId: '*',
-        enabled: true,
-      }).lean();
-      if (fallback) channelBinding = fallback as unknown as Record<string, unknown>;
-    }
-    if (!channelBinding) {
-      return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_CHANNEL_NOT_BOUND };
-    }
-
-    const replyTarget = replyTargetFor({ connection, binding, event });
-
-    // /help：不读工作区、不触发任务
+    // /help：不读工作区/频道绑定；未绑定用户仅回一次性绑定引导
     if (/^\/help$/i.test(trimmed)) {
-      await imReplyService.sendHelp(replyTarget);
+      if (!binding) {
+        await imReplyService.sendBindingGuide(replyTargetFor({ connection, binding: null, event }));
+        return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_UNBOUND_USER };
+      }
+      await imReplyService.sendHelp(replyTargetFor({ connection, binding, event }));
       return { status: 'DONE' };
     }
 
-    // 审批快捷指令：使用一次性短码
+    // 审批快捷指令：一次性短码；不依赖 Bot 频道绑定
     if (/^\/(approve|always|deny|accept|decline|pick|cancel|reject)(?:\s|$)/i.test(trimmed)) {
+      if (!binding) {
+        await imReplyService.sendBindingGuide(replyTargetFor({ connection, binding: null, event }));
+        return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_UNBOUND_USER };
+      }
+      const replyTarget = replyTargetFor({ connection, binding, event });
       const parts = trimmed.split(/\s+/);
       const command = parts[0].toLowerCase();
       const code = parts[1] ?? '';
@@ -214,9 +190,49 @@ export class ImMessageRouter {
 
     // 未知斜杠指令：提示帮助，不触发任务/不创建会话
     if (/^\//.test(trimmed) && !/^\/new(?:\s|$)/i.test(trimmed)) {
-      await imReplyService.sendText(replyTarget, '未知指令。发送 /help 查看可用指令。');
+      if (!binding) {
+        await imReplyService.sendBindingGuide(replyTargetFor({ connection, binding: null, event }));
+        return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_UNBOUND_USER };
+      }
+      await imReplyService.sendText(
+        replyTargetFor({ connection, binding, event }),
+        '未知指令。发送 /help 查看可用指令。',
+      );
       return { status: 'DONE' };
     }
+
+    // 频道路由匹配（仅 /new 与普通消息需要）：DM 启用精确 > 启用默认 *；存在停用精确时不回落默认
+    const exact = await BotImChannelBinding.findOne({
+      tenantId,
+      appConnectionId: connectionId,
+      platform,
+      routeType,
+      channelId,
+    }).lean();
+    let channelBinding: Record<string, unknown> | null = null;
+    if (exact) {
+      if (exact.enabled) channelBinding = exact as unknown as Record<string, unknown>;
+    } else if (routeType === 'DM') {
+      const fallback = await BotImChannelBinding.findOne({
+        tenantId,
+        appConnectionId: connectionId,
+        platform,
+        routeType: 'DM',
+        channelId: '*',
+        enabled: true,
+      }).lean();
+      if (fallback) channelBinding = fallback as unknown as Record<string, unknown>;
+    }
+    if (!channelBinding) {
+      // 未命中频道/未绑定频道：静默忽略，不向未绑定用户/未知频道回引导（防 Bot 存在性泄露）
+      return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_CHANNEL_NOT_BOUND };
+    }
+
+    if (!binding) {
+      await imReplyService.sendBindingGuide(replyTargetFor({ connection, binding: null, event }));
+      return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_UNBOUND_USER };
+    }
+    const replyTarget = replyTargetFor({ connection, binding, event });
 
     // 解析工作区访问权限（无权限统一脱敏拒绝，不泄露工作区/Bot 名称或存在性）
     let actor: ImActorContext;

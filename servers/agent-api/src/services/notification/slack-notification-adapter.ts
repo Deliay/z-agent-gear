@@ -23,7 +23,9 @@ export class SlackNotificationAdapter implements NotificationChannelAdapter<Reco
       },
     ];
     const useBlocks =
-      prepared.actions.length > 0 && prepared.actions.every((action) => action.token.length < 1900);
+      prepared.actions.length > 0 &&
+      prepared.actions.length <= 10 &&
+      prepared.actions.every((action) => action.token.length < 1900);
     if (useBlocks) {
       blocks.push({
         type: 'actions',
@@ -34,6 +36,12 @@ export class SlackNotificationAdapter implements NotificationChannelAdapter<Reco
           text: { type: 'plain_text', text: action.label },
           value: JSON.stringify({ at: action.token }),
         })),
+      });
+    }
+    if (prepared.shortCommandsText) {
+      blocks.push({
+        type: 'section',
+        text: { type: 'mrkdwn', text: prepared.shortCommandsText },
       });
     }
     if (prepared.rendered.deepLink) {
@@ -49,8 +57,7 @@ export class SlackNotificationAdapter implements NotificationChannelAdapter<Reco
       credentials,
       {
         externalUserId: String(target.externalUserId),
-        channelId: String(target.externalUserId),
-        text: useBlocks ? prepared.rendered.summary : prepared.textMessage,
+        text: useBlocks ? prepared.textMessage : prepared.textMessage,
         ...(useBlocks ? { card: { blocks } } : {}),
       },
     );

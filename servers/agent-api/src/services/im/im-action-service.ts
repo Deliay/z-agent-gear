@@ -91,51 +91,93 @@ export class ImActionService {
   async executeFromButton(token: string, context: ImPlatformActionContext): Promise<ImActionResult> {
     const verified = imActionTokenService.verifyToken(token);
     if (!verified.ok) {
-      return failure(
-        verified.reason === 'IM_ACTION_TOKEN_EXPIRED' ? 'expired' : 'invalid',
-        verified.reason === 'IM_ACTION_TOKEN_EXPIRED'
-          ? '该操作已过期，请回到页面查看最新状态'
-          : '操作凭证无效，请回到页面重新操作',
-        { errorCode: verified.reason },
+      return this.decorateResult(
+        failure(
+          verified.reason === 'IM_ACTION_TOKEN_EXPIRED' ? 'expired' : 'invalid',
+          verified.reason === 'IM_ACTION_TOKEN_EXPIRED'
+            ? '该操作已过期，请回到页面查看最新状态'
+            : '操作凭证无效，请回到页面重新操作',
+          { errorCode: verified.reason },
+        ),
+        context.platform,
       );
     }
     const payload = verified.payload;
     const bindingCheck = await this.verifyBinding(payload, context);
-    if (!bindingCheck.ok) return bindingCheck.result;
+    if (!bindingCheck.ok) return this.decorateResult(bindingCheck.result, context.platform);
     const action = context.actionOverride || payload.action;
     const merged: ImActionTokenPayload = {
       ...payload,
       action,
       optionId: context.optionId ?? payload.optionId ?? null,
     };
-    return this.executePayload(merged, bindingCheck.binding, {
-      ...context,
-      platform: context.platform,
-    });
+    return this.decorateResult(
+      await this.executePayload(merged, bindingCheck.binding, {
+        ...context,
+        platform: context.platform,
+      }),
+      context.platform,
+    );
   }
 
   async executeFromText(input: ImTextActionInput): Promise<ImActionResult> {
-    const binding = input.binding;
-    const bindingId = String(binding._id ?? '');
-    const tenantId = String(binding.tenantId ?? '');
-    const userId = String(binding.userId ?? '');
+    const rawBinding = input.binding;
+    const bindingId = String(rawBinding._id ?? '');
+    const userId = String(rawBinding.userId ?? '');
+    const tenantId = String(rawBinding.tenantId ?? '');
     if (!bindingId || !tenantId || !userId) return failure('invalid', '账号绑定无效，请先完成显式绑定');
-    const consumed = await imActionTokenService.consumeCode(input.code, {
-      bindingId,
-      platform: input.platform,
+
+    // 服务级绑定复核（不依赖 router 前置）：ACTIVE/归属/租户/平台一致
+    const fresh = await imUserBindingService.findBinding(bindingId);
+    if (
+      !fresh ||
+      fresh.status !== 'ACTIVE' ||
+      String(fresh.userId) !== userId ||
+      String(fresh.tenantId) !== tenantId ||
+      String(fresh.platform) !== input.platform
+    ) {
+      return failure('invalid', '操作凭证与当前账号绑定不匹配', {
+        errorCode: IM_INTERNAL_REASONS.IM_ACTION_BINDING_MISMATCH,
+      });
+    }
+    const appConnectionId = String(fresh.appConnectionId ?? '');
+    if (!appConnectionId) return failure('invalid', '账号绑定所属接入无效');
+    // 服务级连接复核：启用且未软删
+    const connection = await ImAppConnection.findOne({
+      _id: appConnectionId,
       tenantId,
-      userId,
-    });
-    if (!consumed.ok) {
-      return this.codeFailure(consumed.reason);
+      deletedAt: null,
+    }).lean();
+    if (!connection || !connection.enabled || String(connection.platform) !== String(input.platform)) {
+      return failure('unavailable', 'IM 接入已停用或删除，请管理员恢复接入后再操作', {
+        errorCode: IM_INTERNAL_REASONS.IM_CONNECTION_DISABLED,
+      });
     }
-    const codePayload = consumed.payload;
-    if (String(codePayload.platform) !== input.platform) {
-      return failure('invalid', '该操作凭证与当前平台不匹配');
+
+    // 先只读校验短码与动作/参数，校验通过后最后才原子一次性消费（避免 needs_reason 等重试被烧码）
+    const inspected = await imActionTokenService.inspectCode(input.code);
+    if (!inspected.ok) return this.codeFailure(inspected.reason);
+    const codePayload = inspected.payload;
+    if (
+      String(codePayload.bindingId) !== bindingId ||
+      String(codePayload.userId) !== userId ||
+      String(codePayload.tenantId) !== tenantId ||
+      String(codePayload.platform) !== input.platform
+    ) {
+      return failure('invalid', '该操作凭证与当前账号绑定不匹配', {
+        errorCode: IM_INTERNAL_REASONS.IM_ACTION_BINDING_MISMATCH,
+      });
     }
-    if (String(binding.appConnectionId) !== String(codePayload.appConnectionId ?? binding.appConnectionId)) {
-      return failure('invalid', '该操作凭证与当前接入不匹配');
+    if (
+      !codePayload.appConnectionId ||
+      String(codePayload.appConnectionId) !== appConnectionId ||
+      (input.connectionId && String(input.connectionId) !== appConnectionId)
+    ) {
+      return failure('invalid', '该操作凭证与当前接入不匹配', {
+        errorCode: IM_INTERNAL_REASONS.IM_ACTION_BINDING_MISMATCH,
+      });
     }
+
     const command = input.command;
     const action = this.mapCommandToAction(command, codePayload);
     if (!action) return failure('invalid', '不支持的审批快捷指令');
@@ -155,6 +197,40 @@ export class ImActionService {
         return failure('invalid', '请指定要选择的选项编号，例如 /pick <短码> <编号>');
       }
       optionId = String(args[0]);
+      const numeric = Number(optionId);
+      if (!Number.isInteger(numeric) || numeric < 1) {
+        return failure('invalid', '请选择有效的选项编号');
+      }
+      // pick 参数范围前置校验（若目标交互存在，越界不消费短码）
+      if (codePayload.interactionId && codePayload.targetKind === 'ELICITATION') {
+        const interaction = await SessionInteraction.findOne({
+          interactionId: codePayload.interactionId,
+          userId: codePayload.userId,
+          tenantId: codePayload.tenantId,
+        }).lean();
+        if (interaction) {
+          const candidate: ImActionTokenPayload = {
+            v: 1,
+            targetKind: codePayload.targetKind,
+            interactionId: codePayload.interactionId,
+            workflowInstanceId: codePayload.workflowInstanceId ?? null,
+            nodeId: codePayload.nodeId ?? null,
+            action,
+            optionId,
+            userId: codePayload.userId,
+            tenantId: codePayload.tenantId,
+            workspaceId: codePayload.workspaceId,
+            bindingId: codePayload.bindingId,
+            exp: Math.floor((codePayload.expiresAt ?? Date.now()) / 1000),
+            nonce: 'code',
+          };
+          const check = this.resolveElicitationAction(candidate, interaction as unknown as Record<string, unknown>, {
+            platform: input.platform,
+            optionId,
+          });
+          if (!check.ok) return failure(check.result, check.message);
+        }
+      }
     } else if (action === 'reject') {
       if (reason === null) reason = args.join(' ').trim() || null;
       if (!reason) {
@@ -167,29 +243,53 @@ export class ImActionService {
       if (textInput === null && args.length > 0) textInput = args.join(' ').trim() || null;
     }
 
+    // 全部校验通过后才原子一次性消费
+    const consumed = await imActionTokenService.consumeCode(input.code, {
+      bindingId,
+      platform: input.platform,
+      tenantId,
+      userId,
+    });
+    if (!consumed.ok) return this.codeFailure(consumed.reason);
+    const consumedPayload = consumed.payload;
+    if (
+      String(consumedPayload.bindingId) !== bindingId ||
+      String(consumedPayload.userId) !== userId ||
+      String(consumedPayload.tenantId) !== tenantId ||
+      String(consumedPayload.platform) !== input.platform ||
+      String(consumedPayload.appConnectionId ?? '') !== appConnectionId
+    ) {
+      return failure('invalid', '该操作凭证与当前上下文不匹配', {
+        errorCode: IM_INTERNAL_REASONS.IM_ACTION_BINDING_MISMATCH,
+      });
+    }
+
     const payload: ImActionTokenPayload = {
       v: 1,
-      targetKind: codePayload.targetKind,
-      interactionId: codePayload.interactionId ?? null,
-      workflowInstanceId: codePayload.workflowInstanceId ?? null,
-      nodeId: codePayload.nodeId ?? null,
+      targetKind: consumedPayload.targetKind,
+      interactionId: consumedPayload.interactionId ?? null,
+      workflowInstanceId: consumedPayload.workflowInstanceId ?? null,
+      nodeId: consumedPayload.nodeId ?? null,
       action,
       optionId,
-      userId: codePayload.userId,
-      tenantId: codePayload.tenantId,
-      workspaceId: codePayload.workspaceId,
-      bindingId: codePayload.bindingId,
-      exp: Math.floor((codePayload.expiresAt ?? Date.now() + 30_000) / 1000),
+      userId: consumedPayload.userId,
+      tenantId: consumedPayload.tenantId,
+      workspaceId: consumedPayload.workspaceId,
+      bindingId: consumedPayload.bindingId,
+      exp: Math.floor((consumedPayload.expiresAt ?? Date.now() + 30_000) / 1000),
       nonce: 'code',
     };
-    return this.executePayload(payload, binding, {
-      platform: input.platform,
-      connectionId: input.connectionId,
-      externalUserId: String(binding.externalUserId ?? ''),
-      input: textInput,
-      reason,
-      optionId,
-    });
+    return this.decorateResult(
+      await this.executePayload(payload, fresh, {
+        platform: input.platform,
+        connectionId: input.connectionId,
+        externalUserId: String(fresh.externalUserId ?? ''),
+        input: textInput,
+        reason,
+        optionId,
+      }),
+      input.platform,
+    );
   }
 
   /** 执行已归一化事件载荷（入站 action callback 用）：按钮 token 取自 actionPayload.at。 */
@@ -548,6 +648,43 @@ export class ImActionService {
     return { ok: false, result: 'invalid', message: '不支持的操作动作' };
   }
 
+  private decorateResult(result: ImActionResult, platform: string | null | undefined): ImActionResult {
+    if (result.updatedCard) return result;
+    const text = result.deepLink ? `${result.message}\n${result.deepLink}` : result.message;
+    const normalizedPlatform = String(platform ?? '').toUpperCase();
+    if (normalizedPlatform === 'SLACK') {
+      return {
+        ...result,
+        updatedCard: {
+          blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }],
+        },
+      };
+    }
+    if (normalizedPlatform === 'FEISHU') {
+      return {
+        ...result,
+        updatedCard: {
+          config: { wide_screen_mode: true },
+          elements: [{ tag: 'div', text: { tag: 'lark_md', content: text } }],
+        },
+      };
+    }
+    if (normalizedPlatform === 'WECOM') {
+      return {
+        ...result,
+        updatedCard: {
+          card_type: 'text_notice',
+          main_title: { title: '审批状态', desc: result.message },
+          sub_title_text: result.deepLink ?? '',
+        },
+      };
+    }
+    if (normalizedPlatform === 'QQ') {
+      return { ...result, updatedCard: { text } };
+    }
+    return { ...result, updatedCard: { text } };
+  }
+
   private async executeWorkflowHumanAction(
     payload: ImActionTokenPayload,
     context: ImPlatformActionContext,
@@ -563,7 +700,15 @@ export class ImActionService {
       deletedAt: null,
     }).lean();
     if (!instance) {
-      return failure('invalid', '工作流实例不存在或已删除');
+      return failure(
+        'unavailable',
+        '工作流实例暂不可用（控制器离线或已删除），请先接续后再操作',
+        {
+          deepLink: workflowDeepLink(instanceId),
+          targetKind: 'WORKFLOW_HUMAN',
+          errorCode: IM_INTERNAL_REASONS.IM_WORKFLOW_INSTANCE_UNAVAILABLE,
+        },
+      );
     }
     const workspaceId = String(instance.resourceWorkspaceId ?? '');
     const deepLink = workflowDeepLink(instanceId);

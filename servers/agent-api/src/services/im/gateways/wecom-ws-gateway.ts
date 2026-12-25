@@ -16,20 +16,51 @@ export class WecomWsGateway {
 
   async start(): Promise<GatewayHandle> {
     const base = getImPlatformClient('WECOM').baseUrl();
-    const url = new URL(`${base.replace(/^http/, 'ws')}/aibot/ws`);
-    url.searchParams.set('token', this.credentials.token ?? '');
-    url.searchParams.set('encoding_aes_key', this.credentials.encodingAesKey ?? '');
+    // 凭据通过订阅帧 body 传递，禁止放 URL query
+    const url = `${base.replace(/^http/, 'ws')}/aibot/ws`;
+    const reqId = () => `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let pingTimer: NodeJS.Timeout | null = null;
     return connectWebSocketWithReconnect({
-      url: url.toString(),
+      url,
       connectionId: String(this.connection._id ?? this.connection.id ?? ''),
       platform: 'WECOM',
       onConnected: this.handlers.onConnected,
-      onDisconnected: this.handlers.onDisconnected,
+      onDisconnected: (code) => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        this.handlers.onDisconnected?.(code);
+      },
+      shouldStopReconnect: (frame) => frame.errcode === 48001 || frame.errcode === 40014,
       onOpen: (socket: WebSocket) => {
-        socket.send(JSON.stringify({ cmd: 'aibot_subscribe', bot_id: String(this.connection.publicConfig?.agentId ?? '') }));
+        socket.send(
+          JSON.stringify({
+            cmd: 'aibot_subscribe',
+            headers: { req_id: reqId() },
+            body: {
+              bot_id: String(this.connection.publicConfig?.agentId ?? this.connection.publicConfig?.corpId ?? ''),
+              secret: this.credentials.token ?? '',
+            },
+          }),
+        );
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          try {
+            if (socket.readyState === 1) {
+              socket.send(JSON.stringify({ cmd: 'ping', headers: { req_id: reqId() } }));
+            }
+          } catch {
+            // ignore
+          }
+        }, 30_000);
+        pingTimer.unref?.();
       },
       onMessage: async (_socket, frame) => {
-        if (frame.event || frame.msgs || frame.msgid) await this.handlers.onEnvelope(frame);
+        if (frame.cmd === 'pong') return;
+        if (frame.event || frame.msgs || frame.msgid || frame.cmd === 'aibot_event') {
+          await this.handlers.onEnvelope(frame);
+        }
       },
     });
   }

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { getRedisClient } from '../../middleware/redis.js';
 import { ImInboundEvent } from '../../models/im-inbound-event.js';
@@ -6,6 +7,8 @@ import { logger as rootLogger } from '../../observability/logger.js';
 import {
   IM_INBOUND_CONSUMER_GROUP,
   IM_INBOUND_STREAM,
+  deleteImInboundSensitive,
+  readImInboundSensitive,
 } from './im-inbound-service.js';
 import { IM_INTERNAL_REASONS } from './im-errors.js';
 
@@ -143,10 +146,24 @@ export class ImInboundWorker {
     }
   }
 
+  private getRedisClientForWorker(): Redis {
+    return this.deps.redis ? this.deps.redis() : getRedisClient();
+  }
+
+  private claimFilter(event: Record<string, unknown>): Record<string, unknown> {
+    return {
+      _id: event._id,
+      status: 'PROCESSING',
+      claimedBy: event.claimedBy,
+      claimedAt: event.claimedAt,
+    };
+  }
+
   private async claimDue(now: Date): Promise<Array<Record<string, unknown>>> {
     const claimed: Array<Record<string, unknown>> = [];
     const leaseExpiry = new Date(now.getTime() - IM_INBOUND_CLAIM_LEASE_MS);
     for (let i = 0; i < IM_INBOUND_BATCH_SIZE; i += 1) {
+      const claimToken = `${this.workerId}:${crypto.randomBytes(6).toString('hex')}`;
       const doc = (await ImInboundEvent.findOneAndUpdate(
         {
           nextRetryAt: { $lte: now },
@@ -156,8 +173,8 @@ export class ImInboundWorker {
             { status: 'PROCESSING', claimedAt: { $lte: leaseExpiry } },
           ],
         },
-        { $set: { status: 'PROCESSING', claimedAt: now, claimedBy: this.workerId } },
-        { new: true, sort: { nextRetryAt: 1 } },
+        { $set: { status: 'PROCESSING', claimedAt: now, claimedBy: claimToken } },
+        { returnDocument: 'after', sort: { nextRetryAt: 1 } },
       ).lean()) as Record<string, unknown> | null;
       if (!doc) break;
       claimed.push(doc);
@@ -179,10 +196,16 @@ export class ImInboundWorker {
           processed += 1;
           continue;
         }
+        const sensitive = await readImInboundSensitive(eventId, () => this.getRedisClientForWorker());
         const router =
           this.deps.router ?? (await import('./im-message-router.js')).imMessageRouter;
         const outcome = await router.routeEvent(
-          { ...(event.payload as Record<string, unknown>), _id: eventId, imUserBindingId: event.imUserBindingId },
+          {
+            ...(event.payload as Record<string, unknown>),
+            ...(sensitive ?? {}),
+            _id: eventId,
+            imUserBindingId: event.imUserBindingId,
+          },
           connection as unknown as Record<string, unknown>,
         );
         if (outcome.status === 'SKIPPED') {
@@ -200,8 +223,8 @@ export class ImInboundWorker {
         const attempts = Number(event.attempts ?? 0) + 1;
         const code = this.sanitizeErrorCode(err);
         if (attempts >= IM_INBOUND_MAX_ATTEMPTS) {
-          await ImInboundEvent.updateOne(
-            { _id: eventId },
+          const updated = await ImInboundEvent.updateOne(
+            this.claimFilter(event),
             {
               $set: {
                 status: 'DEAD_LETTER',
@@ -213,11 +236,16 @@ export class ImInboundWorker {
               },
             },
           );
-          log.error({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound dead-lettered');
+          if (updated.modifiedCount ?? 0) {
+            await deleteImInboundSensitive(eventId, () => this.getRedisClientForWorker());
+            log.error({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound dead-lettered');
+          } else {
+            log.warn({ inboundEventId: eventId }, 'im inbound claim lost before dead-letter update');
+          }
         } else {
           const delay = IM_INBOUND_RETRY_DELAYS_MS[Math.min(attempts - 1, IM_INBOUND_RETRY_DELAYS_MS.length - 1)];
-          await ImInboundEvent.updateOne(
-            { _id: eventId },
+          const updated = await ImInboundEvent.updateOne(
+            this.claimFilter(event),
             {
               $set: {
                 status: 'FAILED',
@@ -229,7 +257,11 @@ export class ImInboundWorker {
               },
             },
           );
-          log.warn({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound processing failed; retry scheduled');
+          if (updated.modifiedCount ?? 0) {
+            log.warn({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound processing failed; retry scheduled');
+          } else {
+            log.warn({ inboundEventId: eventId }, 'im inbound claim lost before retry update');
+          }
         }
       }
     }
@@ -250,8 +282,8 @@ export class ImInboundWorker {
     now: Date,
   ): Promise<void> {
     const eventId = String(event._id);
-    await ImInboundEvent.updateOne(
-      { _id: eventId },
+    const updated = await ImInboundEvent.updateOne(
+      this.claimFilter(event),
       {
         $set: {
           status,
@@ -263,6 +295,11 @@ export class ImInboundWorker {
         },
       },
     );
+    if ((updated.modifiedCount ?? 0) > 0) {
+      await deleteImInboundSensitive(eventId, () => this.getRedisClientForWorker());
+    } else {
+      log.warn({ inboundEventId: eventId, status }, 'im inbound claim lost before terminal update');
+    }
   }
 }
 

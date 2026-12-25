@@ -63,6 +63,9 @@ function decryptFeishu(encrypted: string, encryptKey: string): Record<string, un
 }
 
 export function verifyFeishuRequest(input: FeishuVerifyInput): FeishuVerifyResult {
+  if (!input.verificationToken || !input.verificationToken.trim()) {
+    return { ok: false, reason: 'IM_SIGNATURE_INVALID' };
+  }
   const headers = input.headers;
   const timestamp = headerValue(headers, 'x-lark-request-timestamp');
   const nonce = headerValue(headers, 'x-lark-request-nonce');

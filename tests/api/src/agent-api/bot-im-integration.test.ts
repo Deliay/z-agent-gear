@@ -21,6 +21,7 @@ import {
   createSlackConnection,
   createTeamUser,
   createTeamWorkspaceFixture,
+  createWorkspace,
   createTracker,
   createWechatConnection,
   deriveQqPublicKey,
@@ -37,6 +38,7 @@ import {
   oid,
   postImCallback,
   qqCredentials,
+  qqQuotaDateKey,
   registerFakeController,
   seedOutbox,
   simpleWorkflowNodes,
@@ -57,7 +59,6 @@ import {
   type ImPlatformMock,
 } from './bot-im-integration-support.js';
 
-assertImEnv();
 
 const NEED_MOCK = !HAS_IM_PLATFORM_MOCK;
 const NEED_DB = !HAS_MONGO;
@@ -66,10 +67,11 @@ const NEED_MOCK_DB = NEED_MOCK || NEED_DB;
 const NEED_MOCK_DB_REDIS = NEED_MOCK || NEED_DB || NEED_REDIS;
 const T = 60_000;
 
-let tracker: ImCleanupTracker;
+let tracker: ImCleanupTracker = createTracker();
 let mock: ImPlatformMock | null = null;
 
 beforeEach(() => {
+  assertImEnv();
   tracker = createTracker();
   mock = null;
 });
@@ -79,7 +81,7 @@ afterEach(async () => {
     await mock.close().catch(() => undefined);
     mock = null;
   }
-  await cleanupImFixtures(tracker);
+  if (tracker) await cleanupImFixtures(tracker);
 });
 
 afterAll(async () => {
@@ -315,7 +317,7 @@ describe('API-IM 契约集成', () => {
     }, headers);
     tracker.connectionIds.push(slackEvents.id);
     expect(slackEvents.configuredCredentials.sort()).toEqual(['botToken', 'signingSecret']);
-    expect(slackEvents.callbackEndpoints.map((e: any) => e.purpose)).toEqual(['EVENTS', 'INTERACTIONS']);
+    expect(slackEvents.callbackEndpoints.map((e: any) => e.purpose)).toEqual(['EVENTS', 'INTERACTIONS', 'OAUTH_CALLBACK']);
     expect(JSON.stringify(slackEvents)).not.toContain('credentialsEncrypted');
     expect(JSON.stringify(slackEvents)).not.toContain('xoxb-');
 
@@ -336,7 +338,7 @@ describe('API-IM 契约集成', () => {
       credentials: feishuCredentials(),
     }, headers);
     tracker.connectionIds.push(feishu.id);
-    expect(feishu.callbackEndpoints.map((e: any) => e.purpose)).toEqual(['EVENTS', 'CARD_CALLBACK']);
+    expect(feishu.callbackEndpoints.map((e: any) => e.purpose)).toEqual(['EVENTS', 'CARD_CALLBACK', 'OAUTH_CALLBACK']);
     const feishuLong = await createImConnection(user.token, {
       platform: 'FEISHU',
       name: 'feishu-long',
@@ -586,7 +588,24 @@ describe('API-IM 契约集成', () => {
     const bBindings = await gql<{ imUserBindings: any[] }>(IM_QUERIES.imUserBindings, undefined, other.user.token, other.headers);
     expect(bBindings.imUserBindings).toEqual([]);
 
-    // 未绑定用户普通消息只回绑定引导且不创建会话/映射
+    // 命中已绑定频道后，未绑定用户普通消息才回绑定引导；不创建会话/映射
+    const imBot = await createImBot(user.token, adminHeaders, team.globalWorkspaceId);
+    tracker.botIds.push(imBot.id);
+    const bindForGuide = await gql<any>(IM_MUTATIONS.createBotImChannelBinding, {
+      botId: imBot.id,
+      input: { appConnectionId: slack.connection.id, routeType: 'DM', channelId: '*' },
+    }, user.token, adminHeaders);
+    tracker.channelBindingIds.push(bindForGuide.createBotImChannelBinding.id);
+    // 未命中频道的普通 DM 静默忽略（不向任意私聊泄露）
+    const ignoredSigned = signSlackRequest(slack.secret, {
+      type: 'event_callback', event_id: 'Ev-ignore-1', team_id: 'T1',
+      event: { type: 'message', user: 'U-ignored', channel: 'D-ignored', channel_type: 'im', text: 'hi', ts: '170.4' },
+    });
+    expect((await postImCallback(slack.connection.id, '/slack/events', ignoredSigned.rawBody, ignoredSigned.headers)).status).toBe(200);
+    await waitFor(async () => {
+      const ev = await db.collection('iminboundevents').findOne({ externalEventId: 'Ev-ignore-1' });
+      return ev?.status === 'SKIPPED' ? ev : null;
+    }, 25_000, 300);
     const unboundSigned = signSlackRequest(slack.secret, {
       type: 'event_callback',
       event_id: 'Ev-unbound-1',
@@ -979,7 +998,12 @@ describe('API-IM 契约集成', () => {
     await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'Ev-im8-slack' }), 10_000, 200);
     expect(await db.collection('iminboundevents').countDocuments({ externalEventId: 'Ev-im8-slack' })).toBe(1);
     const storedEvent = await db.collection('iminboundevents').findOne({ externalEventId: 'Ev-im8-slack' });
-    expect(JSON.stringify(storedEvent?.payload ?? {})).not.toContain('context_token');
+    const storedPayloadText = JSON.stringify(storedEvent?.payload ?? {});
+    expect(storedPayloadText).not.toContain('context_token');
+    expect(storedPayloadText).not.toContain('hello');
+    expect(storedPayloadText).not.toContain('"text"');
+    expect(storedPayloadText).not.toContain('actionToken');
+    expect(Buffer.byteLength(storedPayloadText, 'utf8')).toBeLessThanOrEqual(64 * 1024);
     expect((await postImCallback(slack.connection.id, '/slack/events', s1.rawBody, { ...s1.headers, 'x-slack-signature': `v0=${'0'.repeat(64)}` })).status).toBe(401);
     const old = signSlackRequest(slack.secret, slackPayload, { timestamp: String(Math.floor(Date.now() / 1000) - 600) });
     expect((await postImCallback(slack.connection.id, '/slack/events', old.rawBody, old.headers)).status).toBe(401);
@@ -1204,7 +1228,7 @@ describe('API-IM 契约集成', () => {
     // /new 关闭当前映射并设置 force-new，下条消息新会话
     expect((await sendEvent('Ev-new', 'U-11A', 'D-A', 'im', '/new')).status).toBe(200);
     await waitSlackRequest((r) => JSON.stringify(r.json ?? {}).includes('关闭当前会话'));
-    await waitForRedisKey(`im:conv:force-new:${defDm.createBotImChannelBinding.id}:${user.userId}`, 10_000);
+    await waitFor(async () => (await getRedis().keys(`im:conv:force-new:${defDm.createBotImChannelBinding.id}:${user.userId}:*`)).length > 0, 10_000, 200);
     await waitFor(async () => {
       const row = await db.collection('imconversationmappings').findOne({ userId: oid(user.userId), channelId: 'D-A', status: 'ACTIVE' });
       return row ? null : true;
@@ -1734,7 +1758,7 @@ describe('API-IM 契约集成', () => {
       title: '输入请求', description: 'el', isRead: false, resolution: null, createdAt: new Date(), updatedAt: new Date(),
       elicitationData: { requestId: elicitationId, sessionId: oid(sessionId) },
     } as never);
-    const gqlElicitation = `mutation RespondElicitation($requestId: String!, $action: String!, $values: JSON) {
+    const gqlElicitation = `mutation RespondElicitation($requestId: String!, $action: ElicitationAction!, $values: JSON) {
       respondElicitation(requestId: $requestId, action: $action, values: $values)
     }`;
     const elicOk = await gql<any>(gqlElicitation, { requestId: elicitationId, action: 'accept', values: { choice: 'a' } }, user.token);
@@ -1874,26 +1898,33 @@ describe('API-IM 契约集成', () => {
       const secondEvent = await waitFor(async () => db.collection('notificationoutbox').findOne({
         eventType: 'workflow.human.pending', 'payload.data.workflowInstanceId': instance.id, 'payload.data.nodeId': reviewNodeId,
       }), 20_000, 300);
-      expect(secondEvent.success).toBeTruthy();
+      expect(secondEvent).toBeTruthy();
       const secondReq = await waitFor(
-        () => mock!.requests.find((r) => r.path.endsWith('/chat.postMessage') && (r.json?.blocks ?? []).some((b: any) => b.type === 'actions' && b.elements?.length === 2)),
+        () => mock!.requests.find((r) => r.path.endsWith('/chat.postMessage') && (r.json?.blocks ?? []).some((b: any) => b.type === 'actions' && b.elements?.length === 1) && JSON.stringify(r.json ?? {}).includes('/reject')),
         30_000,
         300,
       );
       const secondActionBlock = secondReq.json.blocks.find((b: any) => b.type === 'actions');
-      const secondValues = secondActionBlock.elements.map((el: any) => JSON.parse(el.value).at as string);
-      const rejectToken = secondValues.find((token: string) => JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8')).action === 'reject');
-      expect(rejectToken).toBeTruthy();
+      // 不支持原因输入的平台不渲染 reject 按钮（仅 approve），打回走文本 /reject <code> <原因>
+      expect(secondActionBlock.elements.length).toBe(1);
+      const rejectCodeMatch = /\/reject ([A-Z0-9]{10})/.exec(JSON.stringify(secondReq.json));
+      expect(rejectCodeMatch).toBeTruthy();
+      const rejectCode = rejectCodeMatch![1];
 
-      // 缺原因 → needs_reason 不落库
-      const missingReason = await sendInteraction({ at: rejectToken });
-      expect(missingReason.body.result).toBe('needs_reason');
+      // 缺原因 → needs_reason 且不消费短码、不落库
+      const sendSlackText = async (eventId: string, text: string) =>
+        sendSlackMessageEvent(slack.connection.id, slack.secret, {
+          type: 'event_callback', event_id: eventId, team_id: 'T1',
+          event: { type: 'message', user: 'U-18', channel: 'D-18', channel_type: 'im', text, ts: `${Date.now()}.${Math.random()}` },
+        });
+      expect((await sendSlackText('Ev-18-reject-missing', `/reject ${rejectCode}`)).status).toBe(200);
+      await waitSlackRequest((r) => JSON.stringify(r.json ?? {}).includes('请填写打回原因'));
       const reviewBefore = await db.collection('workflowinstances').findOne({ _id: oid(instance.id) });
       expect(reviewBefore?.nodes.find((n: any) => n.nodeId === reviewNodeId)?.status).not.toBe('REJECT');
 
-      // 带原因打回成功 → review REJECT / 上游 input REWORK
-      const rejected = await sendInteraction({ at: rejectToken, reason: '请补充材料' });
-      expect(rejected.body.result).toBe('handled');
+      // 同一短码补充原因后可重试成功 → review REJECT / 上游 input REWORK
+      expect((await sendSlackText('Ev-18-reject-ok', `/reject ${rejectCode} 请补充材料`)).status).toBe(200);
+      await waitSlackRequest((r) => JSON.stringify(r.json ?? {}).includes('已打回'));
       const afterReject = await db.collection('workflowinstances').findOne({ _id: oid(instance.id) });
       expect(afterReject?.nodes.find((n: any) => n.nodeId === reviewNodeId)?.status).toBe('REJECT');
       expect(afterReject?.nodes.find((n: any) => n.nodeId === firstNodeId)?.status).toBe('REWORK');
@@ -1943,12 +1974,12 @@ describe('API-IM 契约集成', () => {
       await wakeWorker(String((await findOutbox(eventId))?._id), eventId);
       return waitForOutboxDelivery(eventId, (o) => o.deliveries?.[0] && o.deliveries[0].status !== 'PENDING', 25_000);
     };
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const quotaKey = `im:qq:quota:${qq.connection.id}:${today}`;
+    const quotaKey = `im:qq:quota:${qq.connection.id}:${qqQuotaDateKey()}`;
     const passiveKey = `im:qq:passive:${qq.connection.id}:qquser-19`;
     tracker.redisKeys.push(quotaKey, passiveKey);
 
     // 主动消息（无被动窗口）：消耗配额并投递
+    await getRedis().del(passiveKey);
     const first = await seed('im19:qq:active');
     expect(first.deliveries[0]).toMatchObject({ channel: 'QQ', status: 'DELIVERED' });
     expect(Number(await getRedis().get(quotaKey))).toBe(1);

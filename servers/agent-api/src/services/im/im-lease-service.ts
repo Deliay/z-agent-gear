@@ -59,14 +59,6 @@ export class ImLeaseService {
     }
   }
 
-  async forceRelease(key: string): Promise<void> {
-    try {
-      await this.redisFactory().del(key);
-    } catch (err) {
-      log.warn({ err, key }, 'im lease force release failed');
-    }
-  }
-
   async currentHolder(key: string): Promise<string | null> {
     try {
       return await this.redisFactory().get(key);

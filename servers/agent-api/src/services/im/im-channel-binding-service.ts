@@ -283,7 +283,7 @@ export class ImChannelBindingService {
       const result = await client.sendMessage(
         connection as never,
         decryptMemberWechatCredential(binding.wechatCredentialEncrypted as never),
-        { channelId: targetChannel, externalUserId: targetChannel, text: 'ZAG 频道绑定测试消息', contextToken },
+        { externalUserId: targetChannel, text: 'ZAG 频道绑定测试消息', contextToken },
       );
       return finish(result.ok, result.ok ? null : '测试消息发送失败，请检查频道标识或个人微信会话上下文');
     }
@@ -302,7 +302,6 @@ export class ImChannelBindingService {
         return finish(false, '默认私聊路由需当前用户已绑定该平台账号并产生有效会话上下文后再测试');
       }
       const result = await client.sendMessage(connection as never, credentials, {
-        channelId: binding.externalUserId,
         externalUserId: binding.externalUserId,
         text: 'ZAG 默认私聊路由测试消息',
       });

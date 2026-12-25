@@ -182,17 +182,32 @@ export class ImActionTokenService {
     return { code, expiresAt: new Date(expiresAtMs).toISOString() };
   }
 
-  async peekCode(code: string): Promise<ImActionCodePayload | null> {
+  async inspectCode(
+    code: string,
+  ): Promise<
+    | { ok: true; payload: ImActionCodePayload }
+    | { ok: false; reason: 'invalid' | 'expired' }
+  > {
+    const normalized = String(code ?? '').trim().toUpperCase();
+    if (!normalized) return { ok: false, reason: 'invalid' };
     try {
-      const raw = await this.redisFactory().get(actionCodeKey(String(code ?? '').trim()));
-      if (!raw) return null;
+      const raw = await this.redisFactory().get(actionCodeKey(normalized));
+      if (!raw) return { ok: false, reason: 'invalid' };
       const payload = JSON.parse(raw) as ImActionCodePayload;
-      if (payload.expiresAt && payload.expiresAt <= Date.now()) return null;
-      return payload;
+      if (payload.expiresAt && payload.expiresAt <= Date.now()) {
+        await this.redisFactory().del(actionCodeKey(normalized)).catch(() => undefined);
+        return { ok: false, reason: 'expired' };
+      }
+      return { ok: true, payload };
     } catch (err) {
-      log.warn({ err }, 'im action code peek failed');
-      return null;
+      log.warn({ err }, 'im action code inspect failed');
+      return { ok: false, reason: 'invalid' };
     }
+  }
+
+  async peekCode(code: string): Promise<ImActionCodePayload | null> {
+    const inspected = await this.inspectCode(code);
+    return inspected.ok ? inspected.payload : null;
   }
 
   async consumeCode(

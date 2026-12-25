@@ -38,6 +38,7 @@ interface ConnectionRuntime {
 
 interface WechatRuntime {
   bindingId: string;
+  connectionId: string;
   token: string;
   leaseKey: string;
   poller: WechatIlinkPoller;
@@ -269,6 +270,7 @@ export class ImGatewaySupervisor {
           ).catch(() => undefined);
         },
         onMessages: async (messages) => {
+          // 任一条入箱失败即抛出：pollers 不推进 wechatCursor，避免跳过游标区间消息
           for (const msg of messages) {
             const events = normalizeImInboundEvent({
               platform: 'WECHAT',
@@ -276,27 +278,32 @@ export class ImGatewaySupervisor {
               payload: msg,
             });
             for (const event of events) {
-              await imInboundService
-                .accept(connection as never, event, {
-                  imUserBindingId: bindingId,
-                  contextToken: event.contextToken ?? null,
-                })
-                .catch((err) => log.warn({ err, bindingId }, 'wechat inbound accept failed'));
+              await imInboundService.accept(connection as never, event, {
+                imUserBindingId: bindingId,
+                contextToken: event.contextToken ?? null,
+              });
             }
           }
         },
         onConnected: () => {
-          void imHealthService.set(String(connection._id), { status: 'CONNECTED' });
+          void imHealthService.setWechatBinding(bindingId, { status: 'CONNECTED' });
         },
         onDisconnected: (errorCode) => {
-          void imHealthService.set(String(connection._id), {
+          void imHealthService.setWechatBinding(bindingId, {
             status: 'DISCONNECTED',
             lastErrorCode: errorCode ?? null,
           });
         },
       });
       poller.start();
-      const runtime: WechatRuntime = { bindingId, token, leaseKey, poller, renewTimer: null };
+      const runtime: WechatRuntime = {
+        bindingId,
+        connectionId: String(connection._id),
+        token,
+        leaseKey,
+        poller,
+        renewTimer: null,
+      };
       runtime.renewTimer = setInterval(() => {
         void this.lease.renew(leaseKey, token).then((ok) => {
           if (!ok) void this.stopWechatBinding(bindingId, false);
@@ -323,13 +330,23 @@ export class ImGatewaySupervisor {
   async stopWechatBinding(bindingId: string, releaseLease = true): Promise<void> {
     const runtime = this.wechat.get(bindingId);
     if (!runtime) {
-      if (releaseLease) await this.lease.forceRelease(wechatLeaseKey(bindingId));
+      // 无本地 runtime（可能由其它副本持有）：禁止无条件 DEL 他人租约，等待 TTL 自然过期
+      await imHealthService.clearWechatBinding(bindingId);
       return;
     }
     this.wechat.delete(bindingId);
     if (runtime.renewTimer) clearInterval(runtime.renewTimer);
     await runtime.poller.stop().catch(() => undefined);
     if (releaseLease) await this.lease.release(runtime.leaseKey, runtime.token);
+    await imHealthService.clearWechatBinding(bindingId);
+  }
+
+  async stopWechatBindingsForConnection(connectionId: string): Promise<void> {
+    for (const [bindingId, runtime] of [...this.wechat.entries()]) {
+      if (runtime.connectionId === connectionId) {
+        await this.stopWechatBinding(bindingId);
+      }
+    }
   }
 
   async startWechatBinding(bindingId: string): Promise<void> {

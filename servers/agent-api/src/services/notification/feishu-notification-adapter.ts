@@ -28,10 +28,14 @@ export class FeishuNotificationAdapter implements NotificationChannelAdapter<Rec
         text: { tag: 'lark_md', content: `[查看详情](${prepared.rendered.deepLink})` },
       });
     }
-    if (prepared.actions.length > 0) {
+    const useCardActions =
+      prepared.actions.length > 0 &&
+      prepared.actions.length <= 10 &&
+      prepared.actions.every((action) => action.token.length <= 1000);
+    if (useCardActions) {
       elements.push({
         tag: 'action',
-        actions: prepared.actions.slice(0, 10).map((action) => ({
+        actions: prepared.actions.map((action) => ({
           tag: 'button',
           text: { tag: 'plain_text', content: action.label },
           type: action.id === 'approve' || action.tokenAction.startsWith('allow') ? 'primary' : 'default',
@@ -62,9 +66,8 @@ export class FeishuNotificationAdapter implements NotificationChannelAdapter<Rec
       credentials,
       {
         externalUserId: String(target.externalUserId),
-        channelId: String(target.externalUserId),
-        text: prepared.rendered.summary,
-        card: prepared.actions.length > 0 ? card : null,
+        text: useCardActions ? prepared.rendered.summary : prepared.textMessage,
+        card: useCardActions ? card : null,
       },
     );
     return mapImPlatformSendResult(result);

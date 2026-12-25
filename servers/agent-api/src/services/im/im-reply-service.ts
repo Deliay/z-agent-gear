@@ -140,6 +140,20 @@ export class ImReplyService {
     await this.sendText(target, `${result.message}${suffix}`);
   }
 
+  private sanitizeProgressOutbound(target: ImReplyTarget & { isFinal?: boolean }, text: string): string {
+    if (target.redactSensitiveContent === false) return text;
+    const allowed = text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.includes('查看详情') ||
+          /^(正在执行工具…?|工具执行完成…?|正在规划步骤…?|任务已结束|任务已完成|等待人工处理)$/.test(line),
+      );
+    if (allowed.length > 0) return allowed.join('\n');
+    return target.isFinal ? '任务已结束' : '任务进度已更新';
+  }
+
   async sendProgressSnapshot(
     target: ImReplyTarget & { mappingId?: string; botSessionId?: string; isFinal?: boolean },
     text: string,
@@ -157,13 +171,14 @@ export class ImReplyService {
         cachedMessageId = null;
       }
     }
+    const outboundText = this.sanitizeProgressOutbound(target, text);
     const supportsEdit = platform === 'SLACK' || platform === 'FEISHU' || platform === 'WECOM';
     if (supportsEdit && cachedMessageId) {
       const edited = await client.editMessage(connection as never, credentials, cachedMessageId, {
         channelId,
         externalUserId: target.externalUserId,
         threadKey: target.threadKey,
-        text,
+        text: outboundText,
         ...(contextToken ? { contextToken } : {}),
       });
       if (edited.ok) return;
@@ -172,7 +187,7 @@ export class ImReplyService {
       channelId,
       externalUserId: target.externalUserId,
       threadKey: target.threadKey,
-      text,
+      text: outboundText,
       ...(contextToken ? { contextToken } : {}),
       ...(target.messageId && platform === 'QQ' ? { replyToMessageId: target.messageId } : {}),
     });

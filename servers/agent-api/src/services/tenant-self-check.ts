@@ -22,7 +22,7 @@ export interface TenantSelfCheckResult {
  *
  * - `users` 缺 account / 缺 tenantId：带索引 countDocuments；
  * - 抽样 100 行校验 `tenantId == userId`、`name` 存在、租户文档存在；
- * - 19 个集合「缺 tenantId」行数（countDocuments）；
+ * - 39 个集合「缺 tenantId」行数（countDocuments）；
  * - 异常仅告警，不抛出（不阻塞服务就绪）。
  */
 export async function runTenantSelfCheck(): Promise<TenantSelfCheckResult> {

@@ -18,7 +18,7 @@ export interface TenantIdCollection {
 }
 
 /**
- * 19 个带 `userId` 的集合（F10 清单）。
+ * 39 个带 `userId` 的集合（F10 清单）。
  *
  * 唯一索引扩展仅 3 个（F6，只新增不删除；personal 期 tenantId==userId 语义等价冗余）：
  * - `mcpservers`：`{tenantId,userId,name}`
@@ -92,7 +92,7 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
 ];
 
 /**
- * 迁移 013：19 个带 `userId` 的集合复制新增 `tenantId`（= userId），并建租户维度索引。
+ * 迁移 013：39 个带 `userId` 的集合复制新增 `tenantId`（= userId），并建租户维度索引。
  *
  * ⚠️ 集合名以模型 `model.collection.name` 为准（含显式 collection 声明的 `issue_workflow_triggers`），
  * 由 `models/tenant-isolation.test.ts` 互校；若历史版本已在某环境误建空集合 `issueworkflowtriggers`，

@@ -129,15 +129,21 @@ export const slackPlatformClient: ImPlatformClient = {
 
   async exchangeOAuth(connection, credentials, input: ImOAuthExchangeInput): Promise<ImOAuthExchangeResult> {
     try {
-      const { ok, json } = await slackPost(`${this.baseUrl()}/oauth.v2.access`, credentials.botToken ?? '', {
+      const body = new URLSearchParams({
         code: input.code,
         redirect_uri: input.redirectUri,
-        client_id: String(connection.publicConfig?.clientId ?? connection.publicConfig?.appId ?? ''),
-        client_secret: credentials.signingSecret ?? '',
+        client_id: String(connection.publicConfig?.clientId ?? ''),
+        client_secret: credentials.clientSecret ?? '',
         grant_type: 'authorization_code',
       });
+      const response = await platformFetch(`${this.baseUrl()}/oauth.v2.access`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+      const json = await safeJson(response);
       const authedUser = (json.authed_user ?? {}) as Record<string, unknown>;
-      if (ok && authedUser.id) {
+      if (response.ok && json.ok !== false && authedUser.id) {
         return {
           ok: true,
           externalUserId: String(authedUser.id),

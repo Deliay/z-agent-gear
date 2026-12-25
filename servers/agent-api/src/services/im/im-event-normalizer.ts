@@ -170,11 +170,19 @@ function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
     ];
   }
 
-  // Card callback shape
-  if (payload.action || payload.open_id) {
-    const action = (payload.action ?? {}) as Record<string, unknown>;
+  // Card callback shape (v1 顶层 action/open_id 与 v2 card.action.trigger: event.action/event.operator.open_id)
+  const eventObj = (payload.event ?? {}) as Record<string, unknown>;
+  const isCardAction =
+    Boolean(payload.action) ||
+    Boolean(payload.open_id) ||
+    Boolean(eventObj.action) ||
+    /card\.action/i.test(eventType);
+  if (isCardAction) {
+    const action = (payload.action ?? eventObj.action ?? {}) as Record<string, unknown>;
+    const operator = (payload.operator ?? eventObj.operator ?? {}) as Record<string, unknown>;
+    const contextObj = (payload.context ?? eventObj.context ?? {}) as Record<string, unknown>;
     const value = (action.value ?? payload.value ?? {}) as Record<string, unknown>;
-    let parsedValue = value;
+    let parsedValue: Record<string, unknown> = value;
     if (typeof value === 'string') {
       try {
         parsedValue = JSON.parse(value) as Record<string, unknown>;
@@ -182,30 +190,47 @@ function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
         parsedValue = { value };
       }
     }
-    const actionToken = typeof parsedValue.at === 'string' ? parsedValue.at : null;
-    const openId = payload.open_id ?? payload.openId ?? (payload.operator as Record<string, unknown>)?.open_id;
+    const actionToken =
+      typeof parsedValue.at === 'string'
+        ? parsedValue.at
+        : typeof parsedValue.key === 'string' && parsedValue.key.includes('.')
+          ? parsedValue.key
+          : null;
+    const openId = payload.open_id ?? payload.openId ?? operator.open_id ?? eventObj.open_id;
+    const channelId =
+      (payload.open_chat_id as string) ??
+      (contextObj.open_chat_id as string) ??
+      (payload.chat_id as string) ??
+      null;
+    const cardToken =
+      (typeof payload.token === 'string' && payload.token) ||
+      (typeof eventObj.token === 'string' && eventObj.token) ||
+      (typeof header.token === 'string' && header.token) ||
+      null;
     return [
       {
         platform: 'FEISHU',
         connectionId: input.connectionId,
         externalEventId:
-          (typeof payload.token === 'string' && payload.token) ||
+          (typeof header.event_id === 'string' && header.event_id) ||
+          cardToken ||
           stableId('feishu-action', openId, action.tag, action.value),
         eventKind: 'ACTION_CALLBACK',
         externalUserId: typeof openId === 'string' ? openId : null,
-        channelId: (payload.open_chat_id as string) ?? null,
+        channelId,
         mentionBot: true,
         actionPayload: {
-          action: parsedValue.action ?? action.tag ?? null,
+          action: parsedValue.action ?? action.tag ?? action.name ?? action.action_id ?? null,
           optionId: parsedValue.optionId ?? parsedValue.option ?? null,
           at: actionToken,
           value: parsedValue,
-          input: parsedValue.input ?? null,
+          input: parsedValue.input ?? (eventObj.input as unknown) ?? null,
           reason: parsedValue.reason ?? null,
         },
         actionToken,
-        callbackToken: payload.token ? String(payload.token) : null,
-        rawType: 'card_callback',
+        callbackToken: cardToken,
+        messageId: typeof contextObj.open_message_id === 'string' ? contextObj.open_message_id : null,
+        rawType: eventType || 'card.action.trigger',
       },
     ];
   }
@@ -416,6 +441,24 @@ function parseWecom(input: NormalizeInput): NormalizedImInboundEvent[] {
         parsedValue = { value };
       }
     }
+    const eventKeyRaw = parsed.EventKey ?? parsed.event_key ?? parsed.key;
+    let actionToken = typeof parsedValue.at === 'string' ? parsedValue.at : null;
+    if (typeof eventKeyRaw === 'string' && eventKeyRaw) {
+      let keyParsed: unknown = null;
+      try {
+        keyParsed = JSON.parse(eventKeyRaw);
+      } catch {
+        keyParsed = null;
+      }
+      if (keyParsed && typeof keyParsed === 'object' && !Array.isArray(keyParsed)) {
+        parsedValue = { ...parsedValue, ...(keyParsed as Record<string, unknown>) };
+        if (typeof parsedValue.at === 'string') actionToken = parsedValue.at;
+        else if (typeof parsedValue.key === 'string' && parsedValue.key.includes('.')) actionToken = parsedValue.key;
+      } else if (eventKeyRaw.includes('.')) {
+        actionToken = eventKeyRaw;
+        parsedValue = { ...parsedValue, at: eventKeyRaw };
+      }
+    }
     return [
       {
         platform: 'WECOM',
@@ -427,14 +470,14 @@ function parseWecom(input: NormalizeInput): NormalizedImInboundEvent[] {
         routeTypeHint: chatId && chatId !== from ? 'GROUP' : 'DM',
         mentionBot: true,
         actionPayload: {
-          action: parsedValue.action ?? action.event ?? null,
+          action: parsedValue.action ?? action.event ?? parsed.EventKey ?? null,
           optionId: parsedValue.optionId ?? null,
-          at: parsedValue.at ?? null,
+          at: actionToken,
           value: parsedValue,
           input: parsedValue.input ?? null,
           reason: parsedValue.reason ?? null,
         },
-        actionToken: typeof parsedValue.at === 'string' ? parsedValue.at : null,
+        actionToken,
         messageId: typeof parsed.msgid === 'string' ? parsed.msgid : msgId,
         rawType: String(parsed.Event ?? 'template_card_event'),
       },
@@ -543,14 +586,77 @@ export function normalizeImInboundEvent(input: NormalizeInput): NormalizedImInbo
   }
 }
 
-/** 最小载荷截断（≤64KB，不含 context_token/原始敏感字段）。 */
+/**
+ * 入站事件持久化载荷白名单（contracts/im-webhook.md §6）：仅保留路由/去重所需的非敏感元数据；
+ * 消息正文、Action Token/回调验证 token、完整 actionPayload（按钮 value/at）与短码不入库，
+ * 由 Redis 加密 sidecar 短时承载供 Worker 处理。
+ */
+export function extractInboundSensitivePayload(event: NormalizedImInboundEvent): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (event.text !== undefined && event.text !== null) result.text = String(event.text);
+  if (event.actionPayload) result.actionPayload = event.actionPayload;
+  if (event.actionToken) result.actionToken = event.actionToken;
+  if (event.callbackToken) result.callbackToken = event.callbackToken;
+  return result;
+}
+
+function trimString(value: unknown, max: number): string | null {
+  if (value === undefined || value === null) return null;
+  const text = String(value);
+  return text.length > max ? text.slice(0, max) : text;
+}
+
 export function sanitizeInboundPayload(event: NormalizedImInboundEvent): Record<string, unknown> {
-  const { contextToken: _contextToken, challenge: _challenge, ...safe } = event;
-  const raw = JSON.stringify(safe);
-  if (Buffer.byteLength(raw, 'utf8') > 64 * 1024) {
-    return { ...safe, text: typeof safe.text === 'string' ? safe.text.slice(0, 4096) : null };
+  const minimal: Record<string, unknown> = {
+    platform: event.platform,
+    connectionId: event.connectionId,
+    externalEventId: trimString(event.externalEventId, 256),
+    eventKind: event.eventKind,
+    externalUserId: trimString(event.externalUserId, 256),
+    channelId: trimString(event.channelId, 256),
+    threadKey: trimString(event.threadKey, 256),
+    routeTypeHint: event.routeTypeHint ?? null,
+    mentionBot: Boolean(event.mentionBot),
+    messageId: trimString(event.messageId, 256),
+    qqMsgId: trimString(event.qqMsgId, 256),
+    rawType: trimString(event.rawType, 64),
+    ...(event.opcode !== undefined && event.opcode !== null ? { opcode: event.opcode } : {}),
+  };
+  const maxBytes = 64 * 1024;
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= maxBytes) {
+    return minimal;
   }
-  return safe;
+  // 超限时按固定顺序丢弃可选元数据，仍超限则继续裁剪长字符串（硬上限 64KB）
+  delete minimal.rawType;
+  delete minimal.threadKey;
+  delete minimal.messageId;
+  delete minimal.qqMsgId;
+  delete minimal.opcode;
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= maxBytes) return minimal;
+  delete minimal.routeTypeHint;
+  minimal.threadKey = null;
+  minimal.messageId = null;
+  minimal.qqMsgId = null;
+  const shrink = (field: string, max: number) => {
+    const value = minimal[field];
+    if (typeof value === 'string' && value.length > max) minimal[field] = value.slice(0, max);
+  };
+  shrink('externalUserId', 64);
+  shrink('channelId', 64);
+  shrink('threadKey', 64);
+  shrink('messageId', 64);
+  shrink('qqMsgId', 64);
+  shrink('externalEventId', 128);
+  if (Buffer.byteLength(JSON.stringify(minimal), 'utf8') <= maxBytes) return minimal;
+  return {
+    platform: event.platform,
+    connectionId: trimString(event.connectionId, 64),
+    externalEventId: trimString(event.externalEventId, 128),
+    eventKind: event.eventKind,
+    externalUserId: trimString(event.externalUserId, 64),
+    channelId: trimString(event.channelId, 64),
+    mentionBot: Boolean(event.mentionBot),
+  };
 }
 
 export function inboundDedupeHash(eventId: string): string {

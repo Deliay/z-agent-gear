@@ -134,9 +134,7 @@ export async function resolveReferenceState(envelope: NotificationEventEnvelope)
   }
 
   // HUMAN 待审批消解仅对 workflow.human.pending 生效；AI 失败介入 todo.created 不进入此分支
-  const isHumanPending =
-    envelope.eventType === NOTIFICATION_EVENT_TYPES.humanPending ||
-    (envelope.data?.workflowNodeType === 'HUMAN' && Boolean(envelope.data?.workflowInstanceId));
+  const isHumanPending = envelope.eventType === NOTIFICATION_EVENT_TYPES.humanPending;
   const workflowInstanceId = referenceKey(envelope.data?.workflowInstanceId);
   const nodeId = referenceKey(envelope.data?.nodeId);
   if (isHumanPending && workflowInstanceId && nodeId) {
@@ -364,6 +362,7 @@ export class NotificationOutboxService {
       if (resolvedTarget.kind === 'gone') {
         delivery.status = 'SKIPPED';
         delivery.lastError = resolvedTarget.reason;
+        delivery.nextRetryAt = null;
         continue;
       }
       const target = resolvedTarget.target;
@@ -373,6 +372,7 @@ export class NotificationOutboxService {
       if (gate.kind === 'skip') {
         delivery.status = 'SKIPPED';
         delivery.lastError = gate.reason;
+        delivery.nextRetryAt = null;
         continue;
       }
       if (gate.kind === 'defer') {

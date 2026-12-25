@@ -13,16 +13,20 @@ export class WecomNotificationAdapter implements NotificationChannelAdapter<Reco
     if (!built.ok) return { status: 'SKIPPED' as const, reason: built.reason as never };
     const { prepared } = built;
     const credentials = decryptConnectionCredentials(prepared.connection as never);
+    const useCardActions =
+      prepared.actions.length > 0 &&
+      prepared.actions.length <= 6 &&
+      prepared.actions.every((action) => JSON.stringify({ at: action.token }).length <= 1000);
     const templateCard: Record<string, unknown> = {
-      card_type: prepared.actions.length > 0 ? 'button_interaction' : 'text_notice',
+      card_type: useCardActions ? 'button_interaction' : 'text_notice',
       main_title: {
         title: prepared.rendered.title,
         desc: prepared.rendered.summary,
       },
       sub_title_text: prepared.rendered.deepLink,
-      ...(prepared.actions.length > 0
+      ...(useCardActions
         ? {
-            button_list: prepared.actions.slice(0, 6).map((action) => ({
+            button_list: prepared.actions.map((action) => ({
               text: action.label,
               style: action.id === 'approve' ? 1 : 2,
               key: JSON.stringify({ at: action.token }),
@@ -36,9 +40,8 @@ export class WecomNotificationAdapter implements NotificationChannelAdapter<Reco
       credentials,
       {
         externalUserId: String(target.externalUserId),
-        channelId: String(target.externalUserId),
         text: prepared.textMessage,
-        card: prepared.actions.length > 0 ? templateCard : null,
+        card: useCardActions ? templateCard : null,
       },
     );
     return mapImPlatformSendResult(result);

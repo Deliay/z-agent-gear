@@ -38,7 +38,6 @@ export class WechatNotificationAdapter implements NotificationChannelAdapter<Rec
       credentials,
       {
         externalUserId: String(target.externalUserId),
-        channelId: String(target.externalUserId),
         text: prepared.textMessage,
         contextToken,
       },

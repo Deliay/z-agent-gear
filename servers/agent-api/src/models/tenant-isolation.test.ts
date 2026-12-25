@@ -46,7 +46,7 @@ import { ImInboundEvent } from './im-inbound-event.js';
 const USER_ID = '507f1f77bcf86cd799439011';
 
 /**
- * T-ISO 等价层级：31 个带 userId 的集合逐一验证
+ * T-ISO 等价层级：39 个带 userId 的集合逐一验证
  * ① schema 同时声明 userId + tenantId；② 实际查询（countDocuments）经插件注入 tenantId=userId。
  * 这覆盖了 mock 掉 model 的 service 单测无法验证的「Mongoose 编译期注入」路径。
  *
@@ -158,7 +158,7 @@ describe('39 collections tenantId isolation (T-ISO)', () => {
       const modelName = target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model;
       expect(actualByModel.get(modelName)).toBe(expectedCollection);
     }
-    // 反向覆盖：31 个模型逐一被常量覆盖，且无重复 model / 无遗漏
+    // 反向覆盖：39 个模型逐一被常量覆盖，且无重复 model / 无遗漏
     const constantModels = TENANT_ID_COLLECTIONS.map((target) =>
       target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model,
     );

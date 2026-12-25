@@ -24,6 +24,8 @@ export class SlackSocketGateway {
       url: opened.url,
       connectionId: String(this.connection._id ?? this.connection.id ?? ''),
       platform: 'SLACK',
+      heartbeatIntervalMs: 30_000,
+      shouldStopReconnect: (frame) => frame.type === 'error' || frame.code === 'invalid_auth',
       onConnected: this.handlers.onConnected,
       onDisconnected: this.handlers.onDisconnected,
       onMessage: async (socket: WebSocket, frame) => {

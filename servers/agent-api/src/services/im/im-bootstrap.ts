@@ -30,6 +30,14 @@ export async function stopImConnectionRuntime(connectionId: string): Promise<voi
   await imGatewaySupervisor.stopConnection(connectionId);
 }
 
+export async function reconcileImRuntime(): Promise<void> {
+  await imGatewaySupervisor.reconcile();
+}
+
+export async function stopImWechatConnectionRuntime(connectionId: string): Promise<void> {
+  await imGatewaySupervisor.stopWechatBindingsForConnection(connectionId);
+}
+
 export async function startImWechatRuntime(bindingId: string): Promise<void> {
   await imGatewaySupervisor.startWechatBinding(bindingId);
 }

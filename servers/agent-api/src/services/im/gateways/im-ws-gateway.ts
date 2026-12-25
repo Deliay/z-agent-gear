@@ -22,12 +22,22 @@ export function connectWebSocketWithReconnect(params: {
   onConnected?: () => void;
   onDisconnected?: (errorCode?: string) => void;
   maxRetries?: number;
+  heartbeatIntervalMs?: number;
+  shouldStopReconnect?: (frame: Record<string, unknown>) => boolean;
 }): GatewayHandle {
   let stopped = false;
   let socket: WebSocket | null = null;
   let attempts = 0;
   let reconnectTimer: NodeJS.Timeout | null = null;
+  let heartbeatTimer: NodeJS.Timeout | null = null;
   const delays = [1_000, 5_000, 15_000, 60_000];
+
+  const clearHeartbeat = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
 
   const connect = () => {
     if (stopped) return;
@@ -41,12 +51,34 @@ export function connectWebSocketWithReconnect(params: {
     socket.on('open', () => {
       attempts = 0;
       params.onConnected?.();
+      if (params.heartbeatIntervalMs && params.heartbeatIntervalMs > 0) {
+        clearHeartbeat();
+        heartbeatTimer = setInterval(() => {
+          try {
+            if (socket?.readyState === WebSocket.OPEN) socket.ping();
+          } catch {
+            // ignore ping failure; close event reconnects
+          }
+        }, params.heartbeatIntervalMs);
+        heartbeatTimer.unref?.();
+      }
       void Promise.resolve(params.onOpen?.(socket as WebSocket)).catch(() => undefined);
     });
     socket.on('message', (data) => {
       try {
         const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
         const frame = JSON.parse(text) as Record<string, unknown>;
+        if (params.shouldStopReconnect?.(frame)) {
+          stopped = true;
+          clearHeartbeat();
+          try {
+            socket?.close(4001, 'auth-failed');
+          } catch {
+            // ignore
+          }
+          params.onDisconnected?.('IM_AUTH_INVALID');
+          return;
+        }
         void Promise.resolve(params.onMessage(socket as WebSocket, frame)).catch((err) => {
           log.warn({ err, connectionId: params.connectionId, platform: params.platform }, 'im ws frame handler failed');
         });
@@ -56,6 +88,7 @@ export function connectWebSocketWithReconnect(params: {
     });
     const onClose = (errorCode?: string) => {
       socket = null;
+      clearHeartbeat();
       if (stopped) return;
       params.onDisconnected?.(errorCode);
       scheduleReconnect();
@@ -85,6 +118,7 @@ export function connectWebSocketWithReconnect(params: {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
+      clearHeartbeat();
       try {
         socket?.close();
       } catch {

@@ -61,10 +61,10 @@ export const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 export const AGENT_API_BASE = API_URL.replace(/\/graphql\/?$/, '');
 export const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
 export const MONGODB_URI = process.env.MONGODB_URI;
-export const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+export const REDIS_URL = process.env.REDIS_URL;
 
 export const HAS_MONGO = Boolean(MONGODB_URI);
-export const HAS_REDIS = Boolean(REDIS_URL);
+export const HAS_REDIS = Boolean(process.env.REDIS_URL);
 
 const MOCK_ENV_KEYS = [
   'IM_SLACK_API_BASE_URL',
@@ -484,9 +484,18 @@ export async function startImPlatformMockServer(): Promise<ImPlatformMock> {
     }
     if (path.includes('/slack/oauth.v2.access')) return { body: { ok: true, authed_user: { id: 'U-OAUTH', name: 'Slack OAuth User' } } };
     if (path.includes('/feishu/auth/v3/tenant_access_token/internal')) return { body: { code: 0, tenant_access_token: 'feishu-tenant-token' } };
+    if (path.includes('/feishu/auth/v3/app_access_token/internal')) return { body: { code: 0, app_access_token: 'feishu-app-token', expire: 7200 } };
+    if (path.includes('/feishu/callback/ws/endpoint')) {
+      const port = IM_MOCK_URLS ? new URL(IM_MOCK_URLS.feishu).port : '';
+      return { body: { code: 0, data: { URL: `ws://127.0.0.1:${port}/feishu/ws?ticket=1` } } };
+    }
     if (path.includes('/feishu/im/v1/messages')) return { body: { code: 0, data: { message_id: 'om_mock_1' } } };
     if (path.includes('/feishu/authen/v1/oidc/access_token')) return { body: { code: 0, data: { open_id: 'ou-oauth', name: 'Feishu OAuth User' } } };
     if (path.includes('/qq/app/getAppAccessToken')) return { body: { access_token: 'qq-access-token', expires_in: 7200 } };
+    if (path.includes('/qq/gateway')) {
+      const port = IM_MOCK_URLS ? new URL(IM_MOCK_URLS.qq).port : '';
+      return { body: { url: `ws://127.0.0.1:${port}/qq/ws?ticket=1` } };
+    }
     if (/\/qq\/v2\/(users|groups)\/.*\/messages$/.test(path)) return { body: { id: `qq-msg-${crypto.randomBytes(4).toString('hex')}` } };
     if (path.includes('/wecom/cgi-bin/gettoken')) return { body: { errcode: 0, access_token: 'wecom-access-token', expires_in: 7200 } };
     if (path.includes('/wecom/cgi-bin/message/send')) return { body: { errcode: 0, msgid: 'wecom-msg-1' } };
@@ -667,6 +676,15 @@ export async function waitForOutboxDelivery(
   return found;
 }
 
+export function qqQuotaDateKey(now = new Date()): string {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  });
+  const parts = formatter.formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('year')}${get('month')}${get('day')}`;
+}
+
 export function encryptForTest(plaintext: string): string {
   const keyHex = process.env.CREDENTIAL_ENCRYPTION_KEY;
   if (!keyHex) throw new Error('CREDENTIAL_ENCRYPTION_KEY is required');
@@ -724,6 +742,7 @@ export async function cleanupImFixtures(tracker: ImCleanupTracker): Promise<void
       for (const id of tracker.bindingIds) {
         await redis.del(`im:gateway:lease:wechat:${id}`).catch(() => undefined);
         await redis.del(`im:wechat:context-token:${id}`).catch(() => undefined);
+        await redis.del(`im:wechat:binding:health:${id}`).catch(() => undefined);
       }
       for (const key of tracker.workflowIds) await redis.del(key).catch(() => undefined);
     } catch {
@@ -733,6 +752,20 @@ export async function cleanupImFixtures(tracker: ImCleanupTracker): Promise<void
   if (HAS_MONGO) {
     try {
       const db = await getDb();
+      if (HAS_REDIS && (tracker.connectionIds.length || tracker.userIds.length)) {
+        try {
+          const eventIds = await db.collection('iminboundevents').find({
+            $or: [
+              ...(tracker.connectionIds.length ? [{ appConnectionId: { $in: tracker.connectionIds.map((id) => oid(id)) } }] : []),
+              ...(tracker.userIds.length ? [{ userId: { $in: tracker.userIds.map((id) => oid(id)) } }] : []),
+            ],
+          }).project({ _id: 1 }).toArray();
+          const redis = getRedis();
+          for (const ev of eventIds) await redis.del(`im:inbound:sensitive:${String(ev._id)}`).catch(() => undefined);
+        } catch {
+          // best-effort
+        }
+      }
       if (tracker.outboxEventIds.length) {
         await db.collection('notificationoutbox').deleteMany({ eventId: { $in: tracker.outboxEventIds } });
       }

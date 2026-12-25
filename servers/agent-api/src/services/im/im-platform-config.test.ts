@@ -56,10 +56,10 @@ describe('im-platform-config', () => {
 
   it('builds callback endpoints only for callback modes', () => {
     const slack = buildCallbackEndpoints({ _id: 'c1', platform: 'SLACK', mode: 'EVENTS_API' });
-    expect(slack.map((e) => e.purpose)).toEqual(['EVENTS', 'INTERACTIONS']);
+    expect(slack.map((e) => e.purpose)).toEqual(['EVENTS', 'INTERACTIONS', 'OAUTH_CALLBACK']);
     expect(slack[0].url).toContain('/api/im/c1/slack/events');
     expect(buildCallbackEndpoints({ _id: 'c1', platform: 'SLACK', mode: 'SOCKET_MODE' })).toEqual([]);
-    expect(buildCallbackEndpoints({ _id: 'c1', platform: 'FEISHU', mode: 'WEBHOOK' }).map((e) => e.purpose)).toEqual(['EVENTS', 'CARD_CALLBACK']);
+    expect(buildCallbackEndpoints({ _id: 'c1', platform: 'FEISHU', mode: 'WEBHOOK' }).map((e) => e.purpose)).toEqual(['EVENTS', 'CARD_CALLBACK', 'OAUTH_CALLBACK']);
     expect(buildCallbackEndpoints({ _id: 'c1', platform: 'WECHAT', mode: 'ILINK_POLLING' })).toEqual([]);
   });
 

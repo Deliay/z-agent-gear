@@ -157,7 +157,7 @@ export function renderImNotification(input: ImNotificationRenderInput): Rendered
     shortCommands.push('/approve {{code}}');
     const nodeType = input.workflow?.nodeType ?? event.data?.workflowNodeType;
     if (!firstNode && nodeType !== 'AI') {
-      actions.push({ id: 'reject', label: '打回', tokenAction: 'reject' });
+      // 目前各平台未实现卡片原因输入/modal：不渲染必败的 reject 按钮，仅给文本 /reject 指令
       shortCommands.push('/reject {{code}} <原因>');
     }
   }

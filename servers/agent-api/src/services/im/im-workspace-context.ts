@@ -28,12 +28,14 @@ export async function loadImActorUser(
   const user = await User.findById(userId).select('tenantId name').lean();
   if (!user) throw createImError(IM_ERRORS.workspaceAccessDenied);
   const userTenantId = user.tenantId ? String(user.tenantId) : String(user._id);
-  if (tenantId && userTenantId !== String(tenantId)) {
-    throw createImError(IM_ERRORS.workspaceAccessDenied);
+  if (tenantId) {
+    // 团队租户成员 users.tenantId 仍指向个人租户；租户归属以 TenantMember 成员关系为准
+    const membership = await TenantMember.findOne({ tenantId, userId }).select('_id').lean();
+    if (!membership) throw createImError(IM_ERRORS.workspaceAccessDenied);
   }
   return {
     id: String(user._id),
-    tenantId: userTenantId,
+    tenantId: tenantId ? String(tenantId) : userTenantId,
     name: user.name ?? '',
   };
 }
@@ -46,11 +48,11 @@ export async function resolveImWorkspaceContext(
   if (!workspaceId || !mongoose.isValidObjectId(workspaceId)) {
     throw createImError(IM_ERRORS.workspaceAccessDenied);
   }
-  if (tenantId && user.tenantId !== String(tenantId)) {
-    throw createImError(IM_ERRORS.workspaceAccessDenied);
-  }
   try {
     const workspace = await resolveWorkspaceContext(user, workspaceId);
+    if (tenantId && String(workspace.tenantId) !== String(tenantId)) {
+      throw new Error('tenant mismatch');
+    }
     return { user, workspace };
   } catch {
     throw createImError(IM_ERRORS.workspaceAccessDenied);

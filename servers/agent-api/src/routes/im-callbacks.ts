@@ -1,9 +1,9 @@
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import mongoose from 'mongoose';
 import { ImAppConnection } from '../models/im-app-connection.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { runWithWorkspace } from '../services/workspace-context.js';
-import { decryptConnectionCredentials } from '../services/im/im-app-connection-service.js';
+import { decryptConnectionCredentialsStrict } from '../services/im/im-app-connection-service.js';
 import {
   normalizeImInboundEvent,
   type NormalizedImInboundEvent,
@@ -25,32 +25,64 @@ import {
 const log = rootLogger.child({ component: 'im-webhook' });
 const rawBodyParser = express.raw({ type: () => true, limit: '1mb' });
 
+type RouteHandler = (req: Request, res: Response) => Promise<void>;
+
+function safeRoute(handler: RouteHandler): express.RequestHandler {
+  return (req, res) => {
+    void handler(req, res).catch((err: unknown) => {
+      log.warn(
+        {
+          method: req.method,
+          path: req.path,
+          statusCode: 500,
+          errorType: err instanceof Error ? err.name : 'UnknownError',
+        },
+        'im callback handler failed',
+      );
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false });
+      }
+    });
+  };
+}
+
 async function loadConnectionForCallback(
   connectionId: string,
   platform: string,
+  expectedMode: string,
 ): Promise<Record<string, unknown> | null> {
   if (!mongoose.isValidObjectId(connectionId)) return null;
   return runWithWorkspace(undefined, async () => {
     const connection = await ImAppConnection.findOne({
       _id: connectionId,
-      platform,
+      platform: platform as never,
+      mode: expectedMode as never,
       deletedAt: null,
     } as never).lean();
     return (connection as unknown as Record<string, unknown>) ?? null;
   });
 }
 
-function decryptConnection(connection: Record<string, unknown>): Record<string, string> {
-  return decryptConnectionCredentials(connection as never);
+function strictConnectionCredentials(
+  connection: Record<string, unknown>,
+): Record<string, string> | null {
+  try {
+    return decryptConnectionCredentialsStrict(connection as never);
+  } catch (err) {
+    log.warn(
+      {
+        connectionId: String(connection._id ?? ''),
+        platform: String(connection.platform ?? ''),
+        statusCode: 401,
+        reason: (err as Error).message === 'IM_CREDENTIALS_UNAVAILABLE' ? 'IM_CREDENTIALS_UNAVAILABLE' : 'IM_DECRYPT_FAILED',
+      },
+      'im callback credentials unavailable',
+    );
+    return null;
+  }
 }
 
-function connectionCredential(connection: Record<string, unknown>, key: string): string {
-  const credentials = decryptConnection(connection);
-  if (key === 'verificationToken' && !credentials[key]) return '';
-  return credentials[key] ?? '';
-}
-
-function rawBuffer(req: express.Request): Buffer {
+function rawBuffer(req: Request): Buffer {
   return Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body ?? ''), 'utf8');
 }
 
@@ -82,21 +114,24 @@ async function acceptMessageEvent(
   event: NormalizedImInboundEvent,
 ): Promise<void> {
   if (event.eventKind === 'MESSAGE' || event.eventKind === 'OTHER') {
-    await imInboundService.accept(connection as never, event).catch((err) => {
-      log.warn({ err, connectionId: String(connection._id ?? ''), platform: event.platform }, 'im inbound accept failed');
-    });
+    // 持久化失败必须向平台返回 5xx 触发重试，不能吞错返回 200 ACK（防事件永久丢失）
+    await imInboundService.accept(connection as never, event);
   }
 }
 
 export const imCallbacksRouter = express.Router();
 
-// Slack Events
-imCallbacksRouter.post('/im/:connectionId/slack/events', rawBodyParser, async (req, res) => {
+// Slack Events (EVENTS_API only)
+imCallbacksRouter.post('/im/:connectionId/slack/events', rawBodyParser, safeRoute(async (req, res) => {
   const started = Date.now();
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'SLACK');
+  const connection = await loadConnectionForCallback(connectionId, 'SLACK', 'EVENTS_API');
   if (!connection || !connection.enabled) {
-    log.warn({ connectionId, platform: 'SLACK', statusCode: 401 }, 'im callback rejected');
+    res.status(401).json({ ok: false });
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).json({ ok: false });
     return;
   }
@@ -105,17 +140,11 @@ imCallbacksRouter.post('/im/:connectionId/slack/events', rawBodyParser, async (r
     rawBody: raw,
     signature: req.header('x-slack-signature') ?? undefined,
     timestamp: req.header('x-slack-request-timestamp') ?? undefined,
-    signingSecret: connectionCredential(connection, 'signingSecret'),
+    signingSecret: credentials.signingSecret ?? '',
   });
   if (!verification.ok) {
     log.warn(
-      {
-        connectionId,
-        platform: 'SLACK',
-        reason: verification.reason,
-        statusCode: 401,
-        durationMs: Date.now() - started,
-      },
+      { connectionId, platform: 'SLACK', reason: verification.reason, statusCode: 401, durationMs: Date.now() - started },
       'im slack signature verification failed',
     );
     res.status(401).json({ ok: false });
@@ -129,19 +158,21 @@ imCallbacksRouter.post('/im/:connectionId/slack/events', rawBodyParser, async (r
   const events = normalizeImInboundEvent({ platform: 'SLACK', connectionId, payload });
   for (const event of events) await acceptMessageEvent(connection, event);
   await imHealthService.markEvent(connectionId);
-  log.info(
-    { connectionId, platform: 'SLACK', statusCode: 200, durationMs: Date.now() - started },
-    'im slack event acknowledged',
-  );
+  log.info({ connectionId, platform: 'SLACK', statusCode: 200, durationMs: Date.now() - started }, 'im slack event acknowledged');
   res.status(200).json({ ok: true });
-});
+}));
 
-// Slack Interactions
-imCallbacksRouter.post('/im/:connectionId/slack/interactions', rawBodyParser, async (req, res) => {
+// Slack Interactions (EVENTS_API only, synchronous card update/toast)
+imCallbacksRouter.post('/im/:connectionId/slack/interactions', rawBodyParser, safeRoute(async (req, res) => {
   const started = Date.now();
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'SLACK');
+  const connection = await loadConnectionForCallback(connectionId, 'SLACK', 'EVENTS_API');
   if (!connection || !connection.enabled) {
+    res.status(401).json({ ok: false });
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).json({ ok: false });
     return;
   }
@@ -150,7 +181,7 @@ imCallbacksRouter.post('/im/:connectionId/slack/interactions', rawBodyParser, as
     rawBody: raw,
     signature: req.header('x-slack-signature') ?? undefined,
     timestamp: req.header('x-slack-request-timestamp') ?? undefined,
-    signingSecret: connectionCredential(connection, 'signingSecret'),
+    signingSecret: credentials.signingSecret ?? '',
   });
   if (!verification.ok) {
     res.status(401).json({ ok: false });
@@ -165,30 +196,30 @@ imCallbacksRouter.post('/im/:connectionId/slack/interactions', rawBodyParser, as
   }
   const result = await processActionEvent(connection, actionEvent);
   log.info(
-    {
-      connectionId,
-      platform: 'SLACK',
-      result: result.result,
-      statusCode: 200,
-      durationMs: Date.now() - started,
-    },
+    { connectionId, platform: 'SLACK', result: result.result, statusCode: 200, durationMs: Date.now() - started },
     'im slack interaction handled',
   );
+  const updatedBlocks = (result.updatedCard?.blocks as unknown[]) ?? [{ type: 'section', text: { type: 'mrkdwn', text: actionMessage(result) } }];
   res.status(200).json({
     ok: true,
     result: result.result,
     text: actionMessage(result),
-    replace_original: false,
-    ...(result.updatedCard ? { blocks: result.updatedCard.blocks ?? [] } : {}),
+    replace_original: true,
+    blocks: updatedBlocks,
   });
-});
+}));
 
-// Feishu Events
-imCallbacksRouter.post('/im/:connectionId/feishu/events', rawBodyParser, async (req, res) => {
+// Feishu Events (WEBHOOK only)
+imCallbacksRouter.post('/im/:connectionId/feishu/events', rawBodyParser, safeRoute(async (req, res) => {
   const started = Date.now();
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'FEISHU');
+  const connection = await loadConnectionForCallback(connectionId, 'FEISHU', 'WEBHOOK');
   if (!connection || !connection.enabled) {
+    res.status(401).json({ code: 401, msg: 'unauthorized' });
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).json({ code: 401, msg: 'unauthorized' });
     return;
   }
@@ -196,18 +227,12 @@ imCallbacksRouter.post('/im/:connectionId/feishu/events', rawBodyParser, async (
   const verification = verifyFeishuRequest({
     rawBody: raw,
     headers: req.headers as Record<string, string | string[] | undefined>,
-    verificationToken: connectionCredential(connection, 'verificationToken') || 'placeholder',
-    encryptKey: connectionCredential(connection, 'encryptKey'),
+    verificationToken: credentials.verificationToken ?? '',
+    encryptKey: credentials.encryptKey,
   });
   if (!verification.ok) {
     log.warn(
-      {
-        connectionId,
-        platform: 'FEISHU',
-        reason: verification.reason,
-        statusCode: 401,
-        durationMs: Date.now() - started,
-      },
+      { connectionId, platform: 'FEISHU', reason: verification.reason, statusCode: 401, durationMs: Date.now() - started },
       'im feishu verification failed',
     );
     res.status(401).json({ code: 401, msg: 'unauthorized' });
@@ -219,21 +244,32 @@ imCallbacksRouter.post('/im/:connectionId/feishu/events', rawBodyParser, async (
     return;
   }
   const events = normalizeImInboundEvent({ platform: 'FEISHU', connectionId, payload });
+  const actionEvent = events.find((event) => event.eventKind === 'ACTION_CALLBACK');
+  if (actionEvent) {
+    const result = await processActionEvent(connection, actionEvent);
+    res.status(200).json({
+      toast: { type: result.result === 'handled' ? 'success' : 'info', content: actionMessage(result) },
+      ...(result.updatedCard ? { card: result.updatedCard } : {}),
+    });
+    return;
+  }
   for (const event of events) await acceptMessageEvent(connection, event);
   await imHealthService.markEvent(connectionId);
-  log.info(
-    { connectionId, platform: 'FEISHU', statusCode: 200, durationMs: Date.now() - started },
-    'im feishu event acknowledged',
-  );
+  log.info({ connectionId, platform: 'FEISHU', statusCode: 200, durationMs: Date.now() - started }, 'im feishu event acknowledged');
   res.status(200).json({ code: 0 });
-});
+}));
 
-// Feishu Card Callback
-imCallbacksRouter.post('/im/:connectionId/feishu/card-callback', rawBodyParser, async (req, res) => {
+// Feishu Card Callback (WEBHOOK only; supports v1/v2 card action + url_verification challenge)
+imCallbacksRouter.post('/im/:connectionId/feishu/card-callback', rawBodyParser, safeRoute(async (req, res) => {
   const started = Date.now();
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'FEISHU');
+  const connection = await loadConnectionForCallback(connectionId, 'FEISHU', 'WEBHOOK');
   if (!connection || !connection.enabled) {
+    res.status(401).json({ code: 401, msg: 'unauthorized' });
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).json({ code: 401, msg: 'unauthorized' });
     return;
   }
@@ -241,14 +277,18 @@ imCallbacksRouter.post('/im/:connectionId/feishu/card-callback', rawBodyParser, 
   const verification = verifyFeishuRequest({
     rawBody: raw,
     headers: req.headers as Record<string, string | string[] | undefined>,
-    verificationToken: connectionCredential(connection, 'verificationToken') || 'placeholder',
-    encryptKey: connectionCredential(connection, 'encryptKey'),
+    verificationToken: credentials.verificationToken ?? '',
+    encryptKey: credentials.encryptKey,
   });
   if (!verification.ok) {
     res.status(401).json({ code: 401, msg: 'unauthorized' });
     return;
   }
   const payload = verification.payload ?? {};
+  if (payload.type === 'url_verification' || payload.challenge) {
+    res.status(200).json({ challenge: payload.challenge });
+    return;
+  }
   const events = normalizeImInboundEvent({ platform: 'FEISHU', connectionId, payload });
   const actionEvent = events.find((event) => event.eventKind === 'ACTION_CALLBACK');
   if (!actionEvent) {
@@ -257,30 +297,26 @@ imCallbacksRouter.post('/im/:connectionId/feishu/card-callback', rawBodyParser, 
   }
   const result = await processActionEvent(connection, actionEvent);
   log.info(
-    {
-      connectionId,
-      platform: 'FEISHU',
-      result: result.result,
-      statusCode: 200,
-      durationMs: Date.now() - started,
-    },
+    { connectionId, platform: 'FEISHU', result: result.result, statusCode: 200, durationMs: Date.now() - started },
     'im feishu card callback handled',
   );
   res.status(200).json({
-    toast: {
-      type: result.result === 'handled' ? 'success' : 'info',
-      content: actionMessage(result),
-    },
+    toast: { type: result.result === 'handled' ? 'success' : 'info', content: actionMessage(result) },
     ...(result.updatedCard ? { card: result.updatedCard } : {}),
   });
-});
+}));
 
-// QQ Events
-imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, async (req, res) => {
+// QQ Events (WEBHOOK only)
+imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, safeRoute(async (req, res) => {
   const started = Date.now();
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'QQ');
+  const connection = await loadConnectionForCallback(connectionId, 'QQ', 'WEBHOOK');
   if (!connection || !connection.enabled) {
+    res.status(401).json({ ok: false });
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).json({ ok: false });
     return;
   }
@@ -295,13 +331,7 @@ imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, async (req,
   });
   if (!verification.ok) {
     log.warn(
-      {
-        connectionId,
-        platform: 'QQ',
-        reason: verification.reason,
-        statusCode: 401,
-        durationMs: Date.now() - started,
-      },
+      { connectionId, platform: 'QQ', reason: verification.reason, statusCode: 401, durationMs: Date.now() - started },
       'im qq signature verification failed',
     );
     res.status(401).json({ ok: false });
@@ -315,7 +345,7 @@ imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, async (req,
     return;
   }
   if (payload.op === 13) {
-    const response = buildQqOpCode13Response(payload, connectionCredential(connection, 'botSecret'));
+    const response = buildQqOpCode13Response(payload, credentials.botSecret ?? '');
     res.status(200).json(response ?? {});
     return;
   }
@@ -323,26 +353,36 @@ imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, async (req,
   const actionEvent = events.find((event) => event.eventKind === 'ACTION_CALLBACK');
   if (actionEvent) {
     const result = await processActionEvent(connection, actionEvent);
-    res.status(200).json({ ok: true, result: result.result, text: actionMessage(result) });
+    res.status(200).json({
+      ok: true,
+      result: result.result,
+      text: actionMessage(result),
+      ...(result.updatedCard ? { updatedCard: result.updatedCard } : {}),
+    });
     return;
   }
   for (const event of events) await acceptMessageEvent(connection, event);
   await imHealthService.markEvent(connectionId);
   res.status(200).json({ ok: true });
-});
+}));
 
-// WeCom GET URL verification
-imCallbacksRouter.get('/im/:connectionId/wecom/events', async (req, res) => {
+// WeCom GET URL verification (WEBHOOK only)
+imCallbacksRouter.get('/im/:connectionId/wecom/events', safeRoute(async (req, res) => {
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'WECOM');
+  const connection = await loadConnectionForCallback(connectionId, 'WECOM', 'WEBHOOK');
   if (!connection || !connection.enabled) {
+    res.status(401).send('unauthorized');
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).send('unauthorized');
     return;
   }
   const echostr = String(req.query.echostr ?? req.query.EchoStr ?? '');
   const verification = verifyWecomRequest({
-    token: connectionCredential(connection, 'token'),
-    encodingAesKey: connectionCredential(connection, 'encodingAesKey'),
+    token: credentials.token ?? '',
+    encodingAesKey: credentials.encodingAesKey ?? '',
     msgSignature: String(req.query.msg_signature ?? ''),
     timestamp: String(req.query.timestamp ?? ''),
     nonce: String(req.query.nonce ?? ''),
@@ -353,21 +393,25 @@ imCallbacksRouter.get('/im/:connectionId/wecom/events', async (req, res) => {
     return;
   }
   res.status(200).type('text/plain').send(verification.message ?? '');
-});
+}));
 
-// WeCom POST events
-imCallbacksRouter.post('/im/:connectionId/wecom/events', rawBodyParser, async (req, res) => {
+// WeCom POST events (WEBHOOK only; 5s quick ACK + encrypted XML)
+imCallbacksRouter.post('/im/:connectionId/wecom/events', rawBodyParser, safeRoute(async (req, res) => {
   const started = Date.now();
   const connectionId = String(req.params.connectionId ?? '');
-  const connection = await loadConnectionForCallback(connectionId, 'WECOM');
+  const connection = await loadConnectionForCallback(connectionId, 'WECOM', 'WEBHOOK');
   if (!connection || !connection.enabled) {
+    res.status(401).send('unauthorized');
+    return;
+  }
+  const credentials = strictConnectionCredentials(connection);
+  if (!credentials) {
     res.status(401).send('unauthorized');
     return;
   }
   const raw = rawBuffer(req);
   const rawText = raw.toString('utf8');
   let encrypt: string | null = null;
-  let payloadFields: Record<string, string> = {};
   try {
     const json = JSON.parse(rawText) as Record<string, unknown>;
     encrypt = typeof json.Encrypt === 'string' ? json.Encrypt : typeof json.encrypt === 'string' ? json.encrypt : null;
@@ -391,8 +435,8 @@ imCallbacksRouter.post('/im/:connectionId/wecom/events', rawBodyParser, async (r
     return;
   }
   const verification = verifyWecomRequest({
-    token: connectionCredential(connection, 'token'),
-    encodingAesKey: connectionCredential(connection, 'encodingAesKey'),
+    token: credentials.token ?? '',
+    encodingAesKey: credentials.encodingAesKey ?? '',
     msgSignature,
     timestamp,
     nonce,
@@ -400,13 +444,7 @@ imCallbacksRouter.post('/im/:connectionId/wecom/events', rawBodyParser, async (r
   });
   if (!verification.ok) {
     log.warn(
-      {
-        connectionId,
-        platform: 'WECOM',
-        reason: verification.reason,
-        statusCode: 401,
-        durationMs: Date.now() - started,
-      },
+      { connectionId, platform: 'WECOM', reason: verification.reason, statusCode: 401, durationMs: Date.now() - started },
       'im wecom verification failed',
     );
     res.status(401).send('unauthorized');
@@ -422,28 +460,31 @@ imCallbacksRouter.post('/im/:connectionId/wecom/events', rawBodyParser, async (r
   }
   const events = normalizeImInboundEvent({ platform: 'WECOM', connectionId, payload });
   const actionEvent = events.find((event) => event.eventKind === 'ACTION_CALLBACK');
+  const encryptReply = (plaintext: string): string => {
+    const nowSec = String(Math.floor(Date.now() / 1000));
+    const replyNonce = Math.random().toString(36).slice(2, 10);
+    const reply = buildWecomEncryptedReply(plaintext, {
+      token: credentials.token ?? '',
+      encodingAesKey: credentials.encodingAesKey ?? '',
+      timestamp: nowSec,
+      nonce: replyNonce,
+      receiveId: String((connection.publicConfig as Record<string, unknown> | undefined)?.corpId ?? ''),
+    });
+    return `<xml><Encrypt><![CDATA[${reply.encrypt}]]></Encrypt><MsgSignature><![CDATA[${reply.msgSignature}]]></MsgSignature><TimeStamp>${reply.timestamp}</TimeStamp><Nonce><![CDATA[${reply.nonce}]]></Nonce></xml>`;
+  };
   if (actionEvent) {
     const result = await processActionEvent(connection, actionEvent);
-    res.status(200).json({ ok: true, result: result.result, text: actionMessage(result) });
+    const body = JSON.stringify({
+      result: result.result,
+      message: actionMessage(result),
+      ...(result.updatedCard ? { template_card: result.updatedCard } : {}),
+    });
+    res.status(200).type('application/xml').send(encryptReply(body));
     return;
   }
   for (const event of events) await acceptMessageEvent(connection, event);
   await imHealthService.markEvent(connectionId);
-  const nowSec = String(Math.floor(Date.now() / 1000));
-  const replyNonce = Math.random().toString(36).slice(2, 10);
-  const reply = buildWecomEncryptedReply('', {
-    token: connectionCredential(connection, 'token'),
-    encodingAesKey: connectionCredential(connection, 'encodingAesKey'),
-    timestamp: nowSec,
-    nonce: replyNonce,
-    receiveId: String((connection.publicConfig as Record<string, unknown> | undefined)?.corpId ?? ''),
-  });
-  res
-    .status(200)
-    .type('application/xml')
-    .send(
-      `<xml><Encrypt><![CDATA[${reply.encrypt}]]></Encrypt><MsgSignature><![CDATA[${reply.msgSignature}]]></MsgSignature><TimeStamp>${reply.timestamp}</TimeStamp><Nonce><![CDATA[${reply.nonce}]]></Nonce></xml>`,
-    );
-});
+  res.status(200).type('application/xml').send(encryptReply(''));
+}));
 
 export { IM_INTERNAL_REASONS };

@@ -31,7 +31,7 @@ export const PLATFORM_DISPLAY_NAMES: Record<ImPlatform, string> = {
 };
 
 export const CREDENTIAL_KEYS: Record<ImPlatform, string[]> = {
-  SLACK: ['botToken', 'signingSecret', 'appToken'],
+  SLACK: ['botToken', 'signingSecret', 'appToken', 'clientSecret'],
   FEISHU: ['appSecret', 'verificationToken', 'encryptKey'],
   QQ: ['appSecret', 'botSecret'],
   WECOM: ['corpSecret', 'token', 'encodingAesKey'],
@@ -39,7 +39,7 @@ export const CREDENTIAL_KEYS: Record<ImPlatform, string[]> = {
 };
 
 export const PUBLIC_CONFIG_KEYS: Record<ImPlatform, string[]> = {
-  SLACK: [],
+  SLACK: ['clientId'],
   FEISHU: ['appId'],
   QQ: ['appId', 'publicKey', 'interactiveButtons'],
   WECOM: ['corpId', 'agentId'],
@@ -114,12 +114,12 @@ export function validatePublicConfig(
   rawPublicConfig: unknown,
 ): Record<string, unknown> {
   if (rawPublicConfig === null || rawPublicConfig === undefined) {
-    return {};
+    rawPublicConfig = {};
   }
   if (typeof rawPublicConfig !== 'object' || Array.isArray(rawPublicConfig)) {
     throw createImError(IM_ERRORS.invalidConfiguration);
   }
-  const configObject = rawPublicConfig as Record<string, unknown>;
+  const configObject = { ...(rawPublicConfig as Record<string, unknown>) };
   const allowed = new Set(PUBLIC_CONFIG_KEYS[platform]);
   for (const key of Object.keys(configObject)) {
     if (!allowed.has(key)) throw createImError(IM_ERRORS.invalidConfiguration);
@@ -267,16 +267,21 @@ export function buildCallbackEndpoints(
 ): ImCallbackEndpoint[] {
   const id = String(connection._id ?? connection.id ?? '');
   const base = config.publicBaseUrl.replace(/\/+$/, '');
+  const oauthEndpoint = getPlatformCapabilities(connection.platform).supportsOAuth
+    ? [{ purpose: 'OAUTH_CALLBACK', url: `${base}/api/im/oauth/${id}/callback` }]
+    : [];
   if (connection.platform === 'SLACK' && connection.mode === 'EVENTS_API') {
     return [
       { purpose: 'EVENTS', url: `${base}/api/im/${id}/slack/events` },
       { purpose: 'INTERACTIONS', url: `${base}/api/im/${id}/slack/interactions` },
+      ...oauthEndpoint,
     ];
   }
   if (connection.platform === 'FEISHU' && connection.mode === 'WEBHOOK') {
     return [
       { purpose: 'EVENTS', url: `${base}/api/im/${id}/feishu/events` },
       { purpose: 'CARD_CALLBACK', url: `${base}/api/im/${id}/feishu/card-callback` },
+      ...oauthEndpoint,
     ];
   }
   if (connection.platform === 'QQ' && connection.mode === 'WEBHOOK') {

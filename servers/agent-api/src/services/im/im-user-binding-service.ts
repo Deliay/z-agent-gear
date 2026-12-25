@@ -19,8 +19,6 @@ import {
 } from './im-platform-config.js';
 import { imAppConnectionService } from './im-app-connection-service.js';
 import { getImPlatformClient } from './im-platform-registry.js';
-import { imLeaseService } from './im-lease-service.js';
-import { wechatLeaseKey } from './im-lease-service.js';
 import { wechatContextService } from './im-wechat-context.js';
 import type { NormalizedImInboundEvent } from './im-event-normalizer.js';
 
@@ -187,13 +185,23 @@ export class ImUserBindingService {
     const redirectUri = buildOAuthCallbackUrl(String(connection._id));
     const client = getImPlatformClient(platform);
     const base = client.baseUrl();
-    const authorizeUrl = new URL(`${base}/oauth/authorize`);
+    let authorizeUrl: URL;
+    if (platform === 'SLACK') {
+      // Slack 官方 OAuth v2 授权地址（根域，非 API 基址）
+      const root = base.replace(/\/api$/, '');
+      authorizeUrl = new URL(`${root}/oauth/v2/authorize`);
+      authorizeUrl.searchParams.set('client_id', String(connection.publicConfig?.clientId ?? ''));
+      authorizeUrl.searchParams.set('scope', 'chat:write,users:read');
+    } else if (platform === 'FEISHU') {
+      // 飞书官方网页授权地址
+      authorizeUrl = new URL(`${base}/authen/v1/authorize`);
+      authorizeUrl.searchParams.set('app_id', String(connection.publicConfig?.appId ?? ''));
+    } else {
+      authorizeUrl = new URL(`${base}/oauth/authorize`);
+    }
     authorizeUrl.searchParams.set('redirect_uri', redirectUri);
     authorizeUrl.searchParams.set('state', state);
     authorizeUrl.searchParams.set('response_type', 'code');
-    if (connection.publicConfig?.appId) {
-      authorizeUrl.searchParams.set('client_id', String(connection.publicConfig.appId));
-    }
     const expiresAt = new Date(Date.now() + IM_OAUTH_STATE_TTL_SECONDS * 1000).toISOString();
     return { authorizeUrl: authorizeUrl.toString(), expiresAt };
   }
@@ -278,7 +286,6 @@ export class ImUserBindingService {
         {
           $set: updateSet,
           $setOnInsert: {
-            tenantId: input.tenantId,
             appConnectionId: input.appConnectionId,
             platform: input.platform,
             externalUserId: input.externalUserId,
@@ -290,10 +297,18 @@ export class ImUserBindingService {
     } catch (err) {
       if ((err as { code?: number }).code === 11000) {
         const raced = await ImUserBinding.findOne(filter).lean();
-        if (raced && raced.status === 'ACTIVE' && String(raced.userId) !== String(input.userId)) {
+        if (!raced) throw createImError(IM_ERRORS.bindingConflict);
+        if (raced.status === 'ACTIVE' && String(raced.userId) !== String(input.userId)) {
           throw createImError(IM_ERRORS.bindingConflict);
         }
-        throw createImError(IM_ERRORS.bindingConflict);
+        // 同用户并发刷新 / REVOKED 复用：按唯一键命中文档做非 upsert 更新，不误报冲突
+        const updated = await ImUserBinding.findOneAndUpdate(
+          { _id: raced._id },
+          { $set: updateSet },
+          { returnDocument: 'after' },
+        ).lean();
+        if (!updated) throw createImError(IM_ERRORS.bindingConflict);
+        return this.toView(updated as unknown as Record<string, unknown>);
       }
       throw err;
     }
@@ -337,12 +352,11 @@ export class ImUserBindingService {
     if (!updated) throw createImError(IM_ERRORS.bindingNotFound);
     if (binding.platform === 'WECHAT') {
       await wechatContextService.delete(String(binding._id));
-      await imLeaseService.forceRelease(wechatLeaseKey(String(binding._id)));
       try {
         const mod = await import('./im-bootstrap.js');
         await mod.stopImWechatRuntime?.(String(binding._id));
       } catch {
-        // best-effort
+        // best-effort（无本地 runtime 时租约 TTL 自然过期，禁止无条件 DEL 他人租约）
       }
     }
     return true;

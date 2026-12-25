@@ -91,6 +91,33 @@ export function decryptConnectionCredentials(connection: {
   }
 }
 
+
+/** 严格解密（回调验签/业务关键路径）：缺失/损坏/解密失败直接抛错，禁止 fail-open。 */
+export function decryptConnectionCredentialsStrict(connection: {
+  platform?: ImPlatform;
+  credentialsEncrypted?: { iv: string; ciphertext: string; tag: string } | null;
+}): Record<string, string> {
+  if (connection.platform === 'WECHAT') return {};
+  const encrypted = connection.credentialsEncrypted;
+  if (!encrypted || !encrypted.iv || !encrypted.ciphertext || !encrypted.tag) {
+    throw new Error('IM_CREDENTIALS_UNAVAILABLE');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decrypt(encrypted));
+  } catch {
+    throw new Error('IM_CREDENTIALS_UNAVAILABLE');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('IM_CREDENTIALS_UNAVAILABLE');
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof value === 'string') result[key] = value;
+  }
+  return result;
+}
+
 export function credentialsMap(
   credentials: Array<{ key: string; secret: string }> | null | undefined,
 ): Record<string, string> {
@@ -114,12 +141,12 @@ function validatePlatformCredentialsInput(
   mode: ImConnectionMode,
   credentials: Array<{ key: string; secret: string }>,
 ): Record<string, string> {
-  validateCredentialKeys(platform, credentials);
-  const map = credentialsMap(credentials);
   if (platform === 'WECHAT') {
     if (credentials.length > 0) throw createImError(IM_ERRORS.invalidConfiguration);
     return {};
   }
+  validateCredentialKeys(platform, credentials);
+  const map = credentialsMap(credentials);
   assertRequiredCredentials(platform, mode, map);
   return map;
 }
@@ -259,7 +286,11 @@ export class ImAppConnectionService {
         { returnDocument: 'after' },
       ).lean();
       if (!updated) throw createImError(IM_ERRORS.connectionNotFound);
-      await this.notifyGatewayChange(id, updateSet.enabled === false);
+      await this.notifyGatewayChange(id, {
+        platform,
+        enabled: Boolean(updated.enabled) && !updated.deletedAt,
+        deleted: Boolean(updated.deletedAt),
+      });
       return this.toView(updated as unknown as Record<string, unknown>);
     } catch (err) {
       if ((err as { code?: number }).code === 11000) {
@@ -272,19 +303,42 @@ export class ImAppConnectionService {
   async delete(userId: string, tenantId: string, id: string): Promise<boolean> {
     await assertTenantAdminForIm(userId, tenantId);
     if (!mongoose.isValidObjectId(id)) throw createImError(IM_ERRORS.connectionNotFound);
+    const existing = await ImAppConnection.findOne({ _id: id, tenantId, deletedAt: null })
+      .select('platform')
+      .lean();
+    if (!existing) throw createImError(IM_ERRORS.connectionNotFound);
     const result = await ImAppConnection.updateOne(
       { _id: id, tenantId, deletedAt: null },
       { $set: { deletedAt: new Date(), enabled: false } },
     );
     if (!result.modifiedCount) throw createImError(IM_ERRORS.connectionNotFound);
-    await this.notifyGatewayChange(id, true);
+    await this.notifyGatewayChange(id, {
+      platform: existing.platform as ImPlatform,
+      enabled: false,
+      deleted: true,
+    });
     return true;
   }
 
-  private async notifyGatewayChange(connectionId: string, stop: boolean): Promise<void> {
+  /** 凭据轮换/模式切换/启停/软删后立即停止旧运行时并按需重启（不等待 reconcile 周期） */
+  private async notifyGatewayChange(
+    connectionId: string,
+    state: { platform: ImPlatform; enabled: boolean; deleted: boolean },
+  ): Promise<void> {
     try {
       const mod = await import('./im-bootstrap.js');
-      if (stop) await mod.stopImConnectionRuntime?.(connectionId);
+      if (state.platform === 'WECHAT') {
+        if (!state.enabled || state.deleted) {
+          await mod.stopImWechatConnectionRuntime?.(connectionId);
+        } else {
+          await mod.reconcileImRuntime?.();
+        }
+        return;
+      }
+      await mod.stopImConnectionRuntime?.(connectionId);
+      if (state.enabled && !state.deleted) {
+        await mod.reconcileImRuntime?.();
+      }
     } catch {
       // best-effort
     }
@@ -406,7 +460,6 @@ export class ImAppConnectionService {
         connection.toObject() as never,
         bindingCredentials,
         {
-          channelId: binding.externalUserId,
           externalUserId: binding.externalUserId,
           text: 'ZAG IM 连通性测试消息',
           contextToken,
@@ -442,7 +495,6 @@ export class ImAppConnectionService {
         }
         const sendResult = await client.sendMessage(connection.toObject() as never, credentials, {
           externalUserId: binding.externalUserId,
-          channelId: binding.externalUserId,
           text: 'ZAG IM 连通性测试消息',
         });
         if (!sendResult.ok) {

@@ -4,7 +4,9 @@ import { ImInboundEvent } from '../../models/im-inbound-event.js';
 import type { IImAppConnection, ImPlatform } from '../../models/im-app-connection.js';
 import { injectTraceparent } from '../../observability/trace.js';
 import { logger as rootLogger } from '../../observability/logger.js';
+import { decrypt, encrypt } from '../crypto.js';
 import {
+  extractInboundSensitivePayload,
   inboundDedupeHash,
   sanitizeInboundPayload,
   type NormalizedImInboundEvent,
@@ -17,6 +19,56 @@ const log = rootLogger.child({ component: 'im-webhook' });
 export const IM_INBOUND_STREAM = 'im:inbound';
 export const IM_INBOUND_CONSUMER_GROUP = 'im-inbound-workers';
 export const IM_DEDUPE_TTL_SECONDS = 600;
+export const IM_INBOUND_SENSITIVE_TTL_SECONDS = 604_800;
+
+export function inboundSensitiveKey(inboundEventId: string): string {
+  return `im:inbound:sensitive:${inboundEventId}`;
+}
+
+export async function saveImInboundSensitive(
+  redis: Redis,
+  inboundEventId: string,
+  event: NormalizedImInboundEvent,
+): Promise<void> {
+  const sensitive = extractInboundSensitivePayload(event);
+  if (Object.keys(sensitive).length === 0) return;
+  const encrypted = encrypt(JSON.stringify(sensitive));
+  await redis.set(
+    inboundSensitiveKey(inboundEventId),
+    JSON.stringify(encrypted),
+    'EX',
+    IM_INBOUND_SENSITIVE_TTL_SECONDS,
+  );
+}
+
+export async function readImInboundSensitive(
+  inboundEventId: string,
+  redisFactory: () => Redis = () => getRedisClient(),
+): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = await redisFactory().get(inboundSensitiveKey(inboundEventId));
+    if (!raw) return null;
+    const encrypted = JSON.parse(raw) as { iv: string; ciphertext: string; tag: string };
+    const parsed = JSON.parse(decrypt(encrypted)) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch (err) {
+    log.warn({ err, inboundEventId }, 'im inbound sensitive sidecar unavailable');
+    return null;
+  }
+}
+
+export async function deleteImInboundSensitive(
+  inboundEventId: string,
+  redisFactory: () => Redis = () => getRedisClient(),
+): Promise<void> {
+  try {
+    await redisFactory().del(inboundSensitiveKey(inboundEventId));
+  } catch {
+    // best-effort cleanup
+  }
+}
 
 export function inboundDedupeKey(platform: ImPlatform, connectionId: string, eventId: string): string {
   return `im:dedupe:${platform}:${connectionId}:${inboundDedupeHash(eventId)}`;
@@ -72,7 +124,20 @@ export class ImInboundService {
       if ((err as { code?: number }).code === 11000) {
         return { duplicate: true, eventId: event.externalEventId };
       }
+      // 非重复写失败：回滚快速去重键，避免 600s 内重试被误判 duplicate
+      try {
+        await this.redisFactory().del(dedupeKey);
+      } catch {
+        // best-effort rollback
+      }
       throw err;
+    }
+
+    const inboundEventId = String(created._id);
+    try {
+      await saveImInboundSensitive(this.redisFactory(), inboundEventId, event);
+    } catch (err) {
+      log.warn({ err, inboundEventId }, 'im inbound sensitive sidecar save failed');
     }
 
     if (event.contextToken && options.imUserBindingId) {

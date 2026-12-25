@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Redis } from 'ioredis';
 import mongoose from 'mongoose';
 import { getRedisClient } from '../../middleware/redis.js';
@@ -20,8 +21,18 @@ const log = rootLogger.child({ component: 'im-gateway' });
 
 export const IM_FORCE_NEW_TTL_SECONDS = 600;
 
-export function forceNewKey(channelBindingId: string, userId: string): string {
-  return `im:conv:force-new:${channelBindingId}:${userId}`;
+export function forceNewKey(
+  channelBindingId: string,
+  userId: string,
+  channelId = '',
+  threadKey: string | null = null,
+): string {
+  const conversation = crypto
+    .createHash('sha256')
+    .update(`${channelId}:${threadKey ?? ''}`)
+    .digest('hex')
+    .slice(0, 16);
+  return `im:conv:force-new:${channelBindingId}:${userId}:${conversation}`;
 }
 
 export interface DriveConversationInput {
@@ -79,7 +90,7 @@ export class ImConversationService {
     await this.closeActiveMappings(input);
     await this.redisFactory()
       .set(
-        forceNewKey(String(input.channelBinding._id), input.userId),
+        forceNewKey(String(input.channelBinding._id), input.userId, input.channelId, input.threadKey),
         '1',
         'EX',
         IM_FORCE_NEW_TTL_SECONDS,
@@ -97,10 +108,30 @@ export class ImConversationService {
     const channelBindingId = String(input.channelBinding._id);
     let forceNew = false;
     try {
-      const marker = await this.redisFactory().getdel(forceNewKey(channelBindingId, input.userId));
+      const marker = await this.redisFactory().getdel(
+        forceNewKey(channelBindingId, input.userId, input.channelId, input.threadKey),
+      );
       forceNew = marker === '1';
     } catch {
       forceNew = false;
+    }
+
+    if (forceNew) {
+      // 仅关闭当前会话（channelId + threadKey）的 ACTIVE 映射，避免跨会话/线程污染
+      await runWithSessionStoreContext(input.workspaceId, async () => {
+        await ImConversationMapping.updateMany(
+          {
+            tenantId: input.tenantId,
+            userId: input.userId,
+            appConnectionId: input.connection._id,
+            platform: input.platform,
+            channelId: input.channelId,
+            threadKey: input.threadKey,
+            status: 'ACTIVE',
+          } as never,
+          { $set: { status: 'CLOSED' } },
+        );
+      }).catch(() => undefined);
     }
 
     let existingMapping: Record<string, unknown> | null = null;
@@ -254,6 +285,19 @@ export class ImConversationService {
           },
         );
       } else {
+        // 同一会话最多一个 ACTIVE 映射：先关闭该会话旧 ACTIVE（含并发/重放场景），再建档
+        await ImConversationMapping.updateMany(
+          {
+            tenantId: input.tenantId,
+            userId: input.userId,
+            appConnectionId: input.connection._id,
+            platform: input.platform,
+            channelId: input.channelId,
+            threadKey: input.threadKey,
+            status: 'ACTIVE',
+          } as never,
+          { $set: { status: 'CLOSED' } },
+        );
         await ImConversationMapping.create({
           userId: input.userId,
           tenantId: input.tenantId,

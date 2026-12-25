@@ -82,6 +82,15 @@ describe('resolveReferenceState workflow HUMAN vs AI', () => {
     expect(await resolveReferenceState(envelope())).toEqual({ state: 'resolved', reason: 'reference-gone' });
   });
 
+  it('does NOT apply HUMAN pending resolution to AI failure/other event types with workflowNodeType=HUMAN', async () => {
+    const fakeHumanEvent = envelope({
+      eventType: 'todo.created',
+      data: { workflowInstanceId: 'wf1', nodeId: 'n1', workflowNodeType: 'HUMAN' },
+    });
+    state.workflow!.nodes = [{ nodeId: 'n1', type: 'HUMAN', status: 'DONE' }];
+    expect(await resolveReferenceState(fakeHumanEvent)).toEqual({ state: 'ok', expiresAt: null });
+  });
+
   it('does NOT apply HUMAN pending resolution to AI failure todo.created', async () => {
     const aiEvent = envelope({
       eventType: 'todo.created',

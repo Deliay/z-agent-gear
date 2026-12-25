@@ -35,6 +35,20 @@ describe('IM verifiers', () => {
       'IM_TIMESTAMP_OUT_OF_WINDOW',
     );
     expect(parseSlackPayload(body).type).toBe('event_callback');
+    // fail-closed：签名密钥缺失/为空一律拒绝（禁止空 key HMAC）
+    expect(verifySlackSignature({ rawBody: body, signature: sig, timestamp: ts, signingSecret: '' }).ok).toBe(false);
+  });
+
+  it('Feishu: fail-closed when verificationToken missing', () => {
+    const result = verifyFeishuRequest({
+      rawBody: Buffer.from(JSON.stringify({ token: 'placeholder', type: 'url_verification', challenge: 'x' })),
+      headers: {
+        'x-lark-request-timestamp': String(Math.floor(Date.now() / 1000)),
+        'x-lark-request-nonce': 'n',
+      },
+      verificationToken: '',
+    });
+    expect(result.ok).toBe(false);
   });
 
   it('Feishu: verifies token/signature and decrypts encrypted payload', () => {
@@ -129,6 +143,16 @@ describe('IM verifiers', () => {
     });
     expect(result.ok).toBe(true);
     expect(result.message).toContain('hi');
+    expect(
+      verifyWecomRequest({
+        token: '',
+        encodingAesKey,
+        msgSignature: signature,
+        timestamp,
+        nonce,
+        encrypt: encrypted.encrypt,
+      }).ok,
+    ).toBe(false);
     expect(
       verifyWecomRequest({
         token,

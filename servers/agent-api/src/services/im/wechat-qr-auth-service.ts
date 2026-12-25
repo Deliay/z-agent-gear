@@ -165,48 +165,75 @@ export class WechatQrAuthService {
       await this.store(qrId, session, 60);
       return this.toPayload(qrId, session);
     }
-    const credentialEncrypted = encrypt(
-      JSON.stringify({
-        bot_token: polled.botToken,
-        ilink_bot_id: polled.ilinkBotId ?? null,
-      }),
-    );
+    // 单实例/Redis 锁：并发轮询只允许一个请求完成 CONFIRMED upsert/启动轮询
+    const lockKey = `im:wechat:qr:lock:${qrId}`;
+    const lockToken = crypto.randomBytes(8).toString('hex');
+    let locked = false;
     try {
-      const binding = await imUserBindingService.upsertActiveBinding({
-        userId: session.userId,
-        tenantId: session.tenantId,
-        appConnectionId: String(connection._id),
-        platform: connection.platform as ImPlatform,
-        externalUserId: polled.externalUserId,
-        displayName: polled.displayName ?? null,
-        bindMethod: 'QR',
-        wechatCredentialEncrypted: credentialEncrypted,
-        wechatCredentialUpdatedAt: new Date(),
-        resetWechatCursor: false,
-      });
-      session.status = 'CONFIRMED';
-      session.qrContent = null;
-      session.qrImageDataUrl = null;
-      await this.store(qrId, session, 60);
+      const acquired = await this.redisFactory().set(lockKey, lockToken, 'EX', 30, 'NX');
+      locked = acquired === 'OK';
+    } catch {
+      locked = false;
+    }
+    if (!locked) {
+      const latest = await this.read(qrId);
+      return this.toPayload(qrId, latest ?? session);
+    }
+    try {
+      const credentialEncrypted = encrypt(
+        JSON.stringify({
+          bot_token: polled.botToken,
+          ilink_bot_id: polled.ilinkBotId ?? null,
+        }),
+      );
       try {
-        const mod = await import('./im-bootstrap.js');
-        await mod.startImWechatRuntime?.(binding.id);
+        const binding = await imUserBindingService.upsertActiveBinding({
+          userId: session.userId,
+          tenantId: session.tenantId,
+          appConnectionId: String(connection._id),
+          platform: connection.platform as ImPlatform,
+          externalUserId: polled.externalUserId,
+          displayName: polled.displayName ?? null,
+          bindMethod: 'QR',
+          wechatCredentialEncrypted: credentialEncrypted,
+          wechatCredentialUpdatedAt: new Date(),
+          resetWechatCursor: false,
+        });
+        session.status = 'CONFIRMED';
+        session.qrContent = null;
+        session.qrImageDataUrl = null;
+        await this.store(qrId, session, 60);
+        try {
+          const mod = await import('./im-bootstrap.js');
+          await mod.startImWechatRuntime?.(binding.id);
+        } catch {
+          // best-effort; supervisor reconcile will pick it up
+        }
+        return this.toPayload(qrId, session);
+      } catch (err) {
+        session.status = 'FAILED';
+        session.errorCode =
+          (err as { message?: string }).message === IM_ERRORS.bindingConflict
+            ? IM_ERRORS.bindingConflict
+            : IM_ERRORS.connectivityTestFailed;
+        await this.store(qrId, session, 60);
+        if (session.errorCode === IM_ERRORS.bindingConflict) {
+          throw createImError(IM_ERRORS.bindingConflict);
+        }
+        log.warn({ err, qrId }, 'wechat qr confirm failed');
+        return this.toPayload(qrId, session);
+      }
+    } finally {
+      try {
+        await this.redisFactory().eval(
+          `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`,
+          1,
+          lockKey,
+          lockToken,
+        );
       } catch {
-        // best-effort; supervisor reconcile will pick it up
+        // best-effort lock release (TTL 30s)
       }
-      return this.toPayload(qrId, session);
-    } catch (err) {
-      session.status = 'FAILED';
-      session.errorCode =
-        (err as { message?: string }).message === IM_ERRORS.bindingConflict
-          ? IM_ERRORS.bindingConflict
-          : IM_ERRORS.connectivityTestFailed;
-      await this.store(qrId, session, 60);
-      if (session.errorCode === IM_ERRORS.bindingConflict) {
-        throw createImError(IM_ERRORS.bindingConflict);
-      }
-      log.warn({ err, qrId }, 'wechat qr confirm failed');
-      return this.toPayload(qrId, session);
     }
   }
 }

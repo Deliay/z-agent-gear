@@ -92,4 +92,37 @@ describe('im-event-normalizer', () => {
     expect(JSON.stringify(sanitizeInboundPayload(wechat[0]))).not.toContain('secret-ctx');
     expect(inboundDedupeHash('wx1')).toHaveLength(64);
   });
+
+  it('Feishu v2 card.action.trigger 与 WeCom EventKey Action Token 归一化', () => {
+    const feishu = normalizeImInboundEvent({
+      platform: 'FEISHU',
+      connectionId: 'c1',
+      payload: {
+        header: { event_id: 'ev-card-v2', event_type: 'card.action.trigger', token: 'vt-token' },
+        event: {
+          operator: { open_id: 'ou-v2' },
+          action: { tag: 'button', value: { action: 'approve', at: 'action-token-v2' } },
+          context: { open_chat_id: 'oc-v2', open_message_id: 'om-v2' },
+        },
+      },
+    });
+    expect(feishu[0]).toMatchObject({
+      eventKind: 'ACTION_CALLBACK', externalEventId: 'ev-card-v2', externalUserId: 'ou-v2', channelId: 'oc-v2',
+      actionToken: 'action-token-v2', messageId: 'om-v2',
+    });
+    expect(feishu[0].actionPayload).toMatchObject({ action: 'approve', at: 'action-token-v2' });
+
+    const wecom = normalizeImInboundEvent({
+      platform: 'WECOM',
+      connectionId: 'c1',
+      payload: {
+        MsgId: 'wm-act-1', FromUserName: 'u1', ChatId: 'u1', Event: 'template_card_event',
+        EventKey: JSON.stringify({ at: 'wecom-action-token' }),
+      },
+    });
+    expect(wecom[0]).toMatchObject({
+      eventKind: 'ACTION_CALLBACK', actionToken: 'wecom-action-token',
+    });
+    expect(wecom[0].actionPayload).toMatchObject({ at: 'wecom-action-token' });
+  });
 });

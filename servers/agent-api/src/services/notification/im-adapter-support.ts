@@ -37,6 +37,27 @@ function plainText(rendered: RenderedImNotification, deepLink: string): string {
   return [rendered.title, rendered.summary, deepLink].filter(Boolean).join('\n');
 }
 
+function actionForShortCommand(command: string, targetKind: ImActionTargetKind): string | null {
+  const normalized = command.replace(/^\//, '').toLowerCase();
+  if (normalized === 'approve') {
+    if (targetKind === 'PERMISSION') return 'allow_once';
+    if (targetKind === 'ELICITATION') return 'accept';
+    return 'approve';
+  }
+  if (normalized === 'always') return 'always';
+  if (normalized === 'deny') {
+    if (targetKind === 'PERMISSION') return 'deny';
+    if (targetKind === 'ELICITATION') return 'decline';
+    return 'reject';
+  }
+  if (normalized === 'accept') return 'accept';
+  if (normalized === 'decline') return 'decline';
+  if (normalized === 'cancel') return 'cancel';
+  if (normalized === 'pick') return 'pick';
+  if (normalized === 'reject') return targetKind === 'WORKFLOW_HUMAN' ? 'reject' : 'deny';
+  return null;
+}
+
 export async function prepareImAdapterMessage(
   event: NotificationEventEnvelope,
   target: Record<string, unknown>,
@@ -56,6 +77,7 @@ export async function prepareImAdapterMessage(
   let workflow: { nodeType?: string | null; isFirstNode?: boolean } | null = null;
   let workspaceId = event.workspaceId ? String(event.workspaceId) : '';
   let maxExpiresAt: Date | null = new Date(Date.now() + 1_800_000);
+  let expired = false;
 
   const interactionId = event.data?.interactionId ?? null;
   if (interactionId) {
@@ -67,6 +89,12 @@ export async function prepareImAdapterMessage(
     if (interaction) {
       const expiresAt = interaction.expiresAt ? new Date(String(interaction.expiresAt)) : null;
       if (expiresAt) maxExpiresAt = expiresAt;
+      if (
+        interaction.status !== 'PENDING' ||
+        (expiresAt && expiresAt.getTime() <= Date.now())
+      ) {
+        expired = true;
+      }
       const session = await Session.findById(interaction.sessionId).select('workspaceId').lean();
       if (session?.workspaceId) workspaceId = String(session.workspaceId);
     }
@@ -107,7 +135,7 @@ export async function prepareImAdapterMessage(
     else if (!maxExpiresAt) maxExpiresAt = cap;
   }
 
-  const rendered = renderImNotification({
+  let rendered = renderImNotification({
     event,
     platform: platform as never,
     interaction: interaction
@@ -121,6 +149,16 @@ export async function prepareImAdapterMessage(
       : null,
     workflow,
   });
+  if (maxExpiresAt && maxExpiresAt.getTime() <= Date.now()) expired = true;
+  if (expired) {
+    // 目标已过期：不再签发按钮 Action Token / 一次性短码
+    rendered = {
+      ...rendered,
+      summary: `${rendered.summary}（已过期）`.slice(0, 200),
+      actions: [],
+      shortCommands: [],
+    };
+  }
 
   const targetKind: ImActionTargetKind =
     event.category === 'PERMISSION_REQUEST'
@@ -155,15 +193,14 @@ export async function prepareImAdapterMessage(
   const usableRendered = { ...rendered, actions: rendered.actions.filter((action) => actions.find((a) => a.id === action.id)?.token) };
 
   let shortCode: string | null = null;
-  if (usableRendered.shortCommands.length > 0) {
-    const ttl = Math.max(
-      1,
-      Math.min(
-        1_800,
-        Math.floor(((maxExpiresAt?.getTime() ?? Date.now()) - Date.now()) / 1000),
-      ),
+  if (!expired && usableRendered.shortCommands.length > 0 && maxExpiresAt && maxExpiresAt.getTime() > Date.now()) {
+    const ttl = Math.min(
+      1_800,
+      Math.floor((maxExpiresAt.getTime() - Date.now()) / 1000),
     );
-    try {
+    if (ttl < 1) {
+      shortCode = null;
+    } else try {
       const issued = await imActionTokenService.issueCode({
         targetKind,
         interactionId,
@@ -175,7 +212,14 @@ export async function prepareImAdapterMessage(
         bindingId,
         platform,
         appConnectionId: String(connection._id ?? target.appConnectionId ?? ''),
-        actionSet: [...new Set(actions.map((a) => a.tokenAction))],
+        actionSet: [
+          ...new Set([
+            ...actions.map((a) => a.tokenAction),
+            ...usableRendered.shortCommands
+              .map((cmd) => actionForShortCommand(cmd.split(/\s+/)[0] ?? '', targetKind))
+              .filter((value): value is string => Boolean(value)),
+          ]),
+        ],
         ttlSeconds: ttl,
       });
       shortCode = issued.code;
@@ -186,7 +230,7 @@ export async function prepareImAdapterMessage(
   const shortCommandsText = shortCode
     ? formatShortCommands(usableRendered.shortCommands, shortCode)
     : '';
-  const textMessage = [plainText(rendered, rendered.deepLink), shortCommandsText]
+  const textMessage = [plainText(rendered, rendered.deepLink), expired ? '该操作已过期' : '', shortCommandsText]
     .filter(Boolean)
     .join('\n');
 

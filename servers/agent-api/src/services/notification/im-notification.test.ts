@@ -77,7 +77,7 @@ describe('IM notification renderer', () => {
       platform: 'SLACK',
       workflow: { nodeType: 'HUMAN', isFirstNode: false },
     });
-    expect(nonFirst.actions.map((a) => a.tokenAction)).toEqual(['approve', 'reject']);
+    expect(nonFirst.actions.map((a) => a.tokenAction)).toEqual(['approve']);
     expect(nonFirst.shortCommands).toContain('/reject {{code}} <原因>');
   });
 });

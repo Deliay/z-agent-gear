@@ -15,6 +15,30 @@ export function progressKey(botSessionId: string, contextKey: string): string {
   return `im:progress:${botSessionId}:${contextKey}`;
 }
 
+const RESERVE_PROGRESS_LUA = `
+local raw = redis.call('GET', KEYS[1])
+local count = 0
+local last = 0
+if raw then
+  local ok, obj = pcall(cjson.decode, raw)
+  if ok and type(obj) == 'table' then
+    count = tonumber(obj.count) or 0
+    last = tonumber(obj.lastAt) or 0
+  end
+end
+local isFinal = tonumber(ARGV[1])
+local max = tonumber(ARGV[2])
+local interval = tonumber(ARGV[3])
+local now = tonumber(ARGV[4])
+if isFinal == 0 then
+  if count >= max - 1 then return 0 end
+  if count > 0 and (now - last) < interval then return 0 end
+end
+count = count + 1
+redis.call('SET', KEYS[1], cjson.encode({count = count, lastAt = now}), 'EX', ARGV[5])
+return count
+`;
+
 function truncate(value: string, max = 200): string {
   return value.length > max ? `${value.slice(0, max - 3)}...` : value;
 }
@@ -94,12 +118,8 @@ export class ImConversationProjector {
     const direction = String(message.direction ?? '');
     if (direction === 'input') return;
     const type = String(message.type ?? '');
-    const isStageEvent =
-      type === 'tool_call' ||
-      type === 'tool_result' ||
-      type === 'plan' ||
-      type === 'text' ||
-      type === 'image';
+    // 仅工具/规划阶段事件触发进度；不对文本 chunk / 图片逐条刷屏
+    const isStageEvent = type === 'tool_call' || type === 'tool_result' || type === 'plan';
     if (!isStageEvent) return;
 
     const contextKey = String(mapping._id);
@@ -108,13 +128,11 @@ export class ImConversationProjector {
 
     const redact = await this.shouldRedact(mapping);
     const link = `${config.frontendUrl.replace(/\/+$/, '')}/sessions/${sessionId}`;
-    const snippet = truncate(extractMessageText(message), redact ? 0 : 300);
     const label =
-      type === 'tool_call' ? '正在执行工具' : type === 'tool_result' ? '工具执行完成' : type === 'plan' ? '正在规划步骤' : '正在处理中';
-    const text = redact
-      ? `${label}…\n查看详情：${link}`
-      : `${label}${snippet ? `：${snippet}` : ''}\n查看详情：${link}`;
-    await this.send(mapping, sessionId, text, false);
+      type === 'tool_call' ? '正在执行工具' : type === 'tool_result' ? '工具执行完成' : '正在规划步骤';
+    // 仅阶段摘要 + 深链，无论 DM/公开频道均不下发代码正文、工具参数或完整对话
+    const text = `${label}…\n查看详情：${link}`;
+    await this.send(mapping, sessionId, text, false, redact);
   }
 
   private async handleSessionStatus(
@@ -132,10 +150,8 @@ export class ImConversationProjector {
     const redact = await this.shouldRedact(mapping);
     const link = `${config.frontendUrl.replace(/\/+$/, '')}/sessions/${sessionId}`;
     const failed = status === 'ended' || status === 'failed' || status === 'removed';
-    const text = redact
-      ? `${failed ? '任务已结束' : '任务已完成'}\n查看详情：${link}`
-      : `${failed ? '任务已结束' : '任务已完成'}\n查看详情：${link}`;
-    await this.send(mapping, sessionId, text, true);
+    const text = `${failed ? '任务已结束' : '任务已完成'}\n查看详情：${link}`;
+    await this.send(mapping, sessionId, text, true, redact);
   }
 
   private async reserveProgress(
@@ -145,18 +161,23 @@ export class ImConversationProjector {
   ): Promise<{ allowed: boolean; count: number }> {
     try {
       const key = progressKey(botSessionId, contextKey);
-      const raw = await this.redisFactory().get(key);
-      let state = raw ? (JSON.parse(raw) as { count: number; lastAt: number }) : { count: 0, lastAt: 0 };
-      const now = Date.now();
-      if (state.count >= IM_PROGRESS_MAX_MESSAGES) return { allowed: false, count: state.count };
-      if (!isFinal && state.count > 0 && now - state.lastAt < IM_PROGRESS_MIN_INTERVAL_MS) {
-        return { allowed: false, count: state.count };
-      }
-      state = { count: state.count + 1, lastAt: now };
-      await this.redisFactory().set(key, JSON.stringify(state), 'EX', IM_PROGRESS_TTL_SECONDS);
-      return { allowed: true, count: state.count };
+      const result = Number(
+        await this.redisFactory().eval(
+          RESERVE_PROGRESS_LUA,
+          1,
+          key,
+          isFinal ? '1' : '0',
+          String(IM_PROGRESS_MAX_MESSAGES),
+          String(IM_PROGRESS_MIN_INTERVAL_MS),
+          String(Date.now()),
+          String(IM_PROGRESS_TTL_SECONDS),
+        ),
+      );
+      if (!Number.isFinite(result) || result <= 0) return { allowed: false, count: 0 };
+      return { allowed: true, count: result };
     } catch {
-      return { allowed: true, count: 0 };
+      // Redis 不可用：非终态进度 fail-closed 跳过（防刷屏），终态深链必达
+      return { allowed: isFinal, count: isFinal ? 1 : 0 };
     }
   }
 
@@ -178,10 +199,11 @@ export class ImConversationProjector {
     sessionId: string,
     text: string,
     isFinal: boolean,
+    redact: boolean,
   ): Promise<void> {
     const target = await imReplyService.resolveTargetForMapping(mapping);
     if (!target) return;
-    target.redactSensitiveContent = await this.shouldRedact(mapping);
+    target.redactSensitiveContent = redact;
     await imReplyService.sendProgressSnapshot(
       {
         ...target,

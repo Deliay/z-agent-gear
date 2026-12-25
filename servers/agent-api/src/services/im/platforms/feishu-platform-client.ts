@@ -122,19 +122,35 @@ export const feishuPlatformClient: ImPlatformClient = {
 
   async exchangeOAuth(connection, credentials, input: ImOAuthExchangeInput): Promise<ImOAuthExchangeResult> {
     try {
-      const response = await platformFetch(`${this.baseUrl()}/authen/v1/oidc/access_token`, {
+      const appTokenRes = await platformFetch(`${this.baseUrl()}/auth/v3/app_access_token/internal`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          grant_type: 'authorization_code',
-          code: input.code,
           app_id: String(connection.publicConfig?.appId ?? ''),
           app_secret: credentials.appSecret ?? '',
         }),
       });
+      const appTokenJson = await safeJson(appTokenRes);
+      const appAccessToken =
+        typeof appTokenJson.app_access_token === 'string' ? appTokenJson.app_access_token : '';
+      if (!appTokenRes.ok || !appAccessToken) {
+        return { ok: false, errorCode: 'IM_PLATFORM_REJECTED' };
+      }
+      const response = await platformFetch(`${this.baseUrl()}/authen/v1/oidc/access_token`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${appAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          code: input.code,
+          redirect_uri: input.redirectUri,
+        }),
+      });
       const json = await safeJson(response);
       const data = (json.data ?? json) as Record<string, unknown>;
-      if (response.ok && (typeof data.open_id === 'string' || typeof data.user_id === 'string')) {
+      if (response.ok && json.code === 0 && (typeof data.open_id === 'string' || typeof data.user_id === 'string')) {
         return {
           ok: true,
           externalUserId: String(data.open_id ?? data.user_id),

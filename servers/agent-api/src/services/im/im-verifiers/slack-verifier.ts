@@ -15,6 +15,9 @@ export interface SlackVerifyInput {
 }
 
 export function verifySlackSignature(input: SlackVerifyInput): SlackVerifyResult {
+  if (!input.signingSecret || !input.signingSecret.trim()) {
+    return { ok: false, reason: 'IM_SIGNATURE_INVALID' };
+  }
   if (!verifyTimestampWindow(input.timestamp, input.nowMs)) {
     return { ok: false, reason: 'IM_TIMESTAMP_OUT_OF_WINDOW' };
   }
