@@ -15,7 +15,19 @@ vi.mock('../../services/github.js', () => ({
   },
 }));
 
+vi.mock('../../services/github-tracker-service.js', () => ({
+  githubTrackerService: {
+    workingDirectoryGitHubRepo: vi.fn(),
+    repoIssues: vi.fn(),
+    repoIssueDetail: vi.fn(),
+    repoPullRequests: vi.fn(),
+    repoPullRequestDetail: vi.fn(),
+  },
+}));
+
 import { githubService } from '../../services/github.js';
+import { githubTrackerService } from '../../services/github-tracker-service.js';
+import { GitHubTrackerError } from '../../services/github-tracker-errors.js';
 import { githubResolvers } from './github.js';
 
 const mockContext = {
@@ -147,5 +159,124 @@ describe('GitHub Resolvers 错误透传（阻断-D）', () => {
         mockContext as never,
       ),
     ).rejects.toThrow('global workspace is read-only');
+  });
+});
+
+describe('GitHub Tracker Resolvers（Issue #892 / #515）', () => {
+  it('未认证统一 Not authenticated', async () => {
+    await expect(
+      githubResolvers.Query.workingDirectoryGitHubRepo({}, { controllerId: 'c', workingDirectoryId: 'w' }, emptyContext as never),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      githubResolvers.Query.repoIssues({}, { repoFullName: 'owner/repo' }, emptyContext as never),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      githubResolvers.Query.repoPullRequestDetail({}, { repoFullName: 'owner/repo', number: 1 }, emptyContext as never),
+    ).rejects.toThrow('Not authenticated');
+  });
+
+  it('五个 Query 正确委托 Tracker 服务并返回读模型', async () => {
+    const connection = { items: [], page: 1, perPage: 20, hasMore: false, source: 'GITHUB_APP', fetchedAt: 'x' };
+    vi.mocked(githubTrackerService.workingDirectoryGitHubRepo).mockResolvedValue({
+      repoFullName: 'owner/repo',
+      source: 'GITHUB_APP',
+      canBrowse: true,
+      code: null,
+    });
+    vi.mocked(githubTrackerService.repoIssues).mockResolvedValue(connection as never);
+    vi.mocked(githubTrackerService.repoIssueDetail).mockResolvedValue({ issue: { number: 1 } } as never);
+    vi.mocked(githubTrackerService.repoPullRequests).mockResolvedValue({ ...connection, items: [] } as never);
+    vi.mocked(githubTrackerService.repoPullRequestDetail).mockResolvedValue({ pullRequest: { number: 42 } } as never);
+
+    await expect(
+      githubResolvers.Query.workingDirectoryGitHubRepo({}, { controllerId: 'c', workingDirectoryId: 'w' }, mockContext as never),
+    ).resolves.toMatchObject({ repoFullName: 'owner/repo' });
+    expect(githubTrackerService.workingDirectoryGitHubRepo).toHaveBeenCalledWith('user1', 'c', 'w');
+
+    const issueArgs = {
+      repoFullName: 'owner/repo',
+      state: 'OPEN',
+      labels: ['bug'],
+      page: 1,
+      perPage: 20,
+      refresh: false,
+      controllerId: 'c',
+      workingDirectoryId: 'w',
+    };
+    await expect(githubResolvers.Query.repoIssues({}, issueArgs, mockContext as never)).resolves.toEqual(connection);
+    expect(githubTrackerService.repoIssues).toHaveBeenCalledWith('user1', issueArgs);
+
+    await githubResolvers.Query.repoIssueDetail({}, { repoFullName: 'owner/repo', number: 1, refresh: true }, mockContext as never);
+    expect(githubTrackerService.repoIssueDetail).toHaveBeenCalledWith('user1', {
+      repoFullName: 'owner/repo',
+      number: 1,
+      refresh: true,
+    });
+
+    await githubResolvers.Query.repoPullRequests(
+      {},
+      { repoFullName: 'owner/repo', state: 'CLOSED', page: 2, perPage: 10 },
+      mockContext as never,
+    );
+    expect(githubTrackerService.repoPullRequests).toHaveBeenCalledWith('user1', {
+      repoFullName: 'owner/repo',
+      state: 'CLOSED',
+      page: 2,
+      perPage: 10,
+    });
+
+    await githubResolvers.Query.repoPullRequestDetail(
+      {},
+      { repoFullName: 'owner/repo', number: 42 },
+      mockContext as never,
+    );
+    expect(githubTrackerService.repoPullRequestDetail).toHaveBeenCalledWith('user1', {
+      repoFullName: 'owner/repo',
+      number: 42,
+    });
+  });
+
+  it('GitHubTrackerError 映射 GraphQLError extensions（code/managementUrl/retryAfterSeconds），未知错误遮蔽 internal error', async () => {
+    vi.mocked(githubTrackerService.repoIssues).mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_SCOPE_INSUFFICIENT', undefined, {
+        managementUrl: 'https://github.com/settings/installations/123',
+      }),
+    );
+    await expect(
+      githubResolvers.Query.repoIssues({}, { repoFullName: 'owner/repo' }, mockContext as never),
+    ).rejects.toMatchObject({
+      message: 'github scope insufficient',
+      extensions: {
+        code: 'GITHUB_SCOPE_INSUFFICIENT',
+        managementUrl: 'https://github.com/settings/installations/123',
+      },
+    });
+
+    vi.mocked(githubTrackerService.repoPullRequests).mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_RATE_LIMITED', undefined, { retryAfterSeconds: 17 }),
+    );
+    await expect(
+      githubResolvers.Query.repoPullRequests({}, { repoFullName: 'owner/repo' }, mockContext as never),
+    ).rejects.toMatchObject({
+      extensions: { code: 'GITHUB_RATE_LIMITED', retryAfterSeconds: 17 },
+    });
+
+    vi.mocked(githubTrackerService.workingDirectoryGitHubRepo).mockRejectedValueOnce(
+      new Error('Working directory not found'),
+    );
+    await expect(
+      githubResolvers.Query.workingDirectoryGitHubRepo(
+        {},
+        { controllerId: 'c', workingDirectoryId: 'w' },
+        mockContext as never,
+      ),
+    ).rejects.toThrow('Working directory not found');
+
+    vi.mocked(githubTrackerService.repoIssueDetail).mockRejectedValueOnce(
+      new Error('SECRET_SQL_CONNECTION_STRING leaked'),
+    );
+    await expect(
+      githubResolvers.Query.repoIssueDetail({}, { repoFullName: 'owner/repo', number: 1 }, mockContext as never),
+    ).rejects.toMatchObject({ message: 'internal error' });
   });
 });

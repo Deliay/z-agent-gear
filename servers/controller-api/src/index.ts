@@ -15,6 +15,7 @@ import { sessionCommandService } from './services/session-command.js';
 import { folderBrowserService } from './services/folder-browser.js';
 import { gitBrowserService } from './services/git-browser.js';
 import { worktreeService } from './services/worktree-service.js';
+import { githubTrackerRelayService } from './services/github-tracker-service.js';
 import { fsMkdirService } from './services/fs-mkdir-service.js';
 import { fsReadFileService } from './services/fs-read-file-service.js';
 import { botMemoryService } from './services/bot-memory-service.js';
@@ -91,6 +92,7 @@ async function start() {
   folderBrowserService.start(io);
   gitBrowserService.start(io);
   worktreeService.start(io);
+  githubTrackerRelayService.start(io);
   fsMkdirService.start(io);
   fsReadFileService.start(io);
   botMemoryService.start(io);

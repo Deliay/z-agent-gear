@@ -18,6 +18,7 @@ import { folderBrowserService } from './folder-browser.js';
 import { gitBrowserService } from './git-browser.js';
 import { acpSessionSyncService } from './acp-session-sync.js';
 import { worktreeService } from './worktree-service.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { botMemoryService } from './bot-memory-service.js';
@@ -1075,6 +1076,12 @@ export function createSocketIOServer(
     onEvent(socket, 'git:pr:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handlePrResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'github:tracker:result', async (payload: { requestId?: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (typeof payload?.requestId !== 'string' || !payload.requestId) return;
+      await githubTrackerRelayService.handleTrackerResult(payload.requestId, payload);
     });
 
     onEvent(socket, 'git:worktree:list:result', async (payload: { requestId: string } & Record<string, unknown>) => {

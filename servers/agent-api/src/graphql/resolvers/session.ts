@@ -25,6 +25,19 @@ import {
   sessionMessageService,
 } from '../../services/session-message-service.js';
 import { gitChangesService, GitChangesError } from '../../services/git-changes-service.js';
+import { githubTrackerService } from '../../services/github-tracker-service.js';
+import {
+  isGitHubTrackerError,
+  toGitHubTrackerGraphQLError,
+} from '../../services/github-tracker-errors.js';
+import {
+  githubIssueSessionService,
+  type CreateSessionFromIssueInput,
+} from '../../services/github-issue-session.js';
+import {
+  prFeedbackDispatchService,
+  type DispatchPrFeedbackInput,
+} from '../../services/pr-feedback-dispatch.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -74,6 +87,30 @@ function mapGitChangesError(err: unknown): GraphQLError {
     return new GraphQLError(err.message);
   }
   logger.error({ err }, 'git changes operation failed');
+  return new GraphQLError('internal error');
+}
+
+/** GitHub Tracker 相关 query/mutation 统一错误映射（保留 extensions + 只读/归属安全文案）。 */
+function mapTrackerError(err: unknown, operation: string): GraphQLError {
+  if (isGitHubTrackerError(err)) return toGitHubTrackerGraphQLError(err);
+  if (err instanceof GraphQLError) return err;
+  if (err instanceof GitChangesError) return mapGitChangesError(err);
+  if (err instanceof Error) {
+    const message = err.message;
+    if (
+      SESSION_WRITE_ERROR_WHITELIST.has(message) ||
+      message === 'Session not found' ||
+      message === 'Working directory not found' ||
+      message === 'Controller not found' ||
+      message === 'Controller is offline' ||
+      message === 'global workspace is read-only' ||
+      message.startsWith('unsupported harness type:') ||
+      message.startsWith('invalid harness key:')
+    ) {
+      return new GraphQLError(message);
+    }
+  }
+  logger.error({ err, operation }, 'github tracker operation failed');
   return new GraphQLError('internal error');
 }
 
@@ -556,6 +593,32 @@ export const sessionResolvers = {
         return await gitChangesService.getPullRequest(args.sessionId, context.currentUser.id);
       } catch (err) {
         throw mapGitChangesError(err);
+      }
+    },
+    sessionPullRequestDetails: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        const resolved = await gitChangesService.resolveSessionPullRequestContext(
+          args.sessionId,
+          context.currentUser.id,
+        );
+        if (!resolved) return null;
+        return await githubTrackerService.repoPullRequestDetailForSession(
+          context.currentUser.id,
+          {
+            sessionId: args.sessionId,
+            repoFullName: resolved.repoFullName,
+            number: resolved.number,
+          },
+        );
+      } catch (err) {
+        throw mapTrackerError(err, 'sessionPullRequestDetails');
       }
     },
     listHistorySessions: async (
@@ -1442,6 +1505,41 @@ export const sessionResolvers = {
         });
       } catch (err) {
         throw mapGitChangesError(err);
+      }
+    },
+    createSessionFromIssue: async (
+      _parent: unknown,
+      args: { input: CreateSessionFromIssueInput },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await githubIssueSessionService.createSessionFromIssue(
+          context.currentUser.id,
+          args.input,
+        );
+      } catch (err) {
+        throw mapTrackerError(err, 'createSessionFromIssue');
+      }
+    },
+    dispatchPrFeedbackToSession: async (
+      _parent: unknown,
+      args: { sessionId: string; input: DispatchPrFeedbackInput },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await prFeedbackDispatchService.dispatchPrFeedbackToSession(
+          context.currentUser.id,
+          args.sessionId,
+          args.input,
+        );
+      } catch (err) {
+        throw mapTrackerError(err, 'dispatchPrFeedbackToSession');
       }
     },
   },

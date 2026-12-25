@@ -206,6 +206,209 @@ export type AuthenticateSessionPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+export type AutomationBotSessionStrategy =
+  | 'ALWAYS_NEW'
+  | 'REUSE_LATEST';
+
+export type AutomationBotTargetConfig = {
+  __typename?: 'AutomationBotTargetConfig';
+  botId: Scalars['ID']['output'];
+  botName?: Maybe<Scalars['String']['output']>;
+  sessionStrategy: AutomationBotSessionStrategy;
+};
+
+export type AutomationBotTargetConfigInput = {
+  botId: Scalars['ID']['input'];
+  sessionStrategy?: InputMaybe<AutomationBotSessionStrategy>;
+};
+
+export type AutomationCreatedResourceType =
+  | 'BOT_SESSION'
+  | 'SESSION'
+  | 'WORKFLOW_INSTANCE'
+  | 'WORKGROUP';
+
+export type AutomationRun = {
+  __typename?: 'AutomationRun';
+  createdAt: Scalars['String']['output'];
+  createdResourceId?: Maybe<Scalars['ID']['output']>;
+  createdResourceType?: Maybe<AutomationCreatedResourceType>;
+  dedupeKey?: Maybe<Scalars['String']['output']>;
+  durationMs?: Maybe<Scalars['Int']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  errorCode?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  source: AutomationRunSource;
+  sourceSummary: Scalars['String']['output'];
+  status: AutomationRunStatus;
+  triggerId: Scalars['ID']['output'];
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type AutomationRunConnection = {
+  __typename?: 'AutomationRunConnection';
+  hasNextPage: Scalars['Boolean']['output'];
+  items: Array<AutomationRun>;
+  nextCursor?: Maybe<Scalars['String']['output']>;
+};
+
+export type AutomationRunSource =
+  | 'CRON'
+  | 'MANUAL_TEST'
+  | 'WEBHOOK';
+
+export type AutomationRunStatus =
+  | 'FAILED'
+  | 'SKIPPED_COOLDOWN'
+  | 'SKIPPED_DEDUPE'
+  | 'SKIPPED_DISABLED'
+  | 'SKIPPED_RATE_LIMITED'
+  | 'SUCCEEDED';
+
+export type AutomationSessionTargetConfig = {
+  __typename?: 'AutomationSessionTargetConfig';
+  acpServerType: Scalars['String']['output'];
+  controllerId: Scalars['ID']['output'];
+  controllerName?: Maybe<Scalars['String']['output']>;
+  initNewWorktree: Scalars['Boolean']['output'];
+  modeId?: Maybe<Scalars['String']['output']>;
+  modelId?: Maybe<Scalars['String']['output']>;
+  systemPrompt?: Maybe<Scalars['String']['output']>;
+  titleTemplate?: Maybe<Scalars['String']['output']>;
+  workingDirectoryId: Scalars['ID']['output'];
+  workingDirectoryName?: Maybe<Scalars['String']['output']>;
+};
+
+export type AutomationSessionTargetConfigInput = {
+  acpServerType: Scalars['String']['input'];
+  controllerId: Scalars['ID']['input'];
+  initNewWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId?: InputMaybe<Scalars['String']['input']>;
+  systemPrompt?: InputMaybe<Scalars['String']['input']>;
+  titleTemplate?: InputMaybe<Scalars['String']['input']>;
+  workingDirectoryId: Scalars['ID']['input'];
+};
+
+export type AutomationSignatureFormat =
+  | 'BASE64'
+  | 'HEX'
+  | 'SHA256_HEX_PREFIXED';
+
+export type AutomationTargetConfig = {
+  __typename?: 'AutomationTargetConfig';
+  bot?: Maybe<AutomationBotTargetConfig>;
+  session?: Maybe<AutomationSessionTargetConfig>;
+  workflow?: Maybe<AutomationWorkflowTargetConfig>;
+  workgroup?: Maybe<AutomationWorkgroupTargetConfig>;
+};
+
+export type AutomationTargetConfigInput = {
+  bot?: InputMaybe<AutomationBotTargetConfigInput>;
+  session?: InputMaybe<AutomationSessionTargetConfigInput>;
+  workflow?: InputMaybe<AutomationWorkflowTargetConfigInput>;
+  workgroup?: InputMaybe<AutomationWorkgroupTargetConfigInput>;
+};
+
+export type AutomationTargetKind =
+  | 'BOT'
+  | 'SESSION'
+  | 'WORKFLOW'
+  | 'WORKGROUP';
+
+export type AutomationTrigger = {
+  __typename?: 'AutomationTrigger';
+  authMode?: Maybe<AutomationWebhookAuthMode>;
+  cooldownSec: Scalars['Int']['output'];
+  createdAt: Scalars['String']['output'];
+  createdByUserId: Scalars['ID']['output'];
+  cronExpr?: Maybe<Scalars['String']['output']>;
+  dedupeKeyExpr?: Maybe<Scalars['String']['output']>;
+  dedupeWindowSec: Scalars['Int']['output'];
+  description?: Maybe<Scalars['String']['output']>;
+  enabled: Scalars['Boolean']['output'];
+  id: Scalars['ID']['output'];
+  kind: AutomationTriggerKind;
+  lastRunStatus?: Maybe<AutomationRunStatus>;
+  lastTriggeredAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  nextRunAt?: Maybe<Scalars['String']['output']>;
+  payloadTemplate?: Maybe<Scalars['String']['output']>;
+  rateLimitPerMinute?: Maybe<Scalars['Int']['output']>;
+  signatureFormat?: Maybe<AutomationSignatureFormat>;
+  signatureHeader?: Maybe<Scalars['String']['output']>;
+  targetConfig: AutomationTargetConfig;
+  targetKind: AutomationTargetKind;
+  timezone?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+  webhookSecretHint?: Maybe<Scalars['String']['output']>;
+  webhookSecretSet: Scalars['Boolean']['output'];
+  webhookUrl?: Maybe<Scalars['String']['output']>;
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type AutomationTriggerKind =
+  | 'CRON'
+  | 'WEBHOOK';
+
+export type AutomationWebhookAuthMode =
+  | 'BEARER_TOKEN'
+  | 'HMAC_SHA256';
+
+export type AutomationWebhookPreset = {
+  __typename?: 'AutomationWebhookPreset';
+  authMode: AutomationWebhookAuthMode;
+  cooldownSec: Scalars['Int']['output'];
+  dedupeKeyExpr?: Maybe<Scalars['String']['output']>;
+  dedupeWindowSec: Scalars['Int']['output'];
+  description: Scalars['String']['output'];
+  key: Scalars['String']['output'];
+  label: Scalars['String']['output'];
+  payloadTemplate: Scalars['String']['output'];
+  samplePayloadJson: Scalars['String']['output'];
+  signatureFormat?: Maybe<AutomationSignatureFormat>;
+  signatureHeader: Scalars['String']['output'];
+};
+
+export type AutomationWorkflowTargetConfig = {
+  __typename?: 'AutomationWorkflowTargetConfig';
+  autoCompleteFirstHumanNode: Scalars['Boolean']['output'];
+  configuredWorkflowId: Scalars['ID']['output'];
+  configuredWorkflowName?: Maybe<Scalars['String']['output']>;
+  createWorkflowWorktree: Scalars['Boolean']['output'];
+  instanceNameTemplate?: Maybe<Scalars['String']['output']>;
+  workingDirectoryId: Scalars['ID']['output'];
+  workingDirectoryName?: Maybe<Scalars['String']['output']>;
+};
+
+export type AutomationWorkflowTargetConfigInput = {
+  autoCompleteFirstHumanNode?: InputMaybe<Scalars['Boolean']['input']>;
+  configuredWorkflowId: Scalars['ID']['input'];
+  createWorkflowWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  instanceNameTemplate?: InputMaybe<Scalars['String']['input']>;
+  workingDirectoryId: Scalars['ID']['input'];
+};
+
+export type AutomationWorkgroupDelivery =
+  | 'INTERRUPT'
+  | 'QUEUE';
+
+export type AutomationWorkgroupTargetConfig = {
+  __typename?: 'AutomationWorkgroupTargetConfig';
+  delivery: AutomationWorkgroupDelivery;
+  receiverSlugs?: Maybe<Array<Scalars['String']['output']>>;
+  subjectTemplate?: Maybe<Scalars['String']['output']>;
+  workgroupId: Scalars['ID']['output'];
+  workgroupName?: Maybe<Scalars['String']['output']>;
+};
+
+export type AutomationWorkgroupTargetConfigInput = {
+  delivery?: InputMaybe<AutomationWorkgroupDelivery>;
+  receiverSlugs?: InputMaybe<Array<Scalars['String']['input']>>;
+  subjectTemplate?: InputMaybe<Scalars['String']['input']>;
+  workgroupId: Scalars['ID']['input'];
+};
+
 export type BillingAccount = {
   __typename?: 'BillingAccount';
   availableBalance: Scalars['Float']['output'];
@@ -964,6 +1167,31 @@ export type ControllerWorkspace = {
   worktrees: Array<WorkspaceWorktree>;
 };
 
+export type CreateAutomationTriggerInput = {
+  authMode?: InputMaybe<AutomationWebhookAuthMode>;
+  cooldownSec?: InputMaybe<Scalars['Int']['input']>;
+  cronExpr?: InputMaybe<Scalars['String']['input']>;
+  dedupeKeyExpr?: InputMaybe<Scalars['String']['input']>;
+  dedupeWindowSec?: InputMaybe<Scalars['Int']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  kind: AutomationTriggerKind;
+  name: Scalars['String']['input'];
+  payloadTemplate?: InputMaybe<Scalars['String']['input']>;
+  rateLimitPerMinute?: InputMaybe<Scalars['Int']['input']>;
+  signatureFormat?: InputMaybe<AutomationSignatureFormat>;
+  signatureHeader?: InputMaybe<Scalars['String']['input']>;
+  targetConfig: AutomationTargetConfigInput;
+  targetKind: AutomationTargetKind;
+  timezone?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type CreateAutomationTriggerPayload = {
+  __typename?: 'CreateAutomationTriggerPayload';
+  trigger: AutomationTrigger;
+  webhookSecret?: Maybe<Scalars['String']['output']>;
+};
+
 export type CreateBotInput = {
   autoDistillMemory?: InputMaybe<Scalars['Boolean']['input']>;
   autoWakeCloudHost?: InputMaybe<Scalars['Boolean']['input']>;
@@ -1056,6 +1284,16 @@ export type CreatePrPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+export type CreateSessionFromIssueInput = {
+  acpServerType?: Scalars['String']['input'];
+  controllerId: Scalars['ID']['input'];
+  issueNumber: Scalars['Int']['input'];
+  modeId?: InputMaybe<Scalars['ID']['input']>;
+  modelId?: InputMaybe<Scalars['ID']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId: Scalars['ID']['input'];
+};
+
 export type CreateSessionInput = {
   acpServerType: Scalars['String']['input'];
   additionalDirectories?: InputMaybe<Array<Scalars['String']['input']>>;
@@ -1075,6 +1313,10 @@ export type CreateSessionInput = {
 
 export type CreateSessionPayload = {
   __typename?: 'CreateSessionPayload';
+  code?: Maybe<GitHubTrackerErrorCode>;
+  contextAccepted?: Maybe<Scalars['Boolean']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  queuedPrompt?: Maybe<QueuedPrompt>;
   session: Session;
 };
 
@@ -1118,6 +1360,14 @@ export type CreateWorkspaceInput = {
 
 export type CredentialType =
   | 'api_key';
+
+export type CronSchedulePreview = {
+  __typename?: 'CronSchedulePreview';
+  error?: Maybe<Scalars['String']['output']>;
+  minIntervalSeconds?: Maybe<Scalars['Int']['output']>;
+  nextRuns: Array<Scalars['String']['output']>;
+  valid: Scalars['Boolean']['output'];
+};
 
 export type CustomMcpAuthInput = {
   existingEntryId?: InputMaybe<Scalars['ID']['input']>;
@@ -1263,6 +1513,15 @@ export type DeleteWorktreeResult = {
   error?: Maybe<Scalars['String']['output']>;
   failures: Array<WorktreeDeleteFailure>;
   success: Scalars['Boolean']['output'];
+};
+
+export type DispatchPrFeedbackInput = {
+  checkRunIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  customInstruction?: InputMaybe<Scalars['String']['input']>;
+  deliveryMode?: InputMaybe<PrFeedbackDeliveryMode>;
+  pullRequestNumber: Scalars['Int']['input'];
+  repoFullName: Scalars['String']['input'];
+  reviewThreadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
 };
 
 export type DistillBotMemoryPayload = {
@@ -1482,6 +1741,27 @@ export type GitHubRepoPermissions = {
   read: Scalars['Boolean']['output'];
   write: Scalars['Boolean']['output'];
 };
+
+export type GitHubTrackerErrorCode =
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'GITHUB_FEEDBACK_EMPTY'
+  | 'GITHUB_FEEDBACK_STALE'
+  | 'GITHUB_GH_UNAVAILABLE'
+  | 'GITHUB_ISSUE_CONTEXT_QUEUE_FAILED'
+  | 'GITHUB_ISSUE_NOT_FOUND'
+  | 'GITHUB_NOT_BOUND'
+  | 'GITHUB_PR_NOT_FOUND'
+  | 'GITHUB_RATE_LIMITED'
+  | 'GITHUB_REPO_NOT_AUTHORIZED'
+  | 'GITHUB_SCOPE_INSUFFICIENT'
+  | 'GITHUB_UPSTREAM_ERROR'
+  | 'GITHUB_VALIDATION_ERROR'
+  | 'PR_SESSION_MISMATCH'
+  | 'SESSION_NOT_WRITABLE';
+
+export type GitHubTrackerSource =
+  | 'GH_CLI'
+  | 'GITHUB_APP';
 
 export type GitRepoInfo = {
   __typename?: 'GitRepoInfo';
@@ -1837,6 +2117,8 @@ export type Mutation = {
   configureRepoWorkflow: ConfiguredWorkflow;
   configureWorkflow: ConfiguredWorkflow;
   continueWorkflowInstance: WorkflowInstance;
+  /** 创建自动化触发器（工作区可写；WEBHOOK 类型一次性返回明文密钥） */
+  createAutomationTrigger: CreateAutomationTriggerPayload;
   createBot: Bot;
   createCloudHost: CloudHost;
   createCloudHostIssuesLinkage: CloudHostIssuesLinkage;
@@ -1855,6 +2137,7 @@ export type Mutation = {
   createPersonalAccessToken: CreatePersonalAccessTokenPayload;
   createProvider: Provider;
   createSession: CreateSessionPayload;
+  createSessionFromIssue: CreateSessionPayload;
   createSessionPtyToken: SessionPtyToken;
   createSessionPullRequest: CreatePrPayload;
   createTenantWorkspace: Workspace;
@@ -1866,6 +2149,8 @@ export type Mutation = {
   createWorkingDirectory: WorkingDirectory;
   /** @deprecated use createWorkingDirectory */
   createWorkspace: ControllerWorkspace;
+  /** 软删除自动化触发器（工作区可写；立即停止调度与 Webhook 接收） */
+  deleteAutomationTrigger: Scalars['Boolean']['output'];
   deleteBot: Scalars['Boolean']['output'];
   deleteCloudHost: Scalars['Boolean']['output'];
   deleteCloudHostIssuesLinkage: Scalars['Boolean']['output'];
@@ -1894,6 +2179,7 @@ export type Mutation = {
   destroyWorkgroupSharedWorktree: WorkgroupSharedWorktreeDestroyResult;
   destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
   destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
+  dispatchPrFeedbackToSession: QueuedPrompt;
   dispatchQueuedPrompt?: Maybe<QueuedPrompt>;
   distillBotMemory: DistillBotMemoryPayload;
   enqueueSessionPrompt: QueuedPrompt;
@@ -1950,6 +2236,8 @@ export type Mutation = {
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
   revokePersonalAccessToken: PersonalAccessToken;
+  /** 轮换 Webhook 触发器密钥（仅 kind=WEBHOOK；旧密钥即刻失效，新密钥仅返回一次） */
+  rotateAutomationWebhookSecret: RotateAutomationWebhookSecretPayload;
   sendSessionMessage: AcpMessage;
   sendWorkgroupMessage: WorkgroupMessage;
   setControllerDefaultMcp: Controller;
@@ -1970,6 +2258,8 @@ export type Mutation = {
   stopCloudHost: CloudHost;
   submitSessionReview: SessionReview;
   switchWorkgroupMemberModel: WorkgroupMember;
+  /** 测试自动化触发器：支持 dryRun 模板渲染预览或真实执行一次测试触发（工作区可写） */
+  testAutomationTrigger: TestAutomationTriggerPayload;
   /** 向本人全部有效订阅发送测试推送 */
   testPushNotification: Scalars['Boolean']['output'];
   /** 发送测试事件（即时验证连通性与验签载荷） */
@@ -1988,6 +2278,8 @@ export type Mutation = {
   undoCheckpointRevert: Scalars['Boolean']['output'];
   /** 注销推送订阅（按 endpoint 归属校验） */
   unregisterPushSubscription: Scalars['Boolean']['output'];
+  /** 更新自动化触发器（工作区可写；kind 不可更改） */
+  updateAutomationTrigger: AutomationTrigger;
   updateBot: Bot;
   updateCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   /** 保存当前成员的提交人设置；非法输入返回白名单错误文案 */
@@ -2163,6 +2455,11 @@ export type MutationContinueWorkflowInstanceArgs = {
 };
 
 
+export type MutationCreateAutomationTriggerArgs = {
+  input: CreateAutomationTriggerInput;
+};
+
+
 export type MutationCreateBotArgs = {
   input: CreateBotInput;
 };
@@ -2259,6 +2556,11 @@ export type MutationCreateSessionArgs = {
 };
 
 
+export type MutationCreateSessionFromIssueArgs = {
+  input: CreateSessionFromIssueInput;
+};
+
+
 export type MutationCreateSessionPtyTokenArgs = {
   sessionId: Scalars['ID']['input'];
 };
@@ -2305,6 +2607,11 @@ export type MutationCreateWorkingDirectoryArgs = {
 
 export type MutationCreateWorkspaceArgs = {
   input: CreateWorkspaceInput;
+};
+
+
+export type MutationDeleteAutomationTriggerArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2449,6 +2756,12 @@ export type MutationDestroyWorkgroupWorktreeArgs = {
 
 export type MutationDestroyWorkgroupWorktreesArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationDispatchPrFeedbackToSessionArgs = {
+  input: DispatchPrFeedbackInput;
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -2768,6 +3081,11 @@ export type MutationRevokePersonalAccessTokenArgs = {
 };
 
 
+export type MutationRotateAutomationWebhookSecretArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationSendSessionMessageArgs = {
   attachments?: InputMaybe<Array<MessageAttachmentInput>>;
   content: Scalars['String']['input'];
@@ -2895,6 +3213,12 @@ export type MutationSwitchWorkgroupMemberModelArgs = {
 };
 
 
+export type MutationTestAutomationTriggerArgs = {
+  id: Scalars['ID']['input'];
+  input?: InputMaybe<TestAutomationTriggerInput>;
+};
+
+
 export type MutationTestWebhookEndpointArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2953,6 +3277,12 @@ export type MutationUndoCheckpointRevertArgs = {
 
 export type MutationUnregisterPushSubscriptionArgs = {
   endpoint: Scalars['String']['input'];
+};
+
+
+export type MutationUpdateAutomationTriggerArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateAutomationTriggerInput;
 };
 
 
@@ -3113,6 +3443,7 @@ export type NodeHarnessMappingInput = {
 };
 
 export type NotificationCategory =
+  | 'AUTOMATION_FAILED'
   | 'ELICITATION_REQUEST'
   | 'HARNESS_LOGIN_REQUEST'
   | 'PERMISSION_REQUEST'
@@ -3234,6 +3565,10 @@ export type PersonalAccessToken = {
   tokenPrefix: Scalars['String']['output'];
   workspaceIds: Array<Scalars['ID']['output']>;
 };
+
+export type PrFeedbackDeliveryMode =
+  | 'QUEUE'
+  | 'STEER';
 
 export type ProjectBotMemory = {
   __typename?: 'ProjectBotMemory';
@@ -3361,6 +3696,14 @@ export type Query = {
   acpCapabilities: Array<AcpCapability>;
   acpServerOptions: AcpServerOptions;
   authProviders: Array<AuthProviderInfo>;
+  /** 触发器执行历史（按 createdAt,_id 倒序稳定游标分页；first 缺省 20，最大 100） */
+  automationRuns: AutomationRunConnection;
+  /** 单条自动化触发器详情（仅当前工作区可见） */
+  automationTrigger?: Maybe<AutomationTrigger>;
+  /** 当前工作区自动化触发器列表（可按类型与启用态筛选） */
+  automationTriggers: Array<AutomationTrigger>;
+  /** 内置外部系统 Webhook 模板预设列表（GitLab / Linear / Jira / 监控告警） */
+  automationWebhookPresets: Array<AutomationWebhookPreset>;
   bot?: Maybe<Bot>;
   botToolGroups: Array<BotToolGroupMeta>;
   bots: Array<Bot>;
@@ -3431,14 +3774,20 @@ export type Query = {
   /** 当前账户对应的个人租户绑定的全部 GitHub 帐号（「导入Github帐号信息」弹窗数据源） */
   personalGithubAccounts: Array<GitHubAccount>;
   previewCheckpointRevert: CheckpointRevertPreview;
+  /** 实时校验 5 段 Cron 与 IANA 时区，并预览未来 count（1~10，默认 5）次运行时间 */
+  previewCronSchedule: CronSchedulePreview;
   projectBotMemory: ProjectBotMemory;
   providerModelOptions: Array<ProviderModelOption>;
   providers: Array<Provider>;
   queuedPrompt?: Maybe<QueuedPrompt>;
+  repoIssueDetail: RepoIssueDetail;
+  repoIssues: RepoIssueConnection;
   repoKnowledgeBaseDocument?: Maybe<RepoKnowledgeBaseDocument>;
   repoKnowledgeBaseDocumentChildren: Array<RepoKnowledgeBaseNode>;
   repoKnowledgeBaseHosts: Array<RepoKnowledgeBaseHost>;
   repoKnowledgeBases: Array<RepoKnowledgeBase>;
+  repoPullRequestDetail: RepoPullRequestDetail;
+  repoPullRequests: RepoPullRequestConnection;
   repoWorkflowTemplates: Array<RepoWorkflowTemplate>;
   searchAccounts: Array<AccountSummary>;
   session?: Maybe<Session>;
@@ -3449,6 +3798,7 @@ export type Query = {
   sessionInteractions: Array<SessionInteraction>;
   sessionMessages: Array<AcpMessage>;
   sessionPullRequest?: Maybe<SessionPullRequest>;
+  sessionPullRequestDetails?: Maybe<RepoPullRequestDetail>;
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
   sessionSubagents: Array<SubagentNode>;
@@ -3470,6 +3820,7 @@ export type Query = {
   workgroupWorktrees: Array<WorkgroupWorktree>;
   workgroups: Array<Workgroup>;
   workingDirectories: Array<WorkingDirectory>;
+  workingDirectoryGitHubRepo: WorkingDirectoryGitHubRepo;
   workingDirectoryWorktrees: Array<WorkingDirectoryWorktree>;
   workspaceBotMemory?: Maybe<WorkspaceBotMemory>;
   workspaceBotMemoryEvents: Array<WorkspaceBotMemoryEvent>;
@@ -3489,6 +3840,24 @@ export type QueryAcpCapabilitiesArgs = {
 export type QueryAcpServerOptionsArgs = {
   acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryAutomationRunsArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  first?: InputMaybe<Scalars['Int']['input']>;
+  triggerId: Scalars['ID']['input'];
+};
+
+
+export type QueryAutomationTriggerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryAutomationTriggersArgs = {
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  kind?: InputMaybe<AutomationTriggerKind>;
 };
 
 
@@ -3693,6 +4062,13 @@ export type QueryPreviewCheckpointRevertArgs = {
 };
 
 
+export type QueryPreviewCronScheduleArgs = {
+  count?: InputMaybe<Scalars['Int']['input']>;
+  cronExpr: Scalars['String']['input'];
+  timezone: Scalars['String']['input'];
+};
+
+
 export type QueryProjectBotMemoryArgs = {
   botId: Scalars['ID']['input'];
 };
@@ -3706,6 +4082,27 @@ export type QueryProviderModelOptionsArgs = {
 export type QueryQueuedPromptArgs = {
   queuedPromptId: Scalars['ID']['input'];
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type QueryRepoIssueDetailArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  number: Scalars['Int']['input'];
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoIssuesArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  labels?: InputMaybe<Array<Scalars['String']['input']>>;
+  page?: InputMaybe<Scalars['Int']['input']>;
+  perPage?: InputMaybe<Scalars['Int']['input']>;
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  state?: InputMaybe<RepoListState>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3725,6 +4122,26 @@ export type QueryRepoKnowledgeBasesArgs = {
   refresh?: InputMaybe<Scalars['Boolean']['input']>;
   workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoPullRequestDetailArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  number: Scalars['Int']['input'];
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoPullRequestsArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<Scalars['Int']['input']>;
+  perPage?: InputMaybe<Scalars['Int']['input']>;
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  state?: InputMaybe<RepoListState>;
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3785,6 +4202,11 @@ export type QuerySessionMessagesArgs = {
 
 
 export type QuerySessionPullRequestArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionPullRequestDetailsArgs = {
   sessionId: Scalars['ID']['input'];
 };
 
@@ -3878,6 +4300,12 @@ export type QueryWorkingDirectoriesArgs = {
 };
 
 
+export type QueryWorkingDirectoryGitHubRepoArgs = {
+  controllerId: Scalars['ID']['input'];
+  workingDirectoryId: Scalars['ID']['input'];
+};
+
+
 export type QueryWorkingDirectoryWorktreesArgs = {
   controllerId: Scalars['ID']['input'];
   workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
@@ -3960,6 +4388,94 @@ export type RenameInput = {
   name: Scalars['String']['input'];
 };
 
+export type RepoCheckConclusion =
+  | 'ACTION_REQUIRED'
+  | 'CANCELLED'
+  | 'FAILURE'
+  | 'NEUTRAL'
+  | 'SKIPPED'
+  | 'STALE'
+  | 'STARTUP_FAILURE'
+  | 'SUCCESS'
+  | 'TIMED_OUT';
+
+export type RepoCheckRun = {
+  __typename?: 'RepoCheckRun';
+  completedAt?: Maybe<Scalars['String']['output']>;
+  conclusion?: Maybe<RepoCheckConclusion>;
+  failureExcerpt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  startedAt?: Maybe<Scalars['String']['output']>;
+  status: RepoCheckStatus;
+  summary?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type RepoCheckStatus =
+  | 'COMPLETED'
+  | 'IN_PROGRESS'
+  | 'QUEUED';
+
+export type RepoIssueComment = {
+  __typename?: 'RepoIssueComment';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  body: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  updatedAt: Scalars['String']['output'];
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type RepoIssueConnection = {
+  __typename?: 'RepoIssueConnection';
+  fetchedAt: Scalars['String']['output'];
+  hasMore: Scalars['Boolean']['output'];
+  items: Array<RepoIssueSummary>;
+  page: Scalars['Int']['output'];
+  perPage: Scalars['Int']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoIssueDetail = {
+  __typename?: 'RepoIssueDetail';
+  body: Scalars['String']['output'];
+  comments: Array<RepoIssueComment>;
+  commentsTruncated: Scalars['Boolean']['output'];
+  fetchedAt: Scalars['String']['output'];
+  issue: RepoIssueSummary;
+  repoFullName: Scalars['String']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoIssueLabel = {
+  __typename?: 'RepoIssueLabel';
+  color?: Maybe<Scalars['String']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+};
+
+export type RepoIssueState =
+  | 'CLOSED'
+  | 'OPEN';
+
+export type RepoIssueSummary = {
+  __typename?: 'RepoIssueSummary';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  commentCount: Scalars['Int']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  labels: Array<RepoIssueLabel>;
+  number: Scalars['Int']['output'];
+  repoFullName: Scalars['String']['output'];
+  state: RepoIssueState;
+  title: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
+
 export type RepoKnowledgeBase = {
   __typename?: 'RepoKnowledgeBase';
   /** @deprecated use controllerId */
@@ -4024,6 +4540,86 @@ export type RepoKnowledgeBaseSource =
   | 'DOCS_ROOT'
   | 'ZAG'
   | 'ZAG_BOTS';
+
+export type RepoListState =
+  | 'ALL'
+  | 'CLOSED'
+  | 'OPEN';
+
+export type RepoPullRequestConnection = {
+  __typename?: 'RepoPullRequestConnection';
+  fetchedAt: Scalars['String']['output'];
+  hasMore: Scalars['Boolean']['output'];
+  items: Array<RepoPullRequestSummary>;
+  page: Scalars['Int']['output'];
+  perPage: Scalars['Int']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoPullRequestDetail = {
+  __typename?: 'RepoPullRequestDetail';
+  additions: Scalars['Int']['output'];
+  body: Scalars['String']['output'];
+  changedFiles: Scalars['Int']['output'];
+  checkRuns: Array<RepoCheckRun>;
+  checkRunsTruncated: Scalars['Boolean']['output'];
+  comments: Array<RepoIssueComment>;
+  commits: Scalars['Int']['output'];
+  deletions: Scalars['Int']['output'];
+  fetchedAt: Scalars['String']['output'];
+  pullRequest: RepoPullRequestSummary;
+  repoFullName: Scalars['String']['output'];
+  reviewThreads: Array<RepoReviewThread>;
+  reviewThreadsTruncated: Scalars['Boolean']['output'];
+  source: GitHubTrackerSource;
+};
+
+export type RepoPullRequestState =
+  | 'CLOSED'
+  | 'MERGED'
+  | 'OPEN';
+
+export type RepoPullRequestSummary = {
+  __typename?: 'RepoPullRequestSummary';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  baseBranch: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  draft: Scalars['Boolean']['output'];
+  headBranch: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  number: Scalars['Int']['output'];
+  repoFullName: Scalars['String']['output'];
+  state: RepoPullRequestState;
+  title: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
+
+export type RepoReviewComment = {
+  __typename?: 'RepoReviewComment';
+  authorAvatarUrl?: Maybe<Scalars['String']['output']>;
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  body: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type RepoReviewThread = {
+  __typename?: 'RepoReviewThread';
+  authorLogin?: Maybe<Scalars['String']['output']>;
+  body: Scalars['String']['output'];
+  comments: Array<RepoReviewComment>;
+  diffHunk: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  isOutdated: Scalars['Boolean']['output'];
+  isResolved: Scalars['Boolean']['output'];
+  line?: Maybe<Scalars['Int']['output']>;
+  path: Scalars['String']['output'];
+  side?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
 
 export type RepoWorkflowTemplate = {
   __typename?: 'RepoWorkflowTemplate';
@@ -4124,6 +4720,12 @@ export type RevertCheckpointPayload = {
   preRevertCheckpointId?: Maybe<Scalars['ID']['output']>;
   restoredPromptText?: Maybe<Scalars['String']['output']>;
   success: Scalars['Boolean']['output'];
+};
+
+export type RotateAutomationWebhookSecretPayload = {
+  __typename?: 'RotateAutomationWebhookSecretPayload';
+  trigger: AutomationTrigger;
+  webhookSecret: Scalars['String']['output'];
 };
 
 export type Session = {
@@ -4541,6 +5143,21 @@ export type TenantType =
   | 'personal'
   | 'team';
 
+export type TestAutomationTriggerInput = {
+  dryRun?: InputMaybe<Scalars['Boolean']['input']>;
+  sampleHeaders?: InputMaybe<Scalars['JSON']['input']>;
+  samplePayloadJson?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type TestAutomationTriggerPayload = {
+  __typename?: 'TestAutomationTriggerPayload';
+  dryRun: Scalars['Boolean']['output'];
+  extractedDedupeKey?: Maybe<Scalars['String']['output']>;
+  renderedPrompt: Scalars['String']['output'];
+  run?: Maybe<AutomationRun>;
+  truncated: Scalars['Boolean']['output'];
+};
+
 export type TodoItem = {
   __typename?: 'TodoItem';
   createdAt: Scalars['String']['output'];
@@ -4568,6 +5185,24 @@ export type TodoType =
   | 'elicitation_request'
   | 'harness_login_request'
   | 'permission_request';
+
+export type UpdateAutomationTriggerInput = {
+  authMode?: InputMaybe<AutomationWebhookAuthMode>;
+  cooldownSec?: InputMaybe<Scalars['Int']['input']>;
+  cronExpr?: InputMaybe<Scalars['String']['input']>;
+  dedupeKeyExpr?: InputMaybe<Scalars['String']['input']>;
+  dedupeWindowSec?: InputMaybe<Scalars['Int']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  payloadTemplate?: InputMaybe<Scalars['String']['input']>;
+  rateLimitPerMinute?: InputMaybe<Scalars['Int']['input']>;
+  signatureFormat?: InputMaybe<AutomationSignatureFormat>;
+  signatureHeader?: InputMaybe<Scalars['String']['input']>;
+  targetConfig?: InputMaybe<AutomationTargetConfigInput>;
+  targetKind?: InputMaybe<AutomationTargetKind>;
+  timezone?: InputMaybe<Scalars['String']['input']>;
+};
 
 export type UpdateBotInput = {
   autoDistillMemory?: InputMaybe<Scalars['Boolean']['input']>;
@@ -5195,6 +5830,14 @@ export type WorkingDirectory = {
 export type WorkingDirectoryArchiveImpact = {
   __typename?: 'WorkingDirectoryArchiveImpact';
   sessionCount: Scalars['Int']['output'];
+};
+
+export type WorkingDirectoryGitHubRepo = {
+  __typename?: 'WorkingDirectoryGitHubRepo';
+  canBrowse: Scalars['Boolean']['output'];
+  code?: Maybe<GitHubTrackerErrorCode>;
+  repoFullName?: Maybe<Scalars['String']['output']>;
+  source?: Maybe<GitHubTrackerSource>;
 };
 
 export type WorkingDirectoryWorktree = {

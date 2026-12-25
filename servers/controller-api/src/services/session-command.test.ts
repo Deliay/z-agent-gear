@@ -87,6 +87,12 @@ vi.mock('./worktree-service.js', () => ({
   },
 }));
 
+vi.mock('./github-tracker-service.js', () => ({
+  githubTrackerRelayService: {
+    handleTracker: vi.fn(),
+  },
+}));
+
 vi.mock('./fs-mkdir-service.js', () => ({
   fsMkdirService: {
     handleMkdir: vi.fn(),
@@ -135,6 +141,7 @@ import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
 import { createTestLogger } from '../observability/testing.js';
 import { resourceScopeRelayService } from './resource-scope-relay.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 
 const fixturePath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1191,6 +1198,45 @@ describe('SessionCommandService', () => {
       });
       const payload = vi.mocked(worktreeService.handlePush).mock.calls.at(-1)![2] as Record<string, unknown>;
       expect(payload).not.toHaveProperty('force');
+    });
+
+    it('github:tracker 路由到 GitHubTrackerRelayService 并仅透传白名单字段', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'github:tracker',
+        requestId: 'ght-1',
+        controllerId: 'ctrl-1',
+        path: '/home/fake/project',
+        action: 'issue_list',
+        repoFullName: 'owner/repo',
+        state: 'open',
+        labels: ['bug'],
+        page: 1,
+        perPage: 20,
+        token: 'must-not-pass',
+      }));
+
+      await vi.waitFor(() => {
+        expect(githubTrackerRelayService.handleTracker).toHaveBeenCalledWith(
+          'ght-1',
+          'ctrl-1',
+          {
+            action: 'issue_list',
+            path: '/home/fake/project',
+            repoFullName: 'owner/repo',
+            state: 'open',
+            labels: ['bug'],
+            page: 1,
+            perPage: 20,
+          },
+        );
+      });
+      const payload = vi.mocked(githubTrackerRelayService.handleTracker).mock.calls.at(-1)![2] as Record<string, unknown>;
+      expect(payload).not.toHaveProperty('token');
     });
 
     it('git:pr 透传 action/title/body/baseBranch/draft', async () => {
