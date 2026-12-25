@@ -73,6 +73,11 @@ beforeAll(async () => {
       res.end(Buffer.alloc(2048, 7));
       return;
     }
+    if (url.pathname === '/headers') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(req.headers));
+      return;
+    }
     res.statusCode = 404;
     res.end('not found');
   });
@@ -244,6 +249,24 @@ describe('GatewayManager modern HTTP (Issue #891)', () => {
     );
     const chunkRes = await waitForResponse(socket, 'req-chunk');
     expect(Buffer.from(chunkRes.body, 'base64').toString()).toBe('chunk-1-chunk-2');
+
+    // P3: transfer-encoding must be stripped when body becomes content-length
+    manager.handleHttpRequest(
+      {
+        requestId: 'req-headers',
+        port,
+        method: 'POST',
+        path: '/headers',
+        headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+        body: Buffer.from('{"hello":"world"}').toString('base64'),
+      },
+      socket as never,
+    );
+    const headerRes = await waitForResponse(socket, 'req-headers');
+    const seenHeaders = JSON.parse(Buffer.from(headerRes.body, 'base64').toString('utf8'));
+    expect(seenHeaders['transfer-encoding']).toBeUndefined();
+    expect(seenHeaders['content-length']).toBe(String(Buffer.byteLength('{"hello":"world"}')));
+    expect(seenHeaders['content-type']).toBe('application/json');
   });
 
   it('returns 502 when response exceeds configured limit or connection refused', async () => {

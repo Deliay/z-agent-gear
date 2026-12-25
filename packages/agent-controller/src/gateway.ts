@@ -79,7 +79,7 @@ export class GatewayManager {
     if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return result;
     for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
       const lower = key.toLowerCase();
-      if (lower === 'host' || lower === 'connection' || lower === 'upgrade') continue;
+      if (lower === 'host' || lower === 'connection' || lower === 'upgrade' || lower === 'transfer-encoding') continue;
       if (typeof value === 'string') result[lower] = value;
       else if (Array.isArray(value)) {
         result[lower] = value.filter((item): item is string => typeof item === 'string');

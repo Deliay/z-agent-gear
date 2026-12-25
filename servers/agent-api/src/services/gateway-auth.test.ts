@@ -221,6 +221,25 @@ describe('authorizeControllerGatewayAccess', () => {
     expect(memberGrant.gateway.name).toBe('app-main');
   });
 
+  it('403 when workspace.tenantId mismatches controller.tenantId (multi-tenant isolation hardening)', async () => {
+    state.workspaces.set(WORKSPACE_ID, {
+      _id: WORKSPACE_ID,
+      tenantId: OTHER_TENANT,
+      type: 'normal',
+      name: 'wrong-tenant-ws',
+    });
+    await expectAccessError(
+      () => authorizeControllerGatewayAccess({
+        user: USER_A,
+        controllerId: CTRL_ID,
+        gatewayName: 'app-main',
+      }),
+      403,
+      'Forbidden',
+    );
+    expect(Gateway.findOne).not.toHaveBeenCalled();
+  });
+
   it('legacy controller.workspaceId == null allows only its owner', async () => {
     state.controller = { ...state.controller, workspaceId: null };
     const owner = await authorizeControllerGatewayAccess({

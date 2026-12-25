@@ -2,6 +2,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
+import { context, trace } from '@opentelemetry/api';
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
+import { SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
+import { RecordingExporter } from '../observability/recording-exporter.js';
 
 const hoisted = vi.hoisted(() => {
   const handlers: Array<(channel: string, message: string) => void> = [];
@@ -49,6 +53,7 @@ import {
 
 const CTRL_ID = 'ctrl1';
 const NAME = 'app-main';
+const mem = new RecordingExporter();
 
 let server: http.Server;
 let baseUrl: string;
@@ -128,9 +133,9 @@ function openWs(
         ws.terminate();
       });
     });
-    ws.on('error', () => {
-      // 如果已经收到 unexpected-response，不用重复 resolve；否则也返回错误状态
-      setTimeout(() => done({ statusCode: 0, body: 'error' }), 20);
+    ws.on('error', (err: Error) => {
+      // 如果已经收到 unexpected-response，不用重复 resolve；否则也返回错误状态（保留错误文案供协议拒绝断言）
+      setTimeout(() => done({ statusCode: 0, body: err?.message ?? 'error' }), 20);
     });
     setTimeout(() => done({ statusCode: 0, body: 'timeout' }), 2000);
   });
@@ -156,6 +161,10 @@ async function openAccepted(
 }
 
 beforeAll(async () => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  trace.setGlobalTracerProvider(
+    new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: mem })] }),
+  );
   server = http.createServer((_req, res) => {
     res.end('ok');
   });
@@ -228,14 +237,14 @@ describe('gateway ws proxy (Issue #891)', () => {
     expect(hoisted.redis.publish).not.toHaveBeenCalled();
   });
 
-  it('rejects old agent-gear immediately with 501 WS_PROXY_UNSUPPORTED and strips internal query', async () => {
+  it('rejects old agent-gear immediately with 501 WS_PROXY_UNSUPPORTED, preserves raw query and strips platform credentials', async () => {
     const from = hoisted.redis.publish.mock.calls.length;
     const promise = openWs(
-      `/api/gateway/${CTRL_ID}/${NAME}/hmr?token=abc&__zag_preview=1&__zag_pt=secret`,
+      `/api/gateway/${CTRL_ID}/${NAME}/hmr?token=abc&import&raw&q=a%20b&__zag_preview=1&__zag_pt=secret`,
       {
         headers: {
           Authorization: 'Bearer user-jwt',
-          Cookie: 'token=user-jwt',
+          Cookie: 'token=user-jwt; app=1',
           'X-Zag-Preview': '1',
           'X-Zag-Preview-Token': 'secret',
           'Sec-WebSocket-Protocol': 'vite-hmr',
@@ -248,14 +257,16 @@ describe('gateway ws proxy (Issue #891)', () => {
       type: 'open',
       controllerId: CTRL_ID,
       port: 5173,
-      path: '/hmr?token=abc',
+      path: '/hmr?token=abc&import&raw&q=a%20b',
       protocols: ['vite-hmr'],
     });
     expect(openPayload.headers['x-zag-preview']).toBeUndefined();
-    expect(openPayload.headers.cookie).toBe('token=user-jwt');
-    expect(openPayload.headers.authorization).toBe('Bearer user-jwt');
+    expect(openPayload.headers['x-zag-preview-token']).toBeUndefined();
+    expect(openPayload.headers.cookie).toBe('app=1');
+    expect(openPayload.headers.authorization).toBeUndefined();
     expect(openPayload.headers.host).toBeUndefined();
-    expect(openPayload._meta).toBeDefined();
+    expect(openPayload.headers['transfer-encoding']).toBeUndefined();
+    expect(openPayload._meta?.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/);
 
     const startedAt = Date.now();
     emitS2c({
@@ -381,6 +392,98 @@ describe('gateway ws proxy (Issue #891)', () => {
     );
     expect(closeMsg.reason).toBe('idle_timeout');
   });
+
+  it('returns 502 and releases concurrency quota when s2c close arrives during pending WS handshake', async () => {
+    config.gatewayWsMaxPerController = 1;
+    const from = hoisted.redis.publish.mock.calls.length;
+    const pendingPromise = openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+    });
+    const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+    emitS2c({
+      type: 'close',
+      streamId: openPayload.streamId,
+      controllerId: CTRL_ID,
+      code: 1011,
+      reason: 'controller_disconnected',
+    });
+    const result = await pendingPromise;
+    expect(result.statusCode).toBe(502);
+    expect(JSON.parse(result.body!)).toEqual({ error: 'Bad gateway' });
+
+    // 配额释放：max=1 下新连接可再次完成握手
+    const next = await openAccepted();
+    expect(next.ws.readyState).toBe(WebSocket.OPEN);
+    next.ws.close(1000);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+
+  it('propagates upstream-selected subprotocol (second of multiple) via handleProtocols', async () => {
+    const from = hoisted.redis.publish.mock.calls.length;
+    const resultPromise = openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+      protocols: ['proto-a', 'proto-b'],
+    });
+    const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+    expect(openPayload.protocols).toEqual(['proto-a', 'proto-b']);
+    emitS2c({
+      type: 'opened',
+      streamId: openPayload.streamId,
+      accepted: true,
+      headers: { 'sec-websocket-protocol': 'proto-b' },
+    });
+    const result = await resultPromise;
+    expect(result.ws).toBeDefined();
+    expect(result.ws!.protocol).toBe('proto-b');
+    result.ws!.close(1000);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+
+  it('does not echo any requested subprotocol when upstream rejects protocol negotiation', async () => {
+    const from = hoisted.redis.publish.mock.calls.length;
+    const resultPromise = openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+      protocols: ['proto-a'],
+    });
+    const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+    emitS2c({
+      type: 'opened',
+      streamId: openPayload.streamId,
+      accepted: true,
+      headers: {},
+    });
+    const result = await resultPromise;
+    expect(result.ws).toBeUndefined();
+    expect(result.body ?? '').toMatch(/subprotocol/i);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+
+  it('propagates traceparent pointer in c2s open payload via gateway.ws.open span', async () => {
+    const beforeSpans = mem.spans.length;
+    const from = hoisted.redis.publish.mock.calls.length;
+    const resultPromise = openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+    });
+    const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+    const traceparent = openPayload._meta?.traceparent as string | undefined;
+    expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/);
+    const [, traceId, spanId] = /^00-([0-9a-f]{32})-([0-9a-f]{16})-/.exec(traceparent!)!;
+    const span = mem.spans.slice(beforeSpans).find((item) => item.name === 'gateway.ws.open');
+    expect(span).toBeDefined();
+    expect(span!.spanContext().traceId).toBe(traceId);
+    expect(span!.spanContext().spanId).toBe(spanId);
+
+    emitS2c({
+      type: 'opened',
+      streamId: openPayload.streamId,
+      accepted: false,
+      statusCode: 501,
+      error: 'WS_PROXY_UNSUPPORTED',
+    });
+    const result = await resultPromise;
+    expect(result.statusCode).toBe(501);
+  });
+
 });
 
 // Keep WebSocketServer reference used for typing clarity

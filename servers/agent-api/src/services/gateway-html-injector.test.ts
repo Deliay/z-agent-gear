@@ -70,6 +70,21 @@ describe('gateway-html-injector', () => {
     expect(identity!.decompressed).toBe(false);
   });
 
+  it('rejects decompression bombs (> 10 MiB output) for gzip/br/deflate and returns null for passthrough', () => {
+    const bomb = Buffer.alloc(MAX_INJECTABLE_HTML_BYTES + 1, 0);
+    const cases: Array<[string, Buffer]> = [
+      ['gzip', gzipSync(bomb)],
+      ['br', brotliCompressSync(bomb)],
+      ['deflate', deflateSync(bomb)],
+    ];
+    for (const [encoding, body] of cases) {
+      expect(body.byteLength).toBeLessThan(MAX_INJECTABLE_HTML_BYTES);
+      expect(
+        decodeHtmlBodyIfCompressed({ 'content-type': 'text/html', 'content-encoding': encoding }, body),
+      ).toBeNull();
+    }
+  });
+
   it('rewrites preview headers: remove framing/etag/caching, relax CSP, set referrer/cache/content-length', () => {
     const headers = rewritePreviewHeaders(
       {

@@ -22,6 +22,12 @@ import {
   rewritePreviewHeaders,
   type HeaderMap,
 } from '../services/gateway-html-injector.js';
+import {
+  getRawQueryParam,
+  getRawQueryString,
+  sanitizeUpstreamHeaders,
+  stripInternalQuery,
+} from '../services/gateway-request-utils.js';
 
 const router = Router();
 
@@ -83,26 +89,16 @@ function headerValue(req: Request, name: string): string | undefined {
 }
 
 export function extractPreviewParams(req: Request): { previewFlag: boolean; previewToken: string | null } {
-  const query = new URLSearchParams(rawQuery(req));
+  const raw = rawQuery(req);
   const previewFlag =
-    query.get('__zag_preview') === '1' || headerValue(req, 'x-zag-preview') === '1';
+    getRawQueryParam(raw, '__zag_preview') === '1' || headerValue(req, 'x-zag-preview') === '1';
   const previewToken =
-    query.get('__zag_pt') ?? headerValue(req, 'x-zag-preview-token') ?? null;
+    getRawQueryParam(raw, '__zag_pt') ?? headerValue(req, 'x-zag-preview-token') ?? null;
   return { previewFlag, previewToken: previewToken || null };
 }
 
 function rawQuery(req: Request): string {
-  const url = req.originalUrl || req.url || '';
-  const idx = url.indexOf('?');
-  return idx >= 0 ? url.slice(idx + 1) : '';
-}
-
-function stripInternalQuery(raw: string): string {
-  if (!raw) return '';
-  const params = new URLSearchParams(raw);
-  params.delete('__zag_preview');
-  params.delete('__zag_pt');
-  return params.toString();
+  return getRawQueryString(req.originalUrl || req.url || '');
 }
 
 function buildSubPath(rawPath: unknown): string {
@@ -161,14 +157,7 @@ async function forwardProxyRequest(
     return query ? `?${query}` : '';
   })()}`;
 
-  const headers: Record<string, string | string[] | undefined> = { ...req.headers };
-  delete headers.host;
-  delete headers['x-zag-preview'];
-  delete headers['x-zag-preview-token'];
-  delete headers['x-workspace-id'];
-  if (preview) {
-    headers['accept-encoding'] = 'identity';
-  }
+  const headers = sanitizeUpstreamHeaders(req.headers, { preview: Boolean(preview) });
 
   const bodyChunks: Buffer[] = [];
   for await (const chunk of req) {

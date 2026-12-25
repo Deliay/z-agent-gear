@@ -64,13 +64,15 @@ export function decodeHtmlBodyIfCompressed(
   }
   const primary = encoding.split(',')[0]!.trim();
   try {
+    // 输出上限防御压缩炸弹：最多只允许解压到 10 MiB（超限立即失败并回退原样透传）
+    const maxOutputLength = MAX_INJECTABLE_HTML_BYTES;
     let buffer: Buffer;
     if (primary === 'gzip' || primary === 'x-gzip') {
-      buffer = gunzipSync(bodyBuffer);
+      buffer = gunzipSync(bodyBuffer, { maxOutputLength });
     } else if (primary === 'br') {
-      buffer = brotliDecompressSync(bodyBuffer);
+      buffer = brotliDecompressSync(bodyBuffer, { maxOutputLength });
     } else if (primary === 'deflate') {
-      buffer = inflateSync(bodyBuffer);
+      buffer = inflateSync(bodyBuffer, { maxOutputLength });
     } else {
       return null;
     }

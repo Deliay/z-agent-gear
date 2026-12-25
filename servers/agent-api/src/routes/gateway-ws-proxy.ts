@@ -6,6 +6,12 @@ import { config } from '../config/index.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
+import { extractTraceparent, withSpan } from '../observability/trace.js';
+import {
+  getRawQueryString,
+  sanitizeUpstreamHeaders,
+  stripInternalQuery,
+} from '../services/gateway-request-utils.js';
 import {
   GatewayAccessError,
   authenticateGatewayRequest,
@@ -28,6 +34,7 @@ interface WsStreamContext {
   startedAt: number;
   state: 'pending' | 'open' | 'closed';
   remoteClosed: boolean;
+  selectedProtocol: string | null;
   ws: WebSocket | null;
   handshakeTimer: ReturnType<typeof setTimeout> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -113,26 +120,27 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
 }
 
 function normalizeOutgoingHeaders(req: IncomingMessage): Record<string, string> {
+  const sanitized = sanitizeUpstreamHeaders(req.headers, { websocket: true });
   const result: Record<string, string> = {};
-  const skip = new Set([
-    'host',
-    'connection',
-    'upgrade',
-    'sec-websocket-key',
-    'sec-websocket-version',
-    'sec-websocket-extensions',
-    'sec-websocket-protocol',
-    'x-zag-preview',
-    'x-zag-preview-token',
-    'x-workspace-id',
-  ]);
-  for (const [key, value] of Object.entries(req.headers)) {
-    const lower = key.toLowerCase();
-    if (skip.has(lower)) continue;
-    if (typeof value === 'string') result[lower] = value;
-    else if (Array.isArray(value)) result[lower] = value.join(', ');
+  for (const [key, value] of Object.entries(sanitized)) {
+    result[key] = Array.isArray(value) ? value.join(', ') : value;
   }
   return result;
+}
+
+function extractSelectedProtocol(headers: Record<string, string | string[]> | undefined): string | null {
+  if (!headers) return null;
+  let raw: string | string[] | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'sec-websocket-protocol') {
+      raw = value;
+      break;
+    }
+  }
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const selected = value.split(',')[0]?.trim();
+  return selected || null;
 }
 
 function parseProtocols(req: IncomingMessage): string[] | undefined {
@@ -223,7 +231,14 @@ function resetIdleTimer(stream: WsStreamContext): void {
 }
 
 function attachWebSocket(stream: WsStreamContext): void {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: (protocols: Set<string>) => {
+      const selected = stream.selectedProtocol;
+      if (!selected) return false;
+      return protocols.has(selected) ? selected : false;
+    },
+  });
   try {
     wss.handleUpgrade(stream.req, stream.socket, stream.head, (ws) => {
       if (stream.state === 'closed') {
@@ -288,6 +303,7 @@ function handleS2cMessage(payload: {
   streamId?: string;
   accepted?: boolean;
   statusCode?: number;
+  headers?: Record<string, string | string[]>;
   error?: string;
   data?: string;
   isBinary?: boolean;
@@ -329,6 +345,7 @@ function handleS2cMessage(payload: {
       cleanupStream(stream, { notifyController: false, closeReason: 'controller_rejected' });
       return;
     }
+    stream.selectedProtocol = extractSelectedProtocol(payload.headers);
     attachWebSocket(stream);
     return;
   }
@@ -358,8 +375,21 @@ function handleS2cMessage(payload: {
       setTimeout(() => {
         if (stream.ws && stream.ws.readyState !== WebSocket.CLOSED) stream.ws.terminate();
       }, 200).unref?.();
-    } else {
       cleanupStream(stream, { notifyController: false, closeReason: 'remote_closed' });
+      return;
+    }
+    // 挂起原始 Upgrade 请求期间收到 close：必须显式回 502 并关闭 socket，不能永久悬挂客户端
+    if (stream.state === 'pending') {
+      logger.warn(
+        {
+          controllerId: stream.controllerId,
+          gatewayName: stream.gatewayName,
+          streamId: stream.streamId,
+          closeReason: 'remote_closed_before_open',
+        },
+        'gateway ws proxy closed before upgrade completed',
+      );
+      rejectUpgrade(stream.socket, 502, { error: 'Bad gateway' });
     }
     cleanupStream(stream, { notifyController: false, closeReason: 'remote_closed' });
   }
@@ -388,13 +418,7 @@ export async function handleGatewayWsUpgrade(
   const gatewayName = decodeURIComponent(match[2]!);
   const subPath = '/' + (match[3] ?? '');
 
-  const params = new URLSearchParams(url.search);
-  const previewFlag = params.get('__zag_preview') === '1' || headerValue(req, 'x-zag-preview') === '1';
-  const previewToken =
-    params.get('__zag_pt') ?? headerValue(req, 'x-zag-preview-token') ?? null;
-  params.delete('__zag_preview');
-  params.delete('__zag_pt');
-  const remainingQuery = params.toString();
+  const remainingQuery = stripInternalQuery(getRawQueryString(rawUrl));
   const upstreamPath = remainingQuery ? `${subPath}?${remainingQuery}` : subPath;
 
   const user = await authenticateGatewayRequest(req);
@@ -405,8 +429,6 @@ export async function handleGatewayWsUpgrade(
 
   // WS / HMR 透传不做 HTML 注入：仅执行登录 + 租户/工作区授权 + 活跃网关检查；
   // 内部预览参数仍从转发 query 中剥离（例如 SPA 子资源或 HMR 连接上的 __zag_preview）。
-  void previewFlag;
-  void previewToken;
   let grant: GatewayAuthorizationGrant;
   try {
     grant = await authorizeControllerGatewayAccess({
@@ -459,6 +481,7 @@ export async function handleGatewayWsUpgrade(
     startedAt: Date.now(),
     state: 'pending',
     remoteClosed: false,
+    selectedProtocol: null,
     ws: null,
     handshakeTimer: null,
     idleTimer: null,
@@ -482,18 +505,34 @@ export async function handleGatewayWsUpgrade(
   stream.handshakeTimer.unref?.();
 
   const protocols = parseProtocols(req);
-  await publish(WS_C2S_CHANNEL, {
-    type: 'open',
-    streamId,
-    controllerId,
-    port: grant.gateway.port,
-    path: upstreamPath,
-    headers: normalizeOutgoingHeaders(req),
-    ...(protocols ? { protocols } : {}),
-  }).catch((err: unknown) => {
+  const traceparentHeader = headerValue(req, 'traceparent');
+  try {
+    await withSpan(
+      'gateway.ws.open',
+      {
+        'messaging.system': 'redis',
+        'messaging.destination.name': WS_C2S_CHANNEL,
+        controllerId,
+        gatewayName,
+        streamId,
+      },
+      async () => {
+        await publish(WS_C2S_CHANNEL, {
+          type: 'open',
+          streamId,
+          controllerId,
+          port: grant.gateway.port,
+          path: upstreamPath,
+          headers: normalizeOutgoingHeaders(req),
+          ...(protocols ? { protocols } : {}),
+        });
+      },
+      { parent: extractTraceparent(traceparentHeader ? { traceparent: traceparentHeader } : undefined) },
+    );
+  } catch (err) {
     logger.warn({ err, controllerId, gatewayName, streamId }, 'failed to publish ws open');
     rejectUpgrade(socket, 502, { error: 'Bad gateway' });
     cleanupStream(stream, { notifyController: false, closeReason: 'publish_failed' });
-  });
+  }
   return true;
 }

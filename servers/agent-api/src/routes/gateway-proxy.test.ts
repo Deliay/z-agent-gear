@@ -340,9 +340,16 @@ describe('gateway proxy routes (Issue #891)', () => {
   it('normal access passes through HTML bytes/headers with zero injection or rewriting', async () => {
     const html = '<!doctype html><html><body><main>hi</main></body></html>';
     const responsePromise = fetch(`${baseUrl}/api/gateway/${CTRL_ID}/app-main/`, {
-      headers: { Authorization: 'Bearer token-a' },
+      headers: {
+        Authorization: 'Bearer token-a',
+        Cookie: 'token=token-a; app=1',
+        'X-App-Header': 'keep-me',
+      },
     });
-    const { requestId } = await waitForPublish();
+    const { requestId, command } = await waitForPublish();
+    expect(command.headers.authorization).toBeUndefined();
+    expect(command.headers.cookie).toBe('app=1');
+    expect(command.headers['x-app-header']).toBe('keep-me');
     deliverResponse(requestId, {
       statusCode: 200,
       headers: {
@@ -367,22 +374,28 @@ describe('gateway proxy routes (Issue #891)', () => {
     const html = '<!doctype html><html><body><main>hi</main></body></html>';
     const issued = previewToken();
     const responsePromise = fetch(
-      `${baseUrl}/api/gateway/${CTRL_ID}/app-main/app/page?t=123&import=1&__zag_preview=1&__zag_pt=${issued.token}`,
+      `${baseUrl}/api/gateway/${CTRL_ID}/app-main/app/page?import&raw&q=a%20b&__zag_preview=1&__zag_pt=${issued.token}`,
       {
         headers: {
           Authorization: 'Bearer token-a',
+          Cookie: 'token=token-a; app=1',
           'X-Zag-Preview': '1',
           'X-Zag-Preview-Token': issued.token,
           'X-Workspace-Id': WS_NORMAL,
+          'X-App-Header': 'keep-me',
         },
       },
     );
     const { requestId, command } = await waitForPublish();
-    expect(command.path).toBe('/app/page?t=123&import=1');
+    expect(command.path).toBe('/app/page?import&raw&q=a%20b');
     expect(command.headers['x-zag-preview']).toBeUndefined();
     expect(command.headers['x-zag-preview-token']).toBeUndefined();
     expect(command.headers['x-workspace-id']).toBeUndefined();
+    expect(command.headers.authorization).toBeUndefined();
+    expect(command.headers.cookie).toBe('app=1');
+    expect(command.headers['x-app-header']).toBe('keep-me');
     expect(command.headers.host).toBeUndefined();
+    expect(command.headers['transfer-encoding']).toBeUndefined();
     expect(command.headers['accept-encoding']).toBe('identity');
 
     deliverResponse(requestId, {
@@ -509,6 +522,7 @@ describe('gateway proxy routes (Issue #891)', () => {
     const { requestId, command } = await waitForPublish();
     expect(command.path).toBe('/echo?k=v');
     expect(command.headers['content-type']).toBe('application/json');
+    expect(command.headers.authorization).toBeUndefined();
     expect(Buffer.from(command.body, 'base64').toString('utf8')).toBe(payload);
     deliverResponse(requestId, {
       statusCode: 200,

@@ -211,7 +211,8 @@ export async function authorizeControllerGatewayAccess(
     }
   } else {
     const workspace = await Workspace.findById(controllerWorkspaceId).lean();
-    if (!workspace) {
+    if (!workspace || String(workspace.tenantId ?? '') !== (controllerTenantId ?? '')) {
+      // 多租户隔离加固：控制器归属租户与工作区所属租户必须强一致（防跨租户错挂工作区）
       deny(input, 403, 'Forbidden', 'workspace_denied');
     }
     if (workspace.type !== 'global' && tenantRole !== 'admin') {

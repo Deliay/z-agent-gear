@@ -568,10 +568,14 @@ describe('gateway app preview API (Issue #891)', () => {
   }, 20_000);
 
   it('API-APV8: normal access is zero-intrusion; authenticated preview injects script and relaxes headers only for preview', async () => {
+    const beforeNormal = mockDevServer.requests.length;
     const normal = await fetchGateway(`/api/gateway/${ctrlModern}/app-main/`, {
-      headers: auth(userA.token),
+      headers: auth(userA.token, { Cookie: `token=${userA.token}; app=1` }),
     });
     expect(normal.status).toBe(200);
+    const normalUpstream = mockDevServer.requests.slice(beforeNormal).find((r) => !r.upgrade);
+    expect(normalUpstream?.headers.authorization).toBeUndefined();
+    expect(normalUpstream?.headers.cookie).toBe('app=1');
     expect(await normal.text()).toBe(mockDevServer.html);
     expect(normal.headers.get('x-frame-options')).toBe('DENY');
     expect(normal.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
@@ -692,15 +696,17 @@ describe('gateway app preview API (Issue #891)', () => {
 
     const before = mockDevServer.requests.length;
     const subPathRes = await fetchGateway(
-      `/api/gateway/${ctrlModern}/app-main/app/page?t=123&import=1&__zag_preview=1&__zag_pt=${issued.token}`,
-      { headers: auth(userA.token) },
+      `/api/gateway/${ctrlModern}/app-main/app/page?import&raw&q=a%20b&__zag_preview=1&__zag_pt=${issued.token}`,
+      { headers: auth(userA.token, { Cookie: `token=${userA.token}; app=1` }) },
     );
     expect(subPathRes.status).toBe(200);
     expect(await subPathRes.text()).toContain('zag-inspector.js');
     const upstreamReq = mockDevServer.requests.slice(before).find((r) => !r.upgrade);
-    expect(upstreamReq?.url).toBe('/app/page?t=123&import=1');
+    expect(upstreamReq?.url).toBe('/app/page?import&raw&q=a%20b');
     expect(upstreamReq?.headers['x-zag-preview']).toBeUndefined();
     expect(upstreamReq?.headers['x-zag-preview-token']).toBeUndefined();
+    expect(upstreamReq?.headers.authorization).toBeUndefined();
+    expect(upstreamReq?.headers.cookie).toBe('app=1');
   }, 20_000);
 
   it('API-APV12: POST JSON body passthrough (router before express.json), no-slash POST proxy and /stream compression exemption', async () => {
@@ -864,11 +870,11 @@ describe('gateway app preview API (Issue #891)', () => {
       }
     }
 
-    const wsUrl = `${WS_BASE}/api/gateway/${ctrlModern}/app-main/hmr?token=abc&__zag_preview=1`;
+    const wsUrl = `${WS_BASE}/api/gateway/${ctrlModern}/app-main/hmr?token=abc&import&raw&q=a%20b&__zag_preview=1`;
     const beforeHmr = mockDevServer.hmrRequests.length;
     const result = await openRawWsUpgrade(
       wsUrl,
-      { Cookie: `token=${userA.token}`, Authorization: `Bearer ${userA.token}` },
+      { Cookie: `token=${userA.token}; app=1`, Authorization: `Bearer ${userA.token}` },
       ['vite-hmr'],
     );
     try {
@@ -877,8 +883,10 @@ describe('gateway app preview API (Issue #891)', () => {
       const ws = result.ws!;
       const hmrRequest = mockDevServer.hmrRequests.at(-1);
       expect(mockDevServer.hmrRequests.length).toBeGreaterThan(beforeHmr);
-      expect(hmrRequest?.url).toBe('/hmr?token=abc');
+      expect(hmrRequest?.url).toBe('/hmr?token=abc&import&raw&q=a%20b');
       expect(hmrRequest?.headers['sec-websocket-protocol']).toContain('vite-hmr');
+      expect(hmrRequest?.headers.authorization).toBeUndefined();
+      expect(hmrRequest?.headers.cookie).toBe('app=1');
 
       const received: Array<{ data: Buffer; isBinary: boolean }> = [];
       ws.on('message', (data, isBinary) => {
@@ -897,7 +905,7 @@ describe('gateway app preview API (Issue #891)', () => {
       ws.close(1000, 'bye');
       await closed;
       await waitFor(
-        () => mockDevServer.wsCloseEvents.some((event) => event.url === '/hmr?token=abc'),
+        () => mockDevServer.wsCloseEvents.some((event) => event.url === '/hmr?token=abc&import&raw&q=a%20b'),
         5_000,
         'upstream ws close',
       );
