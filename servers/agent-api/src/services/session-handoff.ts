@@ -32,6 +32,7 @@ import { gitChangesService, type SessionGitStatusView } from './git-changes-serv
 import { sessionQueueService } from './session-queue.js';
 import { modelSummaryClient } from './model-summary-client.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
+import { waitForStartResult as pollStartResult, type ContextDelivery } from './session-start-result.js';
 import {
   HANDOFF_CUSTOM_NOTE_MAX,
   HANDOFF_MESSAGE_TEXT_MAX,
@@ -47,9 +48,6 @@ import {
 
 const logger = rootLogger.child({ component: 'session-handoff' });
 
-/** `acp:start:{requestId}` 轮询：35×1s（略大于 controller-api 30s `registerPendingRequest`） */
-const RESULT_POLL_INTERVAL_MS = 1_000;
-const RESULT_POLL_ATTEMPTS = 35;
 /** `git:status` 摘要等待上限 */
 const GIT_STATUS_TIMEOUT_MS = 5_000;
 /** 增量摘要模型调用超时 */
@@ -87,8 +85,6 @@ interface SourceSessionDoc {
   workflowInstanceId?: unknown;
   workgroupInstanceId?: unknown;
 }
-
-type ContextDelivery = 'system_prompt' | 'first_message' | 'failed';
 
 function handoffError(code: string, message: string): GraphQLError {
   return new GraphQLError(message, { extensions: { code } });
@@ -543,37 +539,8 @@ export class SessionHandoffService {
     return String(matched._id);
   }
 
-  private async waitForStartResult(
-    requestId: string,
-  ): Promise<
-    | { kind: 'missing' }
-    | { kind: 'failed'; error?: string }
-    | { kind: 'success'; contextDelivery: ContextDelivery | null }
-  > {
-    const redis = getRedisClient();
-    // 首次立即读取 + 35 次 1s 间隔（约 35s，语义对齐「35×1s」；略大于 controller-api 30s 超时）
-    for (let attempt = 0; attempt <= RESULT_POLL_ATTEMPTS; attempt += 1) {
-      const raw = await redis.get(`acp:start:${requestId}`);
-      if (raw) {
-        await redis.del(`acp:start:${requestId}`).catch(() => {});
-        try {
-          const parsed = JSON.parse(raw) as {
-            success?: boolean;
-            error?: string;
-            contextDelivery?: ContextDelivery | null;
-          };
-          if (parsed.success === true) {
-            return { kind: 'success', contextDelivery: parsed.contextDelivery ?? null };
-          }
-          return { kind: 'failed', error: parsed.error };
-        } catch {
-          return { kind: 'failed' };
-        }
-      }
-      if (attempt === RESULT_POLL_ATTEMPTS) break;
-      await new Promise((resolve) => setTimeout(resolve, RESULT_POLL_INTERVAL_MS));
-    }
-    return { kind: 'missing' };
+  private async waitForStartResult(requestId: string) {
+    return pollStartResult(requestId);
   }
 
   /**

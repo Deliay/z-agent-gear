@@ -926,7 +926,7 @@ flowchart TD
 - **控制器协议约束**：新增 `bot:memory:read/write` 与 `acp:start.context.botContext` 属于增量字段/命令，旧版本 `agent-gear` 不识别时返回明确错误（项目 Bot 打开会话/文件同步失败提示升级控制器），不破坏既有命令；控制器版本门禁沿用现有能力上报。
 - **契约先行**：本提案 §3 为下游更新 `contracts/*.graphql`、`contracts/knowledge-base.graphql`、`contracts/agent-session-websocket.md` 的唯一输入；GraphQL 变更需同步 `agent-web` codegen。
 - **模型网关约束**：流式 Tool Calling 依赖 OpenAI 兼容网关透传 `tools`/`stream`/`stream_options.include_usage`；若某模型不支持工具调用，返回 `MODEL_UNAVAILABLE`/可读错误并正常结束轮次；不改变网关计费事件结构（`model_call.completed/aborted` 已含 `sessionId` 与 token 用量）。
-- **云电脑约束**：唤醒依赖 `cloud-controller` 现有 `POST /internal/containers` 与 `ready/terminal` 回调；不新增 K8s 资源类型；唤醒可能产生创建费/运行费，沿用既有计费口径，`autoWakeCloudHost` 默认关闭。
+- **云电脑约束**：唤醒依赖 `cloud-controller` 现有 `POST /internal/containers` 与 `ready/terminal` 回调；不新增 K8s 资源类型；唤醒不二次收取创建费，仅产生运行期费用，沿用既有计费口径，`autoWakeCloudHost` 默认关闭。
 - **安全约束**：全局工作区只读策略、多租户/工作区隔离、明文零外泄、控制器路径白名单为不可妥协边界；任何工具调用不得以 Bot 创建者或系统上下文提权。
 - **兼容约束**：`Session` 既有非空字段改为可空需同步前端所有消费方（按 `runtimeKind` 判空），既有 ACP 会话读侧归一保证行为不变；`agent-api` / `controller-api` / `agent-gear` 滚动升级期间旧客户端遇托管会话字段按空值容错。
 

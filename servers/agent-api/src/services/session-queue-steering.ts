@@ -2,6 +2,9 @@ import { GraphQLError } from 'graphql';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { sessionService, type SessionStatusEvent } from './session.js';
+import { Session } from '../models/session.js';
+import { normalizeSessionRuntimeKind } from '../models/session.js';
+import { hostedRunner } from './bot/hosted-runner.js';
 import { type MessageAttachmentInput, type PromptPartInput } from './prompt-content.js';
 import { sessionQueueService, QUEUE_ERROR_MESSAGES } from './session-queue.js';
 import { sessionQueueDispatcher } from './session-queue-dispatcher.js';
@@ -91,10 +94,10 @@ export class SessionQueueSteeringService {
     const retry = setTimeout(() => {
       logger.warn(
         { event: 'session-queue-steer-retry', sessionId },
-        'steer idle edge not observed in time, resend acp:cancel',
+        'steer idle edge not observed in time, resend cancel',
       );
-      void publish('session:command', { type: 'acp:cancel', sessionId }).catch((err: unknown) => {
-        logger.warn({ event: 'session-queue-steer-retry-failed', sessionId, err }, 'resend acp:cancel failed');
+      void this.dispatchCancelCommand(sessionId).catch((err: unknown) => {
+        logger.warn({ event: 'session-queue-steer-retry-failed', sessionId, err }, 'resend cancel failed');
       });
     }, STEER_TIMEOUT_MS);
     retry.unref?.();
@@ -112,13 +115,22 @@ export class SessionQueueSteeringService {
     this.timers.set(sessionId, { retry, giveup });
 
     try {
-      await publish('session:command', { type: 'acp:cancel', sessionId });
+      await this.dispatchCancelCommand(sessionId);
       logger.info({ event: 'session-queue-steer-started', sessionId }, 'steer cancel dispatched');
     } catch (err) {
       // 下发失败：释放 timer，避免误报超时；STEER 项仍保留 PENDING 由轮次结束自愈消费
       this.clearTimers(sessionId);
       throw err;
     }
+  }
+
+  private async dispatchCancelCommand(sessionId: string): Promise<void> {
+    const doc = await Session.findById(sessionId).select('runtimeKind').lean().catch(() => null);
+    if (normalizeSessionRuntimeKind(doc?.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      await hostedRunner.publishCancel(sessionId, 'steer');
+      return;
+    }
+    await publish('session:command', { type: 'acp:cancel', sessionId });
   }
 
   private async publishTimeout(sessionId: string): Promise<void> {

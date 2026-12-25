@@ -1,4 +1,4 @@
-import { CloudHost } from '../../models/cloud-host.js';
+import { CloudHost, normalizeCloudHostEverReady } from '../../models/cloud-host.js';
 import { billingClient } from '../billing-client.js';
 import { sessionService } from '../session.js';
 import { mapCloudHost } from './presenter.js';
@@ -22,7 +22,8 @@ export class CallbacksManager {
 
     if (host.status === 'STARTING') {
       const harnessKeys = resolveHostHarnessKeys(host);
-      const wantsDefaultSession = host.createDefaultSession !== false;
+      const isWake = Number(host.wakeCount ?? 0) > 0;
+      const wantsDefaultSession = host.createDefaultSession !== false && !isWake && !host.defaultSessionId;
       let defaultSessionId: string | null = null;
       const hostWorkingDirectoryId = host.workingDirectoryId ?? host.workspaceId;
       if (harnessKeys.length === 1 && wantsDefaultSession && hostWorkingDirectoryId) {
@@ -46,11 +47,17 @@ export class CallbacksManager {
       } else if (harnessKeys.length === 1) {
         this.rt.logger.info(
           {
-            event: 'skip-default-session',
+            event: isWake ? 'wake.skip_default_session' : 'skip-default-session',
             cloudHostId: id,
-            reason: host.workspaceId ? 'createDefaultSession=false' : 'no default workspace',
+            reason: isWake
+              ? 'wakeCount>0'
+              : host.defaultSessionId
+                ? 'defaultSessionId exists'
+                : host.workspaceId
+                  ? 'createDefaultSession=false'
+                  : 'no default workspace',
           },
-          'skip default session',
+          isWake ? 'wake skip default session' : 'skip default session',
         );
       }
 
@@ -60,6 +67,9 @@ export class CallbacksManager {
           $set: {
             status: 'RUNNING',
             readyAt: new Date(),
+            everReady: true,
+            wakeStartedAt: null,
+            wakeStorageFrom: null,
             ...(defaultSessionId ? { defaultSessionId } : {}),
           },
         },
@@ -144,6 +154,7 @@ export class CallbacksManager {
           status: target,
           stoppedAt: new Date(),
           containerId: null,
+          wakeStartedAt: null,
           failureReason: target === 'FAILED' ? (input.reason ?? 'cloud host failed') : null,
         },
       },
@@ -163,7 +174,7 @@ export class CallbacksManager {
   }
 
   private async refundUnreadyHost(host: Doc, id: string, reason: string): Promise<void> {
-    if (host.readyAt) return;
+    if (normalizeCloudHostEverReady(host)) return;
     await billingClient
       .refundCharge({
         idempotentKey: `cloud_host.create:${id}`,
@@ -202,8 +213,18 @@ export class CallbacksManager {
         : null;
     if (!storageId) return;
     try {
-      if (!host.readyAt) {
+      const everReady = normalizeCloudHostEverReady(host);
+      if (!everReady) {
         await this.rt.storageService.releaseStorage(storageId, id);
+        return;
+      }
+      // 唤醒失败（曾经就绪过但本轮 ready 前失败）：按唤醒前快照回滚存储状态
+      if (!host.readyAt && host.wakeStorageFrom) {
+        if (host.wakeStorageFrom === 'IDLE') {
+          await this.rt.storageService.detachToIdle(storageId, id);
+        } else {
+          await this.rt.storageService.reconcileFromTerminal(storageId, containerId);
+        }
         return;
       }
       if (input.storage?.archiveSkipped === true) {

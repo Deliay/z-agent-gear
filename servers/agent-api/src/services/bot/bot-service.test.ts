@@ -1,0 +1,184 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Controller } from '../../models/controller.js';
+import { WorkingDirectory } from '../../models/working-directory.js';
+import { Session } from '../../models/session.js';
+import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
+import { WorkspaceBotMemoryEvent } from '../../models/workspace-bot-memory-event.js';
+import { botService } from './bot-service.js';
+import { workspaceService } from '../workspace-service.js';
+import { runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
+
+let server: MongoMemoryServer;
+const tenantId = new mongoose.Types.ObjectId();
+const wsId = new mongoose.Types.ObjectId();
+const userId = new mongoose.Types.ObjectId();
+
+const adminCtx: WorkspaceContext = {
+  id: String(wsId),
+  tenantId: String(tenantId),
+  type: 'normal',
+  role: 'admin',
+  readOnly: false,
+  globalWorkspaceId: String(wsId),
+};
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri('agent-api-bot-service-test'));
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(async () => {
+  vi.restoreAllMocks();
+  botService.setProjectFilePort(null);
+  const cols = await mongoose.connection.db!.collections();
+  await Promise.all(cols.map((c) => c.deleteMany({})));
+});
+
+describe('BotService', () => {
+  it('creates WORKSPACE HOSTED bot with default 7+1 tool groups and initial memory, validates slug uniqueness, and deletes cleanly', async () => {
+    vi.spyOn(workspaceService, 'systemWorkspaceContext').mockResolvedValue(adminCtx);
+
+    await runWithWorkspace(adminCtx, async () => {
+      const bot = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'ops-bot',
+        name: '运维助手',
+      });
+      expect(bot.runtimeMode).toBe('HOSTED');
+      expect(bot.enabledToolGroups).toContain('bot_memory');
+      expect(bot.enabledToolGroups).toHaveLength(8);
+
+      await expect(
+        botService.create(String(userId), 'Alice', {
+          scope: 'WORKSPACE',
+          slug: 'ops-bot',
+          name: '重复',
+        }),
+      ).rejects.toThrow('Bot slug already exists');
+
+      await expect(
+        botService.create(String(userId), 'Alice', {
+          scope: 'WORKSPACE',
+          slug: 'Bad_Slug',
+          name: '非法',
+        }),
+      ).rejects.toThrow('invalid bot slug');
+
+      await Session.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        botId: new mongoose.Types.ObjectId(bot.id),
+        status: 'idling',
+      });
+
+      const deleted = await botService.delete(String(userId), bot.id);
+      expect(deleted).toBe(true);
+      expect(await WorkspaceBotMemory.countDocuments({ botId: bot.id })).toBe(0);
+      expect(await WorkspaceBotMemoryEvent.countDocuments({ botId: bot.id })).toBe(0);
+      const sess = await Session.findOne({ botId: bot.id }).lean();
+      expect(sess?.status).toBe('ended');
+    });
+  });
+
+  it('enforces PROJECT bot confirmation, online precondition, file write before save, and bot_memory rejection', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const ctrl = await Controller.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        keyId: new mongoose.Types.ObjectId(),
+        name: 'local-1',
+        hostname: 'host-1',
+        version: '1.0.0',
+        type: 'local',
+        status: 'online',
+      });
+      const wd = await WorkingDirectory.create({
+        userId,
+        tenantId,
+        controllerId: ctrl._id,
+        name: 'repo-a',
+        path: '/tmp/repo-a',
+      });
+
+      await expect(
+        botService.create(String(userId), 'Alice', {
+          scope: 'PROJECT',
+          slug: 'proj-bot',
+          name: '项目 Bot',
+          controllerId: String(ctrl._id),
+          workingDirectoryId: String(wd._id),
+          repoWriteAcknowledged: false,
+        }),
+      ).rejects.toThrow('REPO_WRITE_CONFIRMATION_REQUIRED');
+
+      await expect(
+        botService.create(String(userId), 'Alice', {
+          scope: 'PROJECT',
+          slug: 'proj-bot',
+          name: '项目 Bot',
+          controllerId: String(ctrl._id),
+          workingDirectoryId: String(wd._id),
+          enabledToolGroups: ['bot_memory'],
+          repoWriteAcknowledged: true,
+        }),
+      ).rejects.toThrow('invalid tool group: bot_memory');
+
+      const writeInitialFiles = vi.fn().mockRejectedValueOnce(new Error('permission denied'));
+      botService.setProjectFilePort({
+        writeInitialFiles,
+        writeSoulFile: vi.fn().mockResolvedValue({}),
+      });
+
+      await expect(
+        botService.create(String(userId), 'Alice', {
+          scope: 'PROJECT',
+          slug: 'proj-bot',
+          name: '项目 Bot',
+          controllerId: String(ctrl._id),
+          workingDirectoryId: String(wd._id),
+          soulMarkdown: '# role',
+          repoWriteAcknowledged: true,
+        }),
+      ).rejects.toThrow('permission denied');
+      expect(await botService.list(String(userId))).toHaveLength(0);
+
+      writeInitialFiles.mockResolvedValueOnce({ soulSha256: 'abc', memorySha256: 'def' });
+      const created = await botService.create(String(userId), 'Alice', {
+        scope: 'PROJECT',
+        slug: 'proj-bot',
+        name: '项目 Bot',
+        controllerId: String(ctrl._id),
+        workingDirectoryId: String(wd._id),
+        soulMarkdown: '# role',
+        repoWriteAcknowledged: true,
+      });
+      expect(created.scope).toBe('PROJECT');
+      expect(created.soulMarkdown).toBe('# role');
+      expect(created.controllerName).toBe('local-1');
+      expect(created.workingDirectoryName).toBe('repo-a');
+      expect(created.controllerOnline).toBe(true);
+    });
+  });
+
+  it('auto-merges bot_memory for WORKSPACE+HOSTED even when explicit tool groups omit it', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const bot = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'minimal-bot',
+        name: 'Minimal',
+        enabledToolGroups: ['valut'],
+      });
+      expect(bot.enabledToolGroups).toEqual(['valut', 'bot_memory']);
+    });
+  });
+});

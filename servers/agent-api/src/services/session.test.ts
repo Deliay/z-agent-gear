@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GraphQLError } from 'graphql';
 
 vi.mock('../models/session.js', () => ({
+  SESSION_RUNTIME_KINDS: ['CONTROLLER_ACP', 'HOSTED_TOOL_LOOP'],
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'CONTROLLER_ACP',
   Session: {
     find: vi.fn(),
     findOne: vi.fn(),
@@ -104,17 +107,25 @@ vi.mock('../models/working-directory.js', () => ({
   },
 }));
 
-vi.mock('../models/workgroup.js', () => ({
-  Workgroup: {
-    findOne: vi.fn(),
-  },
-}));
+vi.mock('../models/workgroup.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../models/workgroup.js')>();
+  return {
+    ...actual,
+    Workgroup: {
+      findOne: vi.fn(),
+    },
+  };
+});
 
-vi.mock('../models/workgroup-member.js', () => ({
-  WorkgroupMember: {
-    findOne: vi.fn(),
-  },
-}));
+vi.mock('../models/workgroup-member.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../models/workgroup-member.js')>();
+  return {
+    ...actual,
+    WorkgroupMember: {
+      findOne: vi.fn(),
+    },
+  };
+});
 
 vi.mock('../models/mcp-server.js', () => ({
   McpServer: {
@@ -301,7 +312,13 @@ describe('SessionService', () => {
 
       const result = await sessionService.findAllByUser('user-1');
 
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({
+        userId: 'user-1',
+        workflowInstanceId: null,
+        workgroupInstanceId: null,
+        archivedAt: null,
+        $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
+      });
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('sess-1');
     });
@@ -2723,7 +2740,13 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1');
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({
+        userId: 'user-1',
+        workflowInstanceId: null,
+        workgroupInstanceId: null,
+        archivedAt: null,
+        $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
+      });
     });
 
     it('findAllByUser should include workflow sessions when includeWorkflowSessions=true', async () => {
@@ -2732,7 +2755,11 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1', { includeWorkflowSessions: true });
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({
+        userId: 'user-1',
+        archivedAt: null,
+        $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
+      });
     });
   });
 
@@ -3500,6 +3527,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
       workflowInstanceId: null,
       workgroupInstanceId: null,
       archivedAt: null,
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
 
     await sessionService.findAllByUser('user-1', { archived: true });
@@ -3508,12 +3536,14 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
       workflowInstanceId: null,
       workgroupInstanceId: null,
       archivedAt: { $ne: null },
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
 
     await sessionService.findAllByUser('user-1', { archived: true, includeWorkflowSessions: true });
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       archivedAt: { $ne: null },
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
 
     await sessionService.findAllByUser('user-1', { archived: false, controllerId: 'ctrl-1' });
@@ -3523,6 +3553,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
       workgroupInstanceId: null,
       archivedAt: null,
       controllerId: 'ctrl-1',
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
   });
 });

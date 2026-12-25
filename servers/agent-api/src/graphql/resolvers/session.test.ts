@@ -119,6 +119,9 @@ vi.mock('../../models/cloud-host.js', () => ({
 }));
 
 vi.mock('../../models/session.js', () => ({
+  SESSION_RUNTIME_KINDS: ['CONTROLLER_ACP', 'HOSTED_TOOL_LOOP'],
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'CONTROLLER_ACP',
   Session: { find: vi.fn(), findOne: vi.fn() },
 }));
 

@@ -17,6 +17,7 @@ import { WorkflowTemplate } from '../models/workflow-template.js';
 import { Provider } from '../models/provider.js';
 import { Model } from '../models/model.js';
 import { GitHubAccount } from '../models/github-account.js';
+import { Bot } from '../models/bot.js';
 import type { TenantRole, WorkspaceContext } from './workspace-context.js';
 
 /** 错误文案白名单（提案 §3.1，逐字；不新增变体）。 */
@@ -286,6 +287,7 @@ export class WorkspaceService {
       Provider.countDocuments({ workspaceId: objectId }),
       Model.countDocuments({ workspaceId: objectId }),
       GitHubAccount.countDocuments({ workspaceId }),
+      Bot.countDocuments({ workspaceId: objectId }),
     ]);
     return counts.some((count) => count > 0);
   }

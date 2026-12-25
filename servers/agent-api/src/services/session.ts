@@ -34,6 +34,10 @@ import { ensureKnowledgeBaseToolsServer } from './knowledge-base-tools.js';
 import { ensureGatewayToolsServer } from './gateway-tools.js';
 import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
+import { normalizeSessionRuntimeKind } from '../models/session.js';
+import { resolveBotControllerMcpServerIds } from './bot/bot-platform-mcp.js';
+import { isBotSessionOwnedBy, runWithSessionStoreContext } from './bot/session-store-context.js';
+import { hostedRunner } from './bot/hosted-runner.js';
 import { sessionReviewService } from './session-review-service.js';
 import { assertHarnessKey } from './workload-visibility.js';
 import { KeyedMutex } from './keyed-mutex.js';
@@ -230,7 +234,7 @@ export type SessionReadOnlyReason =
 interface WritableSessionContext {
   /** 当前会话 id（用于校验成员行 `sessionId` 是否指向「当前会话」，而非同成员的旧会话） */
   sessionId?: unknown;
-  controllerId: unknown;
+  controllerId?: unknown;
   workingDirectoryId?: unknown;
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
@@ -431,6 +435,18 @@ export class SessionService {
     if (options.status) {
       filter.status = options.status;
     }
+    // 常驻 Bot 会话个人归属隔离（覆盖 HOSTED_TOOL_LOOP、PROJECT、WORKSPACE+CONTROLLER）：
+    // 并入 filter.$and，避免与游标分页或 workspace-scope 插件的顶层 $or 冲突。
+    filter.$and = [
+      ...((filter.$and as unknown[]) ?? []),
+      {
+        $or: [
+          { botId: null },
+          { botId: { $exists: false } },
+          { userId },
+        ],
+      },
+    ];
     // 稳定分页：createdAt 倒序 + _id 倒序；cursor = base64(createdAtISO|id)
     const cursor = options.cursor ? decodeSessionCursor(options.cursor) : null;
     if (cursor) {
@@ -448,6 +464,7 @@ export class SessionService {
   async findById(id: string, userId: string): Promise<Record<string, unknown> | null> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) return null;
+    if (!isBotSessionOwnedBy(session, userId)) return null;
     return this.mapSession(session);
   }
 
@@ -459,7 +476,7 @@ export class SessionService {
    */
   async setArchived(userId: string, id: string, archived: boolean): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new Error('Session not found');
     }
     if (session.workflowInstanceId != null) {
@@ -468,11 +485,19 @@ export class SessionService {
     if (session.workgroupInstanceId != null) {
       throw new Error('ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED');
     }
-    await Session.updateOne(
-      { _id: id, ...actorFilter(userId) },
-      { $set: { archivedAt: archived ? new Date() : null } },
-    );
-    if (archived) this.pruneSessionCheckpoints(session, 50);
+    const updateFn = () =>
+      Session.updateOne(
+        { _id: id, ...actorFilter(userId) },
+        { $set: { archivedAt: archived ? new Date() : null } },
+      );
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' && session.workspaceId) {
+      await runWithSessionStoreContext(String(session.workspaceId), () => updateFn());
+    } else {
+      await updateFn();
+    }
+    if (archived && normalizeSessionRuntimeKind(session.runtimeKind) !== 'HOSTED_TOOL_LOOP') {
+      this.pruneSessionCheckpoints(session, 50);
+    }
     return true;
   }
 
@@ -485,7 +510,11 @@ export class SessionService {
    */
   async assertSessionWritable(sessionId: string, userId: string): Promise<void> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) throw new Error('Session not found');
+    if (!session || !isBotSessionOwnedBy(session, userId)) throw new Error('Session not found');
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      if (session.status === 'ended') throw new Error('session is ended');
+      return;
+    }
     await this.assertControllerWritable(session, userId);
   }
 
@@ -507,6 +536,9 @@ export class SessionService {
     session: Record<string, unknown>,
     userId: string,
   ): Promise<SessionReadOnlyReason | null> {
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      return null;
+    }
     return this.resolveReadOnlyReason(
       {
         sessionId: session._id ?? session.id,
@@ -677,6 +709,14 @@ export class SessionService {
       /** 非 Worktree 源的工作目录覆盖（仅 existingWorktreePath/enableWorktree 均空时生效） */
       cwd?: string;
     };
+    /** 常驻控制器 Bot 内部参数（GraphQL 不暴露） */
+    bot?: {
+      botId: string;
+      botContext: string;
+      acpStartRequestId: string;
+      enabledToolGroups: string[];
+      title?: string;
+    };
   }): Promise<Record<string, unknown>> {
     assertWorkspaceWritable(getWorkspaceContext());
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
@@ -774,47 +814,57 @@ export class SessionService {
     // 不参与「用户所选 MCP 有效性」前置校验（平台 id 由装配点保证存在且启用）。
     const userSelectedMcpIds = mcpServerIds ?? [];
 
-    // 云会话自动装配云容器平台 MCP 工具（workload_list/workload_install）；非云会话不装配。
-    if (controller.type === 'cloud') {
-      const cloudToolsId = await ensureCloudHostToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), cloudToolsId]));
-    }
+    // 平台内置服务装配：控制器 Bot 按 enabledToolGroups 精确映射；非 Bot 会话保持既有全量自动注入零回归
+    if (input.bot) {
+      const botPlatformIds = await resolveBotControllerMcpServerIds(
+        userId,
+        input.bot.enabledToolGroups,
+        { includeCloudHost: controller.type === 'cloud' },
+      );
+      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), ...botPlatformIds]));
+    } else {
+      // 云会话自动装配云容器平台 MCP 工具（workload_list/workload_install）；非云会话不装配。
+      if (controller.type === 'cloud') {
+        const cloudToolsId = await ensureCloudHostToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), cloudToolsId]));
+      }
 
-    // 会话预览平台 MCP 工具（agent-session-preview-tools.review）：全部类型会话
-    // （普通/云/工作流节点会话）公共路径装配并去重（裁决 5 / D7）。
-    {
-      const previewToolsId = await ensureSessionPreviewToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), previewToolsId]));
-    }
+      // 会话预览平台 MCP 工具（agent-session-preview-tools.review）：全部类型会话
+      // （普通/云/工作流节点会话）公共路径装配并去重（裁决 5 / D7）。
+      {
+        const previewToolsId = await ensureSessionPreviewToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), previewToolsId]));
+      }
 
-    // Valut 名单工具（agent-valut-tools）：全部类型会话公共路径装配并去重（D5）。
-    {
-      const valutToolsId = await ensureValutToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), valutToolsId]));
-    }
+      // Valut 名单工具（agent-valut-tools）：全部类型会话公共路径装配并去重（D5）。
+      {
+        const valutToolsId = await ensureValutToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), valutToolsId]));
+      }
 
-    // 自定义工具动态目录（agent-custom-tools）：全部类型会话公共路径装配并去重（D5）。
-    {
-      const customToolsId = await ensureCustomToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), customToolsId]));
-    }
+      // 自定义工具动态目录（agent-custom-tools）：全部类型会话公共路径装配并去重（D5）。
+      {
+        const customToolsId = await ensureCustomToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), customToolsId]));
+      }
 
-    // 知识库工具集（agent-knowledge-base-tools）：全部类型会话公共路径装配并去重（#495）。
-    {
-      const knowledgeBaseToolsId = await ensureKnowledgeBaseToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), knowledgeBaseToolsId]));
-    }
+      // 知识库工具集（agent-knowledge-base-tools）：全部类型会话公共路径装配并去重（#495）。
+      {
+        const knowledgeBaseToolsId = await ensureKnowledgeBaseToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), knowledgeBaseToolsId]));
+      }
 
-    // 网关工具集（agent-gateway-tools）：全部类型会话公共路径装配并去重（#565）。
-    {
-      const gatewayToolsId = await ensureGatewayToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
-    }
+      // 网关工具集（agent-gateway-tools）：全部类型会话公共路径装配并去重（#565）。
+      {
+        const gatewayToolsId = await ensureGatewayToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
+      }
 
-    // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
-    {
-      const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
+      // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
+      {
+        const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
+      }
     }
 
     const workingDirectoryId = input.workingDirectoryId ?? input.workspaceId;
@@ -992,7 +1042,17 @@ export class SessionService {
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
       ...(input.resourceScopeId ? { resourceScopeId: input.resourceScopeId } : {}),
-      ...(systemPrompt ? { systemPrompt } : {}),
+      ...(input.bot
+        ? {
+            botId: input.bot.botId,
+            runtimeKind: 'ACP_CONTROLLER',
+            ...(input.bot.title ? { title: input.bot.title.slice(0, SESSION_TITLE_MAX_LENGTH) } : {}),
+            // 快照保存 botContext（≤32,000），但不经外部 normalizeSystemPrompt 拒收，也不重复下发到 acp:start.systemPrompt
+            systemPrompt: input.bot.botContext.slice(0, 32_000),
+          }
+        : systemPrompt
+          ? { systemPrompt }
+          : {}),
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
@@ -1082,9 +1142,13 @@ export class SessionService {
     // 原子性：publish 失败（Redis 抖动）必须回收刚签发的 MCP endpoint 并删除刚建会话，
     // 否则留下 status=creating 的脏会话（create 与 handoff 同一链路统一处理）。
     try {
+      const acpStartRequestId = input.handoff?.acpStartRequestId ?? input.bot?.acpStartRequestId;
+      const acpContext: Record<string, string> = {};
+      if (input.handoff?.handoffPack) acpContext.handoffPack = input.handoff.handoffPack;
+      if (input.bot?.botContext) acpContext.botContext = input.bot.botContext;
       await publish('session:command', {
         type: 'acp:start',
-        ...(input.handoff ? { requestId: input.handoff.acpStartRequestId } : {}),
+        ...(acpStartRequestId ? { requestId: acpStartRequestId } : {}),
         sessionId: session._id.toString(),
         controllerId: input.controllerId,
         serverType: input.acpServerType,
@@ -1099,8 +1163,9 @@ export class SessionService {
         ...(input.additionalDirectories && input.additionalDirectories.length > 0
           ? { additionalDirectories: input.additionalDirectories }
           : {}),
-        ...(input.handoff ? { context: { handoffPack: input.handoff.handoffPack } } : {}),
-        ...(systemPrompt
+        ...(Object.keys(acpContext).length > 0 ? { context: acpContext } : {}),
+        // 单通道：Bot 的 botContext 仅经 context.botContext 下发，不重复塞入 systemPrompt
+        ...(systemPrompt && !input.bot
           ? {
               systemPrompt: {
                 mode: 'append' as const,
@@ -1120,6 +1185,34 @@ export class SessionService {
     }
 
     return this.mapSession(session.toObject());
+  }
+
+  /**
+   * 创建托管工作区 Bot 会话（无控制器依赖，在 SessionStoreContext 窄系统边界内落库）。
+   */
+  async createHosted(params: {
+    userId: string;
+    tenantId: string;
+    workspaceId: string;
+    botId: string;
+    title?: string;
+  }): Promise<Record<string, unknown>> {
+    const doc = await runWithSessionStoreContext(params.workspaceId, async () => {
+      return Session.create({
+        userId: params.userId,
+        tenantId: params.tenantId,
+        workspaceId: params.workspaceId,
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        botId: params.botId,
+        controllerId: null,
+        controllerName: null,
+        acpServerType: null,
+        systemPrompt: null,
+        status: 'idling',
+        title: (params.title || 'New Bot Chat').slice(0, SESSION_TITLE_MAX_LENGTH),
+      });
+    });
+    return this.mapSession(doc.toObject() as unknown as Record<string, unknown>);
   }
 
   /**
@@ -1413,11 +1506,15 @@ export class SessionService {
     }
 
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) });
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new GraphQLError('Session not found');
     }
 
     session.title = title;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' && session.workspaceId) {
+      await runWithSessionStoreContext(String(session.workspaceId), () => session.save());
+      return { session: this.mapSession(session.toObject()), syncedToAgent: false };
+    }
     await session.save();
 
     let syncedToAgent = false;
@@ -1558,7 +1655,8 @@ export class SessionService {
 
   async setMode(sessionId: string, userId: string, modeId: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
     if (session.status !== 'idling') return false;
 
     const redis = getRedisClient();
@@ -1574,7 +1672,8 @@ export class SessionService {
 
   async setModel(sessionId: string, userId: string, modelId: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
     if (session.status !== 'idling') return false;
 
     const redis = getRedisClient();
@@ -1590,7 +1689,8 @@ export class SessionService {
 
   async setConfigOption(sessionId: string, userId: string, configId: string, value: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
     if (session.status !== 'idling') return false;
     const configOptions = (session as Record<string, unknown>).configOptions as Array<Record<string, unknown>> | undefined;
     if (!configOptions || configOptions.length === 0) return false;
@@ -1621,7 +1721,13 @@ export class SessionService {
 
   async cancelGeneration(sessionId: string, userId: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      if (session.status === 'ended') throw new Error('session is ended');
+      await hostedRunner.publishCancel(sessionId, 'user_cancel');
+      return true;
+    }
 
     // A-2：只读留档会话不得继续（cancel 亦属于 session:command 写路径）。
     await this.assertControllerWritable(session, userId);
@@ -1666,8 +1772,11 @@ export class SessionService {
     if (gateExpiry !== undefined && !resumeInFlight) this.resumingSessions.delete(id);
 
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       return { success: false, status: 'ended', error: 'Session not found' };
+    }
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' || !session.controllerId) {
+      return { success: false, status: session.status, error: 'session is ended' };
     }
     // ended/disconnected 均可恢复（disconnected 为 Controller 临时断连，重连后可 resume）
     if (session.status !== 'ended' && session.status !== 'disconnected') {
@@ -1779,6 +1888,26 @@ export class SessionService {
     opts?: { suppressFallback?: boolean; reason?: string; waitForStopAck?: boolean },
   ): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      const wsId = session.workspaceId ? String(session.workspaceId) : '';
+      const doClose = () =>
+        Session.findOneAndUpdate(
+          { _id: id, ...actorFilter(userId) },
+          { status: 'ended', endedAt: new Date() },
+        );
+      const updated = wsId ? await runWithSessionStoreContext(wsId, doClose) : await doClose();
+      if (updated) {
+        await hostedRunner.publishCancel(id, 'session_closed');
+        billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+          logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+        });
+        await publish('session:status', { sessionId: id, status: 'ended' }).catch(() => undefined);
+      }
+      return Boolean(updated);
+    }
+
     const wasActive =
       session?.status === 'creating' ||
       session?.status === 'connecting' ||
@@ -2014,11 +2143,32 @@ export class SessionService {
   async delete(id: string, userId: string, opts?: { skipAckWait?: boolean }): Promise<boolean> {
     const redis = getRedisClient();
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
 
     billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
       logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
     });
+
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      await hostedRunner.publishCancel(id, 'session_deleted');
+      const wsId = session.workspaceId ? String(session.workspaceId) : '';
+      const doDelete = async () => {
+        await Promise.allSettled([
+          AcpMessage.deleteMany({ sessionId: id }),
+          SessionQueuedPrompt.deleteMany({ sessionId: id }),
+          SessionInteraction.deleteMany({ sessionId: id }),
+          sessionReviewService.cancelBySession(id, 'session_closed').catch(() => undefined),
+        ]);
+        await Session.deleteOne({ _id: id, ...actorFilter(userId) });
+      };
+      if (wsId) {
+        await runWithSessionStoreContext(wsId, doDelete);
+      } else {
+        await doDelete();
+      }
+      await publish('session:status', { sessionId: id, status: 'removed' }).catch(() => undefined);
+      return true;
+    }
 
     // Stop ACP session first, then do worktree cleanup.
     // creating/connecting sessions also get acp:stop: the controller may be
@@ -2042,7 +2192,8 @@ export class SessionService {
     }
 
     // Worktree cleanup if applicable
-    if ((session as any).worktreePath && (session as any).worktreeBranch) {
+    if ((session as any).worktreePath && (session as any).worktreeBranch && session.controllerId) {
+      const ctrlId = session.controllerId.toString();
       const sessionWorkspaceId = (session as any).workingDirectoryId ?? (session as any).controllerWorkspaceId;
       const workspace = sessionWorkspaceId
         ? (((await WorkingDirectory.findOne({
@@ -2063,7 +2214,7 @@ export class SessionService {
       await publish('session:command', {
         type: 'git:status',
         requestId: statusReqId,
-        controllerId: session.controllerId.toString(),
+        controllerId: ctrlId,
         path: (session as any).worktreePath,
       });
 
@@ -2085,7 +2236,7 @@ export class SessionService {
         await publish('session:command', {
           type: 'git:commit',
           requestId: commitReqId,
-          controllerId: session.controllerId.toString(),
+          controllerId: ctrlId,
           path: (session as any).worktreePath,
           message: 'chore: workspace cleanup code stash',
         });
@@ -2104,7 +2255,7 @@ export class SessionService {
       await publish('session:command', {
         type: 'git:worktree:remove',
         requestId: rmReqId,
-        controllerId: session.controllerId.toString(),
+        controllerId: ctrlId,
         repoPath,
         worktreePath: (session as any).worktreePath,
       });
@@ -2138,7 +2289,7 @@ export class SessionService {
       await SessionCheckpoint.deleteMany({ sessionId: id });
       // 控制器侧私有引用异步清理（keep=0），不阻塞删除响应
       const checkpointPath = String((session as Record<string, unknown>).worktreePath ?? session.cwd ?? '');
-      if (checkpointPath) {
+      if (checkpointPath && session.controllerId) {
         void publish('session:command', {
           type: 'git:checkpoint:prune',
           requestId: `ckprune_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -2334,7 +2485,7 @@ export class SessionService {
     options: { before?: string; limit?: number; subagentId?: string | null } = {},
   ): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
       throw new GraphQLError('Session not found');
     }
@@ -2371,7 +2522,7 @@ export class SessionService {
    */
   async getSubagents(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
       throw new GraphQLError('Session not found');
     }
@@ -2613,12 +2764,16 @@ export class SessionService {
   }
 
   mapSession(session: Record<string, unknown>): Record<string, unknown> {
+    const runtimeKind = normalizeSessionRuntimeKind(session.runtimeKind);
+    const isHosted = runtimeKind === 'HOSTED_TOOL_LOOP';
     return {
       id: (session._id as mongoose.Types.ObjectId).toString(),
       userId: (session.userId as mongoose.Types.ObjectId).toString(),
-      controllerId: (session.controllerId as mongoose.Types.ObjectId).toString(),
-      controllerName: session.controllerName,
-      acpServerType: session.acpServerType,
+      runtimeKind,
+      botId: session.botId ? String(session.botId) : null,
+      controllerId: !isHosted && session.controllerId ? String(session.controllerId) : null,
+      controllerName: !isHosted ? (session.controllerName ?? null) : null,
+      acpServerType: !isHosted ? (session.acpServerType ?? null) : null,
       status: session.status,
       title: session.title || 'New Session',
       externalSessionId: session.externalSessionId || null,

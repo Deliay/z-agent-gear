@@ -77,6 +77,8 @@ export interface AcpBridgeOptions {
   systemPrompt?: AcpSystemPrompt;
   /** 跨 Harness 会话接力交接包（Issue #726）：initialize 后按实际能力裁决注入形态 */
   handoffPack?: string;
+  /** 常驻 Bot 上下文（Issue #889）：单通道注入，与 handoffPack 共享 contextDelivery 语义 */
+  botContext?: string;
   /** 平台模型网关 Provider 注入载荷（`acp:start`/`acp:resume` 随会话下发）。 */
   providersSync?: { enabled: boolean; spec?: GatewayProviderSpec };
   /** 回退文件重写落点（测试注入临时目录；缺省走 harness 默认路径）。 */
@@ -295,6 +297,7 @@ export class AcpSessionBridge extends EventEmitter {
   private providersInjected = false;
   private initialModelId: string | undefined;
   private handoffPack: string | undefined;
+  private botContext: string | undefined;
   private contextDelivery: 'system_prompt' | 'first_message' | 'failed' | undefined;
   private maxProtocolVersion: AcpProtocolVersion | undefined;
   private adapter: AcpProtocolAdapter | null = null;
@@ -376,6 +379,7 @@ export class AcpSessionBridge extends EventEmitter {
     this.providersSync = options.providersSync;
     this.systemPrompt = options.systemPrompt;
     this.handoffPack = options.handoffPack;
+    this.botContext = options.botContext;
     this.harnessModelPaths = options.harnessModelPaths;
     this.checkpointHandler = options.checkpointHandler;
     this.checkpointPath = options.checkpointPath;
@@ -508,7 +512,7 @@ export class AcpSessionBridge extends EventEmitter {
         // v2: omit replayFrom (null) so persisted history is not replayed & duplicated,
         // while still honoring current state_update snapshot.
         replayFrom: null,
-        systemPrompt: this.resolveSystemPrompt(),
+        systemPrompt: this.resolveStartSystemPrompt(),
       });
       this.initializing = false;
 
@@ -516,7 +520,9 @@ export class AcpSessionBridge extends EventEmitter {
       await this.applyProvidersSync();
       // 初始 mode/model 在 acp:initialized 之前应用（时序同 start：initialized → resume:result → prompt 补发）
       await this.applyInitialModeModel();
+      this.enqueueHandoffFallback();
       this.emit('acp:initialized', this.buildInitializedPayload(result));
+      this.flushInputQueue();
     } catch (error) {
       // resumeSession may fail if agent doesn't support session.resume
       // fallback to newSession
@@ -525,7 +531,7 @@ export class AcpSessionBridge extends EventEmitter {
           cwd: this.cwd,
           mcpServers: this.resolveMcpServers(),
           additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
-          systemPrompt: this.resolveSystemPrompt(),
+          systemPrompt: this.resolveStartSystemPrompt(),
         });
         this.acpSessionId = result.acpSessionId;
         this.initializing = false;
@@ -533,7 +539,9 @@ export class AcpSessionBridge extends EventEmitter {
         this.absorbSessionConfigOptions(result);
         await this.applyProvidersSync();
         await this.applyInitialModeModel();
+        this.enqueueHandoffFallback();
         this.emit('acp:initialized', this.buildInitializedPayload(result));
+        this.flushInputQueue();
       } catch (fallbackError) {
         this.initializing = false;
         this.handleError(fallbackError);
@@ -1221,25 +1229,29 @@ export class AcpSessionBridge extends EventEmitter {
   }
 
   /**
-   * 交接包随本次 `session/new` 注入（D8 路径 A）：能力命中时把交接包作为 append text 块，
-   * 与既有 systemPrompt / rollback 上下文拼接（不透传源会话 systemPrompt）。
+   * 交接包 / Bot 上下文随本次 `session/new` 或 `session/resume` 注入（D8 路径 A）：
+   * 能力命中时作为 append text 块，与既有 systemPrompt / rollback 上下文拼接（不重复）。
    */
   private resolveStartSystemPrompt(): AcpSystemPrompt | undefined {
     const base = this.resolveSystemPrompt();
-    if (!this.handoffPack) return base;
+    const extraBlocks: Array<{ type: 'text'; text: string }> = [];
+    if (this.handoffPack) extraBlocks.push({ type: 'text', text: this.handoffPack });
+    if (this.botContext) extraBlocks.push({ type: 'text', text: this.botContext });
+    if (extraBlocks.length === 0) return base;
     if (!this.supportsSystemPrompt()) return base;
-    const content = [...(base?.content ?? []), { type: 'text' as const, text: this.handoffPack }];
+    const content = [...(base?.content ?? []), ...extraBlocks];
     this.contextDelivery = 'system_prompt';
     return { mode: 'append', content };
   }
 
   /**
-   * 交接包降级为首条 prompt（D8 路径 B）：在 initialized 之前入队（重试 1 次）。
+   * 交接包 / Bot 上下文降级为首条 prompt（D8 路径 B）：在 initialized 之前入队（重试 1 次）。
    * 入队成功 → first_message；两次都异常 → failed（由 agent-api 回退待发队列）。
    */
   private enqueueHandoffFallback(): void {
-    if (!this.handoffPack || this.contextDelivery === 'system_prompt') return;
-    const message: QueuedInput = { type: 'text', content: this.handoffPack };
+    const combined = [this.handoffPack, this.botContext].filter(Boolean).join('\n\n');
+    if (!combined || this.contextDelivery === 'system_prompt') return;
+    const message: QueuedInput = { type: 'text', content: combined };
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         this.inputQueue.push(message);
