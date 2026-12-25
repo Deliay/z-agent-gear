@@ -6,6 +6,7 @@ import { renderWithProviders, setViewport } from '@/test/browser';
 import SessionView from '../SessionView';
 import {
   GET_CONTROLLERS,
+  GET_GITHUB_ACCOUNTS,
   GET_SESSION,
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
@@ -92,6 +93,7 @@ function makeSession(): SessionData {
     handedOffFromSessionId: null,
     workgroupInstanceId: null,
     workgroupMemberId: null,
+    workingDirectoryId: null,
     systemPrompt: null,
     promptCapabilities: null,
     agentInfo: null,
@@ -165,6 +167,11 @@ function buildMocks(
     {
       request: { query: GET_CONTROLLERS },
       result: { data: { controllers: [] } },
+      maxUsageCount: 5,
+    },
+    {
+      request: { query: GET_GITHUB_ACCOUNTS },
+      result: { data: { githubAccounts: [] } },
       maxUsageCount: 5,
     },
     {

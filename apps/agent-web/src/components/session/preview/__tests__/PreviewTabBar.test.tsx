@@ -139,6 +139,22 @@ describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
     expect(onNewTerminal).toHaveBeenCalledTimes(1);
   });
 
+  it('PR Tab 标签/图标/关闭无障碍名（单例）', () => {
+    const prTabs: PreviewTab[] = [
+      { id: 'term-1', kind: 'terminal', ptyId: 's:1', title: '终端 1' },
+      { id: 'tab-pr', kind: 'pr' },
+    ];
+    render(
+      <PreviewTabBar tabs={prTabs} activeTabId="term-1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    const items = screen.getAllByTestId('preview-tab');
+    expect(items[1]).toHaveAttribute('data-tab-kind', 'pr');
+    expect(items[1]).toHaveTextContent('PR');
+    expect(items[1].querySelector('svg')).not.toBeNull();
+    expect(screen.getAllByTestId('preview-tab-close')[1]).toHaveAttribute('aria-label', '关闭PR');
+    expect(screen.queryByTestId('review-tab-status')).toBeNull();
+  });
+
   it('无终端 Tab 时不渲染新建终端入口', () => {
     render(
       <PreviewTabBar tabs={tabs} activeTabId="t1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} onNewTerminal={vi.fn()} />,

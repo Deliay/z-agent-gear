@@ -3,8 +3,11 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import WorktreeSidebarGroup from './WorktreeSidebarGroup';
 import type { SessionData, WorkingDirectoryWorktreeData } from '@/graphql/types';
 
+const mockNavigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router-dom', () => ({
   NavLink: ({ children, to }: { children: React.ReactNode; to: string }) => <a href={to}>{children}</a>,
+  useInRouterContext: () => true,
+  useNavigate: () => mockNavigate,
 }));
 
 const newSessionDialog = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }));
@@ -179,5 +182,20 @@ describe('WorktreeSidebarGroup', () => {
     expect(screen.getByText('project（默认）')).toBeDefined();
     // 会话聚合在默认工作区下
     expect(screen.getByText('根目录会话')).toBeDefined();
+  });
+
+  it('worktree 行与默认工作目录行均提供 Issues & PRs 入口并携带 controllerId/workingDirectoryId', () => {
+    renderGroup([makeWorktree()], [makeSession()], 'my-repo');
+    const entries = screen.getAllByRole('button', { name: 'Issues & PRs' });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toHaveAttribute('title', 'Issues & PRs');
+    fireEvent.click(entries[0]);
+    expect(mockNavigate).toHaveBeenCalledWith('/github?controllerId=ctrl-1&workingDirectoryId=ws-1');
+  });
+
+  it('无 worktree 的默认工作目录行提供 Issues & PRs 入口', () => {
+    renderGroup([], [], 'project');
+    fireEvent.click(screen.getByRole('button', { name: 'Issues & PRs' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/github?controllerId=ctrl-1&workingDirectoryId=ws-1');
   });
 });
