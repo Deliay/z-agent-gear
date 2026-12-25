@@ -14,7 +14,8 @@ type: Permanent
   - `tests/api/src/agent-api/automation-triggers.test.ts`（管理面 CRUD、预览、预设、隔离、只读、删除保护、索引与通知回归）
   - `tests/api/src/agent-api/automation-webhook-inbound.test.ts`（原始字节验签、防枚举、413/429/去重/冷却/停用、模板安全、四类目标派发）
   - `tests/api/src/agent-api/automation-cron-dispatch.test.ts`（Cron 调度触发、多副本 CAS 防重、Misfire 2 分钟宽限跳过、冷却降级防自锁、创建者失权回退通知）
-  - `tests/api/src/agent-api/notification-settings.test.ts`（同步扩展 10 类通知偏好回归）
+  - `tests/api/src/agent-api/notification-settings.test.ts` 与 `tests/api/src/agent-api/workgroup-optimization.test.ts`（同步扩展 10 类通知偏好回归）
+  - `tests/api/src/observability/vendor-consistency.test.ts`（5 包共享观测 `REDACT_PATHS` 同步一致性守卫）
 
 ---
 
@@ -28,7 +29,7 @@ type: Permanent
 2. **Webhook 入站 HTTP 通道（`POST /api/webhooks/inbound/:triggerId`）**：原始字节 `HMAC_SHA256`（`SHA256_HEX_PREFIXED`/`HEX`/`BASE64` 与大小写不敏感 hex + 自定义 Header）与 `BEARER_TOKEN`（标准 `Authorization: Bearer` + 自定义头如 `X-Gitlab-Token`）、防枚举统一 `401`、256 KiB `413`、Redis 滑动窗口限流 `429` + `Retry-After` + 60s 审计节流、停用 `SKIPPED_DISABLED`、非法 JSON `400`、幂等去重 `SKIPPED_DEDUPE`（含失败释放去重锁与 D1 全空占位符跳过）、冷却 `SKIPPED_COOLDOWN`（含失败保留冷却锁）。
 3. **无代码安全模板与外部预设**：嵌套点路径/数组下标提取、`headers.*` 鉴权头剥离、原型链污染拒绝、对象/数组 `{{json:...}}` 单次序列化、超 32,000 字符预预算截断（不抛 `fragment template too large`）、4 套外部预设样例 JSON 实测。
 4. **四类触发目标真实派发与协同**：
-   - `WORKFLOW`：自动完成唯一入口 `HUMAN` 节点并纳入 #882 控制器并发队列（`maxConcurrentWorkflows=1` 时第 2 条进入 `QUEUED`）、无单一入口 `HUMAN` 节点时 D2 优雅降级；
+   - `WORKFLOW`：`autoCompleteFirstHumanNode=true` 自动完成唯一入口 `HUMAN` 节点并纳入 #882 控制器并发队列（`maxConcurrentWorkflows=1` 时第 2 条进入 `QUEUED`）；`autoCompleteFirstHumanNode=false` 保留首 `HUMAN` 节点处于 `READY` 待人工确认且下游 `AI` 节点保持 `INITIALIZING`（注：无单一入口 `HUMAN` 节点时的 D2 防御性降级由 L2 `workflow-dispatcher.test.ts` mock 验证，L3 严格遵守 `validateTemplateGraph` 核心不变量 #8/#9）；
    - `SESSION`：预设标题落库且不被首条入队消息覆写、空模板仅建会话不入队空消息；
    - `WORKGROUP`：`receiverSlugs -> receivers` 与 `delivery` 映射、空模板兜底非空 `body`；
    - `BOT`：未启用/端口降级返回 `BOT_RUNTIME_UNAVAILABLE` 并留痕。
@@ -72,7 +73,7 @@ CREDENTIAL_ENCRYPTION_KEY=<64-hex-key> \
 MONGODB_URI="<mongodb-uri-with-tlsAllowInvalidCertificates=true>" \
 REDIS_URL="<redis-url>" \
 NODE_TLS_REJECT_UNAUTHORIZED=0 \
-pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent-api/automation-webhook-inbound.test.ts src/agent-api/automation-cron-dispatch.test.ts src/agent-api/notification-settings.test.ts
+pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent-api/automation-webhook-inbound.test.ts src/agent-api/automation-cron-dispatch.test.ts src/agent-api/notification-settings.test.ts src/agent-api/workgroup-optimization.test.ts src/observability/vendor-consistency.test.ts
 ```
 
 ### 2.2 环境变量要求
@@ -98,7 +99,8 @@ pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent
 | **独立租户用户 A / B** | `createFrontUser()` 随机唯一用户名，各带专属个人租户与默认工作区 | 每次运行独立随机账号，零状态污染 |
 | **团队租户（`admin` + `developer` + `admin2`）与工作区（全局 G + 普通 W1/W2）** | 复用 `createTeamTenantWorkspace()`（或经 `admin-api` 开户并加成员） | 独立随机团队租户；权限降级/移出测试在专属团队租户执行，避免污染主测试租户 |
 | **在线 Fake Controller + WorkingDirectory** | 复用 `createFreshController()` 连接真实 `controller-api` Socket.IO，注册能力快照 `acpServerType: 'opencode'` 并创建绑定 `WorkingDirectory` | `afterAll` 断开 Socket.IO 连接；离线场景另建不连接的 `Controller` 或主动断连 |
-| **已配置工作流夹具（2 种）** | 1. 标准工作流（唯一入口 `HUMAN` 节点 `input` → 下游 `AI` 节点 `run`）；<br/>2. 无入口 `HUMAN` 节点工作流（入口即为 `AI` 节点，用于 D2 降级验证） | 归属测试工作区，测试结束随租户隔离 |
+| **已配置工作流夹具** | 标准已配置工作流（唯一入口 `HUMAN` 节点 `input` → 下游 `AI` 节点 `run`，严格满足 `validateTemplateGraph` 核心不变量 #8/#9），分别以 `autoCompleteFirstHumanNode: true`（`API-AUTO-21`）与 `false`（`API-AUTO-22`）配置触发器 | 归属测试工作区，测试结束随租户隔离 |
+| **通知偏好夹具（9 类历史 / 10 类完整）** | 在 `automation-support.ts` 中显式构造 9 类历史数组或 10 类完整数组写入 `notificationpreferences`（**不隐式依赖** `notification-support.ts` L481-490 的旧 8 类默认列表） | 归属独立测试用户 |
 | **并发排队夹具（#882）** | 将在线测试控制器的 `maxConcurrentWorkflows` 设为 `1`，通过 fake controller 延迟响应保持第 1 个工作流 `RUNNING` | 独立测试控制器，不干扰其他用例 |
 | **工作组夹具（活跃 / 已归档）** | 经 GraphQL 创建工作组（含 `@orchestrator` 成员）；归档用例另建并归档 | 独立工作区 |
 | **本地出站 Webhook 接收器** | 复用 `startWebhookReceiver()` 监听白名单端口 `127.0.0.1:18080`（匹配 `WEBHOOK_SSRF_ALLOWLIST`）并记录收到的 `X-ZAG-Event`、请求体与验签结果 | `afterAll` 关闭 HTTP Server |
@@ -147,8 +149,8 @@ pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent
 
 | 编号 | 场景 | 输入与操作 | 精确断言 |
 |---|---|---|---|
-| **API-AUTO-21** | `WORKFLOW` 目标派发与 #882 控制器并发排队 | 控制器设 `maxConcurrentWorkflows = 1`，触发器绑定标准工作流（`autoCompleteFirstHumanNode: true`、`instanceNameTemplate` 超 80 字符）；短时间连续触发 2 次（不同去重键） | 1. 两次均返回 `202 SUCCEEDED`，`createdResourceType === 'WORKFLOW_INSTANCE'`；<br/>2. 实例名称被截断至 `1~64` 字符，且 `creationOrigin === 'AUTOMATION'`（不建 `ResourceScope`）；<br/>3. 首个 `HUMAN` 节点自动完成且产物等于渲染文本；<br/>4. 第 1 个实例的 AI 节点进入 `RUNNING`（占槽），第 2 个实例的 AI 节点进入 **`QUEUED`**（#882 排队生效，无并发超发） |
-| **API-AUTO-22** | `WORKFLOW` 目标 D2 优雅降级（无单一入口 `HUMAN` 节点） | 触发器绑定「入口为 AI 节点（无入口 HUMAN 节点）」的已配置工作流且 `autoCompleteFirstHumanNode: true`，触发执行 | 实例创建成功返回 `202 SUCCEEDED`，`createdResourceId` 非空，不因缺少入口 HUMAN 节点而失败 |
+| **API-AUTO-21** | `WORKFLOW` 目标派发（`autoCompleteFirstHumanNode=true`）与 #882 控制器并发排队 | 控制器设 `maxConcurrentWorkflows = 1`，触发器绑定标准工作流（`autoCompleteFirstHumanNode: true`、`instanceNameTemplate` 超 80 字符）；短时间连续触发 2 次（不同去重键） | 1. 两次均返回 `202 SUCCEEDED`，`createdResourceType === 'WORKFLOW_INSTANCE'`；<br/>2. 实例名称被截断至 `1~64` 字符，且 `creationOrigin === 'AUTOMATION'`（不建 `ResourceScope`）；<br/>3. 首个 `HUMAN` 节点自动完成且产物等于渲染文本；<br/>4. 第 1 个实例的 AI 节点进入 `RUNNING`（占槽），第 2 个实例的 AI 节点进入 **`QUEUED`**（#882 排队生效，无并发超发） |
+| **API-AUTO-22** | `WORKFLOW` 目标手动确认模式（`autoCompleteFirstHumanNode=false`） | 触发器绑定标准已配置工作流且设置 `autoCompleteFirstHumanNode: false`，触发执行 | 1. 返回 `202 SUCCEEDED`，`createdResourceType === 'WORKFLOW_INSTANCE'`，`createdResourceId` 非空；<br/>2. 回查 `WorkflowInstance`：首 `HUMAN` 节点保持 `status === 'READY'`（待人工确认，不自动完成），下游 `AI` 节点保持 `status === 'INITIALIZING'`（不自动启动也不占用控制器并发槽位） |
 | **API-AUTO-23** | `SESSION` 目标预设标题防覆写与空模板行为 | 1. 触发器配 `titleTemplate: '告警-{{payload.id}}'` + 非空 `payloadTemplate: '请排查超长故障描述...'` 触发；<br/>2. 触发器 `payloadTemplate: null` 触发 | 1. 创建会话成功（`createdResourceType === 'SESSION'`），首条入队消息经 `sessionQueueService.enqueue` 派发写入 `AcpMessage` 后，回查 `Session.title` **仍严格等于 `'告警-101'`（未被首条消息前 50 字符覆写）**；<br/>2. 空模板仅建会话、不产生 `SessionQueuedPrompt` 空消息 |
 | **API-AUTO-24** | `WORKGROUP` 目标参数映射与归档工作组失败 | 1. 指向活跃工作组（`receiverSlugs: ['orchestrator']`, `delivery: 'QUEUE'`, `payloadTemplate: null`）触发；<br/>2. 指向已归档工作组触发 | 1. 活跃工作组返回 `202 SUCCEEDED`（`createdResourceType === 'WORKGROUP'`），工作组消息写入成功且 `body` 含自动兜底文本、`receivers` 含 `orchestrator`；<br/>2. 已归档工作组返回 `202 FAILED`，`errorCode === 'TARGET_RESOURCE_NOT_FOUND'` 并触发失败通知 |
 | **API-AUTO-25** | `BOT` 目标端口解耦降级 | 创建 `targetKind: BOT` 触发器（默认环境未挂载 #889 运行时）并触发 | 返回 `202 FAILED`，`errorCode === 'BOT_RUNTIME_UNAVAILABLE'`，记录脱敏中文错误并触发失败通知（不崩溃、不影响其他触发器） |
@@ -167,13 +169,13 @@ pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent
 | **API-AUTO-28** | 无 `userId` 工作区集合跨租户与跨工作区硬隔离 | 用户 A 在工作区 W1 创建触发器 T1 并产生执行记录 R1：<br/>1. 用户 A 切换到同租户另一工作区 W2 查询 `automationTriggers`、`automationTrigger(T1)`、`automationRuns(T1)` 并尝试更新/删除 T1；<br/>2. 另一租户用户 B 执行相同读/写操作 | W2 与租户 B 均**完全不可见** T1 与 R1（列表为空、详情为 `null`），所有写/轮换/测试操作均以 `AUTOMATION_TRIGGER_NOT_FOUND` 拒绝且零 DB 副作用 |
 | **API-AUTO-29** | 全局工作区只读开发者角色（`global + developer`）全写拦截 | 团队租户 `admin` 在全局工作区 G 创建触发器 TG；团队 `developer` 携带 `x-workspace-id: G` 依次调用：`automationTriggers`、`automationTrigger(TG)`、`automationRuns(TG)`、`createAutomationTrigger`、`updateAutomationTrigger`、`deleteAutomationTrigger`、`rotateAutomationWebhookSecret`、`testAutomationTrigger(dryRun: true)`、`testAutomationTrigger(dryRun: false)` | 1. 只读查询均成功（且不含密钥明文）；<br/>2. **全部 6 个写/测试调用**（含 `dryRun: true`，D3）一律拒绝并抛出 `WORKSPACE_READ_ONLY`（消息 `global workspace is read-only`），DB 与 Redis 零副作用 |
 | **API-AUTO-30** | 目标离线失败通知与出站 Webhook 脱敏校验 | 用户 A 配置本地接收器 Webhook（订阅 `AUTOMATION_FAILED`），创建指向离线控制器的 Webhook 触发器并携带含敏感字段 `{"secret_token":"leaked_123"}` 的合法签名请求触发 | 1. 入站返回 `202 FAILED`（`errorCode: 'TARGET_CONTROLLER_OFFLINE'`）；<br/>2. `notificationoutbox` 写入 `eventId: "automation-run:<runId>"`、`eventType: "automation.run.failed"`、`category: "AUTOMATION_FAILED"`；<br/>3. 本地接收器收到 `X-ZAG-Event: automation.run.failed` 且 HMAC 验签通过；载荷 `deepLink` 含 `/workflows/automations?triggerId=...&runId=...`，`data.automationTriggerId` 与 `data.automationRunId` 正确；<br/>4. `title`/`summary`/整个载荷字符串**严禁出现 `leaked_123`、Webhook 密钥明文或签名头值** |
-| **API-AUTO-31** | 创建者移出租户或降权为全局只读后的权限复核与管理员通知回退 | 1. 团队 `admin` 在全局工作区 G 创建触发器后降权为 `developer`，外部触发 Webhook；<br/>2. 团队成员 M 在普通工作区 W1 创建触发器后被移出团队租户，外部触发 Webhook | 1. 两次触发均在执行前被实时复核拦截：`AutomationRun(status: 'FAILED', errorCode: 'AUTOMATION_ACTOR_PERMISSION_DENIED')`，**不创建任何下游资源**；<br/>2. 移出租户场景：`notificationoutbox` **零条**发往被移出的原创建者 M，而是向团队当前活跃 `admin` 写入确定性幂等键 `automation-run:<runId>:admin:<adminUserId>` 的告警 |
+| **API-AUTO-31** | 创建者移出租户或降权为全局只读后的权限复核与管理员通知回退 | 1. 团队 `admin1` 在全局工作区 G 创建触发器后降权为 `developer`（租户保留另一活跃 `admin2`），外部触发 Webhook；<br/>2. 团队成员 M 在普通工作区 W1 创建触发器后被移出团队租户，外部触发 Webhook | 1. 两次触发均在执行前被实时复核拦截：`AutomationRun(status: 'FAILED', errorCode: 'AUTOMATION_ACTOR_PERMISSION_DENIED')`，**不创建任何下游资源**；<br/>2. **两次场景均严禁向已失权/已移出的原创建者（`admin1` / `M`）写入 `notificationoutbox`**，均改为向团队当前活跃 `admin`（`admin2`）写入确定性幂等键 `automation-run:<runId>:admin:<adminUserId>` 的脱敏告警 |
 
-### 4.7 索引迁移、工作区删除保护与存量通知回归（`automation-triggers.test.ts` & `notification-settings.test.ts`）
+### 4.7 索引迁移、工作区删除保护与存量通知回归（`automation-triggers.test.ts`、`notification-settings.test.ts` & `workgroup-optimization.test.ts`）
 
 | 编号 | 场景 | 输入与操作 | 精确断言 |
 |---|---|---|---|
-| **API-AUTO-32** | `052` 索引不变量、工作区删除保护（D8）与 10 类通知偏好回归 | 1. 直查 MongoDB `automationtriggers` 与 `automationruns` 索引列表；<br/>2. 在空普通工作区 W_del 创建一条触发器后尝试 `deleteWorkspace(W_del)` → 软删除该触发器后再 `deleteWorkspace(W_del)`；<br/>3. 运行更新后的 `notification-settings.test.ts`（含 9 类历史文档自动补齐 `AUTOMATION_FAILED: true` 与 10 类全量保存） | 1. 4 个命名索引全部存在，且 `idx_automation_triggers_cron_due` 带正确 `partialFilterExpression`，`idx_automation_runs_ttl` 的 `expireAfterSeconds === 2_592_000`；<br/>2. 存在活跃触发器时删除工作区失败（`workspace not empty`），软删触发器后删除工作区成功；<br/>3. 存量 9 类偏好文档读侧自动返回 10 类且 `AUTOMATION_FAILED.enabled === true`；传入 9 类更新被 `BAD_USER_INPUT` 拒绝；传入 10 类更新成功 |
+| **API-AUTO-32** | `052` 索引不变量、工作区删除保护（D8）与 10 类通知偏好回归 | 1. 直查 MongoDB `automationtriggers` 与 `automationruns` 索引列表；<br/>2. 创建全新空普通工作区 `W_del`（确保无控制器/会话/工作流等其他 `hasResources` 检查资源），仅在 `W_del` 内创建一条 `targetKind: BOT` 占位触发器（或直插一条归属 `W_del` 的 `AutomationTrigger` 文档），调用 `deleteTenantWorkspace(id: W_del)` → 软删除该触发器后再次调用 `deleteTenantWorkspace(id: W_del)`；<br/>3. 运行更新后的 `notification-settings.test.ts`（显式写入 9 类历史偏好夹具验证自动补齐 `AUTOMATION_FAILED: true`、传入 9 类更新拒绝、传入 10 类更新成功）及 `workgroup-optimization.test.ts`（`API-WGRI12` 10 类断言） | 1. 4 个命名索引全部存在，且 `idx_automation_triggers_cron_due` 带正确 `partialFilterExpression`，`idx_automation_runs_ttl` 的 `expireAfterSeconds === 2_592_000`；<br/>2. 存在活跃触发器时 `deleteTenantWorkspace(id: W_del)` 拒绝并抛出 `'workspace is not empty'`；软删该触发器后二次调用 `deleteTenantWorkspace(id: W_del)` 返回 `true`；<br/>3. 存量 9 类偏好文档读侧自动返回 10 类且 `AUTOMATION_FAILED.enabled === true`；传入 9 类更新被 `BAD_USER_INPUT` 拒绝；传入 10 类更新成功；`workgroup-optimization.test.ts` `API-WGRI12` 与 `vendor-consistency.test.ts` 全绿 |
 
 ---
 
@@ -194,7 +196,7 @@ pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent
    - 超 32,000 字符模板渲染抛出异常而非安全截断。
 3. **契约与回归违背**：
    - 任意错误码、HTTP 状态码、GraphQL 字段与 `contracts/automation.graphql` / `contracts/automation-webhook.md` / `contracts/notification*.{graphql,md}` 不一致；
-   - 既有 `tests/api/src/agent-api/notification-settings.test.ts` 或全量 `tests/api` 出现回归失败。
+   - 既有 `tests/api/src/agent-api/notification-settings.test.ts`、`workgroup-optimization.test.ts`、`tests/api/src/observability/vendor-consistency.test.ts` 或全量 `tests/api` 出现回归失败。
 
 ### 5.2 编写与执行纪律
 
@@ -213,6 +215,6 @@ pnpm --dir tests/api test -- src/agent-api/automation-triggers.test.ts src/agent
 | G3 通用 Webhook 入站（原始字节 / 5 鉴权模式 / 防枚举 401 / 256 KiB / 429 + 60s 审计节流 / 去重 / 冷却 / 停用） | API-AUTO-07 ~ 16 |
 | G4 密钥 AES-256-GCM 密文、一次性展示与即时轮换 | API-AUTO-01, 03, 10, 30 |
 | G5 安全无代码模板（原型拦截 / 鉴权头剥离 / 单次 JSON / 32k 预算截断 / 4 套预设 / D1 全空去重跳过） | API-AUTO-06, 15, 17, 18 |
-| G6 四类目标派发（#882 并发排队 / D2 降级 / `SESSION` 标题防覆写 / `WORKGROUP` 映射 / `BOT` 端口 / 实时权限复核 / D3 全局只读） | API-AUTO-21 ~ 25, 29, 31 |
+| G6 四类目标派发（#882 并发排队 / `autoCompleteFirstHumanNode=false` 手动确认 / `SESSION` 标题防覆写 / `WORKGROUP` 映射 / `BOT` 端口 / 实时权限复核 / D3 全局只读；注：D2 防御性降级由 L2 单测覆盖） | API-AUTO-21 ~ 25, 29, 31 |
 | G7 测试预览、审计分页与 `AUTOMATION_FAILED` 脱敏失败通知（含管理员回退与 10 类回归） | API-AUTO-19, 20, 30, 31, 32 |
 | D8 工作区删除保护 & 052 索引不变量 | API-AUTO-32 |
