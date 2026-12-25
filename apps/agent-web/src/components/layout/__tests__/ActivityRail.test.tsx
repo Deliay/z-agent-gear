@@ -39,12 +39,15 @@ describe('ActivityRail 三层工作区一级导航轨', () => {
     expect(screen.getByTestId('activity-rail')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-home')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-sessions')).toBeInTheDocument();
+    expect(screen.getByTestId('rail-item-bots')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-workflows')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-knowledgeBases')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-hosts')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-billing')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-settings')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByTestId('rail-item-bots'));
+    expect(onSelectSection).toHaveBeenCalledWith('bots');
     fireEvent.click(screen.getByTestId('rail-item-workflows'));
     expect(onSelectSection).toHaveBeenCalledWith('workflows');
 
@@ -106,6 +109,20 @@ describe('ActivityRail 三层工作区一级导航轨', () => {
     expect(screen.getByTestId('activity-rail')).toHaveClass('bg-rail');
     expect(screen.getAllByTestId('rail-active-indicator')).toHaveLength(1);
     expect(screen.getByTestId('rail-item-hosts')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('rail-item-sessions')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('T-UIUX-RAIL4: /bots 路由映射 Bot 领域入口且任意时刻仅一个高亮', () => {
+    mockLocation.pathname = '/bots/bot-1';
+    render(
+      <ActivityRail
+        onSelectSection={vi.fn()}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('rail-item-bots')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getAllByTestId('rail-active-indicator')).toHaveLength(1);
     expect(screen.getByTestId('rail-item-sessions')).toHaveAttribute('aria-pressed', 'false');
   });
 });

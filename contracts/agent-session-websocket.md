@@ -134,7 +134,7 @@
 | `modelId` | `string` | 否 | 初始 LLM 模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `systemPrompt` | `SystemPrompt` | 否 | 系统提示词（canonical `{ mode: 'append', content: [{ type: 'text', text }] }`；仅 Agent 声明 `session.systemPrompt` 时携带） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
-| `context` | `{ handoffPack?: string }` | 否 | 跨 Harness 会话接力交接包（Issue #726）。agent-api 不预判能力位：agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执。非交接启动不携带 |
+| `context` | `{ handoffPack?: string; botContext?: string }` | 否 | 上下文注入载荷：`handoffPack` 为跨 Harness 会话接力交接包（Issue #726）；`botContext` 为常驻 Bot 人设与长期记忆摘要（Issue #889，单通道下发，不再重复塞入 `systemPrompt`）。agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执 |
 | `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略；已声明但本地无元数据时返回 `SPAWN_FAILED` 不静默脱离） |
 
 **ProvidersSyncPayload 结构：**
@@ -504,6 +504,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 | `modelId` | `string` | 否 | 初始模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（结构同 §2.4） |
 | `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略） |
+| `context` | `{ botContext?: string }` | 否 | 可选 Bot 上下文（Issue #889）；与 `acp:start.context.botContext` 同语义，按 `system_prompt` / `first_message` / `failed` 注入 |
 
 **客户端行为：**
 
@@ -1605,6 +1606,8 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | Controller → Server | `workflow-templates:scan:result` | 返回模板文件列表与内容 |
 | Server → Controller | `knowledge-bases:scan` | 请求扫描项目仓库内建知识库目录（`.zag/knowledges/`、`docs/knowledges/` 与 `docs/` 一层文件夹） |
 | Controller → Server | `knowledge-bases:scan:result` | 返回仓库知识库列表与文档内容 |
+| Server → Controller | `github:tracker` | 只读 GitHub Tracker 命令族（Issue/PR 列表详情、check_log；载荷白名单、cwd 与仓库一致校验、禁止写 GitHub/落盘） |
+| Controller → Server | `github:tracker:result` | 返回只读 Tracker 结果（`success/data/code/error/retryAfterSeconds`） |
 
 ### 3.2 `fs:browse`（Server → Controller）
 
@@ -2599,6 +2602,119 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | `session:checkpoint:ingest` | `{ sessionId, event:'created', checkpoint:{...} }` | controller-api → agent-api 上报落库专用；**不经 session-sse** |
 | `session:checkpoint` | `{ sessionId, event:'created'\|'reverted'\|'undone'\|'rebuild-failed', checkpoint?, preRevertCheckpointId?, revertedMessageIds?, error? }` | **仅 agent-api 发布**、session-sse 订阅回环；`created` 仅转发含 `checkpoint.id` 的已落库信封 |
 
+---
+
+### 3.31 `github:tracker` / `github:tracker:result`（Server → Controller / Controller → Server，只读 GitHub Tracker 命令族）
+
+应用内 GitHub Issue / PR 面板在平台 GitHub App 未授权目标仓库且具备工作目录/会话上下文时，
+经既有 `session:command` → controller-api → 控制器 Socket.IO → Redis 结果键模式执行**只读**查询，
+不新增 SSE 通道、不落库、不写入本地仓库/磁盘、不向 GitHub 发起任何写请求。
+
+#### 3.31.1 请求载荷（`session:command` / `github:tracker`）
+
+`session:command` 消息与转发到控制器的 Socket.IO 事件名 `github:tracker` 的载荷严格白名单：
+
+| 字段 | 类型 | 必填 | 形态/范围与语义 |
+|---|---|---|---|
+| `type` | string | 是（session:command / 事件载荷） | 固定 `github:tracker`（控制器 handler 允许并忽略该信封字段） |
+| `requestId` | string | 是 | 每次请求唯一；关联结果键 `github:tracker:{requestId}` 与回执 |
+| `controllerId` | string | 是 | 目标控制器 id（controller-api 解析 `Controller.findById` 与在线 socket） |
+| `path` | string | 是 | 服务端已校验的工作目录/会话路径；非空、长度 ≤4096；控制器侧用作 `cwd` 并校验仓库一致 |
+| `action` | string | 是 | `issue_list` \| `issue_detail` \| `pr_list` \| `pr_detail` \| `check_log` |
+| `repoFullName` | string | 是 | `owner/repo`（正则 `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`）；与 `path` 的 origin 归一仓库一致（大小写不敏感） |
+| `number` | number | 视 action | Issue/PR 编号；正整数；`issue_detail` / `pr_detail` 必填 |
+| `state` | string | 否 | `open` \| `closed` \| `all`（小写；列表 action 有效） |
+| `labels` | string[] | 否 | Issue 标签筛选（AND 语义）；最多 10 项，每项 trim 后非空且长度 ≤50 字符 |
+| `page` | number | 否 | 整数 `1..1000`（controller-api / handler 校验此范围） |
+| `perPage` | number | 否 | 整数 `1..50` |
+| `checkRunId` | string | `check_log` 条件必填 | Check Run id 字符串；trim 后非空、长度 ≤128、字符集 `[A-Za-z0-9_.:-]+` |
+| `jobId` | string \| number | `check_log` 条件必填 | Actions Job id；1~30 位纯数字字符串或正整数值（转发时归一为字符串） |
+| `runId` | string \| number | 否 | Actions Run id；同 `jobId` 形态（转发时归一为字符串） |
+| `_meta` | object | 否 | 平台 W3C Trace Context 保留位（§7.1），消费者必须容忍缺失 |
+
+- `action=check_log` 必须至少提供 `checkRunId` 或 `jobId` 之一，否则拒绝。
+- 控制器/中继必须拒绝未知字段或非法/越界值：controller-api 不抛未处理异常，直接写结果键
+  `{success:false, code:'INVALID_PAYLOAD', error:'invalid payload'}`；agent-controller 返回同码。
+- controller-api 在 `start(io)` 未注入、控制器不存在/离线或 socket 不存在时，不转发并即时写
+  `{success:false, code:'GH_UNAVAILABLE', error:'github cli unavailable'}` 到结果键。
+
+#### 3.31.2 只读与安全约束
+
+- 控制器 handler 仅执行固定只读 `gh` 子命令/API（`issue list/view`、`pr list/view`、`api graphql` 只读 reviewThreads、
+  `api repos/.../check-runs/...`、`api repos/.../actions/jobs/.../logs`）；全部通过 `execFile('gh', argv)` 参数数组调用，
+  **禁止 `shell:true`、字符串拼接命令或执行任意用户输入命令**。
+- 单次 `gh` 调用超时 10,000 ms、stdout 上限 1 MiB；不写 GitHub、不创建/修改 PR/Issue/Check Run、
+  不写磁盘/不改本地仓库/不基于 `path` 之外仓库读取。
+- 每次请求先执行 `git remote get-url origin`（`cwd=path`，同样超时/上限约束）并归一为仅 `github.com` 的
+  `owner/repo`（大小写不敏感）与请求 `repoFullName` 比较；origin 缺失、非 `github.com` 或仓库不一致 → `INVALID_PAYLOAD`，
+  绝不读取其他仓库。
+- 结果、Redis 值、日志与错误文案均不得包含 token/Authorization/环境变量/原始 `gh` stdout·stderr/完整日志正文/
+  内部本地路径；错误统一映射为固定安全短语（见 3.31.3）。handler/relay 日志仅含 `requestId`、`controllerId`、`action`、
+  `code`、`success`、`durationMs` 等安全字段。
+- `check_log` 仅保留 UTF-8 安全尾部窗口 ≤8192 字节，前缀加 `…（日志前部已截断）\n`，并返回
+  `truncated:boolean` 与 `source:'job_logs'|'check_run'`；日志不可得/404/无 job 日志时成功返回 `{text:null, truncated:false, source:'check_run'}`，
+  由 agent-api 降级为 Check output 摘要，不阻塞回传。
+
+#### 3.31.3 结果事件与 Redis 结果键（`github:tracker:result`）
+
+控制器回执 Socket.IO 事件 `github:tracker:result`，载荷：
+
+```json
+{
+  "requestId": "ght_...",
+  "success": true,
+  "data": { "items": [], "page": 1, "perPage": 20, "hasMore": false }
+}
+```
+
+失败载荷：
+
+```json
+{
+  "requestId": "ght_...",
+  "success": false,
+  "code": "GH_SCOPE_INSUFFICIENT",
+  "error": "github scope insufficient"
+}
+```
+
+- `code` 枚举固定为：`GH_UNAVAILABLE` \| `GH_SCOPE_INSUFFICIENT` \| `GH_RATE_LIMITED` \| `GH_NOT_FOUND` \| `INVALID_PAYLOAD`。
+  仅有 `GH_RATE_LIMITED` 可携带非负整数 `retryAfterSeconds`（来源 `Retry-After`）。
+- controller-api `handleTrackerResult` 仅保留 `{success, data?, code?, error?, retryAfterSeconds?}`：忽略控制字段/未知字段；
+  `success:true` 的 `data` 必须为 object/array（或省略），序列化后 >1 MiB 或非法形态归一为 `INVALID_PAYLOAD`；
+  失败时未知 `code` 归一为 `GH_UNAVAILABLE`，`error` 不透传原始文本，由 code 映射固定安全文案：
+  `GH_UNAVAILABLE→github cli unavailable`、`GH_SCOPE_INSUFFICIENT→github scope insufficient`、
+  `GH_RATE_LIMITED→github rate limited`、`GH_NOT_FOUND→github not found`、`INVALID_PAYLOAD→invalid payload`。
+- controller-api 将净化后的 JSON 写入 Redis 键 `github:tracker:{requestId}`，固定 `EX 60`；不写库、不记正文。
+- agent-api 轮询读取该键并在读取后 `DEL`；等待上限约 12s，超时归一 `GITHUB_GH_UNAVAILABLE`；
+  非法 JSON/结构按 `GITHUB_UPSTREAM_ERROR`，失败结果不写缓存。
+- `gh` 错误分类：可执行文件缺失/未登录/超时/被终止/非零退出 → `GH_UNAVAILABLE`；401/认证失败按未登录归
+  `GH_UNAVAILABLE`；403/权限/scope → `GH_SCOPE_INSUFFICIENT`；429/rate limit → `GH_RATE_LIMITED`；
+  404/不存在 → `GH_NOT_FOUND`；若失败=GH_NOT_FOUND 在 agent-api 按 action 映射为 `GITHUB_ISSUE_NOT_FOUND` /
+  `GITHUB_PR_NOT_FOUND` / `GITHUB_REPO_NOT_AUTHORIZED`（列表/仓库上下文）。
+
+各 action 的 `data` 形态（与 `contracts/github.graphql` 读模型字段一致，省略 `source/fetchedAt`，由 agent-api 补齐）：
+
+| action | `data` 形态 |
+|---|---|
+| `issue_list` | `{items: RepoIssueSummary[], page, perPage, hasMore}` |
+| `issue_detail` | `{repoFullName, issue: RepoIssueSummary, body, comments: RepoIssueComment[], commentsTruncated}` |
+| `pr_list` | `{items: RepoPullRequestSummary[], page, perPage, hasMore}` |
+| `pr_detail` | `{repoFullName, pullRequest, body, additions, deletions, changedFiles, commits, comments, reviewThreads, checkRuns, reviewThreadsTruncated, checkRunsTruncated}`（无 `commentsTruncated`） |
+| `check_log` | `{text: string \| null, truncated: boolean, source: 'job_logs' \| 'check_run'}` |
+
+- `pr_detail` 的 `comments` 按时间升序、最多 100 条；`reviewThreads` 最多 100 条、`comments` 升序、`body` 取首条评论正文；
+  `checkRuns` 最多 100 条，失败类结论（`FAILURE/CANCELLED/TIMED_OUT/ACTION_REQUIRED/STARTUP_FAILURE`）优先、
+  同组按 `completedAt` 降序再按名称升序，`failureExcerpt` 为 output summary/text 的 UTF-8 ≤2048 字节有界摘录并带截断标注。
+
+#### 3.31.4 双向协议测试与共享 fixture
+
+`contracts/fixtures/github-tracker-protocol.json` 为跨端唯一协议夹具：controller-api 中继单测、
+agent-controller handler 单测、tests/api 集成套件均直接读取同一份 `requests` / `results` / `errors` /
+`handlerExpectations` / `largeLogTail` 口径，禁止各自复制 mock 载荷；任何字段、范围、错误码、安全文案或
+日志尾部约定变更必须同步更新本详节与 fixture。
+
+
 ## 4. SSE 协议（agent-api → 前端）
 
 SSE 端点定义见 `agent-session.openapi.yaml`。
@@ -3062,3 +3178,30 @@ controller-api Socket.IO 服务端接受握手 `auth.traceparent`（W3C `tracepa
 
 - 控制器（`agent-gear`）在 `io(url, { auth: { token, traceparent } })` 中携带当前活跃 span 的 `traceparent`；重连时重新注入。
 - 服务端在握手 middleware 提取并作为服务端连接 span 的父上下文；缺失 / 非法时按无父上下文处理，不影响鉴权与连接建立。
+
+---
+
+## 8. 常驻 Bot 文件命令协议（Issue #889）
+
+### 8.1 事件总览
+
+| 方向 | 事件名 | 说明 |
+|------|--------|------|
+| Server → Controller | `bot:memory:read` | 读取 `<workingDirectoryPath>/.zag/bots/<slug>/<file>` |
+| Controller → Server | `bot:memory:read:result` | 读取回执 |
+| Server → Controller | `bot:memory:write` | 原子写入 `<workingDirectoryPath>/.zag/bots/<slug>/<file>`（支持 `expectedSha256`） |
+| Controller → Server | `bot:memory:write:result` | 写入回执 |
+
+### 8.2 载荷与回执
+
+- **`bot:memory:read`**：`{ requestId, controllerId, workingDirectoryId, workingDirectoryPath, slug, file: 'SOUL.md' | 'MEMORY.md' }`
+- **`bot:memory:read:result`**：`{ requestId, success, content?, sha256?, path, error? }`
+- **`bot:memory:write`**：`{ requestId, controllerId, workingDirectoryId, workingDirectoryPath, slug, file: 'SOUL.md' | 'MEMORY.md', content, expectedSha256? }`
+- **`bot:memory:write:result`**：`{ requestId, success, sha256?, path, error? }`
+
+### 8.3 结果键与执行侧不变量
+
+- `controller-api` 收到 `bot:memory:read:result` / `bot:memory:write:result` 后写入 Redis `bot:memory:{requestId}`（`EX 60`），`agent-api` 轮询 500ms × 30 消费（与 `fs:read-file` 同型）；控制器离线/不存在时 `controller-api` 直接写失败结果避免空等。
+- `agent-gear` 路径锁定：`slug` 匹配 `^[a-z0-9][a-z0-9-]{0,63}$`、`file` 仅允许 `SOUL.md` / `MEMORY.md`，目标固定 `<workingDirectoryPath>/.zag/bots/<slug>/<file>`；逐级 `realpath` 校验防符号链接逃逸；原子写（同目录临时文件 + rename）；单文件 ≤ 1 MiB（UTF-8）；提供 `expectedSha256` 且文件存在时先校验不匹配返回 `sha256_mismatch`。
+- 失败文案白名单：`invalid slug` / `invalid file` / `path out of bounds` / `file too large` / `sha256_mismatch` / `permission denied` / `not found`。
+- 托管会话隔离：`controller-api` 的 `session:message` input 订阅对 `runtimeKind === 'HOSTED_TOOL_LOOP'` 或无 `controllerId` 的会话直接忽略，不转发至控制器。

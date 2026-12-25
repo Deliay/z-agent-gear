@@ -305,4 +305,12 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
     render(<Sidebar name="ZeroAsh" activeDomain="sessions" />);
     expect(screen.queryByTestId('mobile-context-topbar')).toBeNull();
   });
+
+  it('移动端会话域提供 Bot 入口并进入 Bot 列表（不改四项底部导航）', () => {
+    render(<Sidebar name="ZeroAsh" activeDomain="sessions" mobile />);
+    const entry = screen.getByTestId('mobile-bots-entry');
+    expect(entry).toHaveTextContent('Bot');
+    fireEvent.click(entry);
+    expect(mockNavigate).toHaveBeenCalledWith('/bots');
+  });
 });

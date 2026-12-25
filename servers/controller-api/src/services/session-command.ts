@@ -1,6 +1,7 @@
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { Controller } from '../models/controller.js';
+import { Session } from '../models/session.js';
 import { sessionService } from './session.js';
 import type { Server as SocketIOServer } from 'socket.io';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
@@ -15,8 +16,10 @@ import { acpSessionSyncService } from './acp-session-sync.js';
 import { folderBrowserService } from './folder-browser.js';
 import { gitBrowserService } from './git-browser.js';
 import { worktreeService } from './worktree-service.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
+import { botMemoryService } from './bot-memory-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
@@ -73,6 +76,13 @@ interface SessionCommandPayload {
   folderName?: string;
   /** fs:read-file 读取上限（缺省 512KiB，agent-gear 侧硬上限 2MiB 钳制） */
   maxBytes?: number;
+  /** bot:memory:read/write 白名单字段（Issue #889） */
+  workingDirectoryId?: string;
+  workingDirectoryPath?: string;
+  slug?: string;
+  file?: string;
+  content?: string;
+  expectedSha256?: string | null;
   repoPath?: string;
   worktreePath?: string;
   branch?: string;
@@ -89,9 +99,19 @@ interface SessionCommandPayload {
   toRef?: string | null;
   remote?: string;
   setUpstream?: boolean;
-  action?: 'create' | 'view';
+  action?: 'create' | 'view' | 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log';
   body?: string;
   draft?: boolean;
+  /** github:tracker 只读命令族白名单字段（Issue #892 / #515） */
+  repoFullName?: string;
+  number?: number;
+  state?: 'open' | 'closed' | 'all';
+  labels?: string[];
+  page?: number;
+  perPage?: number;
+  checkRunId?: string;
+  jobId?: string;
+  runId?: string;
   mcpEndpoint?: { token: string; serverNames: string[] };
   /** 平台模型网关 Provider 注入载荷（acp:start/acp:resume/acp:providers:sync） */
   providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
@@ -222,13 +242,13 @@ export class SessionCommandService {
       return;
     }
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }; requestId?: string; context?: { handoffPack?: string }; resourceScopeId?: string }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }; requestId?: string; context?: { handoffPack?: string; botContext?: string }; resourceScopeId?: string }));
     } else if (command.type === 'acp:fork' && command.sessionId && command.controllerId && command.serverType && command.sourceSessionId) {
       await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpFork(command as { sessionId: string; sourceSessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; resourceScopeId?: string }));
     } else if (command.type === 'acp:set-title' && command.sessionId && command.title) {
       await this.handleAcpSetTitle(command.sessionId as string, command.title as string);
     } else if (command.type === 'acp:resume' && command.sessionId && command.controllerId && command.externalSessionId) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; resourceScopeId?: string }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; context?: { botContext?: string }; resourceScopeId?: string }));
     } else if (command.type === 'acp:rebuild' && command.sessionId && command.controllerId) {
       await this.enqueueSessionLifecycle(command.sessionId, async () => {
         const resourceScopeId = nonEmptyString(command.resourceScopeId);
@@ -300,6 +320,26 @@ export class SessionCommandService {
       await fsMkdirService.handleMkdir(command.requestId, command.controllerId, command.parentPath as string, command.folderName as string);
     } else if (command.type === 'fs:read-file' && command.requestId && command.controllerId && command.path) {
       await fsReadFileService.handleReadFile(command.requestId, command.controllerId, command.path as string, command.maxBytes);
+    } else if (command.type === 'bot:memory:read' && command.requestId && command.controllerId && command.workingDirectoryPath && command.slug && command.file) {
+      await botMemoryService.handleRead({
+        requestId: command.requestId,
+        controllerId: command.controllerId,
+        workingDirectoryId: command.workingDirectoryId ?? '',
+        workingDirectoryPath: command.workingDirectoryPath,
+        slug: command.slug,
+        file: command.file,
+      });
+    } else if (command.type === 'bot:memory:write' && command.requestId && command.controllerId && command.workingDirectoryPath && command.slug && command.file && typeof command.content === 'string') {
+      await botMemoryService.handleWrite({
+        requestId: command.requestId,
+        controllerId: command.controllerId,
+        workingDirectoryId: command.workingDirectoryId ?? '',
+        workingDirectoryPath: command.workingDirectoryPath,
+        slug: command.slug,
+        file: command.file,
+        content: command.content,
+        expectedSha256: command.expectedSha256,
+      });
     } else if (command.type === 'acp:authenticate' && command.requestId && command.controllerId && command.sessionId && command.methodId) {
       await acpAuthService.handleAuthenticate({
         requestId: command.requestId,
@@ -368,6 +408,24 @@ export class SessionCommandService {
         ...(command.baseBranch !== undefined ? { baseBranch: command.baseBranch } : {}),
         ...(command.draft !== undefined ? { draft: command.draft } : {}),
       });
+    } else if (command.type === 'github:tracker' && command.requestId && command.controllerId && command.path) {
+      await githubTrackerRelayService.handleTracker(
+        command.requestId,
+        command.controllerId,
+        {
+          action: command.action,
+          path: command.path,
+          repoFullName: command.repoFullName,
+          ...(command.number !== undefined ? { number: command.number } : {}),
+          ...(command.state !== undefined ? { state: command.state } : {}),
+          ...(command.labels !== undefined ? { labels: command.labels } : {}),
+          ...(command.page !== undefined ? { page: command.page } : {}),
+          ...(command.perPage !== undefined ? { perPage: command.perPage } : {}),
+          ...(command.checkRunId !== undefined ? { checkRunId: command.checkRunId } : {}),
+          ...(command.jobId !== undefined ? { jobId: command.jobId } : {}),
+          ...(command.runId !== undefined ? { runId: command.runId } : {}),
+        },
+      );
     } else if (command.type === 'git:checkpoint:preview' && command.requestId && command.controllerId && command.sessionId && command.path && command.treeSha && command.commitSha) {
       await worktreeService.handleCheckpointPreview(command.requestId, command.controllerId, {
         sessionId: command.sessionId,
@@ -397,6 +455,12 @@ export class SessionCommandService {
   }
 
   private async handleInputMessage(sessionId: string, message: { id: string; type: string; content: string; parts?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; checkpointTurnId?: string }): Promise<void> {
+    // 托管会话无控制器，忽略其 input 事件转发（Issue #889）
+    const sess = await Session.findById(sessionId).select('controllerId runtimeKind').lean().catch(() => null);
+    if (sess && (sess.runtimeKind === 'HOSTED_TOOL_LOOP' || !sess.controllerId)) {
+      this.logger.debug({ sessionId, runtimeKind: sess.runtimeKind ?? null }, 'hosted_session_input_ignored');
+      return;
+    }
     // Forward input message to the controller via WebSocket only (DB already saved by agent-api)
     acpSessionManager.forwardToController(sessionId, {
       type: message.type,
@@ -418,7 +482,7 @@ export class SessionCommandService {
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
     requestId?: string;
-    context?: { handoffPack?: string };
+    context?: { handoffPack?: string; botContext?: string };
     resourceScopeId?: string;
   }): Promise<void> {
     if (!this.io) return;
@@ -489,6 +553,7 @@ export class SessionCommandService {
     modelId?: string;
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+    context?: { botContext?: string };
     resourceScopeId?: string;
   }): Promise<void> {
     if (!this.io) return;
@@ -522,7 +587,8 @@ export class SessionCommandService {
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
       command.providersSync,
-      ...(resourceScopeId ? [resourceScopeId] : []),
+      ...(resourceScopeId || command.context?.botContext ? [resourceScopeId] : []),
+      ...(command.context?.botContext ? [command.context] : []),
     );
     if (!result.success) {
       this.logger.error(
@@ -615,6 +681,7 @@ export class SessionCommandService {
     modelId?: string;
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+    context?: { botContext?: string };
     resourceScopeId?: string;
   }): Promise<void> {
     if (!this.io) return;
@@ -654,7 +721,8 @@ export class SessionCommandService {
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
       command.providersSync,
-      ...(resourceScopeId ? [resourceScopeId] : []),
+      ...(resourceScopeId || command.context?.botContext ? [resourceScopeId] : []),
+      ...(command.context?.botContext ? [command.context] : []),
     );
 
     if (!result.success) {

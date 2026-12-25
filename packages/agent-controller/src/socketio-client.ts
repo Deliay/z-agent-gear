@@ -18,9 +18,11 @@ import { AcpSessionBridge } from './acp/bridge.js';
 import { AcpAuthGate, AuthRequiredError } from './acp/auth-gate.js';
 import { AcpSyncBridge } from './acp/sync-bridge.js';
 import { gitHandler } from './git-handler.js';
+import { githubTrackerHandler, type GitHubTrackerPayload } from './github-tracker-handler.js';
 import { worktreeHandler } from './worktree-handler.js';
 import { checkpointHandler, type CheckpointCreatedPayload } from './checkpoint-handler.js';
 import { fsHandler } from './fs-handler.js';
+import { botMemoryHandler } from './bot-memory-handler.js';
 import { scanWorkflowTemplates } from './workflow-templates.js';
 import { scanKnowledgeBases } from './knowledge-bases.js';
 import { resolvePrepareTypes } from './harness/env.js';
@@ -258,9 +260,10 @@ interface AcpStartPayload {
   systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
   /** 资源进程域 ID（双重门控由平台保证；可选） */
   resourceScopeId?: string;
-  /** 跨 Harness 会话接力交接包（Issue #726；仅 acp:start 携带） */
+  /** 跨 Harness 会话接力交接包（Issue #726）与常驻 Bot 上下文（Issue #889） */
   context?: {
     handoffPack?: string;
+    botContext?: string;
     /** acp:rebuild 回滚点前上下文（与 handoffPack 共用载荷形状） */
     systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
     prependBlocks?: Array<{ type: 'text'; text: string }>;
@@ -364,6 +367,8 @@ interface AcpResumePayload {
     enabled: boolean;
     spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
   };
+  /** 可选 Bot 上下文（Issue #889） */
+  context?: { botContext?: string };
   /** 资源进程域 ID（双重门控由平台保证；可选） */
   resourceScopeId?: string;
 }
@@ -1301,6 +1306,9 @@ export function connectToServer(
         ...(options.logOp === 'acp:start' && data.context?.handoffPack
           ? { handoffPack: data.context.handoffPack }
           : {}),
+        ...(options.logOp === 'acp:start' && data.context?.botContext
+          ? { botContext: data.context.botContext }
+          : {}),
         ...(options.context?.systemPrompt ? { rollbackContextPrompt: options.context.systemPrompt } : {}),
         checkpointHandler,
         checkpointPath: data.cwd,
@@ -1547,6 +1555,7 @@ export function connectToServer(
         initialModeId: data.modeId,
         initialModelId: data.modelId,
         providersSync: data.providersSync,
+        ...(data.context?.botContext ? { botContext: data.context.botContext } : {}),
         ...(resourceScopeId ? { resourceScopeId } : {}),
         ...(scopeManager ? { scopeManager } : {}),
         checkpointHandler,
@@ -2332,6 +2341,12 @@ export function connectToServer(
     socket.emit('git:pr:result', { requestId: data.requestId, ...result });
   });
 
+  // 只读 GitHub Tracker 命令族（Issue #892 / #515）：payload 白名单校验/只读 gh 查询在 Handler 内完成
+  socket.on('github:tracker', async (data: GitHubTrackerPayload) => {
+    const result = await githubTrackerHandler.handle(data);
+    socket.emit('github:tracker:result', { requestId: data?.requestId, ...result });
+  });
+
   // Worktree list event
   socket.on('git:worktree:list', async (data: { requestId: string; workspacePath: string }) => {
     log.info(
@@ -2358,6 +2373,39 @@ export function connectToServer(
     const result = await fsHandler.readFile(data.path, data.maxBytes);
     socket.emit('fs:read-file:result', { requestId: data.requestId, ...result });
   });
+
+  // 常驻项目 Bot 路径锁定文件读写（契约 §8）
+  socket.on(
+    'bot:memory:read',
+    async (data: { requestId: string; workingDirectoryPath: string; slug: string; file: string }) => {
+      const result = await botMemoryHandler.read({
+        workingDirectoryPath: data.workingDirectoryPath,
+        slug: data.slug,
+        file: data.file,
+      });
+      socket.emit('bot:memory:read:result', { requestId: data.requestId, ...result });
+    },
+  );
+  socket.on(
+    'bot:memory:write',
+    async (data: {
+      requestId: string;
+      workingDirectoryPath: string;
+      slug: string;
+      file: string;
+      content: string;
+      expectedSha256?: string | null;
+    }) => {
+      const result = await botMemoryHandler.write({
+        workingDirectoryPath: data.workingDirectoryPath,
+        slug: data.slug,
+        file: data.file,
+        content: data.content,
+        expectedSha256: data.expectedSha256,
+      });
+      socket.emit('bot:memory:write:result', { requestId: data.requestId, ...result });
+    },
+  );
 
   // 项目工作流模板扫描（契约 §3.27/§3.28：固定子目录 + .json + 体积上限）
   socket.on('workflow-templates:scan', async (data: { requestId: string; path: string }) => {

@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ExternalLink, Monitor } from 'lucide-react';
+import { useQuery } from '@apollo/client/react';
 import { usePreviewStore } from '../../../stores/preview';
 import { useIsMobile } from '../../../hooks/useIsMobile';
 import { PreviewTabBar } from './PreviewTabBar';
@@ -8,12 +9,14 @@ import { HtmlPreview } from './HtmlPreview';
 import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
 import { type SessionReviewData, type SessionReviewStatus } from '../../../graphql/preview';
-import { type GatewayData, type SessionPtyTokenData } from '../../../graphql/types';
+import { type GatewayData, type SessionPtyTokenData, type SessionReadOnlyReason, type GetGithubAccountsQuery } from '../../../graphql/types';
+import { GET_GITHUB_ACCOUNTS } from '../../../graphql/queries';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
 import type { PreviewAppTab, PreviewTerminalTab } from '../../../stores/preview';
 import type { AppPreviewProps } from './AppPreview';
 import type { InteractiveTerminalPanelProps } from '../InteractiveTerminalPanel';
+import { useWorkspaceAccess } from '../../../stores/workspace';
 
 /**
  * 预览区容器（提案 §5.2 实现点 6）：标签栏 + 内容区，按 tab kind/扩展名分流渲染。
@@ -37,6 +40,18 @@ export interface PreviewPaneProps {
   ) => React.ReactNode;
   /** 会话只读：Git 面板保留查看、禁用写操作 */
   readOnly?: boolean;
+  /** 服务端会话只读原因（PR 页签展示具体只读原因并禁用回传） */
+  readOnlyReason?: SessionReadOnlyReason | null;
+  /** 会话实际状态（含 ended；PR 页签只读判定依据） */
+  sessionStatus?: string;
+  /** 团队全局工作区只读（可显式传入；缺省从 WorkspaceAccess 读取） */
+  workspaceReadOnly?: boolean;
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 managementUrl 时的账号安装兜底地址 */
+  managementUrlFallback?: string | null;
+  /** 会话控制器 id（会话 PR 详情强制刷新 repoPullRequestDetail 的 gh 回退上下文） */
+  sessionControllerId?: string | null;
+  /** 会话工作目录 id（会话 PR 详情强制刷新 repoPullRequestDetail 的 gh 回退上下文） */
+  sessionWorkingDirectoryId?: string | null;
   /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
   gitStatus?: SessionGitStatusQuery['sessionGitStatus'] | null;
   gitStatusLoading?: boolean;
@@ -65,6 +80,8 @@ export interface PreviewPaneProps {
   insertDisabledReason?: string;
   /** 只读会话 / 已结束 / 只读工作区：禁用「新建端口映射」并说明原因 */
   newGatewayDisabledReason?: string;
+  /** 托管会话（HOSTED_TOOL_LOOP）：仅展示评审类标签，隐藏文件/Git/终端等控制器能力 */
+  hosted?: boolean;
 }
 
 /** 终端访问凭据（令牌只在内存中流转，不落到 tab 状态） */
@@ -103,6 +120,12 @@ export function PreviewPane({
   onBackToSession,
   renderReview,
   readOnly,
+  readOnlyReason = null,
+  sessionStatus = '',
+  workspaceReadOnly,
+  managementUrlFallback = null,
+  sessionControllerId = null,
+  sessionWorkingDirectoryId = null,
   gitStatus,
   gitStatusLoading,
   gitStatusError,
@@ -121,10 +144,30 @@ export function PreviewPane({
   insertDisabled,
   insertDisabledReason,
   newGatewayDisabledReason,
+  hosted = false,
 }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
-  const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
+  const workspaceAccess = useWorkspaceAccess();
+  const effectiveWorkspaceReadOnly = workspaceReadOnly ?? workspaceAccess.readOnly;
+  const visibleTabs = hosted ? store.tabs.filter((tab) => tab.kind === 'review') : store.tabs;
+  const active =
+    visibleTabs.find((tab) => tab.id === store.activeTabId) ??
+    visibleTabs[visibleTabs.length - 1] ??
+    null;
+  // 真实会话路径兜底：未显式传入 managementUrlFallback 时从既有 githubAccounts 安装信息取授权管理地址
+  const { data: githubAccountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
+    fetchPolicy: 'cache-and-network',
+  });
+  const derivedManagementUrlFallback = useMemo(() => {
+    for (const account of githubAccountsData?.githubAccounts ?? []) {
+      for (const installation of account.installations ?? []) {
+        if (installation.managementUrl) return installation.managementUrl;
+      }
+    }
+    return null;
+  }, [githubAccountsData]);
+  const effectiveManagementUrlFallback = managementUrlFallback ?? derivedManagementUrlFallback;
 
   if (isMobile) {
     const openGateways = (activeGateways ?? []).filter((gateway) => Boolean(gateway.endpoint));
@@ -166,16 +209,16 @@ export function PreviewPane({
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col" data-testid="preview-pane">
       <PreviewTabBar
-        tabs={store.tabs}
-        activeTabId={store.activeTabId}
+        tabs={visibleTabs}
+        activeTabId={active?.id ?? null}
         reviewStatuses={reviewStatuses}
         onActivate={store.setActive}
         onClose={store.closeTab}
-        onNewTerminal={onNewTerminal}
+        onNewTerminal={hosted ? undefined : onNewTerminal}
         terminalLimitReached={terminalLimitReached}
       />
       <div className="min-h-0 flex-1 overflow-auto">
-        {store.tabs.length === 0 && (
+        {visibleTabs.length === 0 && (
           <div className="flex h-full items-center justify-center text-sm text-muted-foreground" data-testid="preview-empty">
             暂无预览内容
           </div>
@@ -216,11 +259,29 @@ export function PreviewPane({
               statusError={gitStatusError}
               readOnly={readOnly}
               onRefreshStatus={onRefreshGitStatus}
+              onOpenPrDetails={() => store.openPr()}
+              managementUrlFallback={effectiveManagementUrlFallback}
+              controllerId={sessionControllerId}
+              workingDirectoryId={sessionWorkingDirectoryId}
+            />
+          </div>
+        )}
+        {active && active.kind === 'pr' && (
+          <div className="h-full min-h-0" data-testid="preview-pr-tab">
+            <PrDetailPanelLazy
+              key="tab-pr"
+              sessionId={sessionId}
+              readOnlyReason={readOnlyReason}
+              sessionStatus={sessionStatus}
+              workspaceReadOnly={effectiveWorkspaceReadOnly}
+              managementUrlFallback={effectiveManagementUrlFallback}
+              controllerId={sessionControllerId}
+              workingDirectoryId={sessionWorkingDirectoryId}
             />
           </div>
         )}
         {/* 应用预览 Tab 常驻挂载（切走只隐藏）：iframe 运行态 / 选区 / 未插入批注不丢失 */}
-        {store.tabs
+        {visibleTabs
           .filter((tab): tab is PreviewAppTab => tab.kind === 'app')
           .map((tab) => (
             <div
@@ -248,7 +309,7 @@ export function PreviewPane({
             </div>
           ))}
         {/* 终端 Tab 常驻挂载（切走只隐藏），切回时连接不重建、终端不被回收 */}
-        {store.tabs
+        {visibleTabs
           .filter((tab): tab is PreviewTerminalTab => tab.kind === 'terminal')
           .map((tab) => {
             const access = terminalAccess?.(tab.ptyId);
@@ -393,7 +454,39 @@ type GitChangesPanelComponent = React.ComponentType<{
   statusError?: string | null;
   readOnly?: boolean;
   onRefreshStatus?: () => void | Promise<unknown>;
+  onOpenPrDetails?: () => void;
+  managementUrlFallback?: string | null;
+  controllerId?: string | null;
+  workingDirectoryId?: string | null;
 }>;
+
+type PrDetailPanelComponent = React.ComponentType<{
+  sessionId: string;
+  readOnlyReason?: SessionReadOnlyReason | null;
+  sessionStatus?: string;
+  workspaceReadOnly?: boolean;
+  managementUrlFallback?: string | null;
+  controllerId?: string | null;
+  workingDirectoryId?: string | null;
+}>;
+
+/** 会话 PR 详情页签动态懒加载（仅打开 PR 页签时加载） */
+function PrDetailPanelLazy(props: React.ComponentProps<PrDetailPanelComponent>) {
+  const [Component, setComponent] = useState<PrDetailPanelComponent | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    void import('./PrDetailPanel').then((module: { default: PrDetailPanelComponent }) => {
+      if (!disposed) setComponent(() => module.default);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!Component) {
+    return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="pr-detail-skeleton">加载中…</div>;
+  }
+  return <Component {...props} />;
+}
 
 /** Git 变更面板动态懒加载（仅打开页签时加载） */
 function GitChangesPanelLazy(props: React.ComponentProps<GitChangesPanelComponent>) {

@@ -76,8 +76,12 @@ vi.mock('../../hooks/useIsMobile', () => ({
   useIsMobile: () => mockIsMobile.value,
 }));
 
+const sidebarProps = vi.hoisted(() => ({ value: null as null | Record<string, unknown> }));
 vi.mock('../../components/Sidebar', () => ({
-  default: () => <div data-testid="sidebar" />,
+  default: (props: Record<string, unknown>) => {
+    sidebarProps.value = props;
+    return <div data-testid="sidebar" />;
+  },
 }));
 
 vi.mock('../../components/ThemeToggle', () => ({
@@ -517,5 +521,27 @@ describe('MainLayout · 用户级 SSE 收口（T-RXP-WEB17）', () => {
 
     unsubReview();
     unsubInteraction();
+  });
+
+  it('移动端 /bots 展示 Bot 列表（Sidebar activeDomain=bots）且保留四项底部导航，可进入对话页', () => {
+    mockIsMobile.value = true;
+    mockPathname.value = '/bots';
+    sidebarProps.value = null;
+    mockUseQuery.mockReturnValue({ data: homeData, loading: false, error: undefined, refetch: mockRefetch });
+    const { rerender } = render(<MainLayout />);
+
+    expect(screen.getByTestId('mobile-bots-list-route')).toBeInTheDocument();
+    expect(sidebarProps.value).toMatchObject({ mobile: true, activeDomain: 'bots' });
+    const bottomNav = screen.getByTestId('mobile-bottom-nav');
+    expect(bottomNav.querySelectorAll('svg').length).toBe(4);
+    expect(screen.getByTestId('mobile-nav-sessions')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('mobile-nav-home')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-nav-workflows')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-nav-settings')).toBeInTheDocument();
+
+    mockPathname.value = '/bots/bot-1/chat';
+    rerender(<MainLayout />);
+    expect(screen.getByTestId('outlet')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-bottom-nav')).not.toBeInTheDocument();
   });
 });

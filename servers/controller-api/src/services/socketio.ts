@@ -18,8 +18,10 @@ import { folderBrowserService } from './folder-browser.js';
 import { gitBrowserService } from './git-browser.js';
 import { acpSessionSyncService } from './acp-session-sync.js';
 import { worktreeService } from './worktree-service.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
+import { botMemoryService } from './bot-memory-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
@@ -959,6 +961,16 @@ export function createSocketIOServer(
       await fsReadFileService.handleReadFileResult(payload.requestId, payload);
     });
 
+    // bot:memory:read/write 结果（契约 §8）：写 Redis bot:memory:{requestId}（TTL 60s）供 agent-api 轮询
+    onEvent(socket, 'bot:memory:read:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await botMemoryService.handleResult(payload.requestId, payload);
+    });
+    onEvent(socket, 'bot:memory:write:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await botMemoryService.handleResult(payload.requestId, payload);
+    });
+
     // workflow-templates:scan 结果（契约 §3.28）：写 Redis workflow-templates:scan:{requestId}（TTL 60s）
     onEvent(socket, 'workflow-templates:scan:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
@@ -1076,6 +1088,12 @@ export function createSocketIOServer(
     onEvent(socket, 'git:pr:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handlePrResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'github:tracker:result', async (payload: { requestId?: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (typeof payload?.requestId !== 'string' || !payload.requestId) return;
+      await githubTrackerRelayService.handleTrackerResult(payload.requestId, payload);
     });
 
     onEvent(socket, 'git:worktree:list:result', async (payload: { requestId: string } & Record<string, unknown>) => {

@@ -1,4 +1,5 @@
 import type { CloudHostStatus } from '@/graphql/types'
+import type { AutomationRunStatus } from '@/graphql/generated/schema'
 import type { ResourceScopeStatus, WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
 import type {
   WorkgroupMemberKind,
@@ -364,6 +365,53 @@ export const WORKGROUP_WORKTREE_CLEANUP_MATRIX: Record<
     badge: 'bg-success/15 text-success-text',
     label: '已清理',
   },
+}
+
+/** 自动化执行历史 6 态（Issue #890）：成功 / 失败 / 三类跳过 / 限流 */
+export const AUTOMATION_RUN_STATUS_MATRIX: Record<AutomationRunStatus, StatusVisual> = {
+  SUCCEEDED: {
+    dot: 'bg-success',
+    badge: 'bg-success/15 text-success-text',
+    label: '成功',
+  },
+  FAILED: {
+    dot: 'bg-destructive',
+    badge: 'bg-destructive/15 text-destructive-text',
+    label: '失败',
+  },
+  SKIPPED_DEDUPE: {
+    dot: 'bg-muted-foreground/50',
+    badge: 'bg-muted text-muted-foreground',
+    label: '已去重',
+  },
+  SKIPPED_COOLDOWN: {
+    dot: 'bg-muted-foreground/50',
+    badge: 'bg-muted text-muted-foreground',
+    label: '冷却跳过',
+  },
+  SKIPPED_DISABLED: {
+    dot: 'bg-muted-foreground/50',
+    badge: 'bg-muted text-muted-foreground',
+    label: '停用跳过',
+  },
+  SKIPPED_RATE_LIMITED: {
+    dot: 'bg-warning',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '已限流',
+  },
+}
+
+/** 自动化执行状态视觉唯一派生入口（未知值回退中性，不继承任意语义色） */
+export function automationRunStatusVisual(
+  status?: AutomationRunStatus | string | null,
+): StatusVisual {
+  if (!status) return STATUS_FALLBACK
+  return (
+    AUTOMATION_RUN_STATUS_MATRIX[status as AutomationRunStatus] ?? {
+      ...STATUS_FALLBACK,
+      label: status,
+    }
+  )
 }
 
 /** 资源进程域 7 态（PRD 功能点 5）：统一使用语义 Token，禁止组件硬编码色值 */

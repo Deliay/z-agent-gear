@@ -301,3 +301,44 @@ describe('reduceTabs · 应用预览页签（T-APV-STORE）', () => {
     destroyPreviewStore('sess-app-store');
   });
 });
+
+describe('reduceTabs · PR 页签单例（T-PR-WEB）', () => {
+  it('openPr 打开单例页签并激活', () => {
+    const state = reduceTabs(emptyPreviewState, { type: 'openPr' });
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]).toEqual({ id: 'tab-pr', kind: 'pr' });
+    expect(state.activeTabId).toBe('tab-pr');
+  });
+
+  it('重复 openPr 仅激活已有页签，不重复创建', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openPr' });
+    state = open(state, 'a.ts', true);
+    expect(state.activeTabId).not.toBe('tab-pr');
+    state = reduceTabs(state, { type: 'openPr' });
+    expect(state.tabs.filter((tab) => tab.kind === 'pr')).toHaveLength(1);
+    expect(state.activeTabId).toBe('tab-pr');
+  });
+
+  it('关闭 PR 页签后回退邻近并可再次打开', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openPr' });
+    state = open(state, 'a.ts', true);
+    state = reduceTabs(state, { type: 'setActive', id: 'tab-pr' });
+    state = reduceTabs(state, { type: 'closeTab', id: 'tab-pr' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['file']);
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+    state = reduceTabs(state, { type: 'openPr' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['file', 'pr']);
+    expect(state.activeTabId).toBe('tab-pr');
+  });
+
+  it('store openPr 与 destroy 清理', () => {
+    destroyPreviewStore('sess-pr');
+    const store = getPreviewStore('sess-pr');
+    store.openPr();
+    store.openPr();
+    expect(store.getSnapshot().tabs).toHaveLength(1);
+    expect(store.getSnapshot().activeTabId).toBe('tab-pr');
+    destroyPreviewStore('sess-pr');
+    expect(getPreviewStore('sess-pr').getSnapshot().tabs).toHaveLength(0);
+  });
+});

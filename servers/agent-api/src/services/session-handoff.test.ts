@@ -6,6 +6,8 @@ vi.mock('./working-directory-compat.js', () => wdCompat);
 
 vi.mock('../models/session.js', () => ({
   Session: { findOne: vi.fn(), findById: vi.fn(), deleteOne: vi.fn() },
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
 }));
 vi.mock('../models/session-plan.js', () => ({
   SessionPlan: { find: vi.fn(), deleteMany: vi.fn() },
@@ -185,6 +187,22 @@ describe('session-handoff 守卫矩阵（T-HOFS1）', () => {
     await expect(
       sessionHandoffService.handoffSession({ sourceSessionId: 'x', targetAcpServerType: 'claude_code' }, 'user-1'),
     ).rejects.toThrow('Session not found');
+  });
+
+  it('Bot 会话非本人（同工作区 actorFilter 为空）→ Session not found', async () => {
+    const source = sourceDoc({ botId: new mongoose.Types.ObjectId(), userId: new mongoose.Types.ObjectId() });
+    vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);
+    await expect(sessionHandoffService.handoffSession(baseInput(source), 'user-1')).rejects.toThrow(
+      'Session not found',
+    );
+  });
+
+  it('HOSTED_TOOL_LOOP 源会话 → HANDOFF_SOURCE_UNSUPPORTED', async () => {
+    const source = sourceDoc({ runtimeKind: 'HOSTED_TOOL_LOOP' });
+    vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);
+    await expect(sessionHandoffService.handoffSession(baseInput(source), 'user-1')).rejects.toMatchObject({
+      extensions: { code: 'HANDOFF_SOURCE_UNSUPPORTED' },
+    });
   });
 
   it('目标 key 格式非法 → INVALID_HARNESS_KEY 且逐字文案', async () => {

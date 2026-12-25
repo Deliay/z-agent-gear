@@ -92,3 +92,263 @@ extend type Mutation {
   """保存当前成员的提交人设置；非法输入返回白名单错误文案"""
   updateCommitSettings(input: CommitSettingsInput!): CommitSettings!
 }
+
+# ---------------------------------------------------------------------------
+# 应用内 GitHub Issue / PR 面板与 CI 失败 / Review 评论回传（Issue #892 / #515）
+#
+# 只读派生读模型：不落库，经 GitHubTrackerService 映射并写入来源隔离 Redis 短缓存。
+# 未授权/不存在/跨工作区统一 GITHUB_REPO_NOT_AUTHORIZED（不泄露私有仓库存在性）。
+# ---------------------------------------------------------------------------
+
+# 列表状态筛选（Issues: OPEN/CLOSED/ALL；PRs: OPEN=未关闭(含草稿)，CLOSED=已关闭含已合并，ALL=全部）
+enum RepoListState {
+  OPEN
+  CLOSED
+  ALL
+}
+
+# 数据来源（可观测/降级口径）
+enum GitHubTrackerSource {
+  GITHUB_APP
+  GH_CLI
+}
+
+enum RepoIssueState {
+  OPEN
+  CLOSED
+}
+
+enum RepoPullRequestState {
+  OPEN
+  CLOSED
+  MERGED
+}
+
+enum RepoCheckStatus {
+  QUEUED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum RepoCheckConclusion {
+  SUCCESS
+  FAILURE
+  NEUTRAL
+  CANCELLED
+  SKIPPED
+  TIMED_OUT
+  ACTION_REQUIRED
+  STALE
+  STARTUP_FAILURE
+}
+
+# GitHub Tracker 统一错误码：GraphQL errors[].extensions.code 与 CreateSessionPayload.code 共用
+# 约定：未授权与不存在统一为 GITHUB_REPO_NOT_AUTHORIZED（不泄露私有仓库存在性）；
+# 授权快照命中但 App 能力/安装授权不足为 GITHUB_SCOPE_INSUFFICIENT，此时可附
+# extensions.managementUrl（按匹配安装的 accountType/accountLogin/installationId 动态派生，
+# 供前端直接打开更新授权页）；限流可附 extensions.retryAfterSeconds（非负整数秒）。
+enum GitHubTrackerErrorCode {
+  GITHUB_VALIDATION_ERROR
+  GITHUB_REPO_NOT_AUTHORIZED
+  GITHUB_NOT_BOUND
+  GITHUB_SCOPE_INSUFFICIENT
+  GITHUB_RATE_LIMITED
+  GITHUB_ISSUE_NOT_FOUND
+  GITHUB_PR_NOT_FOUND
+  GITHUB_GH_UNAVAILABLE
+  GITHUB_UPSTREAM_ERROR
+  GITHUB_ISSUE_CONTEXT_QUEUE_FAILED
+  GITHUB_FEEDBACK_EMPTY
+  GITHUB_FEEDBACK_STALE
+  PR_SESSION_MISMATCH
+  CONTROLLER_UNAVAILABLE
+  SESSION_NOT_WRITABLE
+}
+
+type RepoIssueLabel {
+  name: String!
+  color: String
+  description: String
+}
+
+type RepoIssueSummary {
+  id: ID!
+  repoFullName: String!
+  number: Int!
+  title: String!
+  state: RepoIssueState!
+  authorLogin: String
+  authorAvatarUrl: String
+  labels: [RepoIssueLabel!]!
+  commentCount: Int!
+  createdAt: String!
+  updatedAt: String!
+  url: String!
+}
+
+type RepoIssueComment {
+  id: ID!
+  authorLogin: String
+  authorAvatarUrl: String
+  body: String!
+  createdAt: String!
+  updatedAt: String!
+  url: String
+}
+
+type RepoIssueDetail {
+  repoFullName: String!
+  source: GitHubTrackerSource!
+  fetchedAt: String!
+  issue: RepoIssueSummary!
+  body: String!
+  comments: [RepoIssueComment!]!
+  commentsTruncated: Boolean!
+}
+
+type RepoIssueConnection {
+  items: [RepoIssueSummary!]!
+  page: Int!
+  perPage: Int!
+  hasMore: Boolean!
+  source: GitHubTrackerSource!
+  fetchedAt: String!
+}
+
+type RepoPullRequestSummary {
+  id: ID!
+  repoFullName: String!
+  number: Int!
+  title: String!
+  state: RepoPullRequestState!
+  draft: Boolean!
+  authorLogin: String
+  authorAvatarUrl: String
+  headBranch: String!
+  baseBranch: String!
+  createdAt: String!
+  updatedAt: String!
+  url: String!
+}
+
+type RepoCheckRun {
+  id: ID!
+  name: String!
+  status: RepoCheckStatus!
+  conclusion: RepoCheckConclusion
+  summary: String
+  # 详情读取阶段来自 Check Run output summary/text 的有界摘录（≤2KB）；无则 null。
+  # 回传修复时服务端另行按需拉取 Actions Job 日志尾部并受 8KB 限制，不在此字段无限展开。
+  failureExcerpt: String
+  url: String
+  startedAt: String
+  completedAt: String
+}
+
+type RepoReviewComment {
+  id: ID!
+  authorLogin: String
+  authorAvatarUrl: String
+  body: String!
+  createdAt: String!
+  url: String
+}
+
+type RepoReviewThread {
+  id: ID!
+  path: String!
+  line: Int
+  side: String
+  diffHunk: String!
+  body: String!
+  authorLogin: String
+  isResolved: Boolean!
+  isOutdated: Boolean!
+  comments: [RepoReviewComment!]!
+  url: String
+}
+
+type RepoPullRequestDetail {
+  repoFullName: String!
+  source: GitHubTrackerSource!
+  fetchedAt: String!
+  pullRequest: RepoPullRequestSummary!
+  body: String!
+  additions: Int!
+  deletions: Int!
+  changedFiles: Int!
+  commits: Int!
+  comments: [RepoIssueComment!]!
+  reviewThreads: [RepoReviewThread!]!
+  checkRuns: [RepoCheckRun!]!
+  reviewThreadsTruncated: Boolean!
+  checkRunsTruncated: Boolean!
+}
+
+type RepoPullRequestConnection {
+  items: [RepoPullRequestSummary!]!
+  page: Int!
+  perPage: Int!
+  hasMore: Boolean!
+  source: GitHubTrackerSource!
+  fetchedAt: String!
+}
+
+type WorkingDirectoryGitHubRepo {
+  # 工作目录当前对应仓库（仅接受 github.com origin / CloudHostGithubBinding 归一结果）；无法解析为 null
+  repoFullName: String
+  # App 授权命中为 GITHUB_APP；未命中但工作目录在线且可走只读 gh 回退为 GH_CLI；无法解析/不可用为 null
+  source: GitHubTrackerSource
+  # 是否可直接调用本方案 Tracker 查询（App 授权命中，或 gh 回退前置条件满足）
+  canBrowse: Boolean!
+  # 不可浏览/未解析原因码（null 表示正常）；仅返回安全错误码，不泄露内部路径或 token
+  code: GitHubTrackerErrorCode
+}
+
+extend type Query {
+  # 工作目录 → 仓库解析（工作目录默认定位与「无 App 绑定仅本地 gh」场景的唯一发现入口）：
+  # - 校验 controllerId + workingDirectoryId 归属与当前用户可见性（不存在/不可见统一 Working directory not found）；
+  # - 解析顺序：CloudHostGithubBinding 路径匹配 → 控制器 git:status origin 归一（仅 github.com）；
+  # - 随后判定 App 授权命中 / 本地 gh 只读回退可用性；不缓存授权失败结果。
+  workingDirectoryGitHubRepo(controllerId: ID!, workingDirectoryId: ID!): WorkingDirectoryGitHubRepo!
+
+  # 可选上下文参数（controllerId + workingDirectoryId 必须成对提供）：
+  # 仅在仓库未被平台 GitHub App 授权时用于本地 gh 只读回退，且必须经工作目录 git origin/binding
+  # 解析出的仓库与 repoFullName 一致；未提供且 App 未授权 → GITHUB_REPO_NOT_AUTHORIZED / GITHUB_NOT_BOUND。
+  repoIssues(
+    repoFullName: String!
+    state: RepoListState = OPEN
+    labels: [String!]
+    page: Int = 1
+    perPage: Int = 20
+    refresh: Boolean = false
+    controllerId: ID
+    workingDirectoryId: ID
+  ): RepoIssueConnection!
+
+  repoIssueDetail(
+    repoFullName: String!
+    number: Int!
+    refresh: Boolean = false
+    controllerId: ID
+    workingDirectoryId: ID
+  ): RepoIssueDetail!
+
+  repoPullRequests(
+    repoFullName: String!
+    state: RepoListState = OPEN
+    page: Int = 1
+    perPage: Int = 20
+    refresh: Boolean = false
+    controllerId: ID
+    workingDirectoryId: ID
+  ): RepoPullRequestConnection!
+
+  repoPullRequestDetail(
+    repoFullName: String!
+    number: Int!
+    refresh: Boolean = false
+    controllerId: ID
+    workingDirectoryId: ID
+  ): RepoPullRequestDetail!
+}

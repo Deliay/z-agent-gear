@@ -14,6 +14,9 @@ import { UserCommitSetting } from './user-commit-setting.js';
 import { Workgroup } from './workgroup.js';
 import { Provider } from './provider.js';
 import { Model } from './model.js';
+import { Bot } from './bot.js';
+import { WorkspaceBotMemory } from './workspace-bot-memory.js';
+import { WorkspaceBotMemoryEvent } from './workspace-bot-memory-event.js';
 import { KnowledgeBase } from './knowledge-base.js';
 import { KnowledgeBaseDocument } from './knowledge-base-document.js';
 import { KnowledgeBaseEvent } from './knowledge-base-event.js';
@@ -86,6 +89,9 @@ const CASES: Case[] = [
   { name: 'githubaccounts', model: GitHubAccount as unknown as mongoose.Model<unknown>, field: 'workspaceId', shared: true },
   { name: 'providers', model: Provider as unknown as mongoose.Model<unknown>, field: 'workspaceId', shared: true },
   { name: 'models', model: Model as unknown as mongoose.Model<unknown>, field: 'workspaceId', shared: true },
+  { name: 'bots', model: Bot as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'workspacebotmemories', model: WorkspaceBotMemory as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'workspacebotmemoryevents', model: WorkspaceBotMemoryEvent as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
 ];
 
 function isSharedType(name: string): boolean {
@@ -109,6 +115,19 @@ function uniqueSeedFields(name: string, seed: number): Record<string, unknown> {
         providerId: new mongoose.Types.ObjectId(),
         name: `workspace-isolation-model-${seed}`,
       };
+    case 'bots':
+      return {
+        slug: `bot-${seed}`,
+      };
+    case 'workspacebotmemories':
+      return {
+        botId: new mongoose.Types.ObjectId(),
+      };
+    case 'workspacebotmemoryevents':
+      return {
+        botId: new mongoose.Types.ObjectId(),
+        version: seed,
+      };
     default:
       return {};
   }
@@ -131,7 +150,7 @@ describe('workspace-isolation 矩阵（T-WS，真库）', () => {
       ),
     );
     // user_commit_settings 自本需求起为成员级（键 userId、无工作区维度），不参与工作区隔离矩阵
-    expect(CASES).toHaveLength(10);
+    expect(CASES).toHaveLength(13);
   });
 
   it.each(CASES)('$name：工作区 / 角色两档可见集', async (testCase) => {

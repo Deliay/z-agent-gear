@@ -67,6 +67,17 @@ describe('SessionAuthService', () => {
       expect(Session.findOne).toHaveBeenCalledWith({ _id: 'sess-1', userId: 'other-user' });
     });
 
+    it('T-AGS1b: 同工作区非本人 Bot 会话拒绝（Session not found）且不发布命令', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSession({ botId: 'bot-1', userId: 'other-user' })),
+      } as never);
+
+      await expect(
+        service.authenticate({ userId: 'user-1', sessionId: 'sess-1', methodId: 'env' }),
+      ).rejects.toThrow('Session not found');
+      expect(publish).not.toHaveBeenCalled();
+    });
+
     it('T-AGS2: 发布 session:command acp:authenticate（requestId/sessionId/controllerId/methodId/input）', async () => {
       mockRedis.get.mockResolvedValue(JSON.stringify({ success: true }));
 

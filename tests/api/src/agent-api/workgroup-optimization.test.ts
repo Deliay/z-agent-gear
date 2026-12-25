@@ -2644,14 +2644,14 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       });
     }, 120_000);
 
-    it('API-WGRI12: 通知偏好 9 类默认开启；基础 workgroups 查询不受运行态影响', async () => {
+    it('API-WGRI12: 通知偏好 10 类默认开启；基础 workgroups 查询不受运行态影响', async () => {
       const settings = await gql<any>(
         `query { notificationSettings { preferences { categories { category enabled } } } }`,
         undefined,
         user.token,
       );
       const categories = settings.notificationSettings.preferences.categories as any[];
-      expect(categories).toHaveLength(9);
+      expect(categories).toHaveLength(10);
       const workgroupCategory = categories.find(
         (entry) => entry.category === 'WORKGROUP_INTERVENTION',
       );

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { STATUS_LABELS, getStatusDotColor } from './status-colors';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import MobileBackButton from '../MobileBackButton';
@@ -25,11 +25,14 @@ import type { SplitMode } from '../../lib/split-prefs';
 interface Session {
   id: string;
   userId: string;
-  controllerId: string;
-  controllerName: string;
+  controllerId: string | null;
+  controllerName: string | null;
   /** 会话标题（契约 Session.title；缺失时回退控制器名/「会话」） */
   title?: string | null;
-  acpServerType: string;
+  acpServerType: string | null;
+  /** 运行时类型（托管会话隐藏控制器专属入口） */
+  runtimeKind?: 'ACP_CONTROLLER' | 'HOSTED_TOOL_LOOP' | null;
+  botId?: string | null;
   status: string;
   externalSessionId: string | null;
   cwd: string | null;
@@ -140,12 +143,21 @@ interface SessionHeaderProps {
   activeGatewayCount?: number;
   /** 打开/激活分屏「应用预览」页签 */
   onOpenAppPreview?: () => void;
+  /** Bot 对话顶栏扩展槽（BotSessionControls） */
+  botHeader?: ReactNode;
+  /** 服务端托管会话：隐藏控制器专属入口（终端/Git/分叉/交接/继续/控制器环境） */
+  hosted?: boolean;
+  /** 托管会话保留的模型信息展示（当前/默认模型名） */
+  modelLabel?: string | null;
+  /** 移动端返回按钮目标（默认 /sessions；Bot 对话传 /bots） */
+  mobileBackTo?: string;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions' }: SessionHeaderProps) {
   const isMobile = useIsMobile();
+  const isHosted = hosted || session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -154,9 +166,9 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const [savingTitle, setSavingTitle] = useState(false);
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
-  const showFork = Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
+  const showFork = !isHosted && Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
   // 交接入口独立于 fork 能力位：目标可用性由弹窗按 acpCapabilities 实时过滤。
-  const showHandoff = Boolean(onHandoff);
+  const showHandoff = !isHosted && Boolean(onHandoff);
   // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
   // （D9：已认证但 authMethods 非空仍可登出；「未登录 / 已认证」持久可见）
   const effectiveAuthMethods = authMethods ?? session?.authMethods ?? [];
@@ -168,7 +180,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const continueDisabled = resuming || !controllerOnline || continueBlocked;
 
   const showSplitOptions = Boolean(onSplitModeChange && splitMode);
-  const showTerminal = Boolean(onOpenTerminal) || ptyAvailable !== undefined;
+  const showTerminal = !isHosted && (Boolean(onOpenTerminal) || ptyAvailable !== undefined);
   const terminalDisabledReason = readOnly
     ? '会话无写权限'
     : ptyAvailable === false
@@ -185,13 +197,13 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     status === 'disconnected' ||
     (allowContinueWhileReadOnly && !isPositiveStatus);
   const showContinue =
-    (continueAvailable || Boolean(resuming)) && (!readOnly || allowContinueWhileReadOnly);
+    !isHosted && (continueAvailable || Boolean(resuming)) && (!readOnly || allowContinueWhileReadOnly);
   const statusLabel = STATUS_LABELS[status] ?? status;
   const branchLabel = session?.worktreeBranch ?? null;
   const capabilityCount = capabilities?.hasSnapshot
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
-  const showGitChanges = Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
+  const showGitChanges = !isHosted && Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
   const showReviewRecords = Boolean(onOpenReviewRecords) && Boolean(reviewRecords?.hasAny);
   const reviewPendingCount = reviewRecords?.pending ?? 0;
   const gitChangeCount = gitChanges?.totalCount ?? 0;
@@ -242,7 +254,12 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   return (
     <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {isMobile && <MobileBackButton to="/sessions" />}
+        {isMobile && <MobileBackButton to={mobileBackTo} />}
+        {botHeader && (
+          <div data-testid="session-bot-header" className="flex min-w-0 shrink items-center">
+            {botHeader}
+          </div>
+        )}
         {editingTitle ? (
           <form onSubmit={submitTitleEdit} className="flex min-w-0 flex-1 items-center gap-1.5">
             <input
@@ -287,6 +304,15 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               titleText
             )}
           </h1>
+        )}
+        {isHosted && modelLabel && (
+          <span
+            data-testid="session-model-badge"
+            title={`当前模型：${modelLabel}`}
+            className="inline-flex min-w-0 max-w-44 shrink items-center truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
+          >
+            <span className="min-w-0 truncate">{modelLabel}</span>
+          </span>
         )}
         <span
           data-testid="session-status-badge"
@@ -345,7 +371,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             onSubmit={onAuthenticate ?? (() => undefined)}
           />
         )}
-        {branchLabel && !isMobile && (
+        {branchLabel && !isMobile && !isHosted && (
           <span
             data-testid="session-branch"
             className="flex max-w-36 shrink-0 items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 font-mono text-xs text-muted-foreground"
@@ -355,7 +381,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             <span className="truncate">{branchLabel}</span>
           </span>
         )}
-        {(session?.controllerName || session?.acpServerType || session?.cwd || session?.worktreePath || session?.createdAt) && !isMobile && (
+        {!isHosted && (session?.controllerName || session?.acpServerType || session?.cwd || session?.worktreePath || session?.createdAt) && !isMobile && (
           <Popover>
             <PopoverTrigger asChild>
               <button

@@ -49,6 +49,10 @@ export function buildWebhookPayload(event: NotificationEventEnvelope): Record<st
       todoId: event.data.todoId ?? null,
       interactionId: event.data.interactionId ?? null,
       reviewId: event.data.reviewId ?? null,
+      ...(event.data.automationTriggerId
+        ? { automationTriggerId: event.data.automationTriggerId }
+        : {}),
+      ...(event.data.automationRunId ? { automationRunId: event.data.automationRunId } : {}),
     },
   };
 }

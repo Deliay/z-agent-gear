@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GraphQLError } from 'graphql';
 
 vi.mock('../models/session.js', () => ({
+  SESSION_RUNTIME_KINDS: ['ACP_CONTROLLER', 'HOSTED_TOOL_LOOP'],
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
   Session: {
     find: vi.fn(),
     findOne: vi.fn(),
@@ -104,17 +107,25 @@ vi.mock('../models/working-directory.js', () => ({
   },
 }));
 
-vi.mock('../models/workgroup.js', () => ({
-  Workgroup: {
-    findOne: vi.fn(),
-  },
-}));
+vi.mock('../models/workgroup.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../models/workgroup.js')>();
+  return {
+    ...actual,
+    Workgroup: {
+      findOne: vi.fn(),
+    },
+  };
+});
 
-vi.mock('../models/workgroup-member.js', () => ({
-  WorkgroupMember: {
-    findOne: vi.fn(),
-  },
-}));
+vi.mock('../models/workgroup-member.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../models/workgroup-member.js')>();
+  return {
+    ...actual,
+    WorkgroupMember: {
+      findOne: vi.fn(),
+    },
+  };
+});
 
 vi.mock('../models/mcp-server.js', () => ({
   McpServer: {
@@ -229,7 +240,8 @@ import { getRedisClient } from '../middleware/redis.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { commitSettingsService } from './commit-settings-service.js';
 import { sessionReviewService } from './session-review-service.js';
-import { runWithWorkspace } from './workspace-context.js';
+import { runWithWorkspace, getWorkspaceContext } from './workspace-context.js';
+import { workspaceService } from './workspace-service.js';
 
 const mockRedis = {
   set: vi.fn(),
@@ -301,7 +313,13 @@ describe('SessionService', () => {
 
       const result = await sessionService.findAllByUser('user-1');
 
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({
+        userId: 'user-1',
+        workflowInstanceId: null,
+        workgroupInstanceId: null,
+        archivedAt: null,
+        $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
+      });
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('sess-1');
     });
@@ -2723,7 +2741,13 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1');
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({
+        userId: 'user-1',
+        workflowInstanceId: null,
+        workgroupInstanceId: null,
+        archivedAt: null,
+        $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
+      });
     });
 
     it('findAllByUser should include workflow sessions when includeWorkflowSessions=true', async () => {
@@ -2732,7 +2756,11 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1', { includeWorkflowSessions: true });
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({
+        userId: 'user-1',
+        archivedAt: null,
+        $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
+      });
     });
   });
 
@@ -3500,6 +3528,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
       workflowInstanceId: null,
       workgroupInstanceId: null,
       archivedAt: null,
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
 
     await sessionService.findAllByUser('user-1', { archived: true });
@@ -3508,12 +3537,14 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
       workflowInstanceId: null,
       workgroupInstanceId: null,
       archivedAt: { $ne: null },
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
 
     await sessionService.findAllByUser('user-1', { archived: true, includeWorkflowSessions: true });
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       archivedAt: { $ne: null },
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
 
     await sessionService.findAllByUser('user-1', { archived: false, controllerId: 'ctrl-1' });
@@ -3523,6 +3554,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
       workgroupInstanceId: null,
       archivedAt: null,
       controllerId: 'ctrl-1',
+      $and: [{ $or: [{ botId: null }, { botId: { $exists: false } }, { userId: 'user-1' }] }],
     });
   });
 });
@@ -4192,6 +4224,156 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
   });
 });
 
+describe('SessionService.addMessage 托管会话标题窄写边界', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue(mockMessageDoc() as never);
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(1 as never);
+  });
+
+  /** 模拟真实 Mongoose 惰性 Query：`.then` 触发时读取当前 ALS 上下文（而非创建 Query 时）。 */
+  function lazyQuery(onThen: () => void) {
+    return {
+      then<TResult1 = unknown, TResult2 = never>(
+        onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+      ) {
+        onThen();
+        return Promise.resolve({}).then(onfulfilled, onrejected);
+      },
+    };
+  }
+
+  function readOnlyWorkspaceContext() {
+    return {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+  }
+
+  function systemWorkspaceContext() {
+    return {
+      ...readOnlyWorkspaceContext(),
+      role: 'admin' as const,
+      readOnly: false,
+    };
+  }
+
+  it('T-BOT-MSG1: 全局只读 developer 的 HOSTED 会话首条消息标题更新经由 SessionStoreContext（惰性 Query 在上下文内执行）', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
+      .mockResolvedValue(systemWorkspaceContext());
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue(
+      lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
+    );
+
+    await runWithWorkspace(readOnlyWorkspaceContext(), () =>
+      sessionService.addMessage(
+        'sess-1',
+        { direction: 'input', type: 'text', content: '只读工作区对话' },
+        { workspaceId: 'ws-global', runtimeKind: 'HOSTED_TOOL_LOOP' },
+      ),
+    );
+
+    expect(spy).toHaveBeenCalledWith('ws-global');
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: '只读工作区对话' } },
+    );
+    expect(readOnlyFlags).toEqual([false]);
+    spy.mockRestore();
+  });
+
+  it('T-BOT-MSG2: 普通会话标题更新不进入 SessionStoreContext（保持既有无额外查询/写回到请求上下文）', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext');
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({} as never);
+
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: '普通会话',
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: '普通会话' } },
+    );
+    spy.mockRestore();
+  });
+
+  it('T-BOT-MSG3: 全局只读 developer 归档 HOSTED 会话的惰性 updateOne Query 在 SessionStoreContext 内执行', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
+      .mockResolvedValue(systemWorkspaceContext());
+    const hostedSession = mockSessionDoc({
+      runtimeKind: 'HOSTED_TOOL_LOOP',
+      workspaceId: oid('ws-global'),
+      botId: oid('bot-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(hostedSession));
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.updateOne).mockReturnValue(
+      lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
+    );
+
+    await runWithWorkspace(readOnlyWorkspaceContext(), () =>
+      sessionService.setArchived('user-1', 'sess-1', true),
+    );
+
+    expect(Session.updateOne).toHaveBeenCalledWith(
+      { _id: 'sess-1' },
+      { $set: { archivedAt: expect.any(Date) } },
+    );
+    expect(readOnlyFlags).toEqual([false]);
+    spy.mockRestore();
+  });
+
+  it('T-BOT-MSG4: 全局只读 developer 关闭 HOSTED 会话的惰性 findOneAndUpdate Query 在 SessionStoreContext 内执行', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
+      .mockResolvedValue(systemWorkspaceContext());
+    const hostedSession = mockSessionDoc({
+      runtimeKind: 'HOSTED_TOOL_LOOP',
+      workspaceId: oid('ws-global'),
+      botId: oid('bot-1'),
+      status: 'idling',
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(hostedSession));
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue(
+      lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
+    );
+
+    const closed = await runWithWorkspace(readOnlyWorkspaceContext(), () =>
+      sessionService.close('sess-1', 'user-1'),
+    );
+
+    expect(closed).toBe(true);
+    expect(readOnlyFlags).toEqual([false]);
+    spy.mockRestore();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // addMessage 多片段输入（T-PARTS1~5，裁决 6/8）
 // ---------------------------------------------------------------------------
@@ -4204,7 +4386,7 @@ describe('SessionService.addMessage parts', () => {
       toObject: () => ({ _id: 'msg-1', createdAt: new Date(), ...(doc as Record<string, unknown>) }),
     }) as never);
     vi.mocked(AcpMessage.countDocuments).mockResolvedValue(0 as never);
-    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({} as never);
   });
 
   it('T-PARTS1 parts 过滤：trim 空文本片段被滤；全空抛 BAD_USER_INPUT(empty prompt)', async () => {
@@ -4256,7 +4438,18 @@ describe('SessionService.addMessage parts', () => {
         { type: 'text', text: 'b' },
       ],
     });
-    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: 'a\n\nb' });
+    expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+      {
+        _id: 'sess-1',
+        $or: [
+          { title: { $exists: false } },
+          { title: null },
+          { title: '' },
+          { title: 'New Session' },
+        ],
+      },
+      { $set: { title: 'a\n\nb' } },
+    );
   });
 
   it('T-PARTS3 发布：Redis session:message 载荷带 parts', async () => {
@@ -4421,6 +4614,26 @@ describe('SessionService 只读终端流（T-TSG1~3）', () => {
       sessionService.cancelSessionTerminal('sess-1', 'term-1', 'other-user'),
     ).rejects.toThrow('Session not found');
     expect(SessionTerminal.findOne).not.toHaveBeenCalled();
+  });
+
+  it('T-TSG1b Bot 会话同工作区非本人拒绝；托管会话终端不可用', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      leanQuery(mockSessionDoc({ botId: oid('bot-1'), userId: oid('other-user') })),
+    );
+    await expect(sessionService.getSessionTerminals('sess-1', 'user-1')).rejects.toThrow(
+      'Session not found',
+    );
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).rejects.toThrow('Session not found');
+
+    vi.mocked(Session.findOne).mockReturnValue(
+      leanQuery(mockSessionDoc({ runtimeKind: 'HOSTED_TOOL_LOOP' })),
+    );
+    await expect(sessionService.getSessionTerminals('sess-1', 'user-1')).resolves.toEqual([]);
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).resolves.toMatchObject({ success: false, errorCode: 'TERMINAL_NOT_FOUND' });
   });
 
   it('T-TSG2 取消预检：不存在 / 已退出 / 不可取消均不发布命令', async () => {
@@ -4679,6 +4892,39 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
     vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
     await expect(sessionService.fork('other-session', 'user-1')).rejects.toMatchObject({
       message: 'Session not found',
+    });
+  });
+
+  it('T-SXPSESS5b: fork 拒绝同工作区非本人 Bot 会话与 HOSTED_TOOL_LOOP 源', async () => {
+    vi.spyOn(sessionService, 'resolveSessionReadOnlyReason').mockResolvedValue(null);
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        botId: oid('bot-1'),
+        userId: oid('other-user'),
+        controllerId: oid('ctrl-1'),
+        acpServerType: 'opencode',
+        status: 'idling',
+        externalSessionId: 'ext-source',
+        cwd: '/tmp',
+      }),
+    } as never);
+    await expect(sessionService.fork('sess-source', 'user-1')).rejects.toMatchObject({
+      message: 'Session not found',
+    });
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        botId: oid('bot-1'),
+        userId: oid('user-1'),
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        status: 'idling',
+      }),
+    } as never);
+    await expect(sessionService.fork('sess-source', 'user-1')).rejects.toMatchObject({
+      message: 'FORK_SOURCE_UNAVAILABLE',
+      extensions: { code: 'FORK_SOURCE_UNAVAILABLE' },
     });
   });
 

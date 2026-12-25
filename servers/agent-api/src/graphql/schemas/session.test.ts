@@ -1122,3 +1122,124 @@ describe('工作目录命名契约双写守卫（#482）', () => {
     expect(sessionTypeDefs).toContain('workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!');
   });
 });
+
+describe('GitHub Issue / PR Tracker 会话契约双写守卫（Issue #892 / #515）', () => {
+  const contractDocument = () =>
+    parse(readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'));
+  const schemaDocument = () => parse(sessionTypeDefs);
+
+  function enumValues(document: ReturnType<typeof parse>, name: string): string[] {
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition, `enum ${name}`).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  function inputFields(document: ReturnType<typeof parse>, name: string): Map<string, string> {
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition, `input ${name}`).toBeDefined();
+    const fields = ((definition as { fields?: Array<{ name: { value: string } }> }).fields ?? []);
+    return new Map(
+      fields.map((field) => [field.name.value, print(field as never).replace(/\s+/g, ' ').trim()]),
+    );
+  }
+
+  function objectFields(document: ReturnType<typeof parse>, name: string): Map<string, string> {
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition, `type ${name}`).toBeDefined();
+    const fields = ((definition as { fields?: Array<{ name: { value: string } }> }).fields ?? []);
+    return new Map(
+      fields.map((field) => [field.name.value, print(field as never).replace(/\s+/g, ' ').trim()]),
+    );
+  }
+
+  function fieldOf(
+    document: ReturnType<typeof parse>,
+    typeName: 'Query' | 'Mutation',
+    fieldName: string,
+  ) {
+    const definitions = document.definitions.filter(
+      (entry) =>
+        (entry.kind === Kind.OBJECT_TYPE_DEFINITION || entry.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (entry as { name?: { value: string } }).name?.value === typeName,
+    );
+    for (const definition of definitions) {
+      const fields = ((definition as { fields?: Array<{ name: { value: string } }> }).fields ?? []);
+      const found = fields.find((field) => field.name.value === fieldName);
+      if (found) return print(found as never).replace(/\s+/g, ' ').trim();
+    }
+    return undefined;
+  }
+
+  it('PrFeedbackDeliveryMode 与两个 input 字段及默认值逐项一致', () => {
+    expect(enumValues(schemaDocument(), 'PrFeedbackDeliveryMode')).toEqual(
+      enumValues(contractDocument(), 'PrFeedbackDeliveryMode'),
+    );
+    expect(enumValues(schemaDocument(), 'PrFeedbackDeliveryMode')).toEqual(['QUEUE', 'STEER']);
+    for (const name of ['CreateSessionFromIssueInput', 'DispatchPrFeedbackInput']) {
+      const contract = inputFields(contractDocument(), name);
+      const schema = inputFields(schemaDocument(), name);
+      expect([...schema.keys()].sort()).toEqual([...contract.keys()].sort());
+      for (const [field, printed] of contract) {
+        expect(schema.get(field), `${name}.${field}`).toBe(printed);
+      }
+    }
+    const issueInput = inputFields(schemaDocument(), 'CreateSessionFromIssueInput');
+    expect(issueInput.get('acpServerType')).toContain('= "opencode"');
+    const feedbackInput = inputFields(schemaDocument(), 'DispatchPrFeedbackInput');
+    expect(feedbackInput.get('checkRunIds')).toContain('= []');
+    expect(feedbackInput.get('reviewThreadIds')).toContain('= []');
+    expect(feedbackInput.get('deliveryMode')).toContain('= QUEUE');
+  });
+
+  it('CreateSessionPayload 新字段可空且与契约一致；ForkSessionPayload 不含新字段', () => {
+    const contractPayload = objectFields(contractDocument(), 'CreateSessionPayload');
+    const schemaPayload = objectFields(schemaDocument(), 'CreateSessionPayload');
+    expect([...schemaPayload.keys()].sort()).toEqual([...contractPayload.keys()].sort());
+    expect([...schemaPayload.keys()].sort()).toEqual([
+      'code',
+      'contextAccepted',
+      'error',
+      'queuedPrompt',
+      'session',
+    ]);
+    expect(schemaPayload.get('queuedPrompt')).toBe('queuedPrompt: QueuedPrompt');
+    expect(schemaPayload.get('contextAccepted')).toBe('contextAccepted: Boolean');
+    expect(schemaPayload.get('code')).toBe('code: GitHubTrackerErrorCode');
+    expect(schemaPayload.get('error')).toBe('error: String');
+    expect([...objectFields(schemaDocument(), 'ForkSessionPayload').keys()]).toEqual(['session']);
+  });
+
+  it('sessionPullRequestDetails 查询与两个 mutation 签名逐项一致', () => {
+    expect(fieldOf(schemaDocument(), 'Query', 'sessionPullRequestDetails')).toBe(
+      fieldOf(contractDocument(), 'Query', 'sessionPullRequestDetails'),
+    );
+    expect(fieldOf(schemaDocument(), 'Query', 'sessionPullRequestDetails')).toContain(
+      'RepoPullRequestDetail',
+    );
+    for (const name of ['createSessionFromIssue', 'dispatchPrFeedbackToSession']) {
+      expect(fieldOf(schemaDocument(), 'Mutation', name)).toBe(
+        fieldOf(contractDocument(), 'Mutation', name),
+      );
+    }
+    expect(fieldOf(schemaDocument(), 'Mutation', 'createSessionFromIssue')).toContain(
+      'CreateSessionPayload!',
+    );
+    expect(fieldOf(schemaDocument(), 'Mutation', 'dispatchPrFeedbackToSession')).toContain(
+      'QueuedPrompt!',
+    );
+  });
+});

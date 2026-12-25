@@ -23,6 +23,21 @@ vi.mock('./github.js', () => ({
     listRecentPullRequest: vi.fn(),
     createPullRequest: vi.fn(),
   },
+  parseGitHubPullRequestUrl: vi.fn((url: string | null | undefined) => {
+    const raw = typeof url === 'string' ? url.trim() : '';
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return null;
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length !== 4 || segments[2] !== 'pull') return null;
+      const number = Number(segments[3]);
+      if (!Number.isInteger(number) || number <= 0) return null;
+      return { repoFullName: `${segments[0]}/${segments[1]}`, number };
+    } catch {
+      return null;
+    }
+  }),
 }));
 
 vi.mock('./working-directory-default-branch.js', () => ({
@@ -124,6 +139,14 @@ beforeEach(() => {
 describe('GitChangesService 守卫与取数（T-GDCS1~3）', () => {
   it('归属校验：非本人会话抛 Session not found', async () => {
     useSession(null);
+    await expect(gitChangesService.status('sess-1', 'user-1')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Session not found',
+    });
+  });
+
+  it('Bot 会话归属校验：同工作区非本人抛 Session not found', async () => {
+    useSession(sessionDoc({ botId: 'bot-1', userId: 'other-user' }));
     await expect(gitChangesService.status('sess-1', 'user-1')).rejects.toMatchObject({
       code: 'NOT_FOUND',
       message: 'Session not found',

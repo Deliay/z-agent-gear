@@ -736,6 +736,7 @@ describe('knowledge-bases:scan 事件注册（契约 §3.29/§3.30）', () => {
           },
           { source: 'docs', knowledgeBases: [], truncated: false },
           { source: 'docs-root', knowledgeBases: [], truncated: false },
+          { source: 'zag-bots', knowledgeBases: [], truncated: false },
         ],
         truncated: false,
       });

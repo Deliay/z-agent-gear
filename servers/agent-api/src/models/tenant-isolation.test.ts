@@ -34,6 +34,9 @@ import { NotificationPreferences } from './notification-preferences.js';
 import { PushSubscription } from './push-subscription.js';
 import { WebhookEndpoint } from './webhook-endpoint.js';
 import { PersonalAccessToken } from './personal-access-token.js';
+import { Bot } from './bot.js';
+import { WorkspaceBotMemory } from './workspace-bot-memory.js';
+import { WorkspaceBotMemoryEvent } from './workspace-bot-memory-event.js';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 
@@ -78,6 +81,9 @@ const CASES = [
   ['PushSubscription', PushSubscription, 'pushsubscriptions'],
   ['WebhookEndpoint', WebhookEndpoint, 'webhookendpoints'],
   ['PersonalAccessToken', PersonalAccessToken, 'personalaccesstokens'],
+  ['Bot', Bot, 'bots'],
+  ['WorkspaceBotMemory', WorkspaceBotMemory, 'workspacebotmemories'],
+  ['WorkspaceBotMemoryEvent', WorkspaceBotMemoryEvent, 'workspacebotmemoryevents'],
 ] as const;
 
 const TENANT_SCOPED_CASES = CASES.filter(([, model]) => model.modelName !== 'UserCommitSetting');
@@ -86,9 +92,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('31 collections tenantId isolation (T-ISO)', () => {
-  it('has exactly the 31 planned collections', () => {
-    expect(CASES).toHaveLength(31);
+describe('34 collections tenantId isolation (T-ISO)', () => {
+  it('has exactly the 34 planned collections', () => {
+    expect(CASES).toHaveLength(34);
     expect(CASES.map(([, , collection]) => collection)).toEqual([
       'sessions',
       'controllers',
@@ -121,12 +127,15 @@ describe('31 collections tenantId isolation (T-ISO)', () => {
       'pushsubscriptions',
       'webhookendpoints',
       'personalaccesstokens',
+      'bots',
+      'workspacebotmemories',
+      'workspacebotmemoryevents',
     ]);
   });
 
-  it('TENANT_ID_COLLECTIONS 的集合名与 31 个模型 model.collection.name 逐一相等', () => {
+  it('TENANT_ID_COLLECTIONS 的集合名与 34 个模型 model.collection.name 逐一相等', () => {
     const actualByModel = new Map(CASES.map(([, model]) => [model.modelName, model.collection.name]));
-    expect(TENANT_ID_COLLECTIONS).toHaveLength(31);
+    expect(TENANT_ID_COLLECTIONS).toHaveLength(34);
     for (const target of TENANT_ID_COLLECTIONS) {
       const expectedCollection = target.model === 'ControllerWorkspace'
         ? 'workingdirectories'
@@ -138,7 +147,7 @@ describe('31 collections tenantId isolation (T-ISO)', () => {
     const constantModels = TENANT_ID_COLLECTIONS.map((target) =>
       target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model,
     );
-    expect(new Set(constantModels).size).toBe(31);
+    expect(new Set(constantModels).size).toBe(34);
     expect(new Set(constantModels)).toEqual(new Set(CASES.map(([, model]) => model.modelName)));
   });
 
@@ -227,7 +236,7 @@ describe('31 collections tenantId isolation (T-ISO)', () => {
       expect(actual).toEqual(filter);
       spy.mockRestore();
     }
-    // CASES 恒 31（知识库集合不进矩阵）
-    expect(CASES).toHaveLength(31);
+    // CASES 恒 34（知识库集合不进矩阵）
+    expect(CASES).toHaveLength(34);
   });
 });

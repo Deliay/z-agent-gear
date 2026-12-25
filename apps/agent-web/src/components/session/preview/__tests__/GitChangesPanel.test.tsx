@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { GraphQLError } from 'graphql';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { InMemoryCache } from '@apollo/client';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockLink } from '@apollo/client/testing';
 import GitChangesPanel, { type GitStatusData } from '../GitChangesPanel';
 import { SESSION_CHECKPOINTS, SESSION_GIT_DIFF, SESSION_PULL_REQUEST } from '../../../../graphql/queries';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../../graphql/github-tracker';
 import {
   COMMIT_SESSION_CHANGES,
   CREATE_SESSION_PULL_REQUEST,
@@ -264,8 +267,14 @@ describe('GitChangesPanel（T-GDCW4）', () => {
       headBranch: 'feature/x',
       source: 'github_app',
     };
+    const newDetail = prDetailData();
+    newDetail.pullRequest = { ...newDetail.pullRequest, number: 42, title: 'feat: test', url: pr.url };
     const mocks: MockLink.MockedResponse[] = [
       ...baseMocks(),
+      {
+        ...prDetailRequest(42),
+        result: { data: { repoPullRequestDetail: newDetail } },
+      },
       {
         request: {
           query: CREATE_SESSION_PULL_REQUEST,
@@ -283,6 +292,7 @@ describe('GitChangesPanel（T-GDCW4）', () => {
     const link = await screen.findByTestId('git-view-pr');
     expect(link.textContent).toContain('查看 PR #42');
     expect(link.getAttribute('href')).toBe(pr.url);
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
   });
 
   it('只读会话禁用写操作并提示原因，仍可查看差异', async () => {
@@ -322,10 +332,67 @@ function pullRequest(state: 'open' | 'closed' | 'merged', number = 9) {
   };
 }
 
+function prDetailRequest(number: number, refresh = false, extra: Record<string, unknown> = {}) {
+  return {
+    request: {
+      query: REPO_PULL_REQUEST_DETAIL,
+      variables: { repoFullName: 'o/r', number, refresh, ...extra },
+    },
+  };
+}
+
+function prDetailData(overrides: Record<string, unknown> = {}) {
+  return {
+    __typename: 'RepoPullRequestDetail',
+    repoFullName: 'o/r',
+    source: 'GITHUB_APP',
+    fetchedAt: '2026-12-24T03:00:00.000Z',
+    body: 'PR body',
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    commits: 1,
+    reviewThreadsTruncated: false,
+    checkRunsTruncated: false,
+    pullRequest: {
+      __typename: 'RepoPullRequestSummary',
+      id: 'pr-1',
+      repoFullName: 'o/r',
+      number: 9,
+      title: 'feat: x',
+      state: 'OPEN',
+      draft: false,
+      authorLogin: 'alice',
+      authorAvatarUrl: null,
+      headBranch: 'feature/x',
+      baseBranch: 'main',
+      createdAt: '2026-12-23T01:00:00.000Z',
+      updatedAt: '2026-12-24T01:00:00.000Z',
+      url: 'https://github.com/o/r/pull/9',
+    },
+    comments: [],
+    reviewThreads: [
+      { __typename: 'RepoReviewThread', id: 'thread-open', path: 'src/a.ts', line: 1, side: 'RIGHT', diffHunk: 'hunk', body: '修复', authorLogin: 'bob', isResolved: false, isOutdated: false, url: null, comments: [] },
+      { __typename: 'RepoReviewThread', id: 'thread-resolved', path: 'src/a.ts', line: 2, side: 'RIGHT', diffHunk: 'hunk', body: '已解决', authorLogin: 'bob', isResolved: true, isOutdated: false, url: null, comments: [] },
+    ],
+    checkRuns: [
+      { __typename: 'RepoCheckRun', id: 'ok', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+      { __typename: 'RepoCheckRun', id: 'ok2', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+      { __typename: 'RepoCheckRun', id: 'fail', name: 'unit', status: 'COMPLETED', conclusion: 'FAILURE', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+      { __typename: 'RepoCheckRun', id: 'run', name: 'e2e', status: 'IN_PROGRESS', conclusion: null, summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+    ],
+    ...overrides,
+  };
+}
+
 function withPullRequest(state: 'open' | 'closed' | 'merged'): MockLink.MockedResponse[] {
   const [prMock, ...rest] = baseMocks();
   return [
     { ...prMock, result: { data: { sessionPullRequest: pullRequest(state) } } },
+    {
+      ...prDetailRequest(9),
+      result: { data: { repoPullRequestDetail: prDetailData() } },
+    },
     ...rest,
   ];
 }
@@ -348,10 +415,213 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     expect(screen.getByTestId('git-create-pr')).not.toBeDisabled();
   });
 
-  it('open PR 展示「查看 PR #编号」且不再重复创建', async () => {
-    renderPanel({}, withPullRequest('open'));
+  it('open PR 展示「查看 PR #编号」且不再重复创建；展示 CI/未解决汇总并可打开 PR 详情', async () => {
+    const onOpenPrDetails = vi.fn();
+    renderPanel({ onOpenPrDetails }, withPullRequest('open'));
     expect(await screen.findByTestId('git-view-pr')).toHaveTextContent('查看 PR #9');
     expect(screen.queryByTestId('git-create-pr')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：1');
+    fireEvent.click(screen.getByTestId('git-open-pr-details'));
+    expect(onOpenPrDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it('已有 closed PR 后再创建新 PR：强制刷新汇总为最新 PR 数据（不展示旧 PR 汇总）', async () => {
+    const newDetail = prDetailData();
+    newDetail.pullRequest = {
+      ...newDetail.pullRequest,
+      number: 10,
+      title: 'feat: new PR',
+      url: 'https://github.com/o/r/pull/10',
+    };
+    newDetail.checkRuns = [
+      { __typename: 'RepoCheckRun', id: 'new-ok', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+    ];
+    newDetail.reviewThreads = [];
+    const openPr10 = {
+      __typename: 'SessionPullRequest',
+      number: 10,
+      url: 'https://github.com/o/r/pull/10',
+      title: 'feat: new PR',
+      state: 'open',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feature/x',
+      source: 'github_app',
+    };
+    const [prMock, ...rest] = baseMocks();
+    const mocks: MockLink.MockedResponse[] = [
+      { ...prMock, result: { data: { sessionPullRequest: pullRequest('closed', 9) } } },
+      {
+        ...prDetailRequest(9),
+        result: { data: { repoPullRequestDetail: prDetailData() } },
+      },
+      {
+        ...prDetailRequest(10, true),
+        result: { data: { repoPullRequestDetail: newDetail } },
+      },
+      {
+        ...prDetailRequest(10, false),
+        result: { data: { repoPullRequestDetail: newDetail } },
+      },
+      {
+        request: {
+          query: CREATE_SESSION_PULL_REQUEST,
+          variables: { sessionId: 's1', title: 'feat: new PR', body: null, baseBranch: 'main', draft: false },
+        },
+        result: { data: { createSessionPullRequest: { success: true, created: true, pullRequest: openPr10, code: null, error: null } } },
+      },
+      ...rest,
+    ];
+    renderPanel({}, mocks);
+
+    expect(await screen.findByTestId('git-history-pr')).toHaveTextContent('已关闭 PR #9');
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中')
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：1')
+
+    fireEvent.click(screen.getByTestId('git-create-pr'));
+    fireEvent.change(await screen.findByTestId('create-pr-title'), { target: { value: 'feat: new PR' } });
+    fireEvent.click(screen.getByTestId('create-pr-submit'))
+
+    expect(await screen.findByTestId('git-view-pr')).toHaveTextContent('查看 PR #10')
+    await waitFor(() => {
+      expect(screen.getByTestId('git-pr-ci-summary')).toHaveTextContent('CI：1 通过 · 0 失败 · 0 进行中')
+    })
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：0')
+  })
+
+  it('无 PR 时不请求 PR 详情也不渲染汇总区，保留创建 PR 入口', async () => {
+    renderPanel();
+    expect(await screen.findByTestId('git-create-pr')).toBeInTheDocument();
+    expect(screen.queryByTestId('git-pr-summary')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('git-open-pr-details')).not.toBeInTheDocument();
+  });
+
+  it('PR 详情汇总加载失败展示内联错误且不阻塞 Git 面板其余区域；非权限错误不显示授权链接', async () => {
+    const [prMock, ...rest] = baseMocks();
+    const managementUrlFallback = 'https://github.com/settings/installations/123';
+    renderPanel(
+      { managementUrlFallback },
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          ...prDetailRequest(9),
+          error: new GraphQLError('rate limited', { extensions: { code: 'GITHUB_RATE_LIMITED' } }),
+        },
+        ...rest,
+      ],
+    );
+    expect(await screen.findByTestId('git-pr-summary-error')).toHaveTextContent('CI 与 Review 汇总加载失败');
+    expect(screen.queryByTestId('git-pr-summary-management-link')).toBeNull();
+    expect(screen.getByTestId('git-view-pr')).toHaveTextContent('查看 PR #9');
+    expect(screen.getByTestId('git-refresh')).toBeInTheDocument();
+    expect(screen.getByTestId('git-open-pr-details')).toBeInTheDocument();
+  });
+
+  it('PR 详情已有缓存汇总 + 查询级 error 时同时展示旧摘要、错误文案与授权入口，不卸载其余面板', async () => {
+    const [prMock, ...rest] = baseMocks();
+    const fallback = 'https://github.com/settings/installations/123';
+    const cache = new InMemoryCache();
+    cache.writeQuery({
+      query: REPO_PULL_REQUEST_DETAIL,
+      variables: { repoFullName: 'o/r', number: 9, refresh: false },
+      data: { repoPullRequestDetail: prDetailData() },
+    });
+    render(
+      <MockedProvider
+        cache={cache}
+        mocks={[
+          { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+          {
+            ...prDetailRequest(9),
+            error: new GraphQLError('forbidden', {
+              extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' },
+            }),
+          },
+          ...rest,
+        ]}
+      >
+        <GitChangesPanel sessionId="s1" status={status} managementUrlFallback={fallback} />
+      </MockedProvider>,
+    );
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：1');
+    const error = await screen.findByTestId('git-pr-summary-error');
+    expect(error).toHaveTextContent('CI 与 Review 汇总加载失败');
+    expect(error).toHaveTextContent('GitHub 授权权限不足');
+    const link = screen.getByTestId('git-pr-summary-management-link');
+    expect(link).toHaveAttribute('href', fallback);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByTestId('git-pr-summary-retry')).toBeInTheDocument();
+    expect(screen.getByTestId('git-open-pr-details')).toBeInTheDocument();
+    expect(screen.getByTestId('git-refresh')).toBeInTheDocument();
+    expect(screen.getByTestId('git-group-staged')).toBeInTheDocument();
+  });
+
+  it('PR 详情汇总权限不足时展示授权更新链接（优先 extensions.managementUrl，缺失用兜底）', async () => {
+    const fallback = 'https://github.com/settings/installations/123';
+    const [prMock, ...rest] = baseMocks();
+    const first = renderPanel(
+      { managementUrlFallback: fallback },
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          ...prDetailRequest(9),
+          error: new GraphQLError('forbidden', {
+            extensions: {
+              code: 'GITHUB_SCOPE_INSUFFICIENT',
+              managementUrl: 'https://github.com/settings/installations/ext',
+            },
+          }),
+        },
+        ...rest,
+      ],
+    );
+    const link = await screen.findByTestId('git-pr-summary-management-link');
+    expect(link).toHaveAttribute('href', 'https://github.com/settings/installations/ext');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    first.unmount();
+
+    renderPanel(
+      { managementUrlFallback: fallback },
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          ...prDetailRequest(9),
+          error: new GraphQLError('forbidden', {
+            extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' },
+          }),
+        },
+        ...rest,
+      ],
+    );
+    const fallbackLink = await screen.findByTestId('git-pr-summary-management-link');
+    expect(fallbackLink).toHaveAttribute('href', fallback);
+  });
+
+  it('PR 汇总错误重试携带 refresh:true 强制穿透服务端缓存', async () => {
+    const [prMock, ...rest] = baseMocks();
+    renderPanel(
+      {},
+      [
+        { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+        {
+          ...prDetailRequest(9),
+          error: new GraphQLError('upstream', { extensions: { code: 'GITHUB_UPSTREAM_ERROR' } }),
+        },
+        {
+          ...prDetailRequest(9, true),
+          result: { data: { repoPullRequestDetail: prDetailData() } },
+        },
+        ...rest,
+      ],
+    );
+    const error = await screen.findByTestId('git-pr-summary-error');
+    expect(error).toHaveTextContent('GitHub 请求失败，请稍后重试');
+    fireEvent.click(screen.getByTestId('git-pr-summary-retry'));
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
   });
 
   it('MM 文件：选中未暂存侧暂存后自动切到已暂存侧并展示已暂存差异', async () => {

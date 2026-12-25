@@ -219,6 +219,7 @@ describe('T-NTF4 Webhook 管理', () => {
             'SESSION_FAILED',
             'SESSION_DISCONNECTED',
             'SESSION_REVIEW_REQUESTED',
+            'AUTOMATION_FAILED',
           ],
         },
       },

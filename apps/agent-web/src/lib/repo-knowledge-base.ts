@@ -5,7 +5,7 @@
  * source ∈ `zag | docs | docs-root`；仅以 `repo:` 前缀与平台知识库 ObjectId 区分。
  */
 
-export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
+export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT' | 'ZAG_BOTS';
 
 export interface DecodedRepoKnowledgeBaseId {
   workingDirectoryId: string;
@@ -17,7 +17,20 @@ const SOURCE_BY_RAW: Record<string, RepoKnowledgeBaseSource> = {
   zag: 'ZAG',
   docs: 'DOCS',
   'docs-root': 'DOCS_ROOT',
+  'zag-bots': 'ZAG_BOTS',
 };
+
+const RAW_BY_SOURCE: Record<RepoKnowledgeBaseSource, string> = {
+  ZAG: 'zag',
+  DOCS: 'docs',
+  DOCS_ROOT: 'docs-root',
+  ZAG_BOTS: 'zag-bots',
+};
+
+/** 编码仓库知识库 id（与服务端 repo-knowledge-bases.ts 同口径）。 */
+export function encodeRepoKnowledgeBaseId(input: DecodedRepoKnowledgeBaseId): string {
+  return `repo:${input.workingDirectoryId}:${RAW_BY_SOURCE[input.source]}:${encodeURIComponent(input.folder)}`;
+}
 
 export function isRepoKnowledgeBaseId(id: string): boolean {
   return typeof id === 'string' && id.startsWith('repo:');
@@ -53,5 +66,12 @@ export function sourceLabel(source: RepoKnowledgeBaseSource): string {
       return 'docs/knowledges';
     case 'DOCS_ROOT':
       return 'docs（一层文件夹）';
+    case 'ZAG_BOTS':
+      return '.zag/bots';
   }
+}
+
+/** 项目 Bot 只读仓库知识库 id：`repo:<workingDirectoryId>:zag-bots:<slug>`。 */
+export function projectBotKnowledgeBaseId(workingDirectoryId: string, slug: string): string {
+  return encodeRepoKnowledgeBaseId({ workingDirectoryId, source: 'ZAG_BOTS', folder: slug });
 }

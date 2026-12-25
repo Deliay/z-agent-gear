@@ -9,6 +9,8 @@ import {
   WORKGROUP_MEMBER_STATE_MATRIX,
   WORKGROUP_MEMBER_STALLED_VISUAL,
   WORKGROUP_MEMBER_RUNTIME_MATRIX,
+  AUTOMATION_RUN_STATUS_MATRIX,
+  automationRunStatusVisual,
   cloudHostStatusVisual,
   isWorkgroupMemberNudgeable,
   isWorkgroupMemberSwitchable,
@@ -331,5 +333,43 @@ describe('工作组成员运行态矩阵（#761 / T-WGWEB1）', () => {
     expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'connecting' })).toBe(false)
     expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'disconnected' })).toBe(false)
     expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'ended' })).toBe(false)
+  })
+
+  it('T-SMX-AUTO: 自动化执行状态 6 态语义与文案唯一映射，未知值中性回退', () => {
+    expect(Object.keys(AUTOMATION_RUN_STATUS_MATRIX)).toEqual([
+      'SUCCEEDED',
+      'FAILED',
+      'SKIPPED_DEDUPE',
+      'SKIPPED_COOLDOWN',
+      'SKIPPED_DISABLED',
+      'SKIPPED_RATE_LIMITED',
+    ])
+    expect(automationRunStatusVisual('SUCCEEDED')).toMatchObject({
+      badge: 'bg-success/15 text-success-text',
+      label: '成功',
+    })
+    expect(automationRunStatusVisual('FAILED')).toMatchObject({
+      badge: 'bg-destructive/15 text-destructive-text',
+      label: '失败',
+    })
+    expect(automationRunStatusVisual('SKIPPED_DEDUPE')).toMatchObject({
+      badge: 'bg-muted text-muted-foreground',
+      label: '已去重',
+    })
+    expect(automationRunStatusVisual('SKIPPED_COOLDOWN').label).toBe('冷却跳过')
+    expect(automationRunStatusVisual('SKIPPED_DISABLED').label).toBe('停用跳过')
+    expect(automationRunStatusVisual('SKIPPED_RATE_LIMITED')).toMatchObject({
+      badge: 'bg-warning/15 text-warning-text',
+      label: '已限流',
+    })
+    expect(automationRunStatusVisual(undefined)).toBe(STATUS_FALLBACK)
+    expect(automationRunStatusVisual('UNKNOWN_STATUS')).toMatchObject({
+      dot: STATUS_FALLBACK.dot,
+      label: 'UNKNOWN_STATUS',
+    })
+    for (const visual of Object.values(AUTOMATION_RUN_STATUS_MATRIX)) {
+      expect(visual.dot).not.toMatch(PALETTE_REGEX)
+      expect(visual.badge).not.toMatch(PALETTE_REGEX)
+    }
   })
 })

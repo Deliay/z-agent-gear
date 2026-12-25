@@ -255,4 +255,30 @@ export const config = {
     'GATEWAY_MAX_RESPONSE_BYTES',
     20 * 1024 * 1024,
   ),
+  // 定时自动化（Cron）调度：扫描周期（0=禁用）、停机宽限窗口、单轮批量与并发
+  automationCronPollIntervalMs: toNonNegativeInt(
+    process.env.AUTOMATION_CRON_POLL_INTERVAL_MS,
+    30_000,
+  ),
+  automationCronMisfireGraceMs: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_MISFIRE_GRACE_MS,
+    'AUTOMATION_CRON_MISFIRE_GRACE_MS',
+    120_000,
+  ),
+  automationCronBatchSize: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_BATCH_SIZE,
+    'AUTOMATION_CRON_BATCH_SIZE',
+    50,
+  ),
+  automationCronConcurrency: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_CONCURRENCY,
+    'AUTOMATION_CRON_CONCURRENCY',
+    5,
+  ),
+  // 常驻项目 Bot 休眠云电脑唤醒等待上限（Issue #889；严格正整数，默认 180s）
+  botCloudHostWakeTimeoutMs: toPositiveIntStrict(
+    process.env.BOT_CLOUD_HOST_WAKE_TIMEOUT_MS,
+    'BOT_CLOUD_HOST_WAKE_TIMEOUT_MS',
+    180_000,
+  ),
 };

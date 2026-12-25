@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
+import { NavLink } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Archive, ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
+import { Archive, ChevronDown, ChevronRight, Loader2, RefreshCw, Zap } from 'lucide-react';
 import {
   GET_WORKFLOW_INSTANCES,
   type GetWorkflowInstancesQuery,
@@ -145,6 +146,24 @@ export default function WorkflowsPanel({
       data-testid="context-panel-domain-workflows"
       className="flex min-h-0 flex-1 flex-col"
     >
+      <div className="shrink-0 border-b border-sidebar-border px-2 py-1.5">
+        <NavLink
+          to="/workflows/automations"
+          end
+          data-testid="sidebar-automations-link"
+          aria-label="自动化触发器"
+          className={({ isActive }) =>
+            `flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              isActive
+                ? 'bg-sidebar-accent text-foreground'
+                : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground'
+            }`
+          }
+        >
+          <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">自动化触发器</span>
+        </NavLink>
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {filteredWorkflows.length === 0 && normalizedQuery ? (
           <div className="px-3 py-6 text-center text-xs text-muted-foreground">

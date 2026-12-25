@@ -19,6 +19,8 @@ export const GATEWAY_TOOLS_SERVER_NAME = 'agent-gateway-tools';
 export const WORKGROUP_TOOLS_SERVER_NAME = 'agent-workgroup-tools';
 export const WORKGROUP_MEMBER_TOOLS_SERVER_NAME = 'agent-workgroup-member-tools';
 export const WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME = 'agent-workgroup-orchestrator-tools';
+// 常驻控制器 Bot 按需装配（不在 PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES 内）
+export const BOT_CONTROL_PLANE_TOOLS_SERVER_NAME = 'agent-bot-control-plane-tools';
 
 /**
  * 由服务端按会话类型自动注入、**禁止用户手动勾选**的平台内置 MCP 服务名单。

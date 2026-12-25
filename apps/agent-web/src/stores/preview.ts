@@ -36,6 +36,13 @@ export interface PreviewGitTab {
   kind: 'git';
 }
 
+/** 会话 PR 详情页签（单会话单例） */
+export interface PreviewPrTab {
+  /** 会话 PR 页签为单例页签，id 固定 */
+  id: 'tab-pr';
+  kind: 'pr';
+}
+
 /** 交互式 PTY 终端 Tab（每个 Tab 独立令牌/连接，关闭即回收） */
 export interface PreviewTerminalTab {
   id: string;
@@ -53,7 +60,13 @@ export interface PreviewAppTab {
   path: string;
 }
 
-export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab | PreviewTerminalTab | PreviewAppTab;
+export type PreviewTab =
+  | PreviewFileTab
+  | PreviewReviewTab
+  | PreviewGitTab
+  | PreviewPrTab
+  | PreviewTerminalTab
+  | PreviewAppTab;
 
 export interface PreviewState {
   tabs: PreviewTab[];
@@ -76,6 +89,7 @@ export type PreviewAction =
   | { type: 'openFile'; input: OpenFileInput }
   | { type: 'openReview'; reviewId: string }
   | { type: 'openGit' }
+  | { type: 'openPr' }
   | { type: 'openTerminal'; ptyId: string; title?: string }
   | { type: 'updateTerminalPtyId'; id: string; ptyId: string }
   | { type: 'openAppPreview'; input: OpenAppPreviewInput }
@@ -215,6 +229,15 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       const tab: PreviewGitTab = { id: 'tab-git', kind: 'git' };
       return { ...state, tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
+    case 'openPr': {
+      // 会话 PR 页签为单例页签（固定 id），重复打开仅激活；关闭后可再次打开
+      const existing = state.tabs.find((tab): tab is PreviewPrTab => tab.kind === 'pr');
+      if (existing) {
+        return { ...state, activeTabId: existing.id };
+      }
+      const tab: PreviewPrTab = { id: 'tab-pr', kind: 'pr' };
+      return { ...state, tabs: [...state.tabs, tab], activeTabId: tab.id };
+    }
     case 'openTerminal': {
       // 每个终端 Tab 独立 ptyId/连接；标题按最小未占用序号生成（终端 1 / 终端 2）
       const tab: PreviewTerminalTab = {
@@ -318,6 +341,7 @@ export interface PreviewStoreApi {
   openFile: (input: OpenFileInput) => void;
   openReview: (reviewId: string) => void;
   openGit: () => void;
+  openPr: () => void;
   openTerminal: (ptyId: string, title?: string) => void;
   updateTerminalPtyId: (id: string, ptyId: string) => void;
   openAppPreview: (input: OpenAppPreviewInput) => void;
@@ -355,6 +379,9 @@ function createStore(): PreviewStoreApi {
     },
     openGit() {
       emit({ ...state, ...reduceTabs(state, { type: 'openGit' }) });
+    },
+    openPr() {
+      emit({ ...state, ...reduceTabs(state, { type: 'openPr' }) });
     },
     openTerminal(ptyId, title) {
       emit({ ...state, ...reduceTabs(state, { type: 'openTerminal', ptyId, title }) });
