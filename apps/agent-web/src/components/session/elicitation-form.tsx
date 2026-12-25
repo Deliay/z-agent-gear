@@ -8,7 +8,9 @@ export interface ElicitationFieldsProps {
   schema: ElicitationRequestedSchema | null | undefined;
   values: Record<string, unknown>;
   disabled?: boolean;
-  onChange: (name: string, value: unknown) => void;
+  /** 多卡片并存时的 DOM id 前缀，避免裸 name 产生重复 id */
+  idPrefix?: string;
+  onChange: (name: string, value: unknown, caret?: number) => void;
 }
 
 /**
@@ -16,7 +18,8 @@ export interface ElicitationFieldsProps {
  * 单选组 / 数字 / 布尔 / 多选勾选组（`items.oneOf → items.anyOf → items.enum`）/ 文本框。
  * 会话卡片（InteractionCard）使用；通知弹窗不再承载表单。
  */
-export function ElicitationFields({ schema, values, disabled = false, onChange }: ElicitationFieldsProps) {
+export function ElicitationFields({ schema, values, disabled = false, idPrefix = '', onChange }: ElicitationFieldsProps) {
+  const fieldId = (name: string) => (idPrefix ? `${idPrefix}-${name}` : name);
   const properties = schema?.properties ?? {};
   const requiredFields = schema?.required ?? [];
 
@@ -48,7 +51,8 @@ export function ElicitationFields({ schema, values, disabled = false, onChange }
               <label key={option.label} className="flex items-center gap-2 text-sm cursor-pointer">
                 <input
                   type="radio"
-                  name={name}
+                  name={fieldId(name)}
+                  data-elicitation-field={name}
                   checked={value === option.value}
                   disabled={disabled}
                   onChange={() => onChange(name, option.value)}
@@ -70,13 +74,14 @@ export function ElicitationFields({ schema, values, disabled = false, onChange }
     if (prop.type === 'number' || prop.type === 'integer') {
       return (
         <div key={name} className="space-y-2">
-          <Label htmlFor={name}>
+          <Label htmlFor={fieldId(name)}>
             {label}
             {required && <span className="text-destructive-text">*</span>}
           </Label>
           {prop.description && <p className="text-xs text-muted-foreground">{prop.description}</p>}
           <Input
-            id={name}
+            id={fieldId(name)}
+            data-elicitation-field={name}
             type="number"
             min={prop.minimum}
             max={prop.maximum}
@@ -94,12 +99,13 @@ export function ElicitationFields({ schema, values, disabled = false, onChange }
       return (
         <div key={name} className="flex items-center gap-2">
           <Checkbox
-            id={name}
+            id={fieldId(name)}
+            data-elicitation-field={name}
             checked={value === true}
             disabled={disabled}
             onCheckedChange={(checked) => onChange(name, checked === true)}
           />
-          <Label htmlFor={name}>
+          <Label htmlFor={fieldId(name)}>
             {label}
             {required && <span className="text-destructive-text">*</span>}
           </Label>
@@ -135,6 +141,7 @@ export function ElicitationFields({ schema, values, disabled = false, onChange }
             {options.map((option) => (
               <label key={option.label} className="flex items-center gap-2 text-sm cursor-pointer">
                 <Checkbox
+                  data-elicitation-field={name}
                   checked={selected.includes(option.value)}
                   disabled={disabled}
                   onCheckedChange={(checked) => toggleArrayValue(name, option.value, checked === true)}
@@ -157,19 +164,20 @@ export function ElicitationFields({ schema, values, disabled = false, onChange }
       prop.format === 'email' ? 'email' : prop.format === 'uri' ? 'url' : prop.format === 'date' ? 'date' : 'text';
     return (
       <div key={name} className="space-y-2">
-        <Label htmlFor={name}>
+        <Label htmlFor={fieldId(name)}>
           {label}
           {required && <span className="text-destructive-text">*</span>}
         </Label>
         {prop.description && <p className="text-xs text-muted-foreground">{prop.description}</p>}
         <Input
-          id={name}
+          id={fieldId(name)}
+          data-elicitation-field={name}
           type={inputType}
           minLength={prop.minLength}
           maxLength={prop.maxLength}
           disabled={disabled}
           value={typeof value === 'string' ? value : ''}
-          onChange={(e) => onChange(name, e.target.value)}
+          onChange={(e) => onChange(name, e.target.value, e.target.selectionStart ?? e.target.value.length)}
         />
       </div>
     );

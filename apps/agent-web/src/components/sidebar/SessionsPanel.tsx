@@ -22,6 +22,9 @@ export interface SessionsPanelProps {
   todos?: TodoItemData[];
   /** 移动端布局（仅移动端展示置顶审批横幅） */
   mobile?: boolean;
+  /** `/sessions?workingDirectoryId=` 生效时的目录名筛选标签 */
+  workingDirectoryFilterLabel?: string | null;
+  onClearWorkingDirectoryFilter?: () => void;
 }
 
 /** 将 ISO 时间戳格式化为侧边栏紧凑相对时间（单一来源：lib/format） */
@@ -171,6 +174,8 @@ export default function SessionsPanel({
   resolveWorkingDirectoryName,
   todos = [],
   mobile = false,
+  workingDirectoryFilterLabel = null,
+  onClearWorkingDirectoryFilter,
 }: SessionsPanelProps) {
   const sortedSessions = useMemo(
     () => sortByUpdatedAtDesc(sessions.map((session) => ({ ...session, updatedAt: session.updatedAt ?? '' }))),
@@ -196,6 +201,24 @@ export default function SessionsPanel({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {workingDirectoryFilterLabel && onClearWorkingDirectoryFilter && (
+          <div
+            data-testid="working-directory-filter-chip"
+            className="mb-2 flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-1.5 text-xs"
+          >
+            <span className="min-w-0 flex-1 break-all text-foreground">
+              工作目录：<span className="font-medium">{workingDirectoryFilterLabel}</span>
+            </span>
+            <button
+              type="button"
+              data-testid="working-directory-filter-clear"
+              onClick={onClearWorkingDirectoryFilter}
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              清除
+            </button>
+          </div>
+        )}
         {mobile && pendingApprovalCount > 0 && (
           <MobilePendingApprovalsBanner count={pendingApprovalCount} />
         )}

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Info } from 'lucide-react';
@@ -67,6 +68,11 @@ export default function KnowledgeBasePage() {
     },
   );
   const document = documentData?.knowledgeBaseDocument ?? null;
+  useQuickJumpRecentVisit(
+    document && kbId && path
+      ? { kind: 'KNOWLEDGE_BASE_DOCUMENT', id: `${kbId}:${path}`, title: path.split('/').pop() || path, subtitle: knowledgeBase?.name ?? null, route: knowledgeBaseDocHref(kbId, path) }
+      : null,
+  );
 
   const { data: repoDocumentData, loading: repoDocumentLoading } =
     useQuery<GetRepoKnowledgeBaseDocumentQuery>(GET_REPO_KNOWLEDGE_BASE_DOCUMENT, {

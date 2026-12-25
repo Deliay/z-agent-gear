@@ -57,6 +57,13 @@ const TABULAR_CHECKLIST: Array<{ file: string; marker: string; note: string }> =
   { file: '/components/automation/AutomationTriggerFormDialog.tsx', marker: 'automation-cron-preview-time', note: 'Cron 未来 5 次运行时间预览' },
   { file: '/components/automation/AutomationTriggerDetailPanel.tsx', marker: 'automation-detail-cron-preview-time', note: '详情 Cron 未来运行时间' },
   { file: '/pages/AutomationsPage.tsx', marker: 'automations-count', note: '自动化触发器列表计数' },
+  { file: '/components/needs-you/NeedsYouCard.tsx', marker: 'font-mono text-xs tabular-nums', note: 'Needs You 卡片倒计时' },
+  { file: '/components/needs-you/NeedsYouCard.tsx', marker: 'tabular-nums text-muted-foreground', note: 'Needs You 等待时长' },
+  { file: '/components/needs-you/NeedsYouHomeCard.tsx', marker: 'font-medium text-warning-text tabular-nums', note: '首页 Needs You 计数' },
+  { file: '/components/needs-you/SessionReviewCard.tsx', marker: 'needs-you-review-file-count', note: 'Review 文件计数' },
+  { file: '/components/needs-you/ReviewDiffSummary.tsx', marker: 'font-mono tabular-nums text-success-text', note: 'Review Diff 增行计数' },
+  { file: '/pages/MainLayout.tsx', marker: 'font-medium tabular-nums text-warning-foreground', note: '移动端概览待处理徽标' },
+  { file: '/pages/NeedsYouPage.tsx', marker: 'font-medium text-warning-text tabular-nums', note: 'Needs You 页面总数' },
 ];
 
 /** T-UIUX-FOCUS：原子组件焦点呈现抽样清单（规范 §4 / §7） */

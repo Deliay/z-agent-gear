@@ -69,3 +69,23 @@ export function useTheme() { // eslint-disable-line react-refresh/only-export-co
   }
   return context;
 }
+
+/** 可在无 ThemeProvider 的隔离渲染中安全使用的主题读取入口（降级直接操作存储/DOM）。 */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useOptionalTheme() {
+  const context = useContext(ThemeContext);
+  const fallbackTheme = getStoredTheme();
+  if (context) return context;
+  const fallbackSetTheme = (newTheme: Theme) => {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, newTheme);
+    if (typeof document !== 'undefined') {
+      const resolved = newTheme === 'system' ? getSystemTheme() : newTheme;
+      document.documentElement.classList.toggle('dark', resolved === 'dark');
+    }
+  };
+  return {
+    theme: fallbackTheme,
+    setTheme: fallbackSetTheme,
+    resolvedTheme: fallbackTheme === 'system' ? getSystemTheme() : fallbackTheme,
+  };
+}
