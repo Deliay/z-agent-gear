@@ -414,6 +414,53 @@ export class SessionInteractionService {
     return row ? mapInteraction(row as Doc) : null;
   }
 
+  /**
+   * 托管 Bot 工具审批交互创建（无控制器 `controllerId` 依赖）。
+   * 幂等键仍为 `interactionId`，默认 15 分钟超时。
+   */
+  async createHostedPermissionInteraction(input: {
+    userId: string;
+    tenantId: string;
+    sessionId: string;
+    interactionId: string;
+    toolCall: {
+      toolCallId: string;
+      title?: string;
+      kind?: string;
+      rawInput?: unknown;
+      locations?: Array<{ path: string; line?: number }>;
+    };
+    options?: Array<{ optionId: string; name: string; kind: string }>;
+    timeoutMs?: number;
+  }): Promise<CreateInteractionResult> {
+    const existing = await SessionInteraction.findOne({ interactionId: input.interactionId }).lean();
+    if (existing) {
+      return { interaction: mapInteraction(existing as Doc), created: false };
+    }
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + (input.timeoutMs ?? PERMISSION_TIMEOUT_MS));
+    const doc = await SessionInteraction.create({
+      userId: input.userId,
+      tenantId: input.tenantId,
+      sessionId: input.sessionId,
+      interactionId: input.interactionId,
+      kind: 'PERMISSION',
+      status: 'PENDING',
+      toolCallId: input.toolCall.toolCallId,
+      toolCall: input.toolCall,
+      options:
+        input.options && input.options.length > 0
+          ? input.options
+          : [
+              { optionId: 'allow_once', name: '允许本次', kind: 'allow_once' },
+              { optionId: 'reject_once', name: '拒绝', kind: 'reject_once' },
+            ],
+      expiresAt,
+      history: [{ state: 'PENDING', at: now, actor: 'agent' }],
+    });
+    return { interaction: mapInteraction(doc.toObject() as unknown as Doc), created: true };
+  }
+
   /** 会话删除 / 导入覆盖连带清理（与 AcpMessage 同点） */
   async deleteBySession(sessionId: string): Promise<number> {
     const result = await SessionInteraction.deleteMany({ sessionId });

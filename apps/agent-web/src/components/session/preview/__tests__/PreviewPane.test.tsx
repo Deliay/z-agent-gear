@@ -338,4 +338,25 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
     }
   });
+
+  it('hosted 托管会话仅保留评审标签：文件/Git/终端标签隐藏而 ReviewPanel 可见', () => {
+    const store = getPreviewStore('pane-sess');
+    store.openFile({ filePath: 'src/a.ts', pinned: true });
+    store.openGit();
+    store.openTerminal('sess:pty-1');
+    store.openReview('rev-hosted');
+    render(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        hosted
+        renderReview={() => <div data-testid="mock-hosted-review" />}
+      />,
+    );
+    expect(screen.getByTestId('mock-hosted-review')).toBeTruthy();
+    expect(screen.getByTestId('preview-review-tab')).toBeTruthy();
+    expect(screen.queryByTestId('mock-code-preview')).toBeNull();
+    expect(screen.queryByTestId('preview-terminal-tab')).toBeNull();
+    expect(screen.getByTestId('preview-tab-bar').textContent).not.toContain('终端');
+  });
 });

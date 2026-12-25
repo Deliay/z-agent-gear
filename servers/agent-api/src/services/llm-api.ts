@@ -19,6 +19,56 @@ export interface ChatCompletionResult {
   model: string;
 }
 
+export interface StreamToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface StreamToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export type StreamChatMessage =
+  | { role: 'system' | 'user'; content: string }
+  | { role: 'assistant'; content?: string | null; tool_calls?: StreamToolCall[] }
+  | { role: 'tool'; tool_call_id: string; content: string };
+
+export interface StreamChatCompletionInput {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  messages: StreamChatMessage[];
+  tools?: StreamToolDefinition[];
+  toolChoice?: 'auto' | 'none';
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export type StreamChatEvent =
+  | { type: 'text_delta'; delta: string }
+  | {
+      type: 'done';
+      content: string;
+      toolCalls: StreamToolCall[];
+      finishReason: string | null;
+      model: string;
+      usage: {
+        promptTokens: number;
+        completionTokens: number;
+        totalTokens: number;
+      } | null;
+    };
+
 /** 上游模型清单条目（`contextLength` 为尽力获取，取不到为 undefined）。 */
 export interface ProviderModelEntry {
   name: string;
@@ -119,6 +169,91 @@ export class LLMAPIService {
     return {
       content: typeof content === 'string' ? content : '',
       model: completion.model || input.model,
+    };
+  }
+
+  /**
+   * 服务端流式 chat completions（支持 Tool Calling 与 usage 聚合；供 HostedRunner 使用）。
+   * 失败错误保留 SDK `status`，供上层归一 `INSUFFICIENT_BALANCE` / `MODEL_UNAVAILABLE`。
+   */
+  async *streamChatCompletion(
+    input: StreamChatCompletionInput,
+  ): AsyncGenerator<StreamChatEvent, void, void> {
+    if (!input.baseUrl) throw new Error('model gateway unavailable');
+    const client = new OpenAI({
+      apiKey: input.apiKey,
+      baseURL: input.baseUrl,
+      timeout: input.timeoutMs ?? TIMEOUT_MS,
+      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+    });
+
+    const stream = await client.chat.completions.create(
+      {
+        model: input.model,
+        messages: input.messages as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+        stream: true,
+        stream_options: { include_usage: true },
+        ...(input.tools && input.tools.length > 0
+          ? { tools: input.tools as OpenAI.Chat.Completions.ChatCompletionTool[], tool_choice: input.toolChoice ?? 'auto' }
+          : {}),
+      },
+      input.signal ? { signal: input.signal } : undefined,
+    );
+
+    let fullContent = '';
+    let model = input.model;
+    let finishReason: string | null = null;
+    let usage: { promptTokens: number; completionTokens: number; totalTokens: number } | null = null;
+    const toolCallsByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+
+    for await (const chunk of stream) {
+      if (chunk.model) model = chunk.model;
+      const choice = chunk.choices?.[0];
+      if (choice?.delta?.content) {
+        const delta = choice.delta.content;
+        fullContent += delta;
+        yield { type: 'text_delta', delta };
+      }
+      if (choice?.delta?.tool_calls) {
+        for (const tc of choice.delta.tool_calls) {
+          const idx = typeof tc.index === 'number' ? tc.index : 0;
+          const prev = toolCallsByIndex.get(idx) ?? { id: '', name: '', arguments: '' };
+          if (tc.id) prev.id = tc.id;
+          if (tc.function?.name) prev.name += tc.function.name;
+          if (tc.function?.arguments) prev.arguments += tc.function.arguments;
+          toolCallsByIndex.set(idx, prev);
+        }
+      }
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+      if (chunk.usage) {
+        usage = {
+          promptTokens: chunk.usage.prompt_tokens ?? 0,
+          completionTokens: chunk.usage.completion_tokens ?? 0,
+          totalTokens: chunk.usage.total_tokens ?? 0,
+        };
+      }
+    }
+
+    const toolCalls: StreamToolCall[] = Array.from(toolCallsByIndex.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, tc], i) => ({
+        id: tc.id || `call_${i}_${Date.now()}`,
+        type: 'function' as const,
+        function: {
+          name: tc.name,
+          arguments: tc.arguments || '{}',
+        },
+      }));
+
+    yield {
+      type: 'done',
+      content: fullContent,
+      toolCalls,
+      finishReason,
+      model,
+      usage,
     };
   }
 

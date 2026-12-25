@@ -24,6 +24,8 @@ vi.mock('../models/cloud-host.js', () => ({
     KIMI_CODE: 'kimi_code',
     DEEPSEEK_HARNESS: 'deepseek_harness',
   },
+  normalizeCloudHostEverReady: (host: { everReady?: boolean; readyAt?: Date | null }) =>
+    typeof host.everReady === 'boolean' ? host.everReady : host.readyAt != null,
   CloudHost: {
     countDocuments: vi.fn(),
     create: vi.fn(),
@@ -1383,6 +1385,9 @@ describe('CloudHostService', () => {
           $set: {
             status: 'RUNNING',
             readyAt: expect.any(Date),
+            everReady: true,
+            wakeStartedAt: null,
+            wakeStorageFrom: null,
             defaultSessionId: 'sess-1',
           },
         },
@@ -1425,7 +1430,15 @@ describe('CloudHostService', () => {
       });
       expect(CloudHost.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: HOST_ID, deletedAt: null, status: 'STARTING' },
-        { $set: { status: 'RUNNING', readyAt: expect.any(Date) } },
+        {
+          $set: {
+            status: 'RUNNING',
+            readyAt: expect.any(Date),
+            everReady: true,
+            wakeStartedAt: null,
+            wakeStorageFrom: null,
+          },
+        },
         { returnDocument: 'after' },
       );
     });
@@ -1444,7 +1457,15 @@ describe('CloudHostService', () => {
       expect(sessionService.create).not.toHaveBeenCalled();
       expect(CloudHost.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: HOST_ID, deletedAt: null, status: 'STARTING' },
-        { $set: { status: 'RUNNING', readyAt: expect.any(Date) } },
+        {
+          $set: {
+            status: 'RUNNING',
+            readyAt: expect.any(Date),
+            everReady: true,
+            wakeStartedAt: null,
+            wakeStorageFrom: null,
+          },
+        },
         { returnDocument: 'after' },
       );
     });
@@ -1520,6 +1541,7 @@ describe('CloudHostService', () => {
             stoppedAt: expect.any(Date),
             containerId: null,
             failureReason: null,
+            wakeStartedAt: null,
           },
         },
         { returnDocument: 'after' },
@@ -1547,6 +1569,7 @@ describe('CloudHostService', () => {
             stoppedAt: expect.any(Date),
             containerId: null,
             failureReason: 'job failed',
+            wakeStartedAt: null,
           },
         },
         { returnDocument: 'after' },

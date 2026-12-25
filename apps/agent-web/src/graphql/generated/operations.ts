@@ -65,6 +65,23 @@ export type BillingRollupGranularity =
   | 'hour'
   | 'minute';
 
+export type BotOpenSessionErrorCode =
+  | 'CLOUD_HOST_WAKE_FAILED'
+  | 'CLOUD_HOST_WAKE_IN_PROGRESS'
+  | 'CONTROLLER_NOT_FOUND'
+  | 'CONTROLLER_OFFLINE'
+  | 'HARNESS_NOT_AVAILABLE'
+  | 'WORKING_DIRECTORY_NOT_FOUND'
+  | 'WORKSPACE_READ_ONLY';
+
+export type BotRuntimeMode =
+  | 'CONTROLLER'
+  | 'HOSTED';
+
+export type BotScope =
+  | 'PROJECT'
+  | 'WORKSPACE';
+
 export type CheckpointFileChangeType =
   | 'added'
   | 'deleted'
@@ -214,6 +231,25 @@ export type ControllerType =
   | 'cloud'
   | 'github'
   | 'local';
+
+export type CreateBotInput = {
+  autoDistillMemory?: boolean | null | undefined;
+  autoWakeCloudHost?: boolean | null | undefined;
+  avatar?: string | null | undefined;
+  controllerId?: string | number | null | undefined;
+  defaultHarnessKey?: string | null | undefined;
+  defaultModeId?: string | null | undefined;
+  defaultModelId?: string | number | null | undefined;
+  description?: string | null | undefined;
+  enabledToolGroups?: Array<string> | null | undefined;
+  name: string;
+  repoWriteAcknowledged?: boolean | null | undefined;
+  runtimeMode?: BotRuntimeMode | null | undefined;
+  scope: BotScope;
+  slug: string;
+  soulMarkdown?: string | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+};
 
 export type CreateCloudHostInput = {
   createDefaultSession?: boolean | null | undefined;
@@ -617,6 +653,7 @@ export type NodeHarnessMappingInput = {
 };
 
 export type NotificationCategory =
+  | 'AUTOMATION_FAILED'
   | 'ELICITATION_REQUEST'
   | 'HARNESS_LOGIN_REQUEST'
   | 'PERMISSION_REQUEST'
@@ -753,7 +790,8 @@ export type RepoKnowledgeBaseNodeKind =
 export type RepoKnowledgeBaseSource =
   | 'DOCS'
   | 'DOCS_ROOT'
-  | 'ZAG';
+  | 'ZAG'
+  | 'ZAG_BOTS';
 
 export type RepoListState =
   | 'ALL'
@@ -831,6 +869,10 @@ export type SessionReviewStatus =
   | 'PENDING'
   | 'REJECTED';
 
+export type SessionRuntimeKind =
+  | 'ACP_CONTROLLER'
+  | 'HOSTED_TOOL_LOOP';
+
 export type SessionStatus =
   | 'connecting'
   | 'creating'
@@ -905,6 +947,23 @@ export type TodoType =
   | 'elicitation_request'
   | 'harness_login_request'
   | 'permission_request';
+
+export type UpdateBotInput = {
+  autoDistillMemory?: boolean | null | undefined;
+  autoWakeCloudHost?: boolean | null | undefined;
+  avatar?: string | null | undefined;
+  controllerId?: string | number | null | undefined;
+  defaultHarnessKey?: string | null | undefined;
+  defaultModeId?: string | null | undefined;
+  defaultModelId?: string | number | null | undefined;
+  description?: string | null | undefined;
+  enabledToolGroups?: Array<string> | null | undefined;
+  name?: string | null | undefined;
+  repoWriteAcknowledged?: boolean | null | undefined;
+  runtimeMode?: BotRuntimeMode | null | undefined;
+  soulMarkdown?: string | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+};
 
 export type UpdateCustomMcpServerInput = {
   auth?: CustomMcpAuthInput | null | undefined;
@@ -1064,6 +1123,13 @@ export type WorkgroupWorktreeScope =
   | 'GROUP_SHARED'
   | 'MEMBER_ISOLATED';
 
+export type WorkspaceBotMemoryEventAction =
+  | 'APPEND'
+  | 'CREATE'
+  | 'DISTILL'
+  | 'REVERT'
+  | 'UPDATE';
+
 export type WorkspaceType =
   | 'global'
   | 'normal';
@@ -1100,6 +1166,121 @@ export type RegenerateControllerKeyMutationVariables = Exact<{
 
 
 export type RegenerateControllerKeyMutation = { regenerateControllerKey: { rawKey: string, key: { id: string, name: string, type: ControllerType, keyPrefix: string, status: ControllerKeyStatus, rawKey: string | null, lastUsedAt: string | null, createdAt: string, updatedAt: string } } };
+
+export type BotFieldsFragment = { id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string };
+
+export type GetBotsQueryVariables = Exact<{
+  scope?: BotScope | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+}>;
+
+
+export type GetBotsQuery = { bots: Array<{ id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string }> };
+
+export type GetBotQueryVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type GetBotQuery = { bot: { id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string } | null };
+
+export type GetBotToolGroupsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GetBotToolGroupsQuery = { botToolGroups: Array<{ key: string, label: string, description: string, defaultEnabled: boolean, reserved: boolean }> };
+
+export type GetWorkspaceBotMemoryQueryVariables = Exact<{
+  botId: string | number;
+}>;
+
+
+export type GetWorkspaceBotMemoryQuery = { workspaceBotMemory: { botId: string, contentMarkdown: string, version: number, updatedAt: string } | null };
+
+export type GetWorkspaceBotMemoryEventsQueryVariables = Exact<{
+  botId: string | number;
+  limit?: number | null | undefined;
+  before?: string | number | null | undefined;
+}>;
+
+
+export type GetWorkspaceBotMemoryEventsQuery = { workspaceBotMemoryEvents: Array<{ id: string, botId: string, version: number, action: WorkspaceBotMemoryEventAction, contentMarkdown: string, actorName: string, summary: string | null, sourceSessionId: string | null, createdAt: string }> };
+
+export type GetProjectBotMemoryQueryVariables = Exact<{
+  botId: string | number;
+}>;
+
+
+export type GetProjectBotMemoryQuery = { projectBotMemory: { botId: string, contentMarkdown: string, sha256: string | null, syncedAt: string | null, isOfflineSnapshot: boolean, notice: string | null } };
+
+export type CreateBotMutationVariables = Exact<{
+  input: CreateBotInput;
+}>;
+
+
+export type CreateBotMutation = { createBot: { id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string } };
+
+export type UpdateBotMutationVariables = Exact<{
+  id: string | number;
+  input: UpdateBotInput;
+}>;
+
+
+export type UpdateBotMutation = { updateBot: { id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string } };
+
+export type DeleteBotMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type DeleteBotMutation = { deleteBot: boolean };
+
+export type BotSessionFieldsFragment = { id: string, title: string | null, status: SessionStatus, runtimeKind: SessionRuntimeKind, botId: string | null, controllerId: string | null, controllerName: string | null, acpServerType: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null };
+
+export type OpenBotSessionMutationVariables = Exact<{
+  botId: string | number;
+  forceNew?: boolean | null | undefined;
+}>;
+
+
+export type OpenBotSessionMutation = { openBotSession: { reused: boolean, errorCode: BotOpenSessionErrorCode | null, errorMessage: string | null, session: { id: string, title: string | null, status: SessionStatus, runtimeKind: SessionRuntimeKind, botId: string | null, controllerId: string | null, controllerName: string | null, acpServerType: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null } | null } };
+
+export type UpdateWorkspaceBotMemoryMutationVariables = Exact<{
+  botId: string | number;
+  contentMarkdown: string;
+  summary?: string | null | undefined;
+  expectedVersion?: number | null | undefined;
+}>;
+
+
+export type UpdateWorkspaceBotMemoryMutation = { updateWorkspaceBotMemory: { botId: string, contentMarkdown: string, version: number, updatedAt: string } };
+
+export type RevertWorkspaceBotMemoryMutationVariables = Exact<{
+  botId: string | number;
+  targetVersion: number;
+}>;
+
+
+export type RevertWorkspaceBotMemoryMutation = { revertWorkspaceBotMemory: { botId: string, contentMarkdown: string, version: number, updatedAt: string } };
+
+export type UpdateProjectBotMemoryMutationVariables = Exact<{
+  botId: string | number;
+  contentMarkdown: string;
+  expectedSha256?: string | null | undefined;
+}>;
+
+
+export type UpdateProjectBotMemoryMutation = { updateProjectBotMemory: { botId: string, contentMarkdown: string, sha256: string | null, syncedAt: string | null, isOfflineSnapshot: boolean, notice: string | null } };
+
+export type DistillBotMemoryMutationVariables = Exact<{
+  sessionId: string | number;
+  botId: string | number;
+  previewOnly?: boolean | null | undefined;
+  proposalId?: string | number | null | undefined;
+  summary?: string | null | undefined;
+}>;
+
+
+export type DistillBotMemoryMutation = { distillBotMemory: { proposalId: string | null, previewOnly: boolean, applied: boolean, target: BotScope, baseVersion: number | null, proposedContentMarkdown: string | null, diff: string | null, notice: string | null } };
 
 export type FragmentFieldsFragment = { type: FragmentType, value: string, format: FragmentFormat };
 
@@ -1171,7 +1352,7 @@ export type RepoPullRequestConnectionFieldsFragment = { page: number, perPage: n
 
 export type GitHubQueuedPromptFieldsFragment = { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> };
 
-export type GitHubCreateSessionPayloadFieldsFragment = { contextAccepted: boolean | null, code: GitHubTrackerErrorCode | null, error: string | null, session: { id: string, userId: string, controllerId: string, controllerName: string, acpServerType: string, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workingDirectoryId: string | null, createdAt: string, updatedAt: string, endedAt: string | null }, queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null };
+export type GitHubCreateSessionPayloadFieldsFragment = { contextAccepted: boolean | null, code: GitHubTrackerErrorCode | null, error: string | null, session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workingDirectoryId: string | null, createdAt: string, updatedAt: string, endedAt: string | null }, queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null };
 
 export type WorkingDirectoryGitHubRepoQueryVariables = Exact<{
   controllerId: string | number;
@@ -1240,14 +1421,14 @@ export type SessionPullRequestDetailsQuery = { sessionPullRequestDetails: { repo
 export type PrFeedbackTargetSessionsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type PrFeedbackTargetSessionsQuery = { sessions: Array<{ id: string, title: string | null, status: SessionStatus, controllerId: string, controllerName: string, workingDirectoryId: string | null, worktreeBranch: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null }> };
+export type PrFeedbackTargetSessionsQuery = { sessions: Array<{ id: string, title: string | null, status: SessionStatus, controllerId: string | null, controllerName: string | null, workingDirectoryId: string | null, worktreeBranch: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null }> };
 
 export type CreateSessionFromIssueMutationVariables = Exact<{
   input: CreateSessionFromIssueInput;
 }>;
 
 
-export type CreateSessionFromIssueMutation = { createSessionFromIssue: { contextAccepted: boolean | null, code: GitHubTrackerErrorCode | null, error: string | null, session: { id: string, userId: string, controllerId: string, controllerName: string, acpServerType: string, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workingDirectoryId: string | null, createdAt: string, updatedAt: string, endedAt: string | null }, queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null } };
+export type CreateSessionFromIssueMutation = { createSessionFromIssue: { contextAccepted: boolean | null, code: GitHubTrackerErrorCode | null, error: string | null, session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workingDirectoryId: string | null, createdAt: string, updatedAt: string, endedAt: string | null }, queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null } };
 
 export type DispatchPrFeedbackToSessionMutationVariables = Exact<{
   sessionId: string | number;
@@ -1262,7 +1443,7 @@ export type HomeWorkflowInstanceFieldsFragment = { id: string, configuredWorkflo
 export type HomeOverviewQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type HomeOverviewQuery = { homeOverview: { sessionTotalCount: number, unreadTodoCount: number, controllers: Array<{ id: string, name: string, hostname: string, type: ControllerType, status: ControllerStatus, keyId: string, version: string, lastHeartbeatAt: string | null, createdAt: string, updatedAt: string, resourceScopeCapabilities: { supported: boolean, cgroupV2: boolean, dockerProxy: boolean, platform: string | null } | null, defaultMcp: { useAllEnabled: boolean, serverIds: Array<string>, customMcpServerIds: Array<string> }, gateways: { total: number, limit: number, gateways: Array<{ id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string }> }, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, harnessKeys: Array<string>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null, defaultWorkingDirectory: string, hasDefaultWorkingDirectory: boolean, workloadInstalling: string | null, githubAccountId: string | null, workingDirectoryId: string | null, storageRestoring: boolean, storage: { id: string, name: string, sizeGi: number, status: CloudStorageStatus, usageBytes: number | null, hourlyCredits: number } | null, spec: { id: string, name: string, cpu: number, memoryGi: number, ephemeralStorageGi: number, unlimited: boolean, isPreset: boolean, hourlyCredits: number } | null, agentGearVersion: { currentVersion: string | null, latestVersion: string | null, upgradeAvailable: boolean, autoUpdateIntervalMinutes: number } } | null }>, sessions: Array<{ id: string, userId: string, controllerId: string, controllerName: string, acpServerType: string, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null }>, workingDirectories: Array<{ id: string, userId: string, controllerId: string, name: string, path: string, isEnabled: boolean, isGitRepo: boolean | null, defaultBranch: string | null, createdAt: string, updatedAt: string, worktrees: Array<{ path: string, branch: string | null, sessionCount: number, sessions: Array<{ id: string, title: string | null, status: SessionStatus, worktreePath: string | null }> }> }>, workflowInstances: Array<{ id: string, configuredWorkflowId: string | null, controllerId: string, workingDirectoryId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, resourceScopeRelation: ResourceScopeRelation | null, isolationMode: ResourceScopeIsolationMode | null, resourceUnreleased: boolean, createdAt: string, updatedAt: string, nodes: Array<{ id: string, name: string, type: WorkflowNodeType, status: WorkflowNodeStatus }>, workingDirectory: { id: string, name: string } | null, controller: { id: string, name: string } | null }>, todos: Array<{ id: string, type: TodoType, priority: TodoPriority, title: string, description: string | null, isRead: boolean, resolution: ElicitationResolution | null, resolvedAt: string | null, expiresAt: string | null, createdAt: string, data: { requestId: string, sessionId: string, toolCallId: string, toolCall: { toolCallId: string, title: string | null, kind: string | null, rawInput: unknown, locations: unknown } | null, options: Array<{ optionId: string, name: string, kind: PermissionOptionKind }> } | null, elicitationData: { requestId: string, sessionId: string, toolCallId: string | null, mode: ElicitationMode, message: string, requestedSchema: unknown, elicitationId: string | null, url: string | null } | null, harnessLoginData: { requestId: string, controllerId: string, serverType: string, trigger: string, url: string, userCode: string, expiresAt: string } | null }>, sessionReviews: Array<{ id: string, sessionId: string, sessionTitle: string | null, files: Array<string>, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null }>, configuredWorkflows: Array<{ id: string, name: string, controllerId: string, preferredIsolationMode: WorkflowIsolationPreference, sourceTemplateId: string | null, sourceTemplateVersion: number | null, sourceKind: ConfiguredWorkflowSourceKind, sourceRepoPath: string | null, sourceWorkingDirectoryId: string | null, createdBy: ResourceCreatedBy, resourceWorkspaceId: string, createdAt: string, updatedAt: string, nodes: Array<{ nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null, initNewWorktree: boolean } | null }> }>, workflowTemplates: Array<{ id: string, name: string, description: string | null, version: number, isBuiltin: boolean, createdBy: ResourceCreatedBy, resourceWorkspaceId: string | null, createdAt: string, updatedAt: string, nodes: Array<{ nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null }> }>, workspaceContext: { myWorkspaces: Array<{ id: string, name: string, type: WorkspaceType, memberCount: number, myRole: TenantRole, readOnly: boolean, createdAt: string, tenant: { id: string, name: string, type: TenantType, memberCount: number } }>, myTenants: Array<{ role: TenantRole, tenant: { id: string, name: string, type: TenantType, memberCount: number } }> } } };
+export type HomeOverviewQuery = { homeOverview: { sessionTotalCount: number, unreadTodoCount: number, controllers: Array<{ id: string, name: string, hostname: string, type: ControllerType, status: ControllerStatus, keyId: string, version: string, lastHeartbeatAt: string | null, createdAt: string, updatedAt: string, resourceScopeCapabilities: { supported: boolean, cgroupV2: boolean, dockerProxy: boolean, platform: string | null } | null, defaultMcp: { useAllEnabled: boolean, serverIds: Array<string>, customMcpServerIds: Array<string> }, gateways: { total: number, limit: number, gateways: Array<{ id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string }> }, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, harnessKeys: Array<string>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null, defaultWorkingDirectory: string, hasDefaultWorkingDirectory: boolean, workloadInstalling: string | null, githubAccountId: string | null, workingDirectoryId: string | null, storageRestoring: boolean, storage: { id: string, name: string, sizeGi: number, status: CloudStorageStatus, usageBytes: number | null, hourlyCredits: number } | null, spec: { id: string, name: string, cpu: number, memoryGi: number, ephemeralStorageGi: number, unlimited: boolean, isPreset: boolean, hourlyCredits: number } | null, agentGearVersion: { currentVersion: string | null, latestVersion: string | null, upgradeAvailable: boolean, autoUpdateIntervalMinutes: number } } | null }>, sessions: Array<{ id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, runtimeKind: SessionRuntimeKind, botId: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null }>, workingDirectories: Array<{ id: string, userId: string, controllerId: string, name: string, path: string, isEnabled: boolean, isGitRepo: boolean | null, defaultBranch: string | null, createdAt: string, updatedAt: string, worktrees: Array<{ path: string, branch: string | null, sessionCount: number, sessions: Array<{ id: string, title: string | null, status: SessionStatus, worktreePath: string | null }> }> }>, workflowInstances: Array<{ id: string, configuredWorkflowId: string | null, controllerId: string, workingDirectoryId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, resourceScopeRelation: ResourceScopeRelation | null, isolationMode: ResourceScopeIsolationMode | null, resourceUnreleased: boolean, createdAt: string, updatedAt: string, nodes: Array<{ id: string, name: string, type: WorkflowNodeType, status: WorkflowNodeStatus }>, workingDirectory: { id: string, name: string } | null, controller: { id: string, name: string } | null }>, todos: Array<{ id: string, type: TodoType, priority: TodoPriority, title: string, description: string | null, isRead: boolean, resolution: ElicitationResolution | null, resolvedAt: string | null, expiresAt: string | null, createdAt: string, data: { requestId: string, sessionId: string, toolCallId: string, toolCall: { toolCallId: string, title: string | null, kind: string | null, rawInput: unknown, locations: unknown } | null, options: Array<{ optionId: string, name: string, kind: PermissionOptionKind }> } | null, elicitationData: { requestId: string, sessionId: string, toolCallId: string | null, mode: ElicitationMode, message: string, requestedSchema: unknown, elicitationId: string | null, url: string | null } | null, harnessLoginData: { requestId: string, controllerId: string, serverType: string, trigger: string, url: string, userCode: string, expiresAt: string } | null }>, sessionReviews: Array<{ id: string, sessionId: string, sessionTitle: string | null, files: Array<string>, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null }>, configuredWorkflows: Array<{ id: string, name: string, controllerId: string, preferredIsolationMode: WorkflowIsolationPreference, sourceTemplateId: string | null, sourceTemplateVersion: number | null, sourceKind: ConfiguredWorkflowSourceKind, sourceRepoPath: string | null, sourceWorkingDirectoryId: string | null, createdBy: ResourceCreatedBy, resourceWorkspaceId: string, createdAt: string, updatedAt: string, nodes: Array<{ nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null, initNewWorktree: boolean } | null }> }>, workflowTemplates: Array<{ id: string, name: string, description: string | null, version: number, isBuiltin: boolean, createdBy: ResourceCreatedBy, resourceWorkspaceId: string | null, createdAt: string, updatedAt: string, nodes: Array<{ nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null }> }>, workspaceContext: { myWorkspaces: Array<{ id: string, name: string, type: WorkspaceType, memberCount: number, myRole: TenantRole, readOnly: boolean, createdAt: string, tenant: { id: string, name: string, type: TenantType, memberCount: number } }>, myTenants: Array<{ role: TenantRole, tenant: { id: string, name: string, type: TenantType, memberCount: number } }> } } };
 
 export type KnowledgeBaseAccessFieldsFragment = { canRead: boolean, canCreate: boolean, canUpdate: boolean, canDelete: boolean, canManage: boolean };
 
@@ -1479,21 +1660,21 @@ export type CreateSessionMutationVariables = Exact<{
 }>;
 
 
-export type CreateSessionMutation = { createSession: { session: { id: string, userId: string, controllerId: string, controllerName: string, acpServerType: string, status: SessionStatus, externalSessionId: string | null, cwd: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null } } };
+export type CreateSessionMutation = { createSession: { session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, status: SessionStatus, externalSessionId: string | null, cwd: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null } } };
 
 export type ForkSessionMutationVariables = Exact<{
   input: ForkSessionInput;
 }>;
 
 
-export type ForkSessionMutation = { forkSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string, acpServerType: string, forkedFromSessionId: string | null } } };
+export type ForkSessionMutation = { forkSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string | null, acpServerType: string | null, forkedFromSessionId: string | null } } };
 
 export type HandoffSessionMutationVariables = Exact<{
   input: HandoffSessionInput;
 }>;
 
 
-export type HandoffSessionMutation = { handoffSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string, acpServerType: string, cwd: string | null, worktreePath: string | null, handedOffFromSessionId: string | null } } };
+export type HandoffSessionMutation = { handoffSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string | null, acpServerType: string | null, cwd: string | null, worktreePath: string | null, handedOffFromSessionId: string | null } } };
 
 export type UpdateSessionTitleMutationVariables = Exact<{
   input: UpdateSessionTitleInput;
@@ -2397,24 +2578,24 @@ export type GetSessionCapabilitySnapshotsQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionCapabilitySnapshotsQuery = { sessions: Array<{ id: string, controllerId: string, acpServerType: string, updatedAt: string, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, agentCapabilities: { protocolVersion: number | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null }> };
+export type GetSessionCapabilitySnapshotsQuery = { sessions: Array<{ id: string, controllerId: string | null, acpServerType: string | null, updatedAt: string, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, agentCapabilities: { protocolVersion: number | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null }> };
 
 export type GetSessionsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type GetSessionsQuery = { sessions: Array<{ id: string, userId: string, controllerId: string, controllerName: string, acpServerType: string, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null }> };
+export type GetSessionsQuery = { sessions: Array<{ id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, runtimeKind: SessionRuntimeKind, botId: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null }> };
 
 export type GetArchivedSessionsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type GetArchivedSessionsQuery = { sessions: Array<{ id: string, userId: string, controllerId: string, controllerName: string, acpServerType: string, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null }> };
+export type GetArchivedSessionsQuery = { sessions: Array<{ id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, runtimeKind: SessionRuntimeKind, botId: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null }> };
 
 export type GetSessionQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: string, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, handedOffFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, workgroupInstanceId: string | null, workgroupMemberId: string | null, workingDirectoryId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, ptyAvailable: boolean, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
+export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, controllerType: ControllerType | null, acpServerType: string | null, runtimeKind: SessionRuntimeKind, botId: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, handedOffFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, workgroupInstanceId: string | null, workgroupMemberId: string | null, workingDirectoryId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, ptyAvailable: boolean, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
 
 export type GetQueuedPromptQueryVariables = Exact<{
   sessionId: string | number;

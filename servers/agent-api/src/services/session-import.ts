@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Session } from '../models/session.js';
+import { Session, normalizeSessionRuntimeKind } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
@@ -11,6 +11,7 @@ import { legacyFindOneWorkingDirectory } from './working-directory-compat.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { sessionService } from './session.js';
+import { isBotSessionOwnedBy } from './bot/session-ownership.js';
 
 // 非 ended 的会话可能仍有存活（或即将拉起）的 ACP 进程：
 // 删除前必须委托 sessionService.delete 走 acp:stop + ack 生命周期，否则进程泄漏
@@ -116,13 +117,23 @@ export class SessionImportService {
     syncAgent: boolean = true,
   ): Promise<DeleteHistorySessionResult> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) });
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session as unknown as Record<string, unknown>, userId)) {
       throw new Error('Session not found');
     }
 
     const sessionStatus = (session as unknown as { status?: string }).status;
     if (sessionStatus === 'running') {
       throw new Error(`Cannot delete session in 'running' status; stop the session before deleting`);
+    }
+
+    // 托管会话无控制器历史会话可同步；委托 sessionService.delete 统一收口（吊销 Key/清理消息/广播）
+    if (
+      normalizeSessionRuntimeKind((session as unknown as { runtimeKind?: string | null }).runtimeKind) ===
+      'HOSTED_TOOL_LOOP'
+    ) {
+      const deleted = await sessionService.delete(sessionId, userId);
+      if (!deleted) throw new Error('Session not found');
+      return { success: true, syncedToAgent: false, error: null };
     }
 
     const record = session as unknown as {
@@ -135,7 +146,11 @@ export class SessionImportService {
     if (sessionStatus && LIVE_SESSION_STATUSES.includes(sessionStatus)) {
       // 存活会话：委托 sessionService.delete（acp:stop + 等 ack + worktree 清理 +
       // MCP endpoint 撤销 + 删库删消息），否则 ACP 进程会被保留
-      await sessionService.delete(sessionId, userId);
+      const deleted = await sessionService.delete(sessionId, userId);
+      if (!deleted) {
+        // 删除未生效时不得继续向控制器发送历史会话删除命令
+        throw new Error('Session not found');
+      }
     } else {
       await Session.deleteOne({ _id: sessionId, ...actorFilter(userId) });
       await AcpMessage.deleteMany({ sessionId });

@@ -26,6 +26,7 @@ import { internalModelConfigRouter } from './routes/internal-model-config.js';
 import { internalHarnessRegistryRouter } from './routes/internal-harness-registry.js';
 import { eventCallbackRouter } from './routes/event-callback.js';
 import { githubWebhookRouter } from './routes/github-webhook.js';
+import { automationWebhookRouter } from './routes/automation-webhook.js';
 import { authOauthRouter } from './routes/auth-oauth.js';
 import { runMigrations, type Migration } from './migrations/runner.js';
 import * as migration001 from './migrations/001-unify-content-format.js';
@@ -80,6 +81,8 @@ import * as migration045ResourceScopeIndexes from './migrations/045-resource-sco
 import * as migration049CloudHostCloudStorageQueryIndexes from './migrations/049-cloud-host-cloud-storage-query-indexes.js';
 import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-cloud-host-setup-github-running-index.js';
 import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
+import * as migration052AutomationIndexes from './migrations/052-automation-indexes.js';
+import * as migration052BotIndexes from './migrations/052-bot-indexes.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -93,6 +96,8 @@ import { scheduleCloudStorageReconcile } from './services/cloud-storage-service.
 import { startCloudHostReconciler } from './services/cloud-host-reconciler.js';
 import { startAgentGearVersionRefresh } from './services/agent-gear-version.js';
 import { startSessionReviewSweeper } from './services/session-review-sweeper.js';
+import { ensureBotRuntimeWired } from './services/bot/bootstrap.js';
+import { hostedRunner } from './services/bot/hosted-runner.js';
 import { valutService } from './services/valut-service.js';
 import { permissionSubscriberService } from './services/permission-subscriber.js';
 import { elicitationSubscriberService } from './services/elicitation-subscriber.js';
@@ -117,6 +122,7 @@ import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
 import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 import { startWorkgroupSessionResumeHook } from './services/workgroup/service.js';
 import { startWorkgroupIdleDetector } from './services/workgroup/member-idle-detector.js';
+import { automationCronScheduler } from './services/automation/cron-scheduler.js';
 
 const app = express();
 
@@ -131,6 +137,7 @@ app.use(cookieParser());
 // 事件回调需读取原始报文验签：必须在全局 express.json() 之前挂载
 app.use('/api', eventCallbackRouter);
 app.use('/api', githubWebhookRouter);
+app.use('/api', automationWebhookRouter);
 // 图片提示词片段（合计 ≤10MB，base64 ≈13.4MB）需要放宽 body 上限（裁决 8 / F22）；
 // webhook/事件回调路由在其之前挂载、读原始报文验签，不受影响。
 app.use(express.json({ limit: '20mb' }));
@@ -311,9 +318,18 @@ async function start() {
       migration049CloudHostCloudStorageQueryIndexes,
       migration050CloudHostSetupGithubRunningIndex,
       migration051WorkflowConcurrencyIndexes,
+      migration052AutomationIndexes,
+      migration052BotIndexes,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
+  }
+
+  // 自动化 Cron 调度器：迁移完成后启动（AUTOMATION_CRON_POLL_INTERVAL_MS=0 时禁用）
+  try {
+    automationCronScheduler.start();
+  } catch (err) {
+    logger.warn({ component: 'automation-cron', err }, 'automation cron scheduler start failed');
   }
 
   // 工作流并发调度运行时：启动对账（无条件回收残留预约/修复异常/补调度）→ 周期对账定时器
@@ -321,6 +337,15 @@ async function start() {
     await startWorkflowConcurrencyRuntime();
   } catch (err) {
     logger.warn({ component: 'workflow-concurrency-runtime', err }, 'workflow concurrency runtime start failed');
+  }
+
+  // 常驻 Bot 运行时装配与崩溃遗留托管会话对账
+  try {
+    ensureBotRuntimeWired();
+    hostedRunner.ensureSubscriptions();
+    await hostedRunner.reconcileStaleHostedSessions();
+  } catch (err) {
+    logger.warn({ component: 'bot-hosted-runner', err }, 'hosted runner startup reconcile failed');
   }
 
   // 第三方登录配置自检（D1/D14）：存在启用中的 provider 且加密键/对外地址为缺省值时仅告警，不阻塞启动。
@@ -442,6 +467,15 @@ async function start() {
   } catch (err) {
     logger.warn({ err }, 'Redis not available');
   }
+
+  process.once('SIGTERM', () => {
+    automationCronScheduler.stop();
+    process.exit(0);
+  });
+  process.once('SIGINT', () => {
+    automationCronScheduler.stop();
+    process.exit(0);
+  });
 
   app.listen(config.port, () => {
     logger.info({ port: config.port }, 'Agent Gear API running');

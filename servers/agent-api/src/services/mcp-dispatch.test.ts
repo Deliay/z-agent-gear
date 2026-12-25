@@ -60,31 +60,37 @@ vi.mock('./workflow/tool-handlers.js', () => ({
 vi.mock('./workflow/admin-tools.js', () => ({
   handleAdminPlatformMcpRequest: vi.fn(),
   ADMIN_PLATFORM_SERVER_NAME: 'agent-workflow-admin-tools',
+  ensureAdminToolsServer: vi.fn(),
 }));
 
 vi.mock('./valut-tools.js', () => ({
   handleValutToolsMcpRequest: vi.fn(),
   VALUT_TOOLS_SERVER_NAME: 'agent-valut-tools',
+  ensureValutToolsServer: vi.fn(),
 }));
 
 vi.mock('./custom-tools-mcp.js', () => ({
   handleCustomToolsMcpRequest: vi.fn(),
   CUSTOM_TOOLS_SERVER_NAME: 'agent-custom-tools',
+  ensureCustomToolsServer: vi.fn(),
 }));
 
 vi.mock('./knowledge-base-tools.js', () => ({
   handleKnowledgeBaseToolsMcpRequest: vi.fn(),
   KNOWLEDGE_BASE_TOOLS_SERVER_NAME: 'agent-knowledge-base-tools',
+  ensureKnowledgeBaseToolsServer: vi.fn(),
 }));
 
 vi.mock('./gateway-tools.js', () => ({
   handleGatewayToolsMcpRequest: vi.fn(),
   GATEWAY_TOOLS_SERVER_NAME: 'agent-gateway-tools',
+  ensureGatewayToolsServer: vi.fn(),
 }));
 
 vi.mock('./session-preview-tools.js', () => ({
   handleSessionPreviewToolRequest: vi.fn(),
   SESSION_PREVIEW_TOOLS_SERVER_NAME: 'agent-session-preview-tools',
+  ensureSessionPreviewToolsServer: vi.fn(),
 }));
 
 vi.mock('./workspace-service.js', () => ({

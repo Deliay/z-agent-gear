@@ -5,6 +5,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { actorFilter } from './workspace-context.js';
+import { isBotSessionOwnedBy } from './bot/session-ownership.js';
 
 /** 认证结果轮询口径（D2：500ms × 120 = 60s 上限，覆盖终端登录/第三方授权等人工操作） */
 export const AUTH_POLL_INTERVAL_MS = 500;
@@ -121,7 +122,7 @@ export class SessionAuthService {
 
   private async assertSession(userId: string, sessionId: string): Promise<{ controllerId: unknown }> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session as unknown as Record<string, unknown>, userId)) {
       throw new GraphQLError(SESSION_NOT_FOUND_ERROR);
     }
     return session as { controllerId: unknown };

@@ -305,18 +305,28 @@ export const sessionTypeDefs = `#graphql
     expiresAt: String!
   }
 
+  enum SessionRuntimeKind {
+    ACP_CONTROLLER
+    HOSTED_TOOL_LOOP
+  }
+
   type Session {
     id: ID!
     # 工作目录 id（原 DB 字段 controllerWorkspaceId；租户工作区仍为 workspaceId）
     workingDirectoryId: ID
     userId: ID!
-    controllerId: ID!
-    controllerName: String!
+    # 运行时类型；存量 ACP 会话读侧归一为 ACP_CONTROLLER
+    runtimeKind: SessionRuntimeKind!
+    # 归属 Bot（Bot 会话才有；普通会话为 null）
+    botId: ID
+    # 托管会话无控制器：controllerId / controllerName / acpServerType 对 HOSTED_TOOL_LOOP 为 null
+    controllerId: ID
+    controllerName: String
     # 控制器类型；软删除云容器的 Controller 可能不在列表结果中，会话详情以此判定只读
     controllerType: ControllerType
     # 会话所属云容器（含已软删除留档）；普通主机/不存在时为 null
     cloudHost: CloudHost
-    acpServerType: String!
+    acpServerType: String
     status: SessionStatus!
     title: String
     externalSessionId: String

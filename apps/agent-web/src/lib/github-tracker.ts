@@ -375,8 +375,8 @@ export interface PrTargetSession {
   id: string
   title: string | null
   status: string
-  controllerId: string
-  controllerName: string
+  controllerId: string | null
+  controllerName: string | null
   workingDirectoryId: string | null
   worktreeBranch: string | null
   archived: boolean

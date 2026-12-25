@@ -20,6 +20,8 @@ export const REPO_KNOWLEDGE_BASE_SOURCES = [
   { source: 'docs', subdir: 'docs/knowledges' },
   // 仓库 docs/ 的一层文件夹（跳过既有 docs/knowledges 容器目录）
   { source: 'docs-root', subdir: 'docs', excludeFolders: ['knowledges'] },
+  // 项目 Bot 人设与记忆（只读来源，无需 knowledge-base.json）
+  { source: 'zag-bots', subdir: '.zag/bots', mode: 'zag-bots' },
 ] as const;
 
 export type RepoKnowledgeBaseSource = (typeof REPO_KNOWLEDGE_BASE_SOURCES)[number]['source'];
@@ -194,11 +196,90 @@ async function scanKnowledgeBase(
   return { folder, schema, documents, truncated: collected.truncated };
 }
 
+function extractFirstH1(markdown: string): string | null {
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const match = rawLine.match(/^#\s+(.+?)\s*$/);
+    if (match && match[1]) return match[1].trim();
+  }
+  return null;
+}
+
+async function scanZagBotKnowledgeBase(
+  sourceDir: string,
+  folder: string,
+): Promise<KnowledgeBaseEntry> {
+  const baseDir = join(sourceDir, folder);
+  const soulPath = join(baseDir, 'SOUL.md');
+  const memoryPath = join(baseDir, 'MEMORY.md');
+
+  let hasSoul = false;
+  let hasMemory = false;
+  try {
+    const s = await stat(soulPath);
+    hasSoul = s.isFile();
+  } catch {
+    // missing
+  }
+  try {
+    const m = await stat(memoryPath);
+    hasMemory = m.isFile();
+  } catch {
+    // missing
+  }
+  if (!hasSoul && !hasMemory) {
+    return { folder };
+  }
+
+  let displayName = folder;
+  if (hasSoul) {
+    try {
+      const s = await stat(soulPath);
+      if (s.size <= MAX_FILE_BYTES) {
+        const soulContent = await readFile(soulPath, 'utf8');
+        const h1 = extractFirstH1(soulContent);
+        if (h1) displayName = h1;
+      }
+    } catch {
+      // fall back to folder slug
+    }
+  }
+
+  const schema = JSON.stringify({
+    name: displayName,
+    description: '项目 Bot 人设与长期记忆（仓库 `.zag/bots/` 只读来源）',
+  });
+
+  const collected = await collectMarkdownFiles(baseDir);
+  const candidates = collected.files.sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+  const documents: KnowledgeBaseDocumentFile[] = [];
+  for (const candidate of candidates) {
+    try {
+      const info = await stat(candidate.fullPath);
+      if (info.size > MAX_FILE_BYTES) {
+        documents.push({ path: candidate.relPath, error: 'file too large' });
+        continue;
+      }
+      const content = await readFile(candidate.fullPath, 'utf8');
+      if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) {
+        documents.push({ path: candidate.relPath, error: 'file too large' });
+        continue;
+      }
+      documents.push({ path: candidate.relPath, content });
+    } catch (err) {
+      documents.push({ path: candidate.relPath, error: mapFileError(err) });
+    }
+  }
+
+  return { folder, schema, documents, truncated: collected.truncated };
+}
+
 async function scanSource(
   workspacePath: string,
   source: RepoKnowledgeBaseSource,
   subdir: string,
   excludeFolders: readonly string[] = [],
+  mode?: 'zag-bots',
 ): Promise<KnowledgeBaseSourceResult | null> {
   const sourceDir = resolve(workspacePath, subdir);
 
@@ -242,8 +323,10 @@ async function scanSource(
 
   const knowledgeBases: KnowledgeBaseEntry[] = [];
   for (const folder of folders) {
-    const entry = await scanKnowledgeBase(sourceDir, folder);
-    // 未识别为知识库（无 knowledge-base.json）的文件夹不输出
+    const entry = mode === 'zag-bots'
+      ? await scanZagBotKnowledgeBase(sourceDir, folder)
+      : await scanKnowledgeBase(sourceDir, folder);
+    // 未识别为知识库的文件夹不输出
     if (entry.schema === undefined && entry.error === undefined) continue;
     if (entry.truncated) truncated = true;
     knowledgeBases.push(entry);
@@ -269,6 +352,7 @@ export async function scanKnowledgeBases(
       item.source,
       item.subdir,
       'excludeFolders' in item ? item.excludeFolders : [],
+      'mode' in item ? item.mode : undefined,
     );
     if (!result) {
       return { success: false, sources: [], truncated: false, error: 'permission denied' };

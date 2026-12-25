@@ -36,6 +36,10 @@ export const WORKSPACE_ID_COLLECTIONS: readonly WorkspaceIdCollection[] = [
   { collection: 'workflowtemplates', model: 'WorkflowTemplate', field: 'resourceWorkspaceId', customOnly: true },
   { collection: 'githubaccounts', model: 'GitHubAccount', field: 'workspaceId', idType: 'string' },
   { collection: 'user_commit_settings', model: 'UserCommitSetting', field: 'workspaceId', idType: 'string' },
+  // 常驻 Bot（#889）：三集合注册（历史迁移在已有环境为 no-op；索引由迁移 052 兜底）
+  { collection: 'bots', model: 'Bot', field: 'workspaceId' },
+  { collection: 'workspacebotmemories', model: 'WorkspaceBotMemory', field: 'workspaceId' },
+  { collection: 'workspacebotmemoryevents', model: 'WorkspaceBotMemoryEvent', field: 'workspaceId' },
 ];
 
 /**

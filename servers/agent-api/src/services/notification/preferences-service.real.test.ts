@@ -37,9 +37,9 @@ beforeEach(async () => {
 });
 
 describe('NotificationPreferencesService（T-NTM2 / D22）', () => {
-  it('无文档返回默认值且不落库（9 类全开、免打扰关、抑制 DELAY）', async () => {
+  it('无文档返回默认值且不落库（10 类全开、免打扰关、抑制 DELAY）', async () => {
     const prefs = await service.get(USER_ID, TENANT_A);
-    expect(prefs.categories).toHaveLength(9);
+    expect(prefs.categories).toHaveLength(10);
     expect(prefs.categories.every((entry) => entry.enabled)).toBe(true);
     expect(prefs.quietHours).toEqual(DEFAULT_QUIET_HOURS);
     expect(prefs.webActiveSuppression).toEqual(DEFAULT_WEB_ACTIVE_SUPPRESSION);

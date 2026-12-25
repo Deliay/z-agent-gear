@@ -75,6 +75,8 @@ describe('NotificationEventPublisher', () => {
       reviewId: null,
       workgroupId: null,
       memberSlug: null,
+      automationTriggerId: null,
+      automationRunId: null,
     });
 
     expect(redis.xadd).toHaveBeenCalledWith(

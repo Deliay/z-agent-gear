@@ -54,10 +54,10 @@ describe('NotificationSettingsService（T-NTS8 / T-NTG3 三分支降级）', () 
     expect(notificationPreferencesService.get).toHaveBeenCalledWith('u1', 'tenant-1');
   });
 
-  it('偏好分支异常 → 9 类全开默认值，不拖垮整页', async () => {
+  it('偏好分支异常 → 10 类全开默认值，不拖垮整页', async () => {
     vi.mocked(notificationPreferencesService.get).mockRejectedValueOnce(new Error('mongo down'));
     const result = await service.getNotificationSettings('u1');
-    expect(result.preferences.categories).toHaveLength(9);
+    expect(result.preferences.categories).toHaveLength(10);
     expect(result.preferences.categories.every((entry) => entry.enabled)).toBe(true);
     expect(result.preferences.quietHours).toEqual(DEFAULT_QUIET_HOURS);
   });

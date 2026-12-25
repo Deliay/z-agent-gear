@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  Bot,
   CircleDollarSign,
   Command,
   GitBranch,
@@ -46,6 +47,7 @@ const DOMAIN_ITEMS: Array<{
   icon: typeof MessageSquare;
 }> = [
   { key: 'sessions', label: '会话', icon: MessageSquare },
+  { key: 'bots', label: 'Bot', icon: Bot },
   { key: 'workflows', label: '工作流', icon: GitBranch },
   { key: 'workgroups', label: '工作组', icon: Users },
   { key: 'knowledgeBases', label: '知识库', icon: BookOpen },
@@ -74,6 +76,7 @@ function resolveActiveRailKey(
   if (pathname.startsWith('/billing')) return 'billing';
   if (pathname.startsWith('/settings')) return 'settings';
   if (pathname.startsWith('/sessions')) return 'sessions';
+  if (pathname.startsWith('/bots')) return 'bots';
   if (pathname.startsWith('/workflows')) return 'workflows';
   if (pathname.startsWith('/workgroups')) return 'workgroups';
   if (pathname.startsWith('/knowledge-bases')) return 'knowledgeBases';

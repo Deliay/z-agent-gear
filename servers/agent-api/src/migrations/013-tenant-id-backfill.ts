@@ -79,6 +79,10 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   // 个人访问令牌（PAT，#728）：集合矩阵注册；迁移 013 的存量回填对新集合为 no-op
   // （创建路径由 applyTenantScope 直接写入 tenantId）
   { collection: 'personalaccesstokens', model: 'PersonalAccessToken' },
+  // 常驻 Bot（#889）：三集合注册；存量回填为 no-op，{tenantId:1} 由迁移 052 兜底创建
+  { collection: 'bots', model: 'Bot' },
+  { collection: 'workspacebotmemories', model: 'WorkspaceBotMemory' },
+  { collection: 'workspacebotmemoryevents', model: 'WorkspaceBotMemoryEvent' },
 ];
 
 /**

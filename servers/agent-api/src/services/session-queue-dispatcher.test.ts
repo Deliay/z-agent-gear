@@ -13,6 +13,8 @@ vi.mock('../models/session.js', () => ({
   Session: {
     findById: vi.fn(),
   },
+  normalizeSessionRuntimeKind: (raw: unknown) =>
+    raw === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
 }));
 
 vi.mock('../models/acp-message.js', () => ({
