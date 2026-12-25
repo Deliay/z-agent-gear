@@ -4232,8 +4232,21 @@ describe('SessionService.addMessage 托管会话标题窄写边界', () => {
     vi.mocked(AcpMessage.countDocuments).mockResolvedValue(1 as never);
   });
 
-  it('T-BOT-MSG1: 全局只读 developer 的 HOSTED 会话首条消息标题更新经由 SessionStoreContext', async () => {
-    const readOnlyContext = {
+  /** 模拟真实 Mongoose 惰性 Query：`.then` 触发时读取当前 ALS 上下文（而非创建 Query 时）。 */
+  function lazyQuery(onThen: () => void) {
+    return {
+      then<TResult1 = unknown, TResult2 = never>(
+        onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+      ) {
+        onThen();
+        return Promise.resolve({}).then(onfulfilled, onrejected);
+      },
+    };
+  }
+
+  function readOnlyWorkspaceContext() {
+    return {
       id: 'ws-global',
       tenantId: 'tenant-1',
       type: 'global' as const,
@@ -4241,19 +4254,25 @@ describe('SessionService.addMessage 托管会话标题窄写边界', () => {
       readOnly: true,
       globalWorkspaceId: 'ws-global',
     };
-    const systemContext = {
-      ...readOnlyContext,
+  }
+
+  function systemWorkspaceContext() {
+    return {
+      ...readOnlyWorkspaceContext(),
       role: 'admin' as const,
       readOnly: false,
     };
-    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext').mockResolvedValue(systemContext);
-    const readOnlyFlags: boolean[] = [];
-    vi.mocked(Session.findByIdAndUpdate).mockImplementation((async () => {
-      readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly));
-      return {};
-    }) as never);
+  }
 
-    await runWithWorkspace(readOnlyContext, () =>
+  it('T-BOT-MSG1: 全局只读 developer 的 HOSTED 会话首条消息标题更新经由 SessionStoreContext（惰性 Query 在上下文内执行）', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
+      .mockResolvedValue(systemWorkspaceContext());
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.findByIdAndUpdate).mockReturnValue(
+      lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
+    );
+
+    await runWithWorkspace(readOnlyWorkspaceContext(), () =>
       sessionService.addMessage(
         'sess-1',
         { direction: 'input', type: 'text', content: '只读工作区对话' },
@@ -4279,6 +4298,56 @@ describe('SessionService.addMessage 托管会话标题窄写边界', () => {
 
     expect(spy).not.toHaveBeenCalled();
     expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: '普通会话' });
+    spy.mockRestore();
+  });
+
+  it('T-BOT-MSG3: 全局只读 developer 归档 HOSTED 会话的惰性 updateOne Query 在 SessionStoreContext 内执行', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
+      .mockResolvedValue(systemWorkspaceContext());
+    const hostedSession = mockSessionDoc({
+      runtimeKind: 'HOSTED_TOOL_LOOP',
+      workspaceId: oid('ws-global'),
+      botId: oid('bot-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(hostedSession));
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.updateOne).mockReturnValue(
+      lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
+    );
+
+    await runWithWorkspace(readOnlyWorkspaceContext(), () =>
+      sessionService.setArchived('user-1', 'sess-1', true),
+    );
+
+    expect(Session.updateOne).toHaveBeenCalledWith(
+      { _id: 'sess-1' },
+      { $set: { archivedAt: expect.any(Date) } },
+    );
+    expect(readOnlyFlags).toEqual([false]);
+    spy.mockRestore();
+  });
+
+  it('T-BOT-MSG4: 全局只读 developer 关闭 HOSTED 会话的惰性 findOneAndUpdate Query 在 SessionStoreContext 内执行', async () => {
+    const spy = vi.spyOn(workspaceService, 'systemWorkspaceContext')
+      .mockResolvedValue(systemWorkspaceContext());
+    const hostedSession = mockSessionDoc({
+      runtimeKind: 'HOSTED_TOOL_LOOP',
+      workspaceId: oid('ws-global'),
+      botId: oid('bot-1'),
+      status: 'idling',
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(hostedSession));
+    const readOnlyFlags: boolean[] = [];
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue(
+      lazyQuery(() => readOnlyFlags.push(Boolean(getWorkspaceContext()?.readOnly))) as never,
+    );
+
+    const closed = await runWithWorkspace(readOnlyWorkspaceContext(), () =>
+      sessionService.close('sess-1', 'user-1'),
+    );
+
+    expect(closed).toBe(true);
+    expect(readOnlyFlags).toEqual([false]);
     spy.mockRestore();
   });
 });

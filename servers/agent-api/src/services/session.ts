@@ -485,13 +485,14 @@ export class SessionService {
     if (session.workgroupInstanceId != null) {
       throw new Error('ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED');
     }
-    const updateFn = () =>
-      Session.updateOne(
+    const updateFn = async () => {
+      await Session.updateOne(
         { _id: id, ...actorFilter(userId) },
         { $set: { archivedAt: archived ? new Date() : null } },
       );
+    };
     if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' && session.workspaceId) {
-      await runWithSessionStoreContext(String(session.workspaceId), () => updateFn());
+      await runWithSessionStoreContext(String(session.workspaceId), updateFn);
     } else {
       await updateFn();
     }
@@ -1197,7 +1198,7 @@ export class SessionService {
     title?: string;
   }): Promise<Record<string, unknown>> {
     const doc = await runWithSessionStoreContext(params.workspaceId, async () => {
-      return Session.create({
+      return await Session.create({
         userId: params.userId,
         tenantId: params.tenantId,
         workspaceId: params.workspaceId,
@@ -1516,7 +1517,9 @@ export class SessionService {
 
     session.title = title;
     if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' && session.workspaceId) {
-      await runWithSessionStoreContext(String(session.workspaceId), () => session.save());
+      await runWithSessionStoreContext(String(session.workspaceId), async () => {
+        await session.save();
+      });
       return { session: this.mapSession(session.toObject()), syncedToAgent: false };
     }
     await session.save();
@@ -1896,8 +1899,8 @@ export class SessionService {
 
     if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
       const wsId = session.workspaceId ? String(session.workspaceId) : '';
-      const doClose = () =>
-        Session.findOneAndUpdate(
+      const doClose = async () =>
+        await Session.findOneAndUpdate(
           { _id: id, ...actorFilter(userId) },
           { status: 'ended', endedAt: new Date() },
         );
@@ -2158,9 +2161,9 @@ export class SessionService {
       const wsId = session.workspaceId ? String(session.workspaceId) : '';
       const doDelete = async () => {
         await Promise.allSettled([
-          AcpMessage.deleteMany({ sessionId: id }),
-          SessionQueuedPrompt.deleteMany({ sessionId: id }),
-          SessionInteraction.deleteMany({ sessionId: id }),
+          (async () => { await AcpMessage.deleteMany({ sessionId: id }); })(),
+          (async () => { await SessionQueuedPrompt.deleteMany({ sessionId: id }); })(),
+          (async () => { await SessionInteraction.deleteMany({ sessionId: id }); })(),
           sessionReviewService.cancelBySession(id, 'session_closed').catch(() => undefined),
         ]);
         await Session.deleteOne({ _id: id, ...actorFilter(userId) });
@@ -2608,7 +2611,9 @@ export class SessionService {
         if (title.length > 50) {
           title = title.slice(0, 50) + '...';
         }
-        const updateTitle = () => Session.findByIdAndUpdate(sessionId, { title });
+        const updateTitle = async () => {
+          await Session.findByIdAndUpdate(sessionId, { title });
+        };
         // 托管 Bot 会话的标题元数据写入属于 SessionStoreContext 窄写边界；
         // 全局只读 developer 也允许自己的托管会话正常对话，不能用只读上下文直接写 Session。
         if (

@@ -465,8 +465,8 @@ export class HostedRunner {
       return;
     }
 
-    const casSession = await runWithSessionStoreContext(workspaceId, () =>
-      Session.findOneAndUpdate(
+    const casSession = await runWithSessionStoreContext(workspaceId, async () =>
+      await Session.findOneAndUpdate(
         { _id: sessionId, runtimeKind: 'HOSTED_TOOL_LOOP', status: 'idling' },
         { $set: { status: 'running' } },
         { returnDocument: 'after', lean: true },
@@ -887,8 +887,8 @@ export class HostedRunner {
         await billing.revokeApiKeyById(billingApiKeyId).catch(() => undefined);
       }
 
-      const reverted = await runWithSessionStoreContext(workspaceId, () =>
-        Session.updateOne(
+      const reverted = await runWithSessionStoreContext(workspaceId, async () =>
+        await Session.updateOne(
           { _id: sessionId, runtimeKind: 'HOSTED_TOOL_LOOP', status: 'running' },
           { $set: { status: 'idling' } },
         ),
@@ -935,8 +935,8 @@ export class HostedRunner {
       const sid = String(s._id);
       const wsId = String(s.workspaceId ?? '');
       const res = wsId
-        ? await runWithSessionStoreContext(wsId, () =>
-            Session.updateOne(
+        ? await runWithSessionStoreContext(wsId, async () =>
+            await Session.updateOne(
               { _id: s._id, runtimeKind: 'HOSTED_TOOL_LOOP', status: 'running' },
               { $set: { status: 'idling' } },
             ),

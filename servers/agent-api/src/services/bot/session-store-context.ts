@@ -9,8 +9,10 @@ export { assertBotSessionOwned, isBotSessionOwnedBy } from './session-ownership.
  */
 export async function runWithSessionStoreContext<T>(
   workspaceId: string,
-  fn: () => Promise<T>,
+  fn: () => Promise<T> | T,
 ): Promise<T> {
   const sysContext = await workspaceService.systemWorkspaceContext(workspaceId);
-  return runWithWorkspace(sysContext, fn);
+  // 关键：在存储物化上下文中 await 回调结果。Mongoose Query 是惰性 thenable，
+  // 若只同步调用 fn 后把 Query 交给外层 await，pre hooks 会在上下文退出后执行而丢失 sysContext。
+  return runWithWorkspace(sysContext, async () => await fn());
 }
