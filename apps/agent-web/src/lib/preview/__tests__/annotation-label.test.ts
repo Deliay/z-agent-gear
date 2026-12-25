@@ -24,4 +24,24 @@ describe('annotation-label（T-RVDP22）', () => {
     expect(annotationAnchorLabel(null)).toBe('位置');
     expect(annotationAnchorLabel({ kind: 'unknown' } as never)).toBe('位置');
   });
+
+  it('app 元素锚点：摘要优先 tagName + #id / 首类名，title 保留完整 selector', () => {
+    const base = {
+      kind: 'app' as const,
+      selector: 'main > section#orders > button.btn-primary.foo',
+      tagName: 'button',
+      id: '',
+      classes: ['btn-primary', 'foo'],
+      textSnippet: '保存',
+      outerHtmlSnippet: '<button class="btn-primary foo">保存</button>',
+      computedStyles: {},
+      boundingRect: null,
+      routeUrl: '/orders',
+    };
+    expect(annotationAnchorLabel({ ...base, id: 'save' })).toBe('button#save');
+    expect(annotationAnchorLabel({ ...base, id: '', classes: ['btn-primary'] })).toBe('button.btn-primary');
+    expect(annotationAnchorLabel(base)).toBe('button.btn-primary');
+    expect(annotationAnchorLabel({ ...base, tagName: '', classes: [], selector: '#only-selector' })).toBe('#only-selector');
+    expect(annotationAnchorTitle({ ...base, id: 'save' })).toBe('main > section#orders > button.btn-primary.foo');
+  });
 });

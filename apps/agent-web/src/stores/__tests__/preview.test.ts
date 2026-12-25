@@ -230,3 +230,74 @@ describe('reduceTabs · Git 变更页签（T-GDCW1）', () => {
     expect(state.activeTabId).toBe(state.tabs[0].id);
   });
 });
+
+describe('reduceTabs · 应用预览页签（T-APV-STORE）', () => {
+  it('openAppPreview 单例幂等打开并激活，首次默认路径 /', () => {
+    let state = reduceTabs(emptyPreviewState, {
+      type: 'openAppPreview',
+      input: { controllerId: 'ctrl-1', gatewayName: 'app-main' },
+    });
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]).toEqual({
+      id: 'tab-app',
+      kind: 'app',
+      controllerId: 'ctrl-1',
+      gatewayName: 'app-main',
+      path: '/',
+    });
+    expect(state.activeTabId).toBe('tab-app');
+
+    state = reduceTabs(state, { type: 'openFile', input: { filePath: 'a.ts', pinned: false } });
+    expect(state.activeTabId).not.toBe('tab-app');
+    state = reduceTabs(state, { type: 'openAppPreview', input: { controllerId: 'ctrl-1' } });
+    expect(state.tabs.filter((tab) => tab.kind === 'app')).toHaveLength(1);
+    expect(state.activeTabId).toBe('tab-app');
+    expect(state.tabs.find((tab) => tab.kind === 'app')).toMatchObject({ gatewayName: 'app-main', path: '/' });
+  });
+
+  it('切换控制器更新归属与显式网关/路径；同控制器未显式参数保留当前状态', () => {
+    let state = reduceTabs(emptyPreviewState, {
+      type: 'openAppPreview',
+      input: { controllerId: 'ctrl-1', gatewayName: 'app-main', path: '/orders?status=open' },
+    });
+    state = reduceTabs(state, { type: 'updateAppPreview', patch: { path: '/detail' } });
+    expect(state.tabs[0]).toMatchObject({ gatewayName: 'app-main', path: '/detail' });
+
+    state = reduceTabs(state, { type: 'openAppPreview', input: { controllerId: 'ctrl-1' } });
+    expect(state.tabs[0]).toMatchObject({ controllerId: 'ctrl-1', gatewayName: 'app-main', path: '/detail' });
+
+    state = reduceTabs(state, {
+      type: 'openAppPreview',
+      input: { controllerId: 'ctrl-2', gatewayName: 'other-app' },
+    });
+    expect(state.tabs[0]).toMatchObject({ controllerId: 'ctrl-2', gatewayName: 'other-app', path: '/' });
+  });
+
+  it('updateAppPreview 不改 id；closeTab 清理 app 页签并回退邻近 tab', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    state = reduceTabs(state, { type: 'openAppPreview', input: { controllerId: 'ctrl-1' } });
+    const before = state.tabs.find((tab) => tab.kind === 'app');
+    state = reduceTabs(state, { type: 'updateAppPreview', patch: { gatewayName: 'gw-2', path: '/x' } });
+    const after = state.tabs.find((tab) => tab.kind === 'app');
+    expect(after?.id).toBe(before?.id);
+    expect(after).toMatchObject({ gatewayName: 'gw-2', path: '/x' });
+
+    state = reduceTabs(state, { type: 'closeTab', id: 'tab-app' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['git']);
+    expect(state.activeTabId).toBe('tab-git');
+
+    // 无 app 页签时 update 幂等
+    expect(reduceTabs(state, { type: 'updateAppPreview', patch: { path: '/noop' } })).toEqual(state);
+  });
+
+  it('store API openAppPreview / updateAppPreview 驱动快照', () => {
+    const store = getPreviewStore('sess-app-store');
+    store.openAppPreview({ controllerId: 'ctrl-1', gatewayName: 'gw-1' });
+    expect(store.getSnapshot().activeTabId).toBe('tab-app');
+    store.updateAppPreview({ path: '/orders?status=open' });
+    expect(store.getSnapshot().tabs[0]).toMatchObject({ kind: 'app', path: '/orders?status=open' });
+    store.closeTab('tab-app');
+    expect(store.getSnapshot().tabs).toHaveLength(0);
+    destroyPreviewStore('sess-app-store');
+  });
+});

@@ -217,6 +217,9 @@ importers:
       graphql:
         specifier: ^16.14.0
         version: 16.14.2
+      html-to-image:
+        specifier: ^2.3.7
+        version: 2.3.7
       lucide-react:
         specifier: ^1.16.0
         version: 1.63.0(@types/react@19.3.0)(react@19.3.1)
@@ -2747,6 +2750,9 @@ packages:
   html-encoding-sniffer@6.0.0:
     resolution: {integrity: sha512-CV9TW3Y3f8/wT0BRFc1/KAVQ3TUHiXmaAb6VW9vtiMFf7SLoMd1PdAc4W3KFOFETBJUb90KatHqlsZMWV+R9Gg==}
     engines: {node: ^20.19.0 || ^22.12.0 || >=24.0.0}
+
+  html-to-image@2.3.7:
+    resolution: {integrity: sha512-NfV7eI/k7OY74EWoHKBr6xF/k9acRUTCcDhF5VtXtV1sH9zXthUDZIk9vxWYi5OyQf2v7hqzQugdtbmkaFo/yQ==}
 
   html-url-attributes@3.0.1:
     resolution: {integrity: sha512-ol6UPyBWqsrO6EJySPz2O7ZSr856WDrEzM5zMqp+FJJLGMW35cLYmmZnl0vztAZxRUoNZJFTCohfjuIJ8I4QBQ==}
@@ -7085,6 +7091,8 @@ snapshots:
       '@exodus/bytes': 1.16.0
     transitivePeerDependencies:
       - '@noble/hashes'
+
+  html-to-image@2.3.7: {}
 
   html-url-attributes@3.0.1: {}
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
 import type { ReviewComment } from '../../../lib/preview/types';
 import { annotationAnchorLabel, annotationAnchorTitle } from '../../../lib/preview/annotation-label';
@@ -19,6 +19,8 @@ export interface AnnotationListProps {
   locateFailedIds?: ReadonlySet<string>;
   collapsible?: boolean;
   emptyText?: string;
+  /** 应用预览元素批注扩展位（截图预览/降级徽标/单条取消附图） */
+  renderItemExtra?: (comment: ReviewComment) => ReactNode;
 }
 
 export function AnnotationList({
@@ -30,6 +32,7 @@ export function AnnotationList({
   locateFailedIds,
   collapsible = true,
   emptyText = '暂无批注',
+  renderItemExtra,
 }: AnnotationListProps) {
   const [expanded, setExpanded] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -126,7 +129,7 @@ export function AnnotationList({
                   <>
                     <span
                       className="mr-1 inline-block max-w-full truncate align-bottom rounded-sm bg-muted px-1 font-mono"
-                      title={annotationAnchorTitle(comment.anchor)}
+                      title={comment.anchor.kind === 'app' ? comment.anchor.selector : annotationAnchorTitle(comment.anchor)}
                     >
                       {annotationAnchorLabel(comment.anchor)}
                     </span>
@@ -145,9 +148,10 @@ export function AnnotationList({
                 return (
                   <li
                     key={comment.id}
-                    className="flex min-w-0 items-start justify-between gap-2 rounded-sm border border-border px-2 py-1 text-xs"
+                    className="flex min-w-0 flex-col gap-1 rounded-sm border border-border px-2 py-1 text-xs"
                     data-testid="annotation-item"
                   >
+                    <div className="flex min-w-0 items-start justify-between gap-2">
                     {editing ? (
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <textarea
@@ -219,6 +223,8 @@ export function AnnotationList({
                         </div>
                       </>
                     )}
+                    </div>
+                    {!editing && renderItemExtra?.(comment)}
                   </li>
                 );
               })}

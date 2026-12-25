@@ -22,6 +22,18 @@ function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
+function appAnchorSummary(anchor: Extract<ReviewAnchor, { kind: 'app' }>): string {
+  const tag = singleLine(anchor.tagName || '').toLowerCase();
+  const id = singleLine(anchor.id || '');
+  const firstClass = singleLine(anchor.classes?.[0] || '');
+  if (tag) {
+    if (id) return `${tag}#${id}`;
+    if (firstClass) return `${tag}.${firstClass}`;
+    return tag;
+  }
+  return singleLine(anchor.selector || '') || '页面元素';
+}
+
 /** 锚点完整摘要（不截断；未知 kind 降级为「位置」） */
 export function annotationAnchorTitle(anchor?: ReviewAnchor | null): string {
   if (!anchor || typeof anchor !== 'object') return '位置';
@@ -33,6 +45,7 @@ export function annotationAnchorTitle(anchor?: ReviewAnchor | null): string {
   }
   if (anchor.kind === 'html') return singleLine(anchor.selector || '') || '页面元素';
   if (anchor.kind === 'markdown') return singleLine(anchor.text || '') || '文本片段';
+  if (anchor.kind === 'app') return singleLine(anchor.selector || '') || appAnchorSummary(anchor);
   return '位置';
 }
 
@@ -41,6 +54,9 @@ export function annotationAnchorLabel(
   anchor?: ReviewAnchor | null,
   maxLength: number = ANCHOR_LABEL_MAX_LENGTH,
 ): string {
+  if (anchor && typeof anchor === 'object' && anchor.kind === 'app') {
+    return truncate(appAnchorSummary(anchor), Math.max(1, maxLength));
+  }
   return truncate(annotationAnchorTitle(anchor), Math.max(1, maxLength));
 }
 

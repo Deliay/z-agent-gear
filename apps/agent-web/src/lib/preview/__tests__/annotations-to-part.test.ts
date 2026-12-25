@@ -77,4 +77,71 @@ describe('annotations-to-part（T-ANN1~5）', () => {
     // summary 空白不产生总体意见行
     expect(annotationsToPartText({ ...batch, summary: '   ' })).toBe('[内容批注] 共 0 条（a.ts）');
   });
+
+  it('T-ANN-APP1 应用预览来源：标题含网关/路由，每条含修改说明、路由、选择器、元素概要、关键样式、代码片段', () => {
+    const appComment: ReviewComment = {
+      id: 'a1',
+      anchor: {
+        kind: 'app',
+        selector: '#main > button.btn-primary',
+        tagName: 'button',
+        id: 'save',
+        classes: ['btn-primary', 'large'],
+        textSnippet: '保存订单',
+        outerHtmlSnippet: '<button id="save" class="btn-primary">保存订单</button>',
+        computedStyles: { display: 'flex', color: 'rgb(255, 255, 255)', borderRadius: '8px' },
+        boundingRect: { x: 10, y: 20, width: 120, height: 36 },
+        routeUrl: '/orders?status=open',
+      },
+      body: '圆角改为 8px 并增大左右内边距',
+      createdAt: '2026-12-25T00:00:00Z',
+    };
+    const batch: AnnotationBatch = {
+      target: { source: 'app', gatewayName: 'app-main', routeUrl: '/orders?status=open' },
+      comments: [appComment],
+      summary: '整体适配移动端',
+    };
+    const title = annotationTitle(batch);
+    expect(title).toBe('[应用元素批注] 共 1 条（app-main · /orders?status=open）');
+    const text = annotationsToPartText(batch);
+    expect(text).toContain('1. #main > button.btn-primary（/orders?status=open）');
+    expect(text).toContain('修改说明：圆角改为 8px 并增大左右内边距');
+    expect(text).toContain('元素概要：button#save.btn-primary.large · 保存订单');
+    expect(text).toContain('关键样式：');
+    expect(text).toContain('- display: flex');
+    expect(text).toContain('- color: rgb(255, 255, 255)');
+    expect(text).toContain('```html');
+    expect(text).toContain('<button id="save" class="btn-primary">保存订单</button>');
+    expect(text).toContain('总体意见：整体适配移动端');
+  });
+
+  it('T-ANN-APP2 无总体说明/无网关/无样式时降级输出', () => {
+    const appComment: ReviewComment = {
+      id: 'a2',
+      anchor: {
+        kind: 'app',
+        selector: '#x',
+        tagName: 'div',
+        id: '',
+        classes: [],
+        textSnippet: '',
+        outerHtmlSnippet: '',
+        computedStyles: {},
+        boundingRect: null,
+        routeUrl: '/',
+      },
+      body: '调整间距',
+      createdAt: '',
+    };
+    const batch: AnnotationBatch = {
+      target: { source: 'app', routeUrl: '/' },
+      comments: [appComment],
+    };
+    expect(annotationTitle(batch)).toBe('[应用元素批注] 共 1 条（/）');
+    const text = annotationsToPartText(batch);
+    expect(text).toContain('元素概要：div');
+    expect(text).toContain('关键样式：（无）');
+    expect(text).toContain('代码片段：\n```html\n（无）\n```');
+    expect(text).not.toContain('总体意见：');
+  });
 });

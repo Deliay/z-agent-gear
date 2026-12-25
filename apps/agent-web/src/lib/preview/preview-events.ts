@@ -13,6 +13,10 @@ export const PREVIEW_EVENTS = {
   htmlNotReady: 'preview.html.not-ready',
   htmlMessageDropped: 'preview.html.message-dropped',
   locateNotFound: 'preview.locate.not-found',
+  appMessageDropped: 'preview.app.message-dropped',
+  appNotReady: 'preview.app.not-ready',
+  appScreenshotDegraded: 'preview.app.screenshot-degraded',
+  appTokenRefreshed: 'preview.app.token-refreshed',
 } as const;
 
 export type PreviewEventName = (typeof PREVIEW_EVENTS)[keyof typeof PREVIEW_EVENTS];
@@ -33,6 +37,10 @@ const EVENT_LEVELS: Record<PreviewEventName, LogLevel> = {
   [PREVIEW_EVENTS.htmlNotReady]: 'warn',
   [PREVIEW_EVENTS.htmlMessageDropped]: 'debug',
   [PREVIEW_EVENTS.locateNotFound]: 'debug',
+  [PREVIEW_EVENTS.appMessageDropped]: 'debug',
+  [PREVIEW_EVENTS.appNotReady]: 'warn',
+  [PREVIEW_EVENTS.appScreenshotDegraded]: 'info',
+  [PREVIEW_EVENTS.appTokenRefreshed]: 'debug',
 };
 
 const ALLOWED_FIELDS: ReadonlyArray<keyof PreviewEventFields> = [
