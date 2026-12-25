@@ -231,6 +231,16 @@ function resetIdleTimer(stream: WsStreamContext): void {
 }
 
 function attachWebSocket(stream: WsStreamContext): void {
+  if (stream.state !== 'pending') return;
+  if (stream.socket.destroyed || !stream.socket.readable || !stream.socket.writable) {
+    cleanupStream(stream, {
+      notifyController: true,
+      code: 1011,
+      reason: 'client_disconnected',
+      closeReason: 'socket_unavailable',
+    });
+    return;
+  }
   const wss = new WebSocketServer({
     noServer: true,
     handleProtocols: (protocols: Set<string>) => {
@@ -239,14 +249,22 @@ function attachWebSocket(stream: WsStreamContext): void {
       return protocols.has(selected) ? selected : false;
     },
   });
+  let callbackInvoked = false;
   try {
     wss.handleUpgrade(stream.req, stream.socket, stream.head, (ws) => {
-      if (stream.state === 'closed') {
+      callbackInvoked = true;
+      if (stream.state === 'closed' || stream.socket.destroyed) {
         try {
           ws.close(1001, 'stream_closed');
         } catch {
           ws.terminate();
         }
+        cleanupStream(stream, {
+          notifyController: true,
+          code: 1011,
+          reason: 'client_disconnected',
+          closeReason: 'stream_closed_before_open',
+        });
         return;
       }
       stream.ws = ws;
@@ -291,10 +309,27 @@ function attachWebSocket(stream: WsStreamContext): void {
         'gateway ws proxy established',
       );
     });
+    if (!callbackInvoked) {
+      // ws 库在 socket 已不可读写时既不抛错也不调用回调：主动兜底清理并通知 controller
+      if (!stream.socket.destroyed) {
+        rejectUpgrade(stream.socket, 502, { error: 'Bad gateway' });
+      }
+      cleanupStream(stream, {
+        notifyController: true,
+        code: 1011,
+        reason: 'upgrade_failed',
+        closeReason: 'upgrade_no_callback',
+      });
+    }
   } catch (err) {
     logger.warn({ err, streamId: stream.streamId }, 'gateway ws upgrade failed');
     rejectUpgrade(stream.socket, 502, { error: 'Bad gateway' });
-    cleanupStream(stream, { notifyController: false, closeReason: 'upgrade_failed' });
+    cleanupStream(stream, {
+      notifyController: true,
+      code: 1011,
+      reason: 'upgrade_failed',
+      closeReason: 'upgrade_failed',
+    });
   }
 }
 
@@ -316,6 +351,15 @@ function handleS2cMessage(payload: {
 
   if (payload.type === 'opened') {
     if (stream.state !== 'pending') return;
+    if (stream.socket.destroyed || !stream.socket.readable || !stream.socket.writable) {
+      cleanupStream(stream, {
+        notifyController: true,
+        code: 1011,
+        reason: 'client_disconnected',
+        closeReason: 'socket_unavailable',
+      });
+      return;
+    }
     if (stream.handshakeTimer) {
       clearTimeout(stream.handshakeTimer);
       stream.handshakeTimer = null;
@@ -418,10 +462,63 @@ export async function handleGatewayWsUpgrade(
   const gatewayName = decodeURIComponent(match[2]!);
   const subPath = '/' + (match[3] ?? '');
 
+  // 最早时机绑定原始 Upgrade socket 守卫（先于任何 await）：防止握手期间 RST 触发未捕获 error 崩溃，
+  // 并在客户端断开时立即清理 stream 且通知 controller 对称收敛（避免并发配额永久泄漏）。
+  let clientSocketGone = false;
+  let activeStream: WsStreamContext | null = null;
+  const onSocketError = (err: Error) => {
+    clientSocketGone = true;
+    logger.warn({ err, controllerId, gatewayName }, 'gateway ws upgrade socket error');
+    if (!socket.destroyed) socket.destroy();
+    if (activeStream) {
+      if (activeStream.state === 'pending') {
+        cleanupStream(activeStream, {
+          notifyController: true,
+          code: 1011,
+          reason: 'client_disconnected',
+          closeReason: 'client_socket_error',
+        });
+      } else if (
+        activeStream.state === 'open' &&
+        activeStream.ws &&
+        activeStream.ws.readyState !== WebSocket.CLOSED
+      ) {
+        // 已升级 open 态：交由 ws 库的 close 事件按真实 close code 清理，避免抢先写成 1011
+        try {
+          activeStream.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  const onSocketClose = () => {
+    clientSocketGone = true;
+    if (activeStream && activeStream.state === 'pending') {
+      cleanupStream(activeStream, {
+        notifyController: true,
+        code: 1011,
+        reason: 'client_disconnected',
+        closeReason: 'client_disconnected',
+      });
+    }
+  };
+  socket.on('error', onSocketError);
+  socket.once('close', onSocketClose);
+  const detachSocketGuard = () => {
+    socket.off('error', onSocketError);
+    socket.off('close', onSocketClose);
+  };
+  const guardClosedSocket = () => clientSocketGone || Boolean(socket.destroyed);
+
   const remainingQuery = stripInternalQuery(getRawQueryString(rawUrl));
   const upstreamPath = remainingQuery ? `${subPath}?${remainingQuery}` : subPath;
 
   const user = await authenticateGatewayRequest(req);
+  if (guardClosedSocket()) {
+    detachSocketGuard();
+    return true;
+  }
   if (!user) {
     rejectUpgrade(socket, 401, { error: 'Not authenticated' });
     return true;
@@ -440,12 +537,20 @@ export async function handleGatewayWsUpgrade(
       previewToken: null,
     });
   } catch (err) {
+    if (guardClosedSocket()) {
+      detachSocketGuard();
+      return true;
+    }
     if (err instanceof GatewayAccessError) {
       rejectUpgrade(socket, err.statusCode, { error: err.message });
     } else {
       logger.error({ err, controllerId, gatewayName }, 'gateway ws authorization failed');
       rejectUpgrade(socket, 502, { error: 'Bad gateway' });
     }
+    return true;
+  }
+  if (guardClosedSocket()) {
+    detachSocketGuard();
     return true;
   }
 
@@ -470,6 +575,10 @@ export async function handleGatewayWsUpgrade(
     rejectUpgrade(socket, 502, { error: 'Bad gateway' });
     return true;
   }
+  if (guardClosedSocket()) {
+    detachSocketGuard();
+    return true;
+  }
   const streamId = crypto.randomUUID();
   const stream: WsStreamContext = {
     streamId,
@@ -486,10 +595,20 @@ export async function handleGatewayWsUpgrade(
     handshakeTimer: null,
     idleTimer: null,
   };
+  activeStream = stream;
   streams.set(streamId, stream);
   stream.handshakeTimer = setTimeout(() => {
     stream.handshakeTimer = null;
     if (stream.state !== 'pending') return;
+    if (guardClosedSocket()) {
+      cleanupStream(stream, {
+        notifyController: true,
+        code: 1011,
+        reason: 'client_disconnected',
+        closeReason: 'client_disconnected',
+      });
+      return;
+    }
     logger.warn(
       {
         controllerId,
@@ -500,7 +619,12 @@ export async function handleGatewayWsUpgrade(
       'gateway ws proxy handshake timeout',
     );
     rejectUpgrade(socket, 502, { error: 'Bad gateway' });
-    cleanupStream(stream, { notifyController: false, closeReason: 'handshake_timeout' });
+    cleanupStream(stream, {
+      notifyController: true,
+      code: 1001,
+      reason: 'handshake_timeout',
+      closeReason: 'handshake_timeout',
+    });
   }, config.gatewayWsHandshakeTimeoutMs);
   stream.handshakeTimer.unref?.();
 
@@ -532,7 +656,12 @@ export async function handleGatewayWsUpgrade(
   } catch (err) {
     logger.warn({ err, controllerId, gatewayName, streamId }, 'failed to publish ws open');
     rejectUpgrade(socket, 502, { error: 'Bad gateway' });
-    cleanupStream(stream, { notifyController: false, closeReason: 'publish_failed' });
+    cleanupStream(stream, {
+      notifyController: true,
+      code: 1011,
+      reason: 'publish_failed',
+      closeReason: 'publish_failed',
+    });
   }
   return true;
 }

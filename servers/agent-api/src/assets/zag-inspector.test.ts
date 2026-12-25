@@ -291,6 +291,33 @@ describe('zag-inspector asset', () => {
     });
   });
 
+  it('preserves original query encoding/no-value flags when cleaning internal preview params', () => {
+    sandbox = createSandbox({
+      pathname: '/api/gateway/ctrl1/app-main/app/page',
+      search: '?import&raw&q=a%20b&__zag_preview=1&__zag_pt=secret',
+      hash: '#top',
+    });
+    sandbox.run();
+    expect(sandbox.historyCalls[0]).toEqual({
+      type: 'replaceState',
+      url: '/api/gateway/ctrl1/app-main/app/page?import&raw&q=a%20b#top',
+    });
+    const ready = sandbox.posts.find((p) => p.message.type === 'zag:ready');
+    expect(ready!.message.payload.routeUrl).toBe('/app/page?import&raw&q=a%20b#top');
+
+    sandbox.historyObj.pushState({}, '', '/orders/2?import&raw&q=a%20b&__zag_preview=1');
+    const routeChange = sandbox.posts.filter((p) => p.message.type === 'zag:route-change').at(-1);
+    expect(routeChange!.message.payload).toEqual({
+      routeUrl: '/orders/2?import&raw&q=a%20b',
+    });
+
+    sandbox.emitWindowMessage({
+      zagPreview: true, v: 1, token: 'nonce-abc123', type: 'zag:ping',
+    });
+    const readyAgain = sandbox.posts.filter((p) => p.message.type === 'zag:ready').at(-1);
+    expect(readyAgain!.message.payload.routeUrl).toBe('/orders/2?import&raw&q=a%20b');
+  });
+
   it('ignores messages from invalid origin / source / token', () => {
     sandbox.run();
     const before = sandbox.posts.length;

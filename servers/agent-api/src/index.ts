@@ -463,10 +463,19 @@ async function start() {
   });
   // 端口网关 WebSocket / HMR Upgrade 透传（Issue #891）
   server.on('upgrade', (req, socket, head) => {
-    void handleGatewayWsUpgrade(req, socket, head).catch((err: unknown) => {
-      logger.warn({ err }, 'gateway ws upgrade handler failed');
+    // 原始 Upgrade socket 在任何异步鉴权前先绑定 error 守卫，防止客户端 RST 触发未捕获异常
+    socket.on('error', (err: Error) => {
+      logger.warn({ err }, 'gateway ws upgrade socket error');
       socket.destroy();
     });
+    void handleGatewayWsUpgrade(req, socket, head)
+      .then((handled) => {
+        if (!handled) socket.destroy();
+      })
+      .catch((err: unknown) => {
+        logger.warn({ err }, 'gateway ws upgrade handler failed');
+        socket.destroy();
+      });
   });
 }
 

@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
+import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import { context, trace } from '@opentelemetry/api';
@@ -57,6 +58,7 @@ const mem = new RecordingExporter();
 
 let server: http.Server;
 let baseUrl: string;
+let basePort: number;
 const grants: GatewayAuthorizationGrant = {
   controller: { id: CTRL_ID, userId: 'user1', tenantId: 'tenant1', workspaceId: 'ws1' },
   gateway: { id: 'gw1', controllerId: CTRL_ID, name: NAME, port: 5173, status: 'active', tenantId: 'tenant1' },
@@ -160,6 +162,42 @@ async function openAccepted(
   return { ws: result.ws, streamId: openPayload.streamId, openPayload, from };
 }
 
+
+function rawUpgradeSocket(
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(basePort, '127.0.0.1', () => {
+      const headerLines = [
+        `GET ${path} HTTP/1.1`,
+        'Host: localhost',
+        'Connection: Upgrade',
+        'Upgrade: websocket',
+        'Sec-WebSocket-Version: 13',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        ...Object.entries(headers).map(([key, value]) => `${key}: ${value}`),
+        '',
+        '',
+      ];
+      socket.write(headerLines.join('\r\n'));
+      resolve(socket);
+    });
+    socket.on('error', () => {
+      // resetAndDestroy 会在客户端侧触发 ECONNRESET；本次用例在服务端断言，客户端错误吞掉
+    });
+    socket.once('error', reject);
+  });
+}
+
+function resetSocket(socket: net.Socket): void {
+  if (typeof (socket as unknown as { resetAndDestroy?: () => void }).resetAndDestroy === 'function') {
+    (socket as unknown as { resetAndDestroy: () => void }).resetAndDestroy();
+  } else {
+    socket.destroy();
+  }
+}
+
 beforeAll(async () => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   trace.setGlobalTracerProvider(
@@ -175,7 +213,8 @@ beforeAll(async () => {
   });
   server.listen(0);
   await new Promise<void>((resolve) => server.once('listening', resolve));
-  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  basePort = (server.address() as AddressInfo).port;
+  baseUrl = `http://127.0.0.1:${basePort}`;
 });
 
 afterAll(async () => {
@@ -482,6 +521,139 @@ describe('gateway ws proxy (Issue #891)', () => {
     });
     const result = await resultPromise;
     expect(result.statusCode).toBe(501);
+  });
+
+  it('handshake timeout also notifies controller close and releases concurrency quota', async () => {
+    config.gatewayWsHandshakeTimeoutMs = 40;
+    config.gatewayWsMaxPerController = 1;
+    const from = hoisted.redis.publish.mock.calls.length;
+    const result = await openWs(`/api/gateway/${CTRL_ID}/${NAME}/hmr`, {
+      headers: { Authorization: 'Bearer user-jwt' },
+    });
+    expect(result.statusCode).toBe(502);
+    const openPayload = publishedOn(WS_C2S_CHANNEL, from).find((p) => p.type === 'open');
+    expect(openPayload).toBeDefined();
+    const closeMsg = await waitForPublish(
+      WS_C2S_CHANNEL,
+      (p) => p.type === 'close' && p.streamId === openPayload!.streamId,
+      from,
+    );
+    expect(closeMsg).toMatchObject({
+      type: 'close',
+      streamId: openPayload!.streamId,
+      code: 1001,
+      reason: 'handshake_timeout',
+    });
+    const next = await openAccepted();
+    expect(next.ws.readyState).toBe(WebSocket.OPEN);
+    next.ws.close(1000);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+
+  it('binds socket error guard before async auth: raw Upgrade + RST during auth causes no uncaughtException and releases quota', async () => {
+    config.gatewayWsMaxPerController = 1;
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => { uncaught.push(err); };
+    process.on('uncaughtException', onUncaught);
+    try {
+      vi.mocked(authenticateGatewayRequest).mockImplementation(
+        () => new Promise((resolve) => setTimeout(() => resolve({
+          id: 'user1',
+          username: 'userA',
+          tenantId: 'tenant1',
+        }), 80)),
+      );
+      const from = hoisted.redis.publish.mock.calls.length;
+      const socket = await rawUpgradeSocket(`/api/gateway/${CTRL_ID}/${NAME}/hmr`);
+      await new Promise((r) => setTimeout(r, 10));
+      resetSocket(socket);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(uncaught).toEqual([]);
+      expect(publishedOn(WS_C2S_CHANNEL, from)).toHaveLength(0);
+
+      vi.mocked(authenticateGatewayRequest).mockResolvedValue({
+        id: 'user1',
+        username: 'userA',
+        tenantId: 'tenant1',
+      });
+      const next = await openAccepted();
+      expect(next.ws.readyState).toBe(WebSocket.OPEN);
+      next.ws.close(1000);
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
+
+  it('client RST during pending handshake cleans stream, notifies controller close, ignores late s2c opened and frees quota', async () => {
+    config.gatewayWsMaxPerController = 1;
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => { uncaught.push(err); };
+    process.on('uncaughtException', onUncaught);
+    try {
+      const from = hoisted.redis.publish.mock.calls.length;
+      const rawSocket = await rawUpgradeSocket(
+        `/api/gateway/${CTRL_ID}/${NAME}/hmr`,
+        { Authorization: 'Bearer user-jwt' },
+      );
+      const openPayload = await waitForPublish(WS_C2S_CHANNEL, (p) => p.type === 'open', from);
+      expect(openPayload.streamId).toBeTruthy();
+      resetSocket(rawSocket);
+      const closeMsg = await waitForPublish(
+        WS_C2S_CHANNEL,
+        (p) => p.type === 'close' && p.streamId === openPayload.streamId,
+        from,
+      );
+      expect(closeMsg).toMatchObject({
+        type: 'close',
+        streamId: openPayload.streamId,
+        reason: 'client_disconnected',
+      });
+
+      // 迟到的 s2c opened/close 不得重新创建孤儿 stream 或崩溃
+      emitS2c({
+        type: 'opened',
+        streamId: openPayload.streamId,
+        accepted: true,
+        headers: { 'sec-websocket-protocol': 'vite-hmr' },
+      });
+      emitS2c({ type: 'close', streamId: openPayload.streamId, code: 1000, reason: 'late' });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(uncaught).toEqual([]);
+
+      // max=1 下新连接仍可完成握手，证明配额已释放
+      const next = await openAccepted();
+      expect(next.ws.readyState).toBe(WebSocket.OPEN);
+      next.ws.close(1000);
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
+
+  it('raw Upgrade + RST while authorization is in-flight is safe and rejects no stream', async () => {
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => { uncaught.push(err); };
+    process.on('uncaughtException', onUncaught);
+    try {
+      vi.mocked(authorizeControllerGatewayAccess).mockImplementationOnce(
+        () => new Promise((resolve, reject) => setTimeout(() => reject(
+          new GatewayAccessError(403, 'Forbidden', 'tenant_mismatch'),
+        ), 80)),
+      );
+      const from = hoisted.redis.publish.mock.calls.length;
+      const socket = await rawUpgradeSocket(
+        `/api/gateway/${CTRL_ID}/${NAME}/hmr`,
+        { Authorization: 'Bearer user-jwt' },
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      resetSocket(socket);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(uncaught).toEqual([]);
+      expect(publishedOn(WS_C2S_CHANNEL, from)).toHaveLength(0);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
   });
 
 });

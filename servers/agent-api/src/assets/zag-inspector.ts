@@ -35,11 +35,29 @@ export const ZAG_INSPECTOR_SCRIPT = String.raw`(function () {
   var originalReplaceState = history.replaceState;
   var STYLE_ID = 'data-zag-preview-style';
 
+  function decodeQueryKey(rawKey) {
+    try {
+      return decodeURIComponent(String(rawKey).replace(/\+/g, ' '));
+    } catch (err) {
+      return String(rawKey);
+    }
+  }
+
   function stripInternalSearch(search) {
-    var params = new URLSearchParams(search || '');
-    params.delete('__zag_preview');
-    params.delete('__zag_pt');
-    var query = params.toString();
+    var raw = String(search || '');
+    if (raw.charAt(0) === '?') raw = raw.slice(1);
+    if (!raw) return '';
+    var parts = raw.split('&');
+    var kept = [];
+    for (var i = 0; i < parts.length; i++) {
+      var segment = parts[i];
+      var eq = segment.indexOf('=');
+      var rawKey = eq >= 0 ? segment.slice(0, eq) : segment;
+      var key = decodeQueryKey(rawKey);
+      if (key === '__zag_preview' || key === '__zag_pt') continue;
+      kept.push(segment);
+    }
+    var query = kept.join('&');
     return query ? '?' + query : '';
   }
 
