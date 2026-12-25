@@ -37,6 +37,8 @@ export interface PrFeedbackSelectorProps {
   onRefresh?: () => void | Promise<unknown>
   showTargetSelector?: boolean
   targetSessions?: ReadonlyArray<PrTargetSession>
+  targetSessionsError?: string | null
+  onRefreshTargetSessions?: () => void | Promise<unknown>
   targetSessionId?: string | null
   onTargetSessionChange?: (sessionId: string) => void
   onSuccess?: (deliveryMode: 'QUEUE' | 'STEER') => void
@@ -72,6 +74,8 @@ export default function PrFeedbackSelector({
   onRefresh,
   showTargetSelector = false,
   targetSessions = [],
+  targetSessionsError = null,
+  onRefreshTargetSessions,
   targetSessionId = null,
   onTargetSessionChange,
   onSuccess,
@@ -123,18 +127,22 @@ export default function PrFeedbackSelector({
   const trimmedInstruction = instruction.trim()
   const hasFeedback = selectedCount > 0 || trimmedInstruction.length > 0
   const busy = deliveryBusy || submittingMode !== null
-  const noTargetSessions = showTargetSelector && targetSessions.length === 0
-  const missingTarget = showTargetSelector && !targetSessionId
-  const disabled = Boolean(readOnlyReason) || !hasFeedback || noTargetSessions || missingTarget || busy
+  const targetLoadFailed = showTargetSelector && Boolean(targetSessionsError)
+  const noTargetSessions = showTargetSelector && !targetLoadFailed && targetSessions.length === 0
+  const missingTarget = showTargetSelector && !targetLoadFailed && !targetSessionId
+  const disabled =
+    Boolean(readOnlyReason) || !hasFeedback || noTargetSessions || missingTarget || targetLoadFailed || busy
   const disabledReason = readOnlyReason
     ? readOnlyReason
-    : noTargetSessions
-      ? '请先打开与 PR 分支匹配的会话，或从 Issue 创建会话'
-      : missingTarget
-        ? '请选择目标会话'
-        : !hasFeedback
-          ? '请至少选择一项反馈或填写补充说明'
-          : null
+    : targetLoadFailed
+      ? '目标会话加载失败，请重试'
+      : noTargetSessions
+        ? '请先打开与 PR 分支匹配的会话，或从 Issue 创建会话'
+        : missingTarget
+          ? '请选择目标会话'
+          : !hasFeedback
+            ? '请至少选择一项反馈或填写补充说明'
+            : null
 
   const handleSelectAll = () => {
     if (allSelectableSelected) {
@@ -260,7 +268,7 @@ export default function PrFeedbackSelector({
             className="h-8 min-w-0 w-full rounded-md border border-input bg-card px-2 text-sm text-foreground"
             value={targetSessionId ?? ''}
             onChange={(event) => onTargetSessionChange?.(event.target.value)}
-            disabled={busy || targetSessions.length === 0}
+            disabled={busy || targetLoadFailed || targetSessions.length === 0}
           >
             <option value="">选择目标会话</option>
             {targetSessions.map((session) => (
@@ -269,6 +277,26 @@ export default function PrFeedbackSelector({
               </option>
             ))}
           </select>
+          {targetLoadFailed && (
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive-text"
+              role="alert"
+              data-testid="pr-feedback-target-error"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">{targetSessionsError}</span>
+              {onRefreshTargetSessions && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void onRefreshTargetSessions()}
+                  data-testid="pr-feedback-target-retry"
+                >
+                  重试
+                </Button>
+              )}
+            </div>
+          )}
           {noTargetSessions && (
             <p className="text-xs text-muted-foreground" data-testid="pr-feedback-target-empty">
               请先打开与 PR 分支匹配的会话，或从 Issue 创建会话

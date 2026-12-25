@@ -106,9 +106,15 @@ interface HarnessProps {
   initialTab?: 'issues' | 'pulls'
   readOnly?: boolean
   onCreateSession?: (detail: RepoIssueDetailData) => void
+  context?: { controllerId: string; workingDirectoryId: string } | null
 }
 
-function Harness({ initialTab = 'issues', readOnly = false, onCreateSession = vi.fn() }: HarnessProps) {
+function Harness({
+  initialTab = 'issues',
+  readOnly = false,
+  onCreateSession = vi.fn(),
+  context = { controllerId: 'ctrl-1', workingDirectoryId: 'wd-1' },
+}: HarnessProps) {
   const [tab, setTab] = useState<'issues' | 'pulls'>(initialTab)
   const [state, setState] = useState<RepoListState>('OPEN')
   const [labels, setLabels] = useState<string[]>([])
@@ -116,7 +122,7 @@ function Harness({ initialTab = 'issues', readOnly = false, onCreateSession = vi
     <GitHubTrackerPanel
       repo="owner/repo"
       source="GITHUB_APP"
-      context={{ controllerId: 'ctrl-1', workingDirectoryId: 'wd-1' }}
+      context={context}
       tab={tab}
       state={state}
       labels={labels}
@@ -133,9 +139,11 @@ let issueRefetch: ReturnType<typeof vi.fn>
 let prRefetch: ReturnType<typeof vi.fn>
 let issueDetailRefetch: ReturnType<typeof vi.fn>
 let prDetailRefetch: ReturnType<typeof vi.fn>
+let targetSessionsRefetch: ReturnType<typeof vi.fn>
 
 function setupQueries(overrides: {
   issueConnection?: { items: unknown[]; hasMore?: boolean; loading?: boolean; error?: unknown; fetchedAt?: string } | undefined
+  issuePageErrors?: Record<number, unknown>
   prConnection?: { items: unknown[]; hasMore?: boolean; loading?: boolean; error?: unknown } | undefined
   issueDetailData?: RepoIssueDetailData | null
   prDetailData?: RepoPullRequestDetailData | null
@@ -143,11 +151,13 @@ function setupQueries(overrides: {
   prDetailError?: unknown
   issueDetailLoading?: boolean
   targetSessionsData?: unknown[]
+  targetSessionsError?: unknown
 } = {}) {
   issueRefetch = vi.fn().mockResolvedValue({ data: undefined })
   prRefetch = vi.fn().mockResolvedValue({ data: undefined })
   issueDetailRefetch = vi.fn().mockResolvedValue({ data: undefined })
   prDetailRefetch = vi.fn().mockResolvedValue({ data: undefined })
+  targetSessionsRefetch = vi.fn().mockResolvedValue({ data: undefined })
 
   mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean; variables?: Record<string, unknown> }) => {
     if (options?.skip) return { data: undefined, loading: false, error: undefined, refetch: vi.fn() }
@@ -156,6 +166,10 @@ function setupQueries(overrides: {
       if (overridesIssue === undefined) {
         const vars = options?.variables ?? {}
         const page = Number(vars.page ?? 1)
+        const pageError = overrides.issuePageErrors?.[page]
+        if (pageError) {
+          return { data: undefined, loading: false, error: pageError, refetch: issueRefetch }
+        }
         const items =
           vars.state === 'CLOSED'
             ? []
@@ -256,11 +270,19 @@ function setupQueries(overrides: {
       }
     }
     if (query === PR_FEEDBACK_TARGET_SESSIONS) {
+      if (overrides.targetSessionsError) {
+        return {
+          data: undefined,
+          loading: false,
+          error: overrides.targetSessionsError,
+          refetch: targetSessionsRefetch,
+        }
+      }
       return {
         data: { sessions: overrides.targetSessionsData ?? targetSessions },
         loading: false,
         error: undefined,
-        refetch: vi.fn(),
+        refetch: targetSessionsRefetch,
       }
     }
     return { data: undefined, loading: false, error: undefined, refetch: vi.fn() }
@@ -328,7 +350,9 @@ describe('GitHubTrackerPanel', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Pull Requests' }))
     expect(await screen.findByTestId('github-list-item-9')).toHaveTextContent('PR 标题 9')
-    expect(screen.getAllByText('草稿').length).toBeGreaterThan(0)
+    const draftItem = screen.getByTestId('github-list-item-10')
+    expect(within(draftItem).getAllByText('草稿')).toHaveLength(1)
+    expect(within(draftItem).getByText('Open')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: 'Closed' }))
     expect(await screen.findByTestId('github-list-item-10')).toHaveTextContent('已合并')
   })
@@ -417,6 +441,11 @@ describe('GitHubTrackerPanel', () => {
       },
     })
     await waitFor(() => expect(screen.getByTestId('pr-feedback-selected-count')).toHaveTextContent('已选 0 项'))
+    await waitFor(() =>
+      expect(prDetailRefetch).toHaveBeenCalledWith(
+        expect.objectContaining({ repoFullName: 'owner/repo', number: 9, refresh: true }),
+      ),
+    )
   })
 
   it('只读工作区禁用创建会话与反馈回传并说明原因', async () => {
@@ -455,5 +484,51 @@ describe('GitHubTrackerPanel', () => {
     )
     fireEvent.click(within(error).getByRole('button', { name: '重试' }))
     await waitFor(() => expect(issueDetailRefetch).toHaveBeenCalled())
+  })
+
+  it('分页加载更多失败展示内联错误与「重试」入口，重试按当前页重新请求', async () => {
+    setupQueries({ issuePageErrors: { 2: queueError('GITHUB_UPSTREAM_ERROR') } })
+    render(<Harness />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-load-more'))
+    const inlineError = await screen.findByTestId('github-list-inline-error')
+    expect(inlineError).toHaveTextContent('加载更多失败：GitHub 请求失败，请稍后重试')
+    // 已加载的第一页内容保留
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    fireEvent.click(within(inlineError).getByTestId('github-list-inline-retry'))
+    await waitFor(() =>
+      expect(issueRefetch).toHaveBeenCalledWith(
+        expect.objectContaining({ repoFullName: 'owner/repo', page: 2, refresh: false }),
+      ),
+    )
+  })
+
+  it('目标会话加载失败展示内联错误与重试，不误导为无候选会话', async () => {
+    setupQueries({ targetSessionsError: queueError('GITHUB_UPSTREAM_ERROR') })
+    render(<Harness initialTab="pulls" />)
+    await screen.findByTestId('github-list-item-9')
+    fireEvent.click(screen.getByTestId('github-list-item-9'))
+    expect(await screen.findByTestId('github-pr-detail')).toBeInTheDocument()
+    const error = await screen.findByTestId('pr-feedback-target-error')
+    expect(error).toHaveTextContent('GitHub 请求失败，请稍后重试')
+    expect(screen.queryByTestId('pr-feedback-target-empty')).toBeNull()
+    fireEvent.click(screen.getByTestId('github-pr-check-checkbox-fail'))
+    expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled()
+    expect(screen.getByTestId('pr-feedback-disabled-reason')).toHaveTextContent('目标会话加载失败，请重试')
+    fireEvent.click(screen.getByTestId('pr-feedback-target-retry'))
+    await waitFor(() => expect(targetSessionsRefetch).toHaveBeenCalled())
+  })
+
+  it('全局入口无工作目录上下文时不返回不受限的目标会话候选', async () => {
+    setupQueries()
+    render(<Harness initialTab="pulls" context={null} />)
+    await screen.findByTestId('github-list-item-9')
+    fireEvent.click(screen.getByTestId('github-list-item-9'))
+    expect(await screen.findByTestId('github-pr-detail')).toBeInTheDocument()
+    expect(screen.getByTestId('pr-feedback-target-empty')).toHaveTextContent('请先打开与 PR 分支匹配的会话')
+    const options = within(screen.getByTestId('pr-feedback-target-session')).getAllByRole('option')
+    expect(options).toHaveLength(1)
+    fireEvent.click(screen.getByTestId('github-pr-check-checkbox-fail'))
+    expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled()
   })
 })

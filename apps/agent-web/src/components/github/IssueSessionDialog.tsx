@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -41,6 +41,22 @@ export interface IssueSessionDialogProps {
   onCreated?: (payload: CreateSessionPayloadData) => void
 }
 
+const DIALOG_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'input:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',')
+
+function getDialogFocusables(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return []
+  return Array.from(container.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR)).filter(
+    (element) => element.getAttribute('aria-hidden') !== 'true',
+  )
+}
+
 function isControllerSelectable(controller: ControllerData): boolean {
   if (controller.status !== 'online') return false
   if (controller.type !== 'cloud') return true
@@ -78,17 +94,68 @@ export default function IssueSessionDialog({
     message: string
   } | null>(null)
   const pendingRef = useRef(false)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  const previousFocusRef = useRef<HTMLElement | null>(null)
 
+  // 关闭后焦点恢复到打开前触发元素（Escape/取消/完成均适用）
   useEffect(() => {
     if (!open) return
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !pendingRef.current) {
+    const active = document.activeElement
+    previousFocusRef.current = active instanceof HTMLElement ? active : null
+    return () => {
+      const previous = previousFocusRef.current
+      previousFocusRef.current = null
+      if (previous && previous.isConnected) previous.focus()
+    }
+  }, [open])
+
+  // 初始焦点与 pending 态切换后焦点收敛到弹窗内首个可聚焦控件
+  useEffect(() => {
+    if (!open) return
+    const container = dialogRef.current
+    if (!container) return
+    const focusables = getDialogFocusables(container)
+    if (focusables.length > 0) focusables[0].focus()
+    else container.focus()
+  }, [open, pendingContextFailure])
+
+  // Escape 关闭（提交中不关闭）+ Tab 焦点陷阱
+  useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (!pendingRef.current) {
+          event.preventDefault()
+          onClose()
+        }
+        return
+      }
+      if (event.key !== 'Tab') return
+      const container = dialogRef.current
+      if (!container) return
+      const focusables = getDialogFocusables(container)
+      if (focusables.length === 0) {
         event.preventDefault()
-        onClose()
+        container.focus()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      const inside = Boolean(active && container.contains(active))
+      if (event.shiftKey) {
+        if (!active || active === first || !inside) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (!active || active === last || !inside) {
+        event.preventDefault()
+        first.focus()
       }
     }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
   }, [open, onClose])
 
   // 打开时按页面上下文带入默认控制器（仅在线可选）
@@ -187,7 +254,7 @@ export default function IssueSessionDialog({
       !submitting,
   )
 
-  const handleSubmit = async (event: React.FormEvent) => {
+  const handleSubmit = useCallback(async (event: React.FormEvent) => {
     event.preventDefault()
     if (pendingRef.current || !canSubmit) return
     pendingRef.current = true
@@ -216,9 +283,10 @@ export default function IssueSessionDialog({
       if (payload.contextAccepted === false) {
         setPendingContextFailure({
           payload,
-          message:
-            payload.error ||
-            githubTrackerErrorMessage(payload.code ?? 'GITHUB_ISSUE_CONTEXT_QUEUE_FAILED'),
+          // 按错误码映射中文文案，仅对白名单 raw message 映射，不直接展示 payload.error 原始英文/内部信息
+          message: githubTrackerErrorMessage(payload.code, {
+            rawMessage: payload.error,
+          }),
         })
         return
       }
@@ -237,16 +305,31 @@ export default function IssueSessionDialog({
       pendingRef.current = false
       setSubmitting(false)
     }
-  }
+  }, [
+    canSubmit,
+    createSession,
+    detail.issue.number,
+    detail.repoFullName,
+    fallbackManagementUrl,
+    onClose,
+    onCreated,
+    selectedAcpServer,
+    selectedController,
+    selectedModeId,
+    selectedModelId,
+    selectedWorkingDirectory,
+  ])
 
   if (!open) return null
 
   if (pendingContextFailure) {
     return (
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="创建会话处理此 Issue"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-2"
         data-testid="issue-session-dialog"
       >
@@ -254,7 +337,7 @@ export default function IssueSessionDialog({
           <div className="flex items-start gap-2" data-testid="issue-session-context-failed">
             <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning-text" aria-hidden />
             <div className="min-w-0 space-y-1">
-              <h2 className="text-base font-semibold text-foreground">Issue 上下文未成功加入队列</h2>
+              <h2 id={titleId} className="text-base font-semibold text-foreground">Issue 上下文未成功加入队列</h2>
               <p className="text-sm text-muted-foreground wrap-anywhere">
                 {pendingContextFailure.message}
               </p>
@@ -295,14 +378,16 @@ export default function IssueSessionDialog({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label="创建会话处理此 Issue"
+      aria-labelledby={titleId}
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-2"
       data-testid="issue-session-dialog"
     >
       <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-card p-5 shadow-xl">
-        <h2 className="mb-3 text-base font-semibold text-foreground">创建会话处理此 Issue</h2>
+        <h2 id={titleId} className="mb-3 text-base font-semibold text-foreground">创建会话处理此 Issue</h2>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="rounded-md border border-border bg-muted/40 p-3 text-xs" data-testid="issue-session-summary">
             <p className="min-w-0 font-medium text-foreground wrap-anywhere">

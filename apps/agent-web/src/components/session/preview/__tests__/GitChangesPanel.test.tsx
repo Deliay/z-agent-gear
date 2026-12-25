@@ -265,8 +265,14 @@ describe('GitChangesPanel（T-GDCW4）', () => {
       headBranch: 'feature/x',
       source: 'github_app',
     };
+    const newDetail = prDetailData();
+    newDetail.pullRequest = { ...newDetail.pullRequest, number: 42, title: 'feat: test', url: pr.url };
     const mocks: MockLink.MockedResponse[] = [
       ...baseMocks(),
+      {
+        request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+        result: { data: { sessionPullRequestDetails: newDetail } },
+      },
       {
         request: {
           query: CREATE_SESSION_PULL_REQUEST,
@@ -284,6 +290,7 @@ describe('GitChangesPanel（T-GDCW4）', () => {
     const link = await screen.findByTestId('git-view-pr');
     expect(link.textContent).toContain('查看 PR #42');
     expect(link.getAttribute('href')).toBe(pr.url);
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
   });
 
   it('只读会话禁用写操作并提示原因，仍可查看差异', async () => {
@@ -407,6 +414,66 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     fireEvent.click(screen.getByTestId('git-open-pr-details'));
     expect(onOpenPrDetails).toHaveBeenCalledTimes(1);
   });
+
+  it('已有 closed PR 后再创建新 PR：强制刷新汇总为最新 PR 数据（不展示旧 PR 汇总）', async () => {
+    const newDetail = prDetailData();
+    newDetail.pullRequest = {
+      ...newDetail.pullRequest,
+      number: 10,
+      title: 'feat: new PR',
+      url: 'https://github.com/o/r/pull/10',
+    };
+    newDetail.checkRuns = [
+      { __typename: 'RepoCheckRun', id: 'new-ok', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+    ];
+    newDetail.reviewThreads = [];
+    const openPr10 = {
+      __typename: 'SessionPullRequest',
+      number: 10,
+      url: 'https://github.com/o/r/pull/10',
+      title: 'feat: new PR',
+      state: 'open',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feature/x',
+      source: 'github_app',
+    };
+    const [prMock, ...rest] = baseMocks();
+    const mocks: MockLink.MockedResponse[] = [
+      { ...prMock, result: { data: { sessionPullRequest: pullRequest('closed', 9) } } },
+      {
+        request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+        result: { data: { sessionPullRequestDetails: prDetailData() } },
+      },
+      {
+        request: { query: SESSION_PULL_REQUEST_DETAILS, variables: { sessionId: 's1' } },
+        result: { data: { sessionPullRequestDetails: newDetail } },
+      },
+      {
+        request: {
+          query: CREATE_SESSION_PULL_REQUEST,
+          variables: { sessionId: 's1', title: 'feat: new PR', body: null, baseBranch: 'main', draft: false },
+        },
+        result: { data: { createSessionPullRequest: { success: true, created: true, pullRequest: openPr10, code: null, error: null } } },
+      },
+      ...rest,
+    ];
+    renderPanel({}, mocks);
+
+    expect(await screen.findByTestId('git-history-pr')).toHaveTextContent('已关闭 PR #9');
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中')
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：1')
+
+    fireEvent.click(screen.getByTestId('git-create-pr'));
+    fireEvent.change(await screen.findByTestId('create-pr-title'), { target: { value: 'feat: new PR' } });
+    fireEvent.click(screen.getByTestId('create-pr-submit'))
+
+    expect(await screen.findByTestId('git-view-pr')).toHaveTextContent('查看 PR #10')
+    await waitFor(() => {
+      expect(screen.getByTestId('git-pr-ci-summary')).toHaveTextContent('CI：1 通过 · 0 失败 · 0 进行中')
+    })
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：0')
+  })
 
   it('无 PR 时不请求 PR 详情也不渲染汇总区，保留创建 PR 入口', async () => {
     renderPanel();

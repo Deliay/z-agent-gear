@@ -49,10 +49,10 @@ export function issueStateVisual(state: RepoIssueState): TrackerVisual {
     : { label: 'Closed', variant: 'neutral' }
 }
 
-export function pullRequestStateVisual(state: RepoPullRequestState, draft?: boolean): TrackerVisual {
+export function pullRequestStateVisual(state: RepoPullRequestState, _draft?: boolean): TrackerVisual {
   if (state === 'MERGED') return { label: '已合并', variant: 'info' }
   if (state === 'CLOSED') return { label: 'Closed', variant: 'neutral' }
-  if (draft) return { label: '草稿', variant: 'neutral' }
+  // 状态徽标只表达 Open/Closed/已合并；草稿由独立「草稿」徽标标注，避免重复徽标
   return { label: 'Open', variant: 'success' }
 }
 
@@ -352,19 +352,21 @@ export interface PrTargetSession {
   readOnlyReason: SessionReadOnlyReason | null
 }
 
-/** 候选目标会话：同工作目录（或控制器）下活跃、归档=false 且可写。 */
+/**
+ * 候选目标会话：限定同一控制器 + 同一工作目录下活跃、未归档且可写的会话。
+ * 缺少任一上下文维度（如全局 /github 入口）时不返回不受限候选，避免跨工作目录/控制器回传。
+ */
 export function filterPrTargetSessions(
   sessions: ReadonlyArray<PrTargetSession>,
   context: { workingDirectoryId?: string | null; controllerId?: string | null },
 ): PrTargetSession[] {
+  if (!context.controllerId || !context.workingDirectoryId) return []
   return sessions.filter((session) => {
     if (session.archived || session.status === 'ended' || session.readOnlyReason) return false
-    if (context.workingDirectoryId) {
-      if (session.workingDirectoryId) return session.workingDirectoryId === context.workingDirectoryId
-      return Boolean(context.controllerId && session.controllerId === context.controllerId)
-    }
-    if (context.controllerId) return session.controllerId === context.controllerId
-    return true
+    return (
+      session.controllerId === context.controllerId &&
+      session.workingDirectoryId === context.workingDirectoryId
+    )
   })
 }
 

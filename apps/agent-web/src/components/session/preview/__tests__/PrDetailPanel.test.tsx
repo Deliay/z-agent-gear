@@ -133,6 +133,7 @@ describe('PrDetailPanel', () => {
     })
     await waitFor(() => expect(screen.getByTestId('pr-feedback-selected-count')).toHaveTextContent('已选 0 项'))
     expect(mockToast.success).toHaveBeenCalledWith('已立即纠偏并发送反馈')
+    await waitFor(() => expect(refetchMock).toHaveBeenCalled())
   })
 
   it('loading=true 且已有 data 时后台轮询不卸载内容，保留输入与勾选', () => {

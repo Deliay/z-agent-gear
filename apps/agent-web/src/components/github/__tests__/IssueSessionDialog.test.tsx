@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useRef, useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import IssueSessionDialog from '../IssueSessionDialog'
 import {
@@ -252,11 +253,35 @@ describe('IssueSessionDialog', () => {
     fireEvent.click(screen.getByTestId('issue-session-submit'))
     await waitFor(() => expect(screen.getByTestId('issue-session-context-failed')).toBeInTheDocument())
     expect(screen.getByTestId('issue-session-context-failed')).toHaveTextContent('Issue 上下文未成功加入队列')
-    expect(screen.getByTestId('issue-session-context-failed')).toHaveTextContent('enqueue failed')
+    expect(screen.getByTestId('issue-session-context-failed')).toHaveTextContent('可在会话中手动重试或重新发送')
+    expect(screen.getByTestId('issue-session-context-failed')).not.toHaveTextContent('enqueue failed')
     expect(onCreated).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('issue-session-enter'))
     expect(onCreated).toHaveBeenCalledWith(makeSuccessPayload(false).createSessionFromIssue)
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('contextAccepted=false 缺失错误码时按中文兜底，不直接展示 payload.error 内部英文', async () => {
+    const failedPayload = makeSuccessPayload(false)
+    failedPayload.createSessionFromIssue.code = null
+    failedPayload.createSessionFromIssue.error = 'ENOENT /internal/queue worker stack trace'
+    createSessionMutate.mockResolvedValue({ data: failedPayload })
+    render(
+      <IssueSessionDialog
+        open
+        onClose={vi.fn()}
+        detail={makeDetail()}
+        defaultControllerId="ctrl-online"
+        defaultWorkingDirectoryId="wd-1"
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId('issue-session-submit')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('issue-session-submit'))
+    await waitFor(() => expect(screen.getByTestId('issue-session-context-failed')).toBeInTheDocument())
+    const panel = screen.getByTestId('issue-session-context-failed')
+    expect(panel).toHaveTextContent('操作失败，请稍后重试')
+    expect(panel).not.toHaveTextContent('ENOENT')
+    expect(panel).not.toHaveTextContent('stack trace')
   })
 
   it('预检查失败展示错误不关闭弹窗；权限不足展示授权管理链接', async () => {
@@ -291,5 +316,101 @@ describe('IssueSessionDialog', () => {
     expect(onCreated).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByTestId('issue-session-dialog')).toBeInTheDocument()
+  })
+
+  it('可访问性：aria-labelledby、初始焦点、Tab 焦点陷阱、Escape 关闭与焦点恢复', async () => {
+    const onClose = vi.fn()
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button type="button" data-testid="open-trigger" onClick={() => setOpen(true)}>
+            打开弹窗
+          </button>
+          <button type="button" data-testid="outside-button">外部按钮</button>
+          <IssueSessionDialog
+            open={open}
+            onClose={() => {
+              onClose()
+              setOpen(false)
+            }}
+            detail={makeDetail()}
+            defaultControllerId="ctrl-online"
+            defaultWorkingDirectoryId="wd-1"
+          />
+        </>
+      )
+    }
+    render(<Harness />)
+    const trigger = screen.getByTestId('open-trigger')
+    trigger.focus()
+    expect(trigger).toHaveFocus()
+    fireEvent.click(trigger)
+
+    const dialog = await screen.findByRole('dialog')
+    const heading = screen.getByRole('heading', { name: '创建会话处理此 Issue' })
+    expect(dialog).toHaveAttribute('aria-labelledby', heading.id)
+    const controllerSelect = screen.getByTestId('issue-session-controller')
+    await waitFor(() => expect(controllerSelect).toHaveFocus())
+    await waitFor(() => expect(screen.getByTestId('issue-session-submit')).not.toBeDisabled())
+
+    // Tab 陷阱：末尾控件 Tab 回到首个控件，首个控件 Shift+Tab 回到末尾控件
+    const submit = screen.getByTestId('issue-session-submit')
+    submit.focus()
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(controllerSelect).toHaveFocus()
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+    expect(submit).toHaveFocus()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('issue-session-dialog')).toBeNull())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it('pending 态切换后焦点收敛到弹窗内首个控件并保持陷阱，关闭后恢复焦点', async () => {
+    createSessionMutate.mockResolvedValue({ data: makeSuccessPayload(false) })
+    const onClose = vi.fn()
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      const triggerRef = useRef<HTMLButtonElement>(null)
+      return (
+        <>
+          <button ref={triggerRef} type="button" data-testid="open-trigger" onClick={() => setOpen(true)}>
+            打开弹窗
+          </button>
+          <IssueSessionDialog
+            open={open}
+            onClose={() => {
+              onClose()
+              setOpen(false)
+            }}
+            detail={makeDetail()}
+            defaultControllerId="ctrl-online"
+            defaultWorkingDirectoryId="wd-1"
+          />
+        </>
+      )
+    }
+    render(<Harness />)
+    const trigger = screen.getByTestId('open-trigger')
+    trigger.focus()
+    fireEvent.click(trigger)
+    await waitFor(() => expect(screen.getByTestId('issue-session-submit')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('issue-session-submit'))
+    await waitFor(() => expect(screen.getByTestId('issue-session-context-failed')).toBeInTheDocument())
+
+    const closeButton = screen.getByTestId('issue-session-context-failed-close')
+    const enterButton = screen.getByTestId('issue-session-enter')
+    await waitFor(() => expect(closeButton).toHaveFocus())
+    enterButton.focus()
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(closeButton).toHaveFocus()
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+    expect(enterButton).toHaveFocus()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('issue-session-dialog')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
   })
 })

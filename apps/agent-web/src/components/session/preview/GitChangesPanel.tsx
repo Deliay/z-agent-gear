@@ -224,7 +224,10 @@ export default function GitChangesPanel({
     fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
   });
-  const prDetail = prDetailData?.sessionPullRequestDetails ?? null;
+  const rawPrDetail = prDetailData?.sessionPullRequestDetails ?? null;
+  // 汇总只展示与当前 PR 匹配的详情，避免 closed/merged PR 后新建 PR 时短暂展示旧 PR 数据
+  const prDetail =
+    rawPrDetail && pullRequest && rawPrDetail.pullRequest.number === pullRequest.number ? rawPrDetail : null;
   const prDetailErrorMessage = prDetailError ? extractGitHubTrackerError(prDetailError).message : null;
 
   // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前运行目录
@@ -448,8 +451,14 @@ export default function GitChangesPanel({
   }, [readOnly, busy, pushBranch, sessionId, failWith, failWithError, onRefreshStatus, diffEnabled, refetchDiff]);
 
   const handlePrCreated = useCallback((pr: SessionPullRequestData) => {
+    const hadExistingPullRequest = Boolean(pullRequest);
     setCreatedPr(pr);
-  }, []);
+    // 从无 PR → 创建 PR：skip 由 true→false，useQuery 自动首次拉取；
+    // 已有 closed/merged PR → 创建新 PR：查询已激活且 variables 未变，必须强制重新拉取最新详情
+    if (hadExistingPullRequest) {
+      void refetchPrDetail().catch(() => undefined);
+    }
+  }, [pullRequest, refetchPrDetail]);
 
   const groups = useMemo<FileGroup[]>(() => {
     if (!status) return [];

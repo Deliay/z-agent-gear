@@ -80,7 +80,8 @@ describe('github-tracker helpers', () => {
     expect(issueStateVisual('CLOSED')).toEqual({ label: 'Closed', variant: 'neutral' })
     expect(pullRequestStateVisual('MERGED')).toEqual({ label: '已合并', variant: 'info' })
     expect(pullRequestStateVisual('CLOSED')).toEqual({ label: 'Closed', variant: 'neutral' })
-    expect(pullRequestStateVisual('OPEN', true)).toEqual({ label: '草稿', variant: 'neutral' })
+    // 状态徽标保持 Open，草稿由独立草稿标记表达（避免重复「草稿」徽标）
+    expect(pullRequestStateVisual('OPEN', true)).toEqual({ label: 'Open', variant: 'success' })
     expect(pullRequestStateVisual('OPEN', false)).toEqual({ label: 'Open', variant: 'success' })
     expect(checkConclusionLabel('TIMED_OUT')).toBe('超时')
     expect(checkConclusionLabel(null)).toBeNull()
@@ -187,12 +188,14 @@ describe('github-tracker helpers', () => {
     expect(EMPTY_PR_FEEDBACK_SELECTION).toEqual({ checkRunIds: [], reviewThreadIds: [] })
   })
 
-  it('目标会话过滤与默认分支匹配', () => {
+  it('目标会话过滤与默认分支匹配：仅同一控制器 + 工作目录，无上下文不返回候选', () => {
     const sessions = [
       session({ id: 'ended', status: 'ended' }),
       session({ id: 'archived', archived: true }),
       session({ id: 'readonly', readOnlyReason: 'WORKSPACE_MISSING' }),
       session({ id: 'other-wd', workingDirectoryId: 'wd-2' }),
+      session({ id: 'missing-wd', workingDirectoryId: null }),
+      session({ id: 'other-controller', controllerId: 'ctrl-2', workingDirectoryId: 'wd-1' }),
       session({ id: 'match', worktreeBranch: 'feat/pr', workingDirectoryId: 'wd-1' }),
       session({ id: 'first', worktreeBranch: 'feat/other', workingDirectoryId: 'wd-1' }),
     ]
@@ -201,6 +204,13 @@ describe('github-tracker helpers', () => {
     expect(selectDefaultTargetSession(filtered, 'feat/pr')?.id).toBe('match')
     expect(selectDefaultTargetSession(filtered, 'feat/none')?.id).toBe('match')
     expect(selectDefaultTargetSession([], 'feat/pr')).toBeNull()
+
+    // 全局 /github 入口（无上下文）不返回不受限候选
+    expect(filterPrTargetSessions(sessions, {})).toEqual([])
+    expect(filterPrTargetSessions(sessions, { controllerId: null, workingDirectoryId: null })).toEqual([])
+    // 缺少任一上下文维度也不放宽范围
+    expect(filterPrTargetSessions(sessions, { workingDirectoryId: 'wd-1' })).toEqual([])
+    expect(filterPrTargetSessions(sessions, { controllerId: 'ctrl-1' })).toEqual([])
   })
 
   it('formatFetchedAt 安全处理 ISO/非法/空值', () => {

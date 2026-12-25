@@ -214,6 +214,29 @@ describe('PrFeedbackSelector', () => {
     expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled()
   })
 
+  it('目标会话加载失败展示内联错误与重试，而不是无候选引导', () => {
+    const onRefreshTarget = vi.fn()
+    render(
+      <Harness
+        detail={makeDetail()}
+        draftKey="target-error-key"
+        onDispatch={vi.fn()}
+        showTargetSelector
+        targetSessions={[]}
+        targetSessionsError="GitHub 请求失败，请稍后重试"
+        onRefreshTargetSessions={onRefreshTarget}
+        targetSessionId={null}
+        initialSelection={{ checkRunIds: ['fail'], reviewThreadIds: [] }}
+      />,
+    )
+    expect(screen.getByTestId('pr-feedback-target-error')).toHaveTextContent('GitHub 请求失败，请稍后重试')
+    expect(screen.queryByTestId('pr-feedback-target-empty')).toBeNull()
+    expect(screen.getByTestId('pr-feedback-queue')).toBeDisabled()
+    expect(screen.getByTestId('pr-feedback-disabled-reason')).toHaveTextContent('目标会话加载失败，请重试')
+    fireEvent.click(screen.getByTestId('pr-feedback-target-retry'))
+    expect(onRefreshTarget).toHaveBeenCalledTimes(1)
+  })
+
   it('GITHUB_FEEDBACK_STALE 提示并自动刷新详情；QUEUE_FULL 保留勾选与草稿', async () => {
     const onRefresh = vi.fn()
     const staleError = {

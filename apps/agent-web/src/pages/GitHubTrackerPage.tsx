@@ -123,21 +123,33 @@ export default function GitHubTrackerPage() {
     return [...map.values()]
   }, [accountsRepos, contextRepo, managementUrlFallback])
 
+  const explicitRepoParam = parsed.repo
+  const matchesUnavailableContextRepo = Boolean(
+    explicitRepoParam &&
+      contextRepo?.repoFullName &&
+      !contextRepo.canBrowse &&
+      contextRepo.repoFullName.toLowerCase() === explicitRepoParam.toLowerCase(),
+  )
   const selectedRepoOption = useMemo(() => {
-    if (repoOptions.length === 0) return null
-    if (parsed.repo) {
-      const matched = repoOptions.find(
-        (option) => option.repoFullName.toLowerCase() === parsed.repo?.toLowerCase(),
+    if (explicitRepoParam) {
+      return (
+        repoOptions.find(
+          (option) => option.repoFullName.toLowerCase() === explicitRepoParam.toLowerCase(),
+        ) ?? null
       )
-      if (matched) return matched
     }
+    if (repoOptions.length === 0) return null
     const contextOption = contextRepo?.repoFullName
       ? repoOptions.find(
           (option) => option.repoFullName.toLowerCase() === contextRepo.repoFullName?.toLowerCase(),
         )
       : undefined
     return contextOption ?? repoOptions[0] ?? null
-  }, [repoOptions, parsed.repo, contextRepo])
+  }, [repoOptions, explicitRepoParam, contextRepo])
+  // 显式深链 repo 未授权与「上下文仓库暂不可浏览」区分：前者统一拒绝提示，后者展示上下文降级原因
+  const explicitRepoUnauthorized = Boolean(explicitRepoParam) && !selectedRepoOption && !matchesUnavailableContextRepo
+  const explicitRepoContextUnavailable =
+    Boolean(explicitRepoParam) && !selectedRepoOption && matchesUnavailableContextRepo
 
   const [createDetail, setCreateDetail] = useState<RepoIssueDetailData | null>(null)
 
@@ -283,6 +295,70 @@ export default function GitHubTrackerPage() {
           <div className="space-y-3 p-6" aria-busy="true" data-testid="github-page-loading">
             <div className="h-6 w-48 animate-pulse rounded bg-muted" />
             <div className="h-40 w-full animate-pulse rounded-lg bg-muted" />
+          </div>
+        ) : explicitRepoUnauthorized ? (
+          <div
+            className="flex h-full min-h-0 flex-col items-center justify-center gap-3 p-6 text-center"
+            role="alert"
+            data-testid="github-repo-unauthorized"
+          >
+            <GitPullRequest className="size-8 text-muted-foreground/50" aria-hidden />
+            <p className="text-sm font-medium text-foreground">仓库未授权或不存在</p>
+            <p className="text-xs text-muted-foreground">
+              无法访问该仓库；请确认仓库已授权当前工作区，或切换为可浏览仓库。
+            </p>
+            {repoOptions.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => updateParams({ repo: null })}
+                data-testid="github-repo-unauthorized-clear"
+              >
+                查看可浏览仓库
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => navigate('/settings')}
+                data-testid="github-repo-unauthorized-go-settings"
+              >
+                <Settings className="size-3.5" aria-hidden />
+                前往设置绑定 GitHub
+              </Button>
+            )}
+          </div>
+        ) : explicitRepoContextUnavailable ? (
+          <div
+            className="flex h-full min-h-0 flex-col items-center justify-center gap-3 p-6 text-center"
+            role="status"
+            data-testid="github-repo-context-unavailable"
+          >
+            <GitPullRequest className="size-8 text-muted-foreground/50" aria-hidden />
+            <p className="text-sm font-medium text-foreground">当前工作目录仓库暂不可浏览</p>
+            <p className="max-w-md text-xs text-muted-foreground wrap-anywhere">
+              {contextUnavailableMessage || '当前环境无法通过本地只读来源读取该仓库。'}
+            </p>
+            {repoOptions.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => updateParams({ repo: null })}
+                data-testid="github-repo-context-clear"
+              >
+                查看其他可浏览仓库
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => navigate('/settings')}
+                data-testid="github-repo-context-go-settings"
+              >
+                <Settings className="size-3.5" aria-hidden />
+                前往设置绑定 GitHub
+              </Button>
+            )}
           </div>
         ) : repoOptions.length === 0 || !selectedRepoOption ? (
           <EmptyState

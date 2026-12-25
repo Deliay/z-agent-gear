@@ -116,6 +116,9 @@ export default function PrDetailPanel({
   const handleSelectionChange = useCallback((next: PrFeedbackSelection) => {
     setSelection(next)
   }, [])
+  const handleFeedbackSuccess = useCallback(() => {
+    void refreshDetail()
+  }, [refreshDetail])
 
   const handleDispatch = useCallback(
     async (input: {
@@ -252,6 +255,7 @@ export default function PrDetailPanel({
               deliveryBusy={refreshing}
               onDispatch={handleDispatch}
               onRefresh={refreshDetail}
+              onSuccess={handleFeedbackSuccess}
               showTargetSelector={false}
             />
           }

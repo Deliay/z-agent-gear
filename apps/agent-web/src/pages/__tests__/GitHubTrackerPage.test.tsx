@@ -283,6 +283,38 @@ describe('GitHubTrackerPage', () => {
     expect(await screen.findByTestId('settings-page')).toBeInTheDocument()
   })
 
+  it('显式深链未授权仓库展示统一拒绝文案且不静默替换为其他仓库，可返回可浏览仓库并规范化 URL', async () => {
+    renderPage('/github?repo=owner/secret')
+    const unauthorized = await screen.findByTestId('github-repo-unauthorized')
+    expect(unauthorized).toHaveTextContent('仓库未授权或不存在')
+    expect(screen.queryByTestId('mock-panel')).toBeNull()
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('repo=owner/secret')
+
+    fireEvent.click(screen.getByTestId('github-repo-unauthorized-clear'))
+    expect(await screen.findByTestId('mock-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-panel-repo')).toHaveTextContent('owner/repo')
+    await waitFor(() => expect(screen.getByTestId('location-probe')).not.toHaveTextContent('repo='))
+  })
+
+  it('显式深链指向上下文降级仓库时展示降级原因而非未授权，可切换可浏览仓库', async () => {
+    setupQueries({
+      contextRepo: { repoFullName: 'owner/local', source: null, canBrowse: false, code: 'GITHUB_GH_UNAVAILABLE' },
+    })
+    renderPage('/github?controllerId=ctrl-1&workingDirectoryId=wd-1&repo=owner/local')
+    const degraded = await screen.findByTestId('github-repo-context-unavailable')
+    expect(degraded).toHaveTextContent('当前工作目录仓库暂不可浏览')
+    expect(degraded).toHaveTextContent('本地只读来源不可用')
+    expect(screen.getByTestId('github-context-unavailable')).toBeInTheDocument()
+    expect(screen.queryByTestId('github-repo-unauthorized')).toBeNull()
+    expect(screen.queryByTestId('mock-panel')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('github-repo-context-clear'))
+    expect(await screen.findByTestId('mock-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-panel-repo')).toHaveTextContent('owner/repo')
+    await waitFor(() => expect(screen.getByTestId('location-probe')).not.toHaveTextContent('repo='))
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('workingDirectoryId=wd-1')
+  })
+
   it('页签/状态/标签/仓库变更同步到 URL 查询参数（保留上下文与历史）', async () => {
     renderPage('/github?controllerId=ctrl-1&workingDirectoryId=wd-1&repo=owner/repo&tab=issues&state=OPEN')
     await screen.findByTestId('mock-panel')

@@ -147,7 +147,9 @@ describe('GitHubPullRequestDetail', () => {
         detail={{ ...base, pullRequest: { ...base.pullRequest, draft: true } }}
       />,
     )
-    expect(screen.getByTestId('github-pr-state')).toHaveTextContent('草稿')
+    expect(screen.getByTestId('github-pr-state')).toHaveTextContent('Open')
     expect(screen.getByTestId('github-pr-draft-badge')).toHaveTextContent('草稿')
+    // 草稿仅保留一个独立徽标（不重复渲染「草稿」）
+    expect(screen.getAllByText('草稿')).toHaveLength(1)
   })
 })

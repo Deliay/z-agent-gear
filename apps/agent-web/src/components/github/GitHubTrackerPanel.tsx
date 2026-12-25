@@ -289,6 +289,9 @@ export default function GitHubTrackerPanel({
       }),
     [targetSessionsQuery.data, context],
   )
+  const targetSessionsErrorInfo = targetSessionsQuery.error
+    ? extractGitHubTrackerError(targetSessionsQuery.error)
+    : null
 
   const pullRequestDetail = selectedPullRequestDetailQuery.data?.repoPullRequestDetail ?? null
   const issueDetail = selectedIssueDetailQuery.data?.repoIssueDetail ?? null
@@ -405,6 +408,49 @@ export default function GitHubTrackerPanel({
     tab,
   ])
 
+  const retryLoadMore = useCallback(async () => {
+    if (listLoading) return
+    setRefreshError(null)
+    setRefreshManagementUrl(null)
+    try {
+      const result =
+        tab === 'issues'
+          ? await issuesQuery.refetch({
+              repoFullName: repo,
+              state,
+              ...(labels.length > 0 ? { labels } : {}),
+              page,
+              perPage: PER_PAGE,
+              refresh: false,
+              ...ctxVars,
+            })
+          : await pullRequestsQuery.refetch({
+              repoFullName: repo,
+              state,
+              page,
+              perPage: PER_PAGE,
+              refresh: false,
+              ...ctxVars,
+            })
+      if (result.error) throw result.error
+    } catch (error) {
+      const info = extractGitHubTrackerError(error)
+      setRefreshError(info.message)
+      setRefreshManagementUrl(showManagementLink(error))
+    }
+  }, [
+    ctxVars,
+    issuesQuery,
+    labels,
+    listLoading,
+    page,
+    pullRequestsQuery,
+    repo,
+    showManagementLink,
+    state,
+    tab,
+  ])
+
   const refreshIssueDetail = useCallback(async () => {
     if (selectedNumber == null || detailRefreshing) return
     setDetailRefreshing(true)
@@ -504,6 +550,9 @@ export default function GitHubTrackerPanel({
   const handlePrSelectionChange = useCallback((next: PrFeedbackSelection) => {
     setPrSelection(next)
   }, [])
+  const handlePrFeedbackSuccess = useCallback(() => {
+    void refreshPullRequestDetail()
+  }, [refreshPullRequestDetail])
 
   const handleDispatch = useCallback(
     async (input: {
@@ -649,8 +698,11 @@ export default function GitHubTrackerPanel({
               deliveryBusy={false}
               onDispatch={handleDispatch}
               onRefresh={refreshPullRequestDetail}
+              onSuccess={handlePrFeedbackSuccess}
               showTargetSelector
               targetSessions={targetSessions}
+              targetSessionsError={targetSessionsErrorInfo?.message ?? null}
+              onRefreshTargetSessions={() => targetSessionsQuery.refetch()}
               targetSessionId={targetSessionId}
               onTargetSessionChange={setTargetSessionId}
             />
@@ -920,8 +972,36 @@ export default function GitHubTrackerPanel({
             </div>
           )}
           {listError && items.length > 0 && (
-            <div className="p-3 text-xs text-destructive-text" role="alert" data-testid="github-list-inline-error">
-              <span className="wrap-anywhere">{listErrorInfo?.message ?? '列表刷新失败'}</span>
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-2 p-3 text-xs text-destructive-text"
+              role="alert"
+              data-testid="github-list-inline-error"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {page > 1 ? '加载更多失败：' : ''}
+                {listErrorInfo?.message ?? '列表刷新失败'}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void retryLoadMore()}
+                disabled={listLoading || refreshing}
+                data-testid="github-list-inline-retry"
+              >
+                重试
+              </Button>
+              {listErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT' && managementLink && (
+                <a
+                  href={managementLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 underline"
+                >
+                  <ExternalLink className="size-3" aria-hidden />
+                  前往更新 GitHub 授权
+                </a>
+              )}
             </div>
           )}
         </div>

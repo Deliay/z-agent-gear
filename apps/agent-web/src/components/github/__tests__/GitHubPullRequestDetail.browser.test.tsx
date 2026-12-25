@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import GitHubPullRequestDetail from '../GitHubPullRequestDetail'
+import PrFeedbackSelector from '../PrFeedbackSelector'
 import { expectNoHorizontalOverflow, renderWithProviders, setViewport } from '@/test/browser'
-import type { RepoPullRequestDetailData } from '@/lib/github-tracker'
+import { EMPTY_PR_FEEDBACK_SELECTION, type RepoPullRequestDetailData } from '@/lib/github-tracker'
 
 const LONG_PATH = `src/${'deep-directory/'.repeat(12)}very-long-file-name-${'z'.repeat(60)}.tsx`
 const LONG_HUNK = `@@ -1,2 +1,2 @@\n-${'const before = "a".repeat(200)'}\n+${'const after = "b".repeat(200)'}`
@@ -63,5 +64,36 @@ describe('GitHubPullRequestDetail（browser · 窄视口溢出/可访问性）',
     await expect
       .element(screen.getByRole('checkbox', { name: `选择评论线程 ${LONG_PATH}:12` }))
       .toBeVisible()
+  })
+
+  it('项目 PR 目标会话加载失败展示内联错误与重试（不误导为无候选会话）且无横向溢出', async () => {
+    await setViewport({ width: 375, height: 820 })
+    const detail = makeDetail()
+    const onRetry = vi.fn()
+    const screen = await renderWithProviders(
+      <GitHubPullRequestDetail
+        detail={detail}
+        feedbackSlot={
+          <PrFeedbackSelector
+            detail={detail}
+            selection={EMPTY_PR_FEEDBACK_SELECTION}
+            onSelectionChange={() => {}}
+            draftKey="browser-target-error"
+            onDispatch={() => {}}
+            showTargetSelector
+            targetSessions={[]}
+            targetSessionsError="GitHub 请求失败，请稍后重试"
+            onRefreshTargetSessions={onRetry}
+            targetSessionId={null}
+          />
+        }
+      />,
+    )
+    await expect.element(screen.getByTestId('pr-feedback-target-error')).toBeVisible()
+    await expect.element(screen.getByTestId('pr-feedback-target-empty')).not.toBeInTheDocument()
+    await screen.getByTestId('pr-feedback-target-retry').click()
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expectNoHorizontalOverflow(document.documentElement)
+    expectNoHorizontalOverflow(screen.getByTestId('github-pr-detail').element() as HTMLElement)
   })
 })
