@@ -134,11 +134,13 @@ describe('自动化触发器管理面（API-AUTO）', () => {
     expect(trigger.dedupeKeyExpr).toBeNull();
     expect(trigger.dedupeWindowSec).toBe(0);
     expect(new Date(trigger.nextRunAt).getTime()).toBeGreaterThan(Date.now());
+    expect(trigger.nextRunAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/);
 
     const disabled = await updateTrigger(token, trigger.id, { enabled: false });
     expect(disabled.nextRunAt).toBeNull();
     const enabled = await updateTrigger(token, trigger.id, { enabled: true });
     expect(new Date(enabled.nextRunAt).getTime()).toBeGreaterThan(Date.now());
+    expect(enabled.nextRunAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/);
 
     expect(await deleteTrigger(token, trigger.id)).toBe(true);
     expect(await getTrigger(token, trigger.id)).toBeNull();
@@ -333,6 +335,7 @@ describe('自动化触发器管理面（API-AUTO）', () => {
     const failed = await testTrigger(token, bot.trigger.id, { dryRun: false });
     expect(failed.run.status).toBe('FAILED');
     expect(failed.run.errorCode).toBe('BOT_RUNTIME_UNAVAILABLE');
+    expect(await findAutomationOutbox({ eventId: `automation-run:${failed.run.id}` })).toHaveLength(0);
     expect(await findAutomationOutbox({ userId: user.userId, workspaceId })).toHaveLength(0);
   }, 60_000);
 
@@ -392,6 +395,7 @@ describe('自动化触发器管理面（API-AUTO）', () => {
     expect(await listTriggers(userA.token, {}, w2Headers)).toEqual([]);
     expect(await getTrigger(userA.token, trigger.trigger.id, w2Headers)).toBeNull();
     expect((await listRuns(userA.token, trigger.trigger.id, {}, w2Headers)).items).toEqual([]);
+    const initialTriggerDoc = await findTriggerDoc(trigger.trigger.id);
     for (const [query, variables] of [
       [
         `mutation Update($id: ID!, $input: UpdateAutomationTriggerInput!) { updateAutomationTrigger(id: $id, input: $input) { id } }`,
@@ -411,12 +415,26 @@ describe('自动化触发器管理面（API-AUTO）', () => {
     expect(await listTriggers(userB.token)).toEqual([]);
     expect(await getTrigger(userB.token, trigger.trigger.id)).toBeNull();
     expect((await listRuns(userB.token, trigger.trigger.id)).items).toEqual([]);
-    await expectAutomationError(
-      ROTATE_SECRET_DOCUMENT,
-      { id: trigger.trigger.id },
-      userB.token,
-      'AUTOMATION_TRIGGER_NOT_FOUND',
+    for (const [query, variables] of [
+      [
+        `mutation Update($id: ID!, $input: UpdateAutomationTriggerInput!) { updateAutomationTrigger(id: $id, input: $input) { id } }`,
+        { id: trigger.trigger.id, input: { name: 'hijack-by-b' } },
+      ],
+      [`mutation Delete($id: ID!) { deleteAutomationTrigger(id: $id) }`, { id: trigger.trigger.id }],
+      [ROTATE_SECRET_DOCUMENT, { id: trigger.trigger.id }],
+      [TEST_TRIGGER_DOCUMENT, { id: trigger.trigger.id, input: { dryRun: true } }],
+      [TEST_TRIGGER_DOCUMENT, { id: trigger.trigger.id, input: { dryRun: false } }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      await expectAutomationError(query, variables, userB.token, 'AUTOMATION_TRIGGER_NOT_FOUND');
+    }
+    // 跨工作区/跨租户越权写未产生任何 DB 副作用
+    const untouched = await findTriggerDoc(trigger.trigger.id);
+    expect(untouched?.name).toBe(trigger.trigger.name);
+    expect(untouched?.deletedAt ?? null).toBeNull();
+    expect(untouched?.webhookSecretEncrypted?.ciphertext).toBe(
+      initialTriggerDoc?.webhookSecretEncrypted?.ciphertext,
     );
+    expect((await findRunsByTrigger(trigger.trigger.id)).length).toBe(1);
     // 原用户 A 在正确工作区仍可读回（证明隔离不是误删）
     expect((await getTrigger(userA.token, trigger.trigger.id, { 'x-workspace-id': team.globalWorkspaceId }))?.id).toBe(
       trigger.trigger.id,

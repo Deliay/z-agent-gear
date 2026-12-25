@@ -481,7 +481,7 @@ describe('Webhook 入站与四类目标派发（API-AUTO）', () => {
       const raw = Buffer.from(JSON.stringify({ ok: true }));
       const headers: Record<string, string> =
         spec.authMode === 'BEARER_TOKEN'
-          ? { [spec.signatureHeader]: 'custom-secret-token' }
+          ? { [spec.signatureHeader]: customTrigger.webhookSecret! }
           : {
               [spec.signatureHeader]: signRawBody(
                 customTrigger.webhookSecret!,
@@ -497,6 +497,7 @@ describe('Webhook 入站与四类目标派发（API-AUTO）', () => {
       const run = await findRunDoc(inboundBody.runId);
       expect(run?.dedupeKey).toBeNull();
       expect(JSON.stringify(run)).not.toContain('custom-secret-token');
+      expect(JSON.stringify(run)).not.toContain(customTrigger.webhookSecret!);
       const outbox = await waitFor(
         async () => {
           const rows = await findAutomationOutbox({ eventId: `automation-run:${inboundBody.runId}` });
@@ -506,6 +507,7 @@ describe('Webhook 入站与四类目标派发（API-AUTO）', () => {
         'custom signature header failure notification',
       );
       expect(JSON.stringify(outbox[0])).not.toContain('custom-secret-token');
+      expect(JSON.stringify(outbox[0])).not.toContain(customTrigger.webhookSecret!);
     }
   }, 90_000);
 
@@ -566,7 +568,10 @@ describe('Webhook 入站与四类目标派发（API-AUTO）', () => {
     const instance2 = await findWorkflowInstanceDoc(body2.createdResourceId);
     expect(instance1?.name.length).toBeLessThanOrEqual(64);
     expect(instance2?.name.length).toBeLessThanOrEqual(64);
+    expect(instance1?.name.length).toBeGreaterThanOrEqual(1);
+    expect(instance2?.name.length).toBeLessThanOrEqual(64);
     expect(instance1?.resourceScopeId ?? null).toBeNull();
+    expect(instance2?.resourceScopeId ?? null).toBeNull();
     expect(instance1?.isolationMode).toBe('SHARED');
 
     const nodeStatus = async (instanceId: string, nodeKey: string) => {
