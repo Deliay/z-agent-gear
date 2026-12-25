@@ -5,6 +5,7 @@ import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/
 import SessionView from '../SessionView';
 import {
   GET_CONTROLLERS,
+  GET_GITHUB_ACCOUNTS,
   GET_SESSION,
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
@@ -63,6 +64,7 @@ function makeSession(): SessionData {
     handedOffFromSessionId: null,
     workgroupInstanceId: null,
     workgroupMemberId: null,
+    workingDirectoryId: null,
     systemPrompt: null,
     promptCapabilities: null,
     agentInfo: null,
@@ -104,6 +106,7 @@ function buildMocks() {
       maxUsageCount: 5,
     },
     { request: { query: GET_CONTROLLERS }, result: { data: { controllers: [] } }, maxUsageCount: 5 },
+    { request: { query: GET_GITHUB_ACCOUNTS }, result: { data: { githubAccounts: [] } }, maxUsageCount: 5 },
     { request: { query: GET_SESSION_INTERACTIONS, variables: { sessionId: 'session-1' } }, result: { data: { sessionInteractions: [] } }, maxUsageCount: 5 },
     { request: { query: GET_SESSION_SUBAGENTS, variables: { sessionId: 'session-1' } }, result: { data: { sessionSubagents: [] } }, maxUsageCount: 5 },
     { request: { query: GET_SESSION_TERMINALS, variables: { sessionId: 'session-1' } }, result: { data: { sessionTerminals: [] } }, maxUsageCount: 5 },

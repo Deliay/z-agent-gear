@@ -34,7 +34,32 @@ vi.mock('../MarkdownPreview', () => ({
   MarkdownPreview: (props: { filePath?: string }) => <div data-testid="mock-md-preview">{props.filePath}</div>,
 }));
 vi.mock('../GitChangesPanel', () => ({
-  default: (props: { sessionId: string }) => <div data-testid="mock-git-panel">{props.sessionId}</div>,
+  default: (props: { sessionId: string; onOpenPrDetails?: () => void }) => (
+    <div data-testid="mock-git-panel">
+      {props.sessionId}
+      <button type="button" data-testid="mock-open-pr" onClick={() => props.onOpenPrDetails?.()}>
+        打开 PR 页签
+      </button>
+    </div>
+  ),
+}));
+vi.mock('../PrDetailPanel', () => ({
+  default: (props: {
+    sessionId: string;
+    readOnlyReason?: string | null;
+    sessionStatus?: string;
+    workspaceReadOnly?: boolean;
+  }) => (
+    <div
+      data-testid="mock-pr-detail-panel"
+      data-session-id={props.sessionId}
+      data-readonly-reason={String(props.readOnlyReason)}
+      data-session-status={String(props.sessionStatus)}
+      data-workspace-readonly={String(props.workspaceReadOnly)}
+    >
+      PR 详情
+    </div>
+  ),
 }));
 
 import { PreviewPane } from '../PreviewPane';
@@ -147,6 +172,53 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     expect(screen.getByTestId('preview-tab')).toHaveTextContent('Git 变更');
     expect(screen.getByTestId('preview-tab').getAttribute('data-tab-kind')).toBe('git');
     expect(await screen.findByTestId('mock-git-panel')).toHaveTextContent('pane-sess');
+  });
+
+  it('Git 变更面板「查看 PR 详情」打开单例 PR 页签并透传只读上下文', async () => {
+    getPreviewStore('pane-sess').openGit();
+    const { rerender } = render(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        readOnlyReason="WORKSPACE_MISSING"
+        sessionStatus="ended"
+        workspaceReadOnly
+      />,
+    );
+    fireEvent.click(await screen.findByTestId('mock-open-pr'));
+    expect(await screen.findByTestId('preview-pr-tab')).toBeInTheDocument();
+    const panel = await screen.findByTestId('mock-pr-detail-panel');
+    expect(panel).toHaveAttribute('data-session-id', 'pane-sess');
+    expect(panel).toHaveAttribute('data-readonly-reason', 'WORKSPACE_MISSING');
+    expect(panel).toHaveAttribute('data-session-status', 'ended');
+    expect(panel).toHaveAttribute('data-workspace-readonly', 'true');
+
+    expect(screen.getAllByTestId('preview-tab').filter((tab) => tab.getAttribute('data-tab-kind') === 'pr')).toHaveLength(1);
+    expect(screen.getAllByTestId('preview-tab-close')[0]).toHaveAttribute('aria-label', '关闭Git 变更');
+    expect(screen.getAllByTestId('preview-tab-close')[1]).toHaveAttribute('aria-label', '关闭PR');
+    rerender(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        readOnlyReason="WORKSPACE_MISSING"
+        sessionStatus="ended"
+        workspaceReadOnly
+      />,
+    );
+    // 重复渲染不产生第二个 PR 页签
+    expect(screen.getAllByTestId('preview-tab').filter((tab) => tab.getAttribute('data-tab-kind') === 'pr')).toHaveLength(1);
+    expect(screen.getByTestId('mock-pr-detail-panel')).toBeInTheDocument();
+  });
+
+  it('直接 openPr 渲染 PR 页签，关闭按钮 aria-label 为「关闭PR」', async () => {
+    getPreviewStore('pane-sess').openPr();
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+    const tabs = screen.getAllByTestId('preview-tab');
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toHaveTextContent('PR');
+    expect(tabs[0]).toHaveAttribute('data-tab-kind', 'pr');
+    expect(screen.getByTestId('preview-tab-close')).toHaveAttribute('aria-label', '关闭PR');
+    expect(await screen.findByTestId('mock-pr-detail-panel')).toBeInTheDocument();
   });
 
   it('T-D04: 真实 read tool call 驱动文件预览 Tab（+ Review 变更审查 Tab），无数据保持空态', () => {

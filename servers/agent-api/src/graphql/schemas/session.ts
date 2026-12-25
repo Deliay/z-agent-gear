@@ -650,6 +650,34 @@ export const sessionTypeDefs = `#graphql
 
   type CreateSessionPayload {
     session: Session!
+    queuedPrompt: QueuedPrompt
+    contextAccepted: Boolean
+    code: GitHubTrackerErrorCode
+    error: String
+  }
+
+  enum PrFeedbackDeliveryMode {
+    QUEUE
+    STEER
+  }
+
+  input CreateSessionFromIssueInput {
+    repoFullName: String!
+    issueNumber: Int!
+    controllerId: ID!
+    workingDirectoryId: ID!
+    acpServerType: String! = "opencode"
+    modeId: ID
+    modelId: ID
+  }
+
+  input DispatchPrFeedbackInput {
+    repoFullName: String!
+    pullRequestNumber: Int!
+    checkRunIds: [ID!] = []
+    reviewThreadIds: [ID!] = []
+    customInstruction: String
+    deliveryMode: PrFeedbackDeliveryMode = QUEUE
   }
 
   type ResumeSessionPayload {
@@ -963,6 +991,7 @@ export const sessionTypeDefs = `#graphql
     ): SessionGitDiff!
     # 当前分支既有 PR：open 优先，无 open 时取最近一次 closed/merged；null = 无 PR
     sessionPullRequest(sessionId: ID!): SessionPullRequest
+    sessionPullRequestDetails(sessionId: ID!): RepoPullRequestDetail
   }
 
   extend type Mutation {
@@ -1060,5 +1089,7 @@ export const sessionTypeDefs = `#graphql
       baseBranch: String
       draft: Boolean = false
     ): CreatePrPayload!
+    createSessionFromIssue(input: CreateSessionFromIssueInput!): CreateSessionPayload!
+    dispatchPrFeedbackToSession(sessionId: ID!, input: DispatchPrFeedbackInput!): QueuedPrompt!
   }
 `;

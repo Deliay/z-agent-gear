@@ -19,6 +19,7 @@ import ProtectedRoute from './components/ProtectedRoute'
 import { TooltipProvider } from './components/ui/tooltip'
 import WorkflowsIndexPage from './pages/WorkflowsIndexPage'
 import AutomationsPage from './pages/AutomationsPage'
+import GitHubTrackerPage from './pages/GitHubTrackerPage'
 import BotsPage from './pages/BotsPage'
 import BotFormPage from './pages/BotFormPage'
 import BotDetailPage from './pages/BotDetailPage'
@@ -60,6 +61,7 @@ function App() {
                 <Route path="workflows/:id" element={<WorkflowInstancePage />} />
                 <Route path="workgroups/:id" element={<WorkgroupPage />} />
                 <Route path="knowledge-bases/:kbId/*" element={<KnowledgeBasePage />} />
+                <Route path="github" element={<GitHubTrackerPage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="billing" element={<BillingPage />} />
                 <Route path="workspaces" element={<WorkspacePage />} />

@@ -40,10 +40,19 @@ import type {
   SessionGitDiffQuery,
   SessionGitStatusQuery,
   SessionPullRequestQuery,
+  RepoPullRequestDetailQuery,
+  RepoPullRequestDetailQueryVariables,
   StageSessionGitFilesMutation,
   StageSessionGitFilesMutationVariables,
 } from '../../../graphql/generated/operations';
 import { gitErrorMessage, gitGraphQLErrorMessage } from '../../../lib/git-error-messages';
+import {
+  countUnresolvedReviewThreads,
+  formatCiSummary,
+  parseRepoFullNameFromPullRequestUrl,
+} from '../../../lib/github-tracker';
+import { extractGitHubTrackerError, resolveGitHubManagementUrl } from '../../../lib/github-tracker-errors';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../graphql/github-tracker';
 import CreatePrDialog from './CreatePrDialog';
 
 export type GitStatusData = SessionGitStatusQuery['sessionGitStatus'];
@@ -61,6 +70,14 @@ export interface GitChangesPanelProps {
   readOnly?: boolean;
   /** 刷新状态（父级查询 refetch） */
   onRefreshStatus?: () => void | Promise<unknown>;
+  /** 打开预览区 PR 详情页签（单例） */
+  onOpenPrDetails?: () => void;
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的账号安装兜底地址 */
+  managementUrlFallback?: string | null;
+  /** 会话控制器 id（会话 PR 详情 gh 回退上下文；App 授权仓库可省略） */
+  controllerId?: string | null;
+  /** 会话工作目录 id（会话 PR 详情 gh 回退上下文；App 授权仓库可省略） */
+  workingDirectoryId?: string | null;
 }
 
 interface GitSelection {
@@ -155,6 +172,10 @@ export default function GitChangesPanel({
   statusError = null,
   readOnly = false,
   onRefreshStatus,
+  onOpenPrDetails,
+  managementUrlFallback = null,
+  controllerId = null,
+  workingDirectoryId = null,
 }: GitChangesPanelProps) {
   const client = useApolloClient();
   const [statusOverride, setStatusOverride] = useState<GitStatusData | null>(null);
@@ -202,6 +223,48 @@ export default function GitChangesPanel({
   // 幂等只认 open PR：closed/merged 不阻断再次创建（契约 :1106-1108 / 提案 §5.4）
   const openPullRequest = pullRequest?.state === 'open' ? pullRequest : null;
   const historyPullRequest = pullRequest && pullRequest.state !== 'open' ? pullRequest : null;
+
+  // PR 详情汇总（CI / Review）：统一走 repoPullRequestDetail，支持 refresh:true 穿透服务端缓存
+  const prRepoFullName = useMemo(() => parseRepoFullNameFromPullRequestUrl(pullRequest?.url), [pullRequest?.url]);
+  const prDetailContextVars = useMemo(
+    () =>
+      controllerId && workingDirectoryId
+        ? { controllerId, workingDirectoryId }
+        : {},
+    [controllerId, workingDirectoryId],
+  );
+  const prDetailVariables = useMemo<RepoPullRequestDetailQueryVariables>(
+    () => ({
+      repoFullName: prRepoFullName ?? '',
+      number: pullRequest?.number ?? 0,
+      refresh: false,
+      ...prDetailContextVars,
+    }),
+    [prDetailContextVars, prRepoFullName, pullRequest?.number],
+  );
+  const {
+    data: prDetailData,
+    error: prDetailError,
+    refetch: refetchPrDetail,
+  } = useQuery<RepoPullRequestDetailQuery, RepoPullRequestDetailQueryVariables>(REPO_PULL_REQUEST_DETAIL, {
+    variables: prDetailVariables,
+    skip: !pullRequest || !prRepoFullName,
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  });
+  const rawPrDetail = prDetailData?.repoPullRequestDetail ?? null;
+  // 汇总只展示与当前 PR 匹配的详情，避免 closed/merged PR 后新建 PR 时短暂展示旧 PR 数据
+  const prDetail =
+    rawPrDetail && pullRequest && rawPrDetail.pullRequest.number === pullRequest.number ? rawPrDetail : null;
+  const prDetailErrorMessage = prDetailError ? extractGitHubTrackerError(prDetailError).message : null;
+  const prDetailErrorInfo = prDetailError ? extractGitHubTrackerError(prDetailError) : null;
+  const prDetailManagementLink =
+    prDetailErrorInfo?.code === 'GITHUB_SCOPE_INSUFFICIENT'
+      ? resolveGitHubManagementUrl(
+          prDetailErrorInfo,
+          managementUrlFallback ? [{ installations: [{ managementUrl: managementUrlFallback }] }] : undefined,
+        ) ?? null
+      : null;
 
   // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前运行目录
   const selectedCheckpointIndex = checkpointId ? checkpoints.findIndex((item) => item.id === checkpointId) : -1;
@@ -423,9 +486,29 @@ export default function GitChangesPanel({
     }
   }, [readOnly, busy, pushBranch, sessionId, failWith, failWithError, onRefreshStatus, diffEnabled, refetchDiff]);
 
+  const refreshPrDetailForced = useCallback(() => {
+    if (!pullRequest || !prRepoFullName) return Promise.resolve();
+    return refetchPrDetail({
+      ...prDetailVariables,
+      refresh: true,
+    }).catch(() => undefined);
+  }, [prDetailVariables, prRepoFullName, pullRequest, refetchPrDetail]);
+
   const handlePrCreated = useCallback((pr: SessionPullRequestData) => {
+    const hadExistingPullRequest = Boolean(pullRequest);
+    const nextRepoFullName = parseRepoFullNameFromPullRequestUrl(pr.url);
     setCreatedPr(pr);
-  }, []);
+    // 从无 PR → 创建 PR：skip 由 true→false，useQuery 自动首次拉取；
+    // 已有 closed/merged PR → 创建新 PR：显式以 refresh:true 重新拉取最新 PR 详情（绕过服务端缓存）
+    if (hadExistingPullRequest && nextRepoFullName) {
+      void refetchPrDetail({
+        repoFullName: nextRepoFullName,
+        number: pr.number,
+        refresh: true,
+        ...prDetailContextVars,
+      }).catch(() => undefined);
+    }
+  }, [prDetailContextVars, pullRequest, refetchPrDetail]);
 
   const groups = useMemo<FileGroup[]>(() => {
     if (!status) return [];
@@ -567,6 +650,63 @@ export default function GitChangesPanel({
           <span className="min-w-0 flex-1 break-words">{inlineError}</span>
           <button type="button" className="shrink-0 underline-offset-2 hover:underline" onClick={() => setInlineError(null)}>
             关闭
+          </button>
+        </div>
+      )}
+
+      {pullRequest && (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border bg-card/40 px-3 py-2 text-xs"
+          data-testid="git-pr-summary"
+        >
+          {prDetail ? (
+            <>
+              <span className="text-foreground tabular-nums" data-testid="git-pr-ci-summary">
+                {formatCiSummary(prDetail.checkRuns)}
+              </span>
+              <span aria-hidden className="text-muted-foreground">·</span>
+              <span className="text-muted-foreground tabular-nums" data-testid="git-pr-review-summary">
+                未解决评论：{countUnresolvedReviewThreads(prDetail.reviewThreads)}
+              </span>
+            </>
+          ) : prDetailErrorMessage ? null : (
+            <span className="text-muted-foreground" data-testid="git-pr-summary-loading">正在读取 CI 与 Review 汇总…</span>
+          )}
+          {prDetailErrorMessage && (
+            <span className="min-w-0 text-destructive-text wrap-anywhere" data-testid="git-pr-summary-error">
+              CI 与 Review 汇总加载失败：{prDetailErrorMessage}
+            </span>
+          )}
+          {prDetailErrorMessage && (
+            <button
+              type="button"
+              className="shrink-0 text-info-text underline"
+              onClick={() => void refreshPrDetailForced()}
+              data-testid="git-pr-summary-retry"
+            >
+              重试
+            </button>
+          )}
+          {prDetailManagementLink && (
+            <a
+              href={prDetailManagementLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 text-info-text underline"
+              data-testid="git-pr-summary-management-link"
+            >
+              前往更新 GitHub 授权
+            </a>
+          )}
+          <button
+            type="button"
+            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+            onClick={() => onOpenPrDetails?.()}
+            disabled={!onOpenPrDetails}
+            data-testid="git-open-pr-details"
+          >
+            <GitPullRequest className="size-3.5" aria-hidden />
+            查看 PR 详情
           </button>
         </div>
       )}

@@ -63,6 +63,7 @@ export function domainFromPathname(pathname: string): ContextDomainKey | null {
   if (pathname.startsWith('/workflows')) return 'workflows'
   if (pathname.startsWith('/workgroups')) return 'workgroups'
   if (pathname.startsWith('/knowledge-bases')) return 'knowledgeBases'
+  if (pathname.startsWith('/github')) return 'hosts'
   return null
 }
 

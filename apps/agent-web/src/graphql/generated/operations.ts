@@ -400,6 +400,16 @@ export type CreatePersonalAccessTokenInput = {
   workspaceIds: Array<string | number>;
 };
 
+export type CreateSessionFromIssueInput = {
+  acpServerType?: string;
+  controllerId: string | number;
+  issueNumber: number;
+  modeId?: string | number | null | undefined;
+  modelId?: string | number | null | undefined;
+  repoFullName: string;
+  workingDirectoryId: string | number;
+};
+
 export type CreateSessionInput = {
   acpServerType: string;
   additionalDirectories?: Array<string> | null | undefined;
@@ -515,6 +525,15 @@ export type CustomToolType =
   | 'http'
   | 'prompt';
 
+export type DispatchPrFeedbackInput = {
+  checkRunIds?: Array<string | number> | null | undefined;
+  customInstruction?: string | null | undefined;
+  deliveryMode?: PrFeedbackDeliveryMode | null | undefined;
+  pullRequestNumber: number;
+  repoFullName: string;
+  reviewThreadIds?: Array<string | number> | null | undefined;
+};
+
 export type ElicitationAction =
   | 'accept'
   | 'cancel'
@@ -588,6 +607,27 @@ export type GitFileChangeType =
   | 'modified'
   | 'renamed'
   | 'untracked';
+
+export type GitHubTrackerErrorCode =
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'GITHUB_FEEDBACK_EMPTY'
+  | 'GITHUB_FEEDBACK_STALE'
+  | 'GITHUB_GH_UNAVAILABLE'
+  | 'GITHUB_ISSUE_CONTEXT_QUEUE_FAILED'
+  | 'GITHUB_ISSUE_NOT_FOUND'
+  | 'GITHUB_NOT_BOUND'
+  | 'GITHUB_PR_NOT_FOUND'
+  | 'GITHUB_RATE_LIMITED'
+  | 'GITHUB_REPO_NOT_AUTHORIZED'
+  | 'GITHUB_SCOPE_INSUFFICIENT'
+  | 'GITHUB_UPSTREAM_ERROR'
+  | 'GITHUB_VALIDATION_ERROR'
+  | 'PR_SESSION_MISMATCH'
+  | 'SESSION_NOT_WRITABLE';
+
+export type GitHubTrackerSource =
+  | 'GH_CLI'
+  | 'GITHUB_APP';
 
 export type GlobalPermissionTimeoutAction =
   | 'allow_once'
@@ -762,6 +802,10 @@ export type PermissionTimeoutAction =
   | 'reject'
   | 'use_global';
 
+export type PrFeedbackDeliveryMode =
+  | 'QUEUE'
+  | 'STEER';
+
 export type PromptPartInput = {
   data?: string | null | undefined;
   mimeType?: string | null | undefined;
@@ -822,6 +866,26 @@ export type RenameInput = {
   name: string;
 };
 
+export type RepoCheckConclusion =
+  | 'ACTION_REQUIRED'
+  | 'CANCELLED'
+  | 'FAILURE'
+  | 'NEUTRAL'
+  | 'SKIPPED'
+  | 'STALE'
+  | 'STARTUP_FAILURE'
+  | 'SUCCESS'
+  | 'TIMED_OUT';
+
+export type RepoCheckStatus =
+  | 'COMPLETED'
+  | 'IN_PROGRESS'
+  | 'QUEUED';
+
+export type RepoIssueState =
+  | 'CLOSED'
+  | 'OPEN';
+
 export type RepoKnowledgeBaseNodeKind =
   | 'DOCUMENT'
   | 'FOLDER';
@@ -831,6 +895,16 @@ export type RepoKnowledgeBaseSource =
   | 'DOCS_ROOT'
   | 'ZAG'
   | 'ZAG_BOTS';
+
+export type RepoListState =
+  | 'ALL'
+  | 'CLOSED'
+  | 'OPEN';
+
+export type RepoPullRequestState =
+  | 'CLOSED'
+  | 'MERGED'
+  | 'OPEN';
 
 export type ResourceCreatedBy =
   | 'AI'
@@ -1461,6 +1535,116 @@ export type DeleteCustomToolMutation = { deleteCustomTool: boolean };
 export type GitFileEntryFieldsFragment = { path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null };
 
 export type SessionGitStatusFieldsFragment = { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> };
+
+export type RepoIssueLabelFieldsFragment = { name: string, color: string | null, description: string | null };
+
+export type RepoIssueSummaryFieldsFragment = { id: string, repoFullName: string, number: number, title: string, state: RepoIssueState, authorLogin: string | null, authorAvatarUrl: string | null, commentCount: number, createdAt: string, updatedAt: string, url: string, labels: Array<{ name: string, color: string | null, description: string | null }> };
+
+export type RepoIssueCommentFieldsFragment = { id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, updatedAt: string, url: string | null };
+
+export type RepoIssueDetailFieldsFragment = { repoFullName: string, source: GitHubTrackerSource, fetchedAt: string, body: string, commentsTruncated: boolean, issue: { id: string, repoFullName: string, number: number, title: string, state: RepoIssueState, authorLogin: string | null, authorAvatarUrl: string | null, commentCount: number, createdAt: string, updatedAt: string, url: string, labels: Array<{ name: string, color: string | null, description: string | null }> }, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, updatedAt: string, url: string | null }> };
+
+export type RepoIssueConnectionFieldsFragment = { page: number, perPage: number, hasMore: boolean, source: GitHubTrackerSource, fetchedAt: string, items: Array<{ id: string, repoFullName: string, number: number, title: string, state: RepoIssueState, authorLogin: string | null, authorAvatarUrl: string | null, commentCount: number, createdAt: string, updatedAt: string, url: string, labels: Array<{ name: string, color: string | null, description: string | null }> }> };
+
+export type RepoPullRequestSummaryFieldsFragment = { id: string, repoFullName: string, number: number, title: string, state: RepoPullRequestState, draft: boolean, authorLogin: string | null, authorAvatarUrl: string | null, headBranch: string, baseBranch: string, createdAt: string, updatedAt: string, url: string };
+
+export type RepoCheckRunFieldsFragment = { id: string, name: string, status: RepoCheckStatus, conclusion: RepoCheckConclusion | null, summary: string | null, failureExcerpt: string | null, url: string | null, startedAt: string | null, completedAt: string | null };
+
+export type RepoReviewCommentFieldsFragment = { id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, url: string | null };
+
+export type RepoReviewThreadFieldsFragment = { id: string, path: string, line: number | null, side: string | null, diffHunk: string, body: string, authorLogin: string | null, isResolved: boolean, isOutdated: boolean, url: string | null, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, url: string | null }> };
+
+export type RepoPullRequestDetailFieldsFragment = { repoFullName: string, source: GitHubTrackerSource, fetchedAt: string, body: string, additions: number, deletions: number, changedFiles: number, commits: number, reviewThreadsTruncated: boolean, checkRunsTruncated: boolean, pullRequest: { id: string, repoFullName: string, number: number, title: string, state: RepoPullRequestState, draft: boolean, authorLogin: string | null, authorAvatarUrl: string | null, headBranch: string, baseBranch: string, createdAt: string, updatedAt: string, url: string }, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, updatedAt: string, url: string | null }>, reviewThreads: Array<{ id: string, path: string, line: number | null, side: string | null, diffHunk: string, body: string, authorLogin: string | null, isResolved: boolean, isOutdated: boolean, url: string | null, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, url: string | null }> }>, checkRuns: Array<{ id: string, name: string, status: RepoCheckStatus, conclusion: RepoCheckConclusion | null, summary: string | null, failureExcerpt: string | null, url: string | null, startedAt: string | null, completedAt: string | null }> };
+
+export type RepoPullRequestConnectionFieldsFragment = { page: number, perPage: number, hasMore: boolean, source: GitHubTrackerSource, fetchedAt: string, items: Array<{ id: string, repoFullName: string, number: number, title: string, state: RepoPullRequestState, draft: boolean, authorLogin: string | null, authorAvatarUrl: string | null, headBranch: string, baseBranch: string, createdAt: string, updatedAt: string, url: string }> };
+
+export type GitHubQueuedPromptFieldsFragment = { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> };
+
+export type GitHubCreateSessionPayloadFieldsFragment = { contextAccepted: boolean | null, code: GitHubTrackerErrorCode | null, error: string | null, session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workingDirectoryId: string | null, createdAt: string, updatedAt: string, endedAt: string | null }, queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null };
+
+export type WorkingDirectoryGitHubRepoQueryVariables = Exact<{
+  controllerId: string | number;
+  workingDirectoryId: string | number;
+}>;
+
+
+export type WorkingDirectoryGitHubRepoQuery = { workingDirectoryGitHubRepo: { repoFullName: string | null, source: GitHubTrackerSource | null, canBrowse: boolean, code: GitHubTrackerErrorCode | null } };
+
+export type RepoIssuesQueryVariables = Exact<{
+  repoFullName: string;
+  state?: RepoListState | null | undefined;
+  labels?: Array<string> | string | null | undefined;
+  page?: number | null | undefined;
+  perPage?: number | null | undefined;
+  refresh?: boolean | null | undefined;
+  controllerId?: string | number | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+}>;
+
+
+export type RepoIssuesQuery = { repoIssues: { page: number, perPage: number, hasMore: boolean, source: GitHubTrackerSource, fetchedAt: string, items: Array<{ id: string, repoFullName: string, number: number, title: string, state: RepoIssueState, authorLogin: string | null, authorAvatarUrl: string | null, commentCount: number, createdAt: string, updatedAt: string, url: string, labels: Array<{ name: string, color: string | null, description: string | null }> }> } };
+
+export type RepoIssueDetailQueryVariables = Exact<{
+  repoFullName: string;
+  number: number;
+  refresh?: boolean | null | undefined;
+  controllerId?: string | number | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+}>;
+
+
+export type RepoIssueDetailQuery = { repoIssueDetail: { repoFullName: string, source: GitHubTrackerSource, fetchedAt: string, body: string, commentsTruncated: boolean, issue: { id: string, repoFullName: string, number: number, title: string, state: RepoIssueState, authorLogin: string | null, authorAvatarUrl: string | null, commentCount: number, createdAt: string, updatedAt: string, url: string, labels: Array<{ name: string, color: string | null, description: string | null }> }, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, updatedAt: string, url: string | null }> } };
+
+export type RepoPullRequestsQueryVariables = Exact<{
+  repoFullName: string;
+  state?: RepoListState | null | undefined;
+  page?: number | null | undefined;
+  perPage?: number | null | undefined;
+  refresh?: boolean | null | undefined;
+  controllerId?: string | number | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+}>;
+
+
+export type RepoPullRequestsQuery = { repoPullRequests: { page: number, perPage: number, hasMore: boolean, source: GitHubTrackerSource, fetchedAt: string, items: Array<{ id: string, repoFullName: string, number: number, title: string, state: RepoPullRequestState, draft: boolean, authorLogin: string | null, authorAvatarUrl: string | null, headBranch: string, baseBranch: string, createdAt: string, updatedAt: string, url: string }> } };
+
+export type RepoPullRequestDetailQueryVariables = Exact<{
+  repoFullName: string;
+  number: number;
+  refresh?: boolean | null | undefined;
+  controllerId?: string | number | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+}>;
+
+
+export type RepoPullRequestDetailQuery = { repoPullRequestDetail: { repoFullName: string, source: GitHubTrackerSource, fetchedAt: string, body: string, additions: number, deletions: number, changedFiles: number, commits: number, reviewThreadsTruncated: boolean, checkRunsTruncated: boolean, pullRequest: { id: string, repoFullName: string, number: number, title: string, state: RepoPullRequestState, draft: boolean, authorLogin: string | null, authorAvatarUrl: string | null, headBranch: string, baseBranch: string, createdAt: string, updatedAt: string, url: string }, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, updatedAt: string, url: string | null }>, reviewThreads: Array<{ id: string, path: string, line: number | null, side: string | null, diffHunk: string, body: string, authorLogin: string | null, isResolved: boolean, isOutdated: boolean, url: string | null, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, url: string | null }> }>, checkRuns: Array<{ id: string, name: string, status: RepoCheckStatus, conclusion: RepoCheckConclusion | null, summary: string | null, failureExcerpt: string | null, url: string | null, startedAt: string | null, completedAt: string | null }> } };
+
+export type SessionPullRequestDetailsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionPullRequestDetailsQuery = { sessionPullRequestDetails: { repoFullName: string, source: GitHubTrackerSource, fetchedAt: string, body: string, additions: number, deletions: number, changedFiles: number, commits: number, reviewThreadsTruncated: boolean, checkRunsTruncated: boolean, pullRequest: { id: string, repoFullName: string, number: number, title: string, state: RepoPullRequestState, draft: boolean, authorLogin: string | null, authorAvatarUrl: string | null, headBranch: string, baseBranch: string, createdAt: string, updatedAt: string, url: string }, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, updatedAt: string, url: string | null }>, reviewThreads: Array<{ id: string, path: string, line: number | null, side: string | null, diffHunk: string, body: string, authorLogin: string | null, isResolved: boolean, isOutdated: boolean, url: string | null, comments: Array<{ id: string, authorLogin: string | null, authorAvatarUrl: string | null, body: string, createdAt: string, url: string | null }> }>, checkRuns: Array<{ id: string, name: string, status: RepoCheckStatus, conclusion: RepoCheckConclusion | null, summary: string | null, failureExcerpt: string | null, url: string | null, startedAt: string | null, completedAt: string | null }> } | null };
+
+export type PrFeedbackTargetSessionsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type PrFeedbackTargetSessionsQuery = { sessions: Array<{ id: string, title: string | null, status: SessionStatus, controllerId: string | null, controllerName: string | null, workingDirectoryId: string | null, worktreeBranch: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null }> };
+
+export type CreateSessionFromIssueMutationVariables = Exact<{
+  input: CreateSessionFromIssueInput;
+}>;
+
+
+export type CreateSessionFromIssueMutation = { createSessionFromIssue: { contextAccepted: boolean | null, code: GitHubTrackerErrorCode | null, error: string | null, session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, acpServerType: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, workingDirectoryId: string | null, createdAt: string, updatedAt: string, endedAt: string | null }, queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null } };
+
+export type DispatchPrFeedbackToSessionMutationVariables = Exact<{
+  sessionId: string | number;
+  input: DispatchPrFeedbackInput;
+}>;
+
+
+export type DispatchPrFeedbackToSessionMutation = { dispatchPrFeedbackToSession: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } };
 
 export type HomeWorkflowInstanceFieldsFragment = { id: string, configuredWorkflowId: string | null, controllerId: string, workingDirectoryId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, resourceScopeRelation: ResourceScopeRelation | null, isolationMode: ResourceScopeIsolationMode | null, resourceUnreleased: boolean, createdAt: string, updatedAt: string, nodes: Array<{ id: string, name: string, type: WorkflowNodeType, status: WorkflowNodeStatus }>, workingDirectory: { id: string, name: string } | null, controller: { id: string, name: string } | null };
 
@@ -2619,7 +2803,7 @@ export type GetSessionQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, controllerType: ControllerType | null, acpServerType: string | null, runtimeKind: SessionRuntimeKind, botId: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, handedOffFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, workgroupInstanceId: string | null, workgroupMemberId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, ptyAvailable: boolean, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
+export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string | null, controllerName: string | null, controllerType: ControllerType | null, acpServerType: string | null, runtimeKind: SessionRuntimeKind, botId: string | null, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, handedOffFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, workgroupInstanceId: string | null, workgroupMemberId: string | null, workingDirectoryId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, ptyAvailable: boolean, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
 
 export type GetQueuedPromptQueryVariables = Exact<{
   sessionId: string | number;

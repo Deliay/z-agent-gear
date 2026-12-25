@@ -18,6 +18,7 @@ import { AcpSessionBridge } from './acp/bridge.js';
 import { AcpAuthGate, AuthRequiredError } from './acp/auth-gate.js';
 import { AcpSyncBridge } from './acp/sync-bridge.js';
 import { gitHandler } from './git-handler.js';
+import { githubTrackerHandler, type GitHubTrackerPayload } from './github-tracker-handler.js';
 import { worktreeHandler } from './worktree-handler.js';
 import { checkpointHandler, type CheckpointCreatedPayload } from './checkpoint-handler.js';
 import { fsHandler } from './fs-handler.js';
@@ -2334,6 +2335,12 @@ export function connectToServer(
       ...(data.draft !== undefined ? { draft: data.draft } : {}),
     });
     socket.emit('git:pr:result', { requestId: data.requestId, ...result });
+  });
+
+  // 只读 GitHub Tracker 命令族（Issue #892 / #515）：payload 白名单校验/只读 gh 查询在 Handler 内完成
+  socket.on('github:tracker', async (data: GitHubTrackerPayload) => {
+    const result = await githubTrackerHandler.handle(data);
+    socket.emit('github:tracker:result', { requestId: data?.requestId, ...result });
   });
 
   // Worktree list event
