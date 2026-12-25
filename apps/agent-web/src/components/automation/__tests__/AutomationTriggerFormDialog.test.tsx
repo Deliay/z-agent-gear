@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   CREATE_AUTOMATION_TRIGGER,
@@ -588,6 +589,32 @@ describe('AutomationTriggerFormDialog 新建/编辑触发器表单', () => {
     expect(keptSelect.value).toBe('wd-off');
     const keptOption = Array.from(keptSelect.options).find((option) => option.value === 'wd-off');
     expect(keptOption?.textContent).toContain('（控制器离线）');
+  });
+
+  it('表单提交后端拒绝的 Apollo v4 CombinedGraphQLErrors 错误码映射为中文提示', async () => {
+    CREATE.mockRejectedValue(
+      new CombinedGraphQLErrors({
+        errors: [
+          {
+            message: 'cron interval must be at least 5 minutes',
+            extensions: { code: 'AUTOMATION_CRON_INTERVAL_TOO_SHORT' },
+          },
+        ],
+      } as never),
+    );
+    renderForm();
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '后端拒绝' } });
+    fireEvent.change(screen.getByLabelText('已配置工作流'), { target: { value: 'wf-1' } });
+    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: 'wd-1' } });
+    fireEvent.click(screen.getByTestId('automation-form-submit'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('automation-form-error')).toHaveTextContent(
+        '定时触发最小周期不能短于 5 分钟',
+      ),
+    );
+    expect(mockToast.error).toHaveBeenCalledWith('定时触发最小周期不能短于 5 分钟');
   });
 
   it('缺少目标配置时阻止提交并展示校验错误', async () => {

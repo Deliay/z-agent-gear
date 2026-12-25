@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -110,9 +111,9 @@ function installQueries(runs = [makeRun({ id: 'run-1' })]) {
           previewCronSchedule: {
             valid: String(options?.variables?.cronExpr ?? '').includes('*/2') ? false : true,
             error: String(options?.variables?.cronExpr ?? '').includes('*/2')
-              ? '相邻两次计划运行间隔不能小于 5 分钟'
+              ? 'cron interval must be at least 5 minutes'
               : null,
-            nextRuns: ['2026-12-26T01:00:00+08:00'],
+            nextRuns: ['2026-12-26T09:00:00.000Z'],
             minIntervalSeconds: 300,
           },
         },
@@ -185,7 +186,9 @@ describe('AutomationsPage 自动化触发器管理页', () => {
     h.list = {
       data: undefined,
       loading: false,
-      error: { graphQLErrors: [{ extensions: { code: 'WORKSPACE_READ_ONLY' } }] },
+      error: new CombinedGraphQLErrors({
+        errors: [{ message: 'global workspace is read-only', extensions: { code: 'WORKSPACE_READ_ONLY' } }],
+      } as never),
       refetch: vi.fn(),
     };
     rerender(
@@ -252,7 +255,7 @@ describe('AutomationsPage 自动化触发器管理页', () => {
     expect(h.list.refetch).toHaveBeenCalled();
   });
 
-  it('轮换密钥弹出一次性密钥弹窗，确认关闭后不再回显', async () => {
+  it('轮换密钥成功后即使列表刷新失败也保留一次性密钥弹窗且不误报轮换失败', async () => {
     ROTATE.mockResolvedValue({
       data: {
         rotateAutomationWebhookSecret: {
@@ -261,6 +264,7 @@ describe('AutomationsPage 自动化触发器管理页', () => {
         },
       },
     });
+    h.list.refetch = vi.fn().mockRejectedValue(new Error('refresh down'));
     renderPage('/workflows/automations?triggerId=webhook-1');
 
     fireEvent.click(screen.getByTestId('automation-detail-rotate'));
@@ -269,12 +273,71 @@ describe('AutomationsPage 自动化触发器管理页', () => {
     );
     expect(ROTATE).toHaveBeenCalledWith({ variables: { id: 'webhook-1' } });
     expect(screen.getByTestId('webhook-secret-warning')).toHaveTextContent('密钥仅展示本次');
+    await waitFor(() =>
+      expect(mockToast.error).toHaveBeenCalledWith('列表刷新失败，请稍后重试'),
+    );
+    expect(mockToast.error).not.toHaveBeenCalledWith('轮换密钥失败，请稍后重试');
 
     fireEvent.click(screen.getByTestId('webhook-secret-acknowledge'));
     await waitFor(() =>
       expect(screen.queryByTestId('webhook-secret-once-dialog')).not.toBeInTheDocument(),
     );
     expect(document.body.textContent).not.toContain('zag_whsec_rotated_once');
+  });
+
+  it('创建 Webhook 触发器后列表刷新失败仍立即展示一次性密钥且不误报创建失败', async () => {
+    CREATE.mockResolvedValue({
+      data: {
+        createAutomationTrigger: {
+          trigger: makeWebhookTrigger({ id: 'new-webhook-1', name: '新建告警机器人' }),
+          webhookSecret: 'zag_whsec_created_once_after_refetch_fail',
+        },
+      },
+    });
+    h.list = {
+      data: { automationTriggers: [] },
+      loading: false,
+      error: undefined,
+      refetch: vi.fn().mockRejectedValue(new Error('refresh down')),
+    };
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('automations-new-button'));
+    fireEvent.click(screen.getByRole('radio', { name: 'Webhook 入站' }));
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '新建告警机器人' } });
+    fireEvent.change(screen.getByLabelText('已配置工作流'), { target: { value: 'wf-1' } });
+    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: 'wd-1' } });
+    fireEvent.click(screen.getByTestId('automation-form-submit'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('webhook-secret-value')).toHaveTextContent(
+        'zag_whsec_created_once_after_refetch_fail',
+      ),
+    );
+    expect(mockToast.success).toHaveBeenCalledWith('触发器已创建');
+    expect(mockToast.error).toHaveBeenCalledWith('列表刷新失败，请稍后重试');
+    expect(mockToast.error).not.toHaveBeenCalledWith('创建触发器失败，请稍后重试');
+    expect(screen.queryByTestId('automation-trigger-form-dialog')).not.toBeInTheDocument();
+    expect(h.list.refetch).toHaveBeenCalled();
+  });
+
+  it('新建表单 Cron 预览真实后端英文错误展示中文提示', async () => {
+    h.list = {
+      data: { automationTriggers: [] },
+      loading: false,
+      error: undefined,
+      refetch: vi.fn().mockResolvedValue({ data: undefined }),
+    };
+    renderPage();
+    fireEvent.click(screen.getByTestId('automations-new-button'));
+    fireEvent.change(screen.getByLabelText('Cron 表达式'), { target: { value: '*/2 * * * *' } });
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('automation-cron-preview-error')).toHaveTextContent(
+          '定时触发最小周期不能短于 5 分钟',
+        ),
+      { timeout: 2000 },
+    );
   });
 
   it('删除触发器经二次确认后调用 deleteAutomationTrigger', async () => {

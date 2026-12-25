@@ -207,13 +207,22 @@ export default function AutomationsPage() {
     setSearchParams(next, { replace: true });
   };
 
+  // 操作成功后刷新列表失败仅降级提示，不覆盖成功结果/一次性密钥展示
+  const refreshTriggersQuietly = async () => {
+    try {
+      await refetch();
+    } catch {
+      toast.error('列表刷新失败，请稍后重试');
+    }
+  };
+
   const handleToggleEnabled = async (triggerId: string, enabled: boolean) => {
     if (readOnly) return;
     setTogglingId(triggerId);
     try {
       await updateTrigger({ variables: { id: triggerId, input: { enabled } } });
       toast.success(enabled ? '触发器已启用' : '触发器已停用');
-      await refetch();
+      await refreshTriggersQuietly();
     } catch (toggleError) {
       toast.error(automationErrorMessage(toggleError, '启用状态更新失败，请稍后重试'));
     } finally {
@@ -230,7 +239,7 @@ export default function AutomationsPage() {
       if (triggerIdParam === trigger.id || !triggerIdParam) {
         setSelection(null, null);
       }
-      await refetch();
+      await refreshTriggersQuietly();
     } catch (deleteError) {
       toast.error(automationErrorMessage(deleteError, '删除触发器失败，请稍后重试'));
     } finally {
@@ -256,7 +265,7 @@ export default function AutomationsPage() {
           webhookSecret: payload.webhookSecret,
           mode: 'rotate',
         });
-        await refetch();
+        await refreshTriggersQuietly();
       }
     } catch (rotateError) {
       toast.error(automationErrorMessage(rotateError, '轮换密钥失败，请稍后重试'));
@@ -268,7 +277,7 @@ export default function AutomationsPage() {
     setEditingTrigger(null);
     toast.success(payload.mode === 'edit' ? '触发器已更新' : '触发器已创建');
     setSelection(payload.trigger.id, null);
-    await refetch();
+    // 一次性密钥必须在创建成功后立即展示，不因后续列表刷新失败而丢失
     if (payload.webhookSecret && payload.trigger.kind === 'WEBHOOK') {
       setSecretDialog({
         trigger: {
@@ -281,11 +290,12 @@ export default function AutomationsPage() {
         mode: 'create',
       });
     }
+    await refreshTriggersQuietly();
   };
 
   const handleTestCompleted = async () => {
     setRefreshToken((prev) => prev + 1);
-    await refetch();
+    await refreshTriggersQuietly();
   };
 
   const openCreateForm = () => {

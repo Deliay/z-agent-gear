@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { GET_AUTOMATION_RUNS } from '@/graphql/automation';
@@ -55,7 +56,9 @@ describe('AutomationRunHistoryList 执行历史列表', () => {
     h.useQuery.mockReturnValue({
       data: undefined,
       loading: false,
-      error: { graphQLErrors: [{ extensions: { code: 'TARGET_CONTROLLER_OFFLINE' } }] },
+      error: new CombinedGraphQLErrors({
+        errors: [{ message: 'offline', extensions: { code: 'TARGET_CONTROLLER_OFFLINE' } }],
+      } as never),
       fetchMore,
       refetch,
     });

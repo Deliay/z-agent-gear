@@ -1,3 +1,4 @@
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import type {
   AutomationCreatedResourceType,
   AutomationRunSource,
@@ -167,16 +168,35 @@ interface GraphQLErrorLike {
 
 interface AutomationErrorLike {
   graphQLErrors?: GraphQLErrorLike[];
+  /** Apollo Client v4 `CombinedGraphQLErrors` 暴露 `.errors`（无 `.graphQLErrors`） */
+  errors?: GraphQLErrorLike[];
   message?: string;
 }
 
-function extractErrorCode(error: AutomationErrorLike): string | null {
-  const graphQLErrors = Array.isArray(error.graphQLErrors) ? error.graphQLErrors : [];
-  for (const graphQLError of graphQLErrors) {
-    const code = graphQLError.extensions?.code;
-    if (typeof code === 'string' && AUTOMATION_ERROR_MESSAGES[code]) return code;
+function collectGraphQLErrorLists(error: unknown): Array<ReadonlyArray<GraphQLErrorLike> | undefined> {
+  const lists: Array<ReadonlyArray<GraphQLErrorLike> | undefined> = [];
+  // Apollo Client v4 真实运行时形状：CombinedGraphQLErrors 仅暴露 `.errors`
+  if (CombinedGraphQLErrors.is(error)) {
+    lists.push((error as unknown as AutomationErrorLike).errors);
   }
-  if (error.message === WORKSPACE_READ_ONLY_MESSAGE) return 'WORKSPACE_READ_ONLY';
+  const candidate = error as AutomationErrorLike;
+  // 兼容旧 mock 形状与测试替身
+  lists.push(candidate.graphQLErrors);
+  lists.push(candidate.errors);
+  return lists;
+}
+
+function extractErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  for (const graphQLErrors of collectGraphQLErrorLists(error)) {
+    if (!Array.isArray(graphQLErrors)) continue;
+    for (const graphQLError of graphQLErrors) {
+      const code = graphQLError?.extensions?.code;
+      if (typeof code === 'string' && AUTOMATION_ERROR_MESSAGES[code]) return code;
+    }
+  }
+  const candidate = error as AutomationErrorLike;
+  if (candidate.message === WORKSPACE_READ_ONLY_MESSAGE) return 'WORKSPACE_READ_ONLY';
   return null;
 }
 
@@ -186,13 +206,10 @@ export function automationErrorMessage(
   fallback: string = '操作失败，请稍后重试',
 ): string {
   if (!error || typeof error !== 'object') return fallback;
-  const code = extractErrorCode(error as AutomationErrorLike);
+  const code = extractErrorCode(error);
   if (code) return AUTOMATION_ERROR_MESSAGES[code];
   const candidate = error as AutomationErrorLike;
   if (candidate.message === WORKSPACE_READ_ONLY_MESSAGE) return AUTOMATION_ERROR_MESSAGES.WORKSPACE_READ_ONLY;
-  if (candidate.graphQLErrors?.length === 0 && candidate.message) {
-    return fallback;
-  }
   return fallback;
 }
 

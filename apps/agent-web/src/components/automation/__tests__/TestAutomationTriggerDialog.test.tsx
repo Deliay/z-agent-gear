@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { TEST_AUTOMATION_TRIGGER } from '@/graphql/automation';
@@ -205,10 +206,14 @@ describe('TestAutomationTriggerDialog 手动测试弹窗', () => {
     expect(mockToast.error).toHaveBeenCalledWith('测试触发执行失败');
   });
 
-  it('GraphQL 错误码映射为中文提示并保持弹窗输入', async () => {
-    TEST.mockRejectedValue({
-      graphQLErrors: [{ message: 'invalid template', extensions: { code: 'AUTOMATION_INVALID_TEMPLATE' } }],
-    });
+  it('Apollo v4 CombinedGraphQLErrors 的业务错误码映射为中文提示并保持弹窗输入', async () => {
+    TEST.mockRejectedValue(
+      new CombinedGraphQLErrors({
+        errors: [
+          { message: 'invalid template', extensions: { code: 'AUTOMATION_INVALID_TEMPLATE' } },
+        ],
+      } as never),
+    );
     renderDialog();
     fireEvent.change(screen.getByTestId('automation-test-sample-payload'), {
       target: { value: '{"a":1}' },

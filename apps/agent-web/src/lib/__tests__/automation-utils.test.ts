@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import {
   AUTH_MODE_LABELS,
   AUTOMATION_ERROR_MESSAGES,
@@ -83,6 +84,43 @@ describe('automation-utils', () => {
     ).toBe('回退文案');
     expect(automationErrorMessage(null, '回退文案')).toBe('回退文案');
     expect(automationErrorMessage({ message: 'network' }, '回退文案')).toBe('回退文案');
+  });
+
+  it('T-AUTOUTIL-3b: 识别 Apollo Client v4 CombinedGraphQLErrors 真实错误形状（仅 .errors，无 .graphQLErrors）', () => {
+    const makeV4Error = (code: string, message = 'backend detail') =>
+      new CombinedGraphQLErrors({
+        errors: [{ message, extensions: { code } }],
+      } as never);
+
+    const intervalError = makeV4Error('AUTOMATION_CRON_INTERVAL_TOO_SHORT');
+    expect(
+      (intervalError as unknown as { graphQLErrors?: unknown }).graphQLErrors,
+    ).toBeUndefined();
+    expect(automationErrorMessage(intervalError)).toBe('定时触发最小周期不能短于 5 分钟');
+    expect(automationErrorMessage(makeV4Error('AUTOMATION_INVALID_CRON'))).toBe(
+      '定时表达式不合法，请输入标准 5 段 Cron（分 时 日 月 周）',
+    );
+    expect(automationErrorMessage(makeV4Error('WORKSPACE_READ_ONLY'))).toBe(
+      '当前工作区为只读状态，无法执行该操作',
+    );
+    expect(automationErrorMessage(makeV4Error('AUTOMATION_INVALID_TEMPLATE'))).toBe(
+      '任务模板语法不合法或包含受禁用的字段路径',
+    );
+    expect(automationErrorMessage(makeV4Error('AUTOMATION_INVALID_TIMEZONE'))).toBe(
+      '时区不合法，请输入合法的 IANA 时区（如 Asia/Shanghai）',
+    );
+    expect(automationErrorMessage(makeV4Error('AUTOMATION_WEBHOOK_ONLY'))).toBe(
+      '仅 Webhook 触发器支持轮换密钥',
+    );
+    expect(automationErrorMessage(makeV4Error('SOME_UNKNOWN_CODE'), '回退文案')).toBe(
+      '回退文案',
+    );
+    // 直接 .errors 兜底形状（无 CombinedGraphQLErrors 实例）
+    expect(
+      automationErrorMessage({
+        errors: [{ message: 'deep', extensions: { code: 'AUTOMATION_ACTOR_PERMISSION_DENIED' } }],
+      }),
+    ).toBe('创建者已失去工作区写权限，无法执行');
   });
 
   it('T-AUTOUTIL-4: 文案标签映射与未知值兜底', () => {
