@@ -592,6 +592,9 @@ export async function createFakeBotController(
   const base = await registerFakeController(token, tag, {
     type: opts.type ?? 'local',
     workspaceIdHeader: opts.workspaceIdHeader,
+    // Bot 控制器需由下方自定义 handler 决定 acp:start 成功/失败与 contextDelivery 回执，
+    // 关闭 registerFakeController 默认的自动成功回执，避免重复回执竞态。
+    autoAckAcp: false,
   });
   const files = new Map<string, string>();
   const memoryEvents: FakeBotController['memoryEvents'] = [];

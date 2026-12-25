@@ -584,7 +584,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
   it('API-BOT4: 全局工作区 developer 只读边界', async () => {
     const admin = await createFrontUser();
     const dev = await createFrontUser();
-    const fixture = await createTeamWorkspaceFixture(admin.token, `bot4-${Date.now()}`);
+    const fixture = await createTeamWorkspaceFixture(admin.token, admin.username);
     await addTeamMember(fixture.tenantId, dev.username, 'developer');
     const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
     let botId = '';
@@ -774,7 +774,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       assertExactError(unauth.errors, 'Not authenticated');
 
       // 同租户跨工作区不可见 + 含 Bot 普通工作区删除保护与删除后恢复
-      const fixture = await createTeamWorkspaceFixture(userA.token, `bot5-${Date.now()}`);
+      const fixture = await createTeamWorkspaceFixture(userA.token, userA.username);
       const w1Hdr = { 'x-workspace-id': fixture.workspaceId };
       const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
       const createdW2 = await gql<{ createTenantWorkspace: { id: string } }>(
@@ -1091,7 +1091,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
       // 全局只读 developer 调用 bot_memory_append 被 READ_ONLY_WORKSPACE 拦截且记忆零变化
       globalAdmin = await createFrontUser();
       const globalDev = await createFrontUser();
-      const fixture = await createTeamWorkspaceFixture(globalAdmin.token, `bot10-${Date.now()}`);
+      const fixture = await createTeamWorkspaceFixture(globalAdmin.token, globalAdmin.username);
       await addTeamMember(fixture.tenantId, globalDev.username, 'developer');
       globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
       roProvider = await createBotMockModelProvider(globalAdmin.token, globalHdr);
@@ -1170,7 +1170,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
   it('API-BOT11/16: 托管会话打开、复用、个人归属隔离与操作边界', async () => {
     const admin = await createFrontUser();
     const member = await createFrontUser();
-    const fixture = await createTeamWorkspaceFixture(admin.token, `bot11-${Date.now()}`);
+    const fixture = await createTeamWorkspaceFixture(admin.token, admin.username);
     await addTeamMember(fixture.tenantId, member.username, 'admin');
     const hdr = { 'x-workspace-id': fixture.workspaceId };
     let botId = '';
@@ -1554,7 +1554,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
   it('API-BOT17b: 项目 Bot 同工作区成员 B 个人归属隔离（查询/消息/取消/关闭/删除/归档/改名/SSE）', async () => {
     const admin = await createFrontUser();
     const member = await createFrontUser();
-    const fixture = await createTeamWorkspaceFixture(admin.token, `bot17b-${Date.now()}`);
+    const fixture = await createTeamWorkspaceFixture(admin.token, admin.username);
     await addTeamMember(fixture.tenantId, member.username, 'admin');
     const hdr = { 'x-workspace-id': fixture.workspaceId };
     const fake = await createFakeBotController(admin.token, `bot17b-${Date.now()}`, {
@@ -1657,7 +1657,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     const fake = await createFakeBotController(user.token, `bot20-${Date.now()}`);
     const admin = await createFrontUser();
     const dev = await createFrontUser();
-    const fixture = await createTeamWorkspaceFixture(admin.token, `bot20-team-${Date.now()}`);
+    const fixture = await createTeamWorkspaceFixture(admin.token, admin.username);
     await addTeamMember(fixture.tenantId, dev.username, 'developer');
     const globalHdr = { 'x-workspace-id': fixture.globalWorkspaceId };
     const fakeTeam = await createFakeBotController(admin.token, `bot20-team-${Date.now()}`, {
@@ -1871,12 +1871,13 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         { id: expectedId },
         user.token,
       );
-      expect(children.repoKnowledgeBaseDocumentChildren.map((c) => c.path)).toEqual(['MEMORY.md', 'SOUL.md']);
+      // 仓库知识库沿用平台文档路径归一语义：去掉 .md 扩展名并以 `/` 开头（如 onboarding.md → /onboarding）
+      expect(children.repoKnowledgeBaseDocumentChildren.map((c) => c.path)).toEqual(['/MEMORY', '/SOUL']);
       expect(children.repoKnowledgeBaseDocumentChildren.every((c) => c.kind === 'DOCUMENT')).toBe(true);
 
       const doc = await gql<{ repoKnowledgeBaseDocument: { content: string } }>(
         REPO_KB_DOCUMENT,
-        { id: expectedId, path: 'SOUL.md' },
+        { id: expectedId, path: '/SOUL' },
         user.token,
       );
       expect(doc.repoKnowledgeBaseDocument.content).toContain('# 运维助手');
