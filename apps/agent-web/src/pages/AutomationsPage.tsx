@@ -33,6 +33,7 @@ import type { AutomationTriggerFieldsFragment } from '@/graphql/generated/operat
 import {
   automationErrorMessage,
   automationTargetSummary,
+  formatDateTimeInTimeZone,
   targetKindLabel,
   triggerKindLabel,
 } from '@/lib/automation-utils';
@@ -134,7 +135,7 @@ function TriggerListCard({
           <span className="tabular-nums">
             {trigger.enabled
               ? trigger.nextRunAt
-                ? `下次 ${formatDateTime(trigger.nextRunAt)}`
+                ? `下次 ${formatDateTimeInTimeZone(trigger.nextRunAt, trigger.timezone)}`
                 : '下次运行时间待计算'
               : '已停用'}
           </span>
@@ -165,11 +166,11 @@ export default function AutomationsPage() {
 
   const { data, loading, error, refetch } = useQuery<GetAutomationTriggersQuery>(
     GET_AUTOMATION_TRIGGERS,
-    { fetchPolicy: 'cache-and-network' },
+    { fetchPolicy: 'cache-and-network', notifyOnNetworkStatusChange: false },
   );
   const { data: presetsData } = useQuery<GetAutomationWebhookPresetsQuery>(
     GET_AUTOMATION_WEBHOOK_PRESETS,
-    { fetchPolicy: 'cache-and-network' },
+    { fetchPolicy: 'cache-and-network', notifyOnNetworkStatusChange: false },
   );
 
   const [updateTrigger] = useMutation<
@@ -187,16 +188,15 @@ export default function AutomationsPage() {
 
   const triggers = data?.automationTriggers ?? [];
   const presets = presetsData?.automationWebhookPresets ?? [];
-  const selectedTrigger = triggerIdParam
-    ? triggers.find((trigger) => trigger.id === triggerIdParam) ?? null
-    : triggers[0] ?? null;
-
   const visibleTriggers = triggers.filter((trigger) => {
     if (kindFilter !== 'ALL' && trigger.kind !== kindFilter) return false;
     if (enabledFilter === 'ENABLED' && !trigger.enabled) return false;
     if (enabledFilter === 'DISABLED' && trigger.enabled) return false;
     return true;
   });
+  const selectedTrigger = triggerIdParam
+    ? triggers.find((trigger) => trigger.id === triggerIdParam) ?? null
+    : visibleTriggers[0] ?? null;
 
   const setSelection = (triggerId: string | null, runId: string | null) => {
     const next = new URLSearchParams(searchParams);

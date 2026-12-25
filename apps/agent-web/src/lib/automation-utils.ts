@@ -97,7 +97,68 @@ export const AUTOMATION_ERROR_MESSAGES: Record<string, string> = {
   AUTOMATION_DISPATCH_FAILED: '目标派发失败',
 };
 
+export const CRON_PREVIEW_DEBOUNCE_MS = 300;
+
 const WORKSPACE_READ_ONLY_MESSAGE = 'global workspace is read-only';
+const DEFAULT_CRON_PREVIEW_ERROR = '定时表达式或时区不合法，请检查后重试';
+
+/**
+ * Cron 预览错误归一：后端 previewCronSchedule 返回英文自由文本
+ * （`invalid cron expression: ...` / `invalid timezone` / `cron interval must be at least 5 minutes`），
+ * 前端统一映射为规范错误码对应的中文友好提示；无法识别时回退通用中文提示。
+ */
+export function cronPreviewErrorMessage(error: string | null | undefined): string {
+  const text = typeof error === 'string' ? error.trim() : '';
+  if (!text) return DEFAULT_CRON_PREVIEW_ERROR;
+  if (AUTOMATION_ERROR_MESSAGES[text]) return AUTOMATION_ERROR_MESSAGES[text];
+  const lower = text.toLowerCase();
+  if (lower.includes('at least 5 minutes') || lower.includes('cron interval')) {
+    return AUTOMATION_ERROR_MESSAGES.AUTOMATION_CRON_INTERVAL_TOO_SHORT;
+  }
+  if (lower.includes('timezone')) {
+    return AUTOMATION_ERROR_MESSAGES.AUTOMATION_INVALID_TIMEZONE;
+  }
+  if (lower.includes('cron expression') || lower.startsWith('invalid cron')) {
+    return AUTOMATION_ERROR_MESSAGES.AUTOMATION_INVALID_CRON;
+  }
+  return DEFAULT_CRON_PREVIEW_ERROR;
+}
+
+/**
+ * 按目标 IANA 时区格式化完整日期时间（供 Cron 计划时间展示，避免浏览器本地时区
+ * 与触发器目标时区不一致时展示错误时间），并附带时区偏移说明（如 GMT+8）。
+ */
+export function formatDateTimeInTimeZone(
+  value: string | null | undefined,
+  timeZone: string | null | undefined,
+): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const zone = typeof timeZone === 'string' ? timeZone.trim() : '';
+  if (!zone) return date.toLocaleString('zh-CN', { hour12: false });
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'shortOffset',
+    });
+    const parts: Record<string, string> = {};
+    for (const part of formatter.formatToParts(date)) {
+      if (part.type !== 'literal') parts[part.type] = part.value;
+    }
+    const offset = parts.timeZoneName ? ` (${parts.timeZoneName})` : '';
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}${offset}`;
+  } catch {
+    return date.toLocaleString('zh-CN', { hour12: false });
+  }
+}
 
 interface GraphQLErrorLike {
   message?: string;

@@ -234,6 +234,8 @@ describe('AutomationsPage 自动化触发器管理页', () => {
     expect(screen.getByTestId('automation-trigger-item-webhook-1')).toBeInTheDocument();
     expect(screen.queryByTestId('automation-trigger-item-trigger-1')).not.toBeInTheDocument();
     expect(screen.getByTestId('automations-count')).toHaveTextContent('共 1 条');
+    // 筛选后桌面默认详情同步切换到首条可见触发器
+    expect(screen.getByTestId('automation-detail-panel')).toHaveTextContent('告警自动分诊');
   });
 
   it('列表启停开关调用 updateAutomationTrigger 并刷新', async () => {

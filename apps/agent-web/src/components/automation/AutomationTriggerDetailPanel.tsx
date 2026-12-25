@@ -21,6 +21,8 @@ import {
   authModeLabel,
   automationErrorMessage,
   automationTargetSummary,
+  cronPreviewErrorMessage,
+  formatDateTimeInTimeZone,
   signatureFormatLabel,
   targetKindLabel,
   triggerKindLabel,
@@ -94,7 +96,8 @@ export default function AutomationTriggerDetailPanel({
     {
       variables: { cronExpr, timezone, count: 5 },
       skip: !previewEnabled,
-      fetchPolicy: 'cache-and-network',
+      fetchPolicy: 'cache-first',
+      notifyOnNetworkStatusChange: false,
     },
   );
   const preview = previewData?.previewCronSchedule ?? null;
@@ -229,8 +232,10 @@ export default function AutomationTriggerDetailPanel({
                   <span className="font-mono text-xs break-all">{trigger.timezone || '—'}</span>
                 </DetailRow>
                 <DetailRow label="下次计划运行">
-                  <span className="tabular-nums">
-                    {trigger.nextRunAt ? formatDateTime(trigger.nextRunAt) : '—'}
+                  <span className="tabular-nums" data-testid="automation-detail-next-run">
+                    {trigger.nextRunAt
+                      ? formatDateTimeInTimeZone(trigger.nextRunAt, trigger.timezone)
+                      : '—'}
                   </span>
                 </DetailRow>
                 <DetailRow label="冷却时间">
@@ -257,7 +262,7 @@ export default function AutomationTriggerDetailPanel({
                   >
                     {preview.nextRuns.map((iso) => (
                       <li key={iso} data-testid="automation-detail-cron-preview-time" title={iso} className="min-w-0 font-mono text-xs tabular-nums text-foreground break-all">
-                        {formatDateTime(iso)}
+                        {formatDateTimeInTimeZone(iso, timezone)}
                       </li>
                     ))}
                     {preview.minIntervalSeconds !== null && (
@@ -272,7 +277,7 @@ export default function AutomationTriggerDetailPanel({
                     className="text-xs text-destructive-text wrap-anywhere"
                     role="alert"
                   >
-                    {preview?.error || '定时表达式或时区不合法'}
+                    {cronPreviewErrorMessage(preview?.error)}
                   </p>
                 )}
               </div>

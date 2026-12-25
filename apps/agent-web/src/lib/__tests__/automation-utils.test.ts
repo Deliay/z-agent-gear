@@ -12,7 +12,9 @@ import {
   automationErrorMessage,
   automationResourceLink,
   automationTargetSummary,
+  cronPreviewErrorMessage,
   detectBrowserTimezone,
+  formatDateTimeInTimeZone,
   runSourceLabel,
   signatureFormatLabel,
   targetKindLabel,
@@ -159,13 +161,56 @@ describe('automation-utils', () => {
       }),
     ).toBe('wg-1');
 
-    expect(
-      automationTargetSummary({
+    expect(automationTargetSummary({
         targetKind: 'BOT',
         targetConfig: {
           bot: { botId: 'bot-1', botName: '值班助手', sessionStrategy: 'ALWAYS_NEW' },
         },
       }),
     ).toBe('值班助手');
+  });
+
+  it('T-AUTOUTIL-7: 后端 Cron 预览英文错误归一为中文友好文案', () => {
+    expect(cronPreviewErrorMessage('invalid cron expression: minute must be numeric')).toBe(
+      AUTOMATION_ERROR_MESSAGES.AUTOMATION_INVALID_CRON,
+    );
+    expect(cronPreviewErrorMessage('invalid cron expression')).toBe(
+      AUTOMATION_ERROR_MESSAGES.AUTOMATION_INVALID_CRON,
+    );
+    expect(cronPreviewErrorMessage('invalid timezone')).toBe(
+      AUTOMATION_ERROR_MESSAGES.AUTOMATION_INVALID_TIMEZONE,
+    );
+    expect(cronPreviewErrorMessage('cron interval must be at least 5 minutes')).toBe(
+      AUTOMATION_ERROR_MESSAGES.AUTOMATION_CRON_INTERVAL_TOO_SHORT,
+    );
+    expect(cronPreviewErrorMessage('AUTOMATION_INVALID_TIMEZONE')).toBe(
+      AUTOMATION_ERROR_MESSAGES.AUTOMATION_INVALID_TIMEZONE,
+    );
+    expect(cronPreviewErrorMessage('')).toBe('定时表达式或时区不合法，请检查后重试');
+    expect(cronPreviewErrorMessage('unexpected internal detail')).toBe(
+      '定时表达式或时区不合法，请检查后重试',
+    );
+  });
+
+  it('T-AUTOUTIL-8: 按目标 IANA 时区格式化运行时间（不受浏览器本地时区影响）并带偏移说明', () => {
+    expect(
+      formatDateTimeInTimeZone('2026-12-26T01:00:00Z', 'Asia/Shanghai'),
+    ).toBe('2026-12-26 09:00:00 (GMT+8)');
+    expect(
+      formatDateTimeInTimeZone('2026-12-26T09:00:00+08:00', 'Asia/Shanghai'),
+    ).toBe('2026-12-26 09:00:00 (GMT+8)');
+    expect(
+      formatDateTimeInTimeZone('2026-12-26T01:00:00Z', 'Asia/Tokyo'),
+    ).toBe('2026-12-26 10:00:00 (GMT+9)');
+    expect(
+      formatDateTimeInTimeZone('2026-12-26T01:00:00Z', 'America/New_York'),
+    ).toBe('2026-12-25 20:00:00 (GMT-5)');
+    expect(formatDateTimeInTimeZone('2026-12-26T01:00:00Z', 'UTC')).toBe(
+      '2026-12-26 01:00:00 (GMT+0)',
+    );
+    // 非法时区 / 非法时间回退不抛错
+    expect(formatDateTimeInTimeZone('2026-12-26T01:00:00Z', 'Bad/Zone')).toBeTruthy();
+    expect(formatDateTimeInTimeZone(null, 'Asia/Shanghai')).toBe('-');
+    expect(formatDateTimeInTimeZone('not-a-date', 'Asia/Shanghai')).toBe('not-a-date');
   });
 });

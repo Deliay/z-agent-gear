@@ -154,7 +154,7 @@ export default function TestAutomationTriggerDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="min-w-0 sm:max-w-2xl"
+        className="min-w-0 grid-cols-1 sm:max-w-2xl"
         data-testid="test-automation-trigger-dialog"
         showCloseButton
       >

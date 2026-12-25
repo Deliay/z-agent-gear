@@ -48,14 +48,17 @@ import type {
 } from '@/graphql/types';
 import type { GetWorkgroupSummariesQuery } from '@/graphql/workgroup';
 import { useHomeOverview } from '@/stores/homeOverview';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import {
   COMMON_TIMEZONES,
+  CRON_PREVIEW_DEBOUNCE_MS,
   CRON_PRESETS,
   authModeLabel,
   automationErrorMessage,
+  cronPreviewErrorMessage,
   detectBrowserTimezone,
+  formatDateTimeInTimeZone,
 } from '@/lib/automation-utils';
-import { formatDateTime } from '@/lib/format';
 
 const DEFAULT_HMAC_HEADER = 'X-ZAG-Signature-256';
 const DEFAULT_BEARER_HEADER = 'Authorization';
@@ -259,31 +262,71 @@ export default function AutomationTriggerFormDialog({
 
   const cronExprTrimmed = form.cronExpr.trim();
   const timezoneTrimmed = form.timezone.trim();
+  const previewCronExpr = useDebouncedValue(cronExprTrimmed, CRON_PREVIEW_DEBOUNCE_MS);
+  const previewTimezone = useDebouncedValue(timezoneTrimmed, CRON_PREVIEW_DEBOUNCE_MS);
+  const previewPending =
+    previewCronExpr !== cronExprTrimmed || previewTimezone !== timezoneTrimmed;
+  const previewMatchesCurrent = !previewPending;
   const previewEnabled =
-    open && form.kind === 'CRON' && Boolean(cronExprTrimmed) && Boolean(timezoneTrimmed);
+    open && form.kind === 'CRON' && Boolean(previewCronExpr) && Boolean(previewTimezone);
   const {
     data: previewData,
     loading: previewLoading,
     error: previewError,
   } = useQuery<PreviewCronScheduleQuery, PreviewCronScheduleQueryVariables>(PREVIEW_CRON_SCHEDULE, {
-    variables: { cronExpr: cronExprTrimmed, timezone: timezoneTrimmed, count: 5 },
+    variables: { cronExpr: previewCronExpr, timezone: previewTimezone, count: 5 },
     skip: !previewEnabled,
-    fetchPolicy: 'cache-and-network',
+    fetchPolicy: 'cache-first',
+    notifyOnNetworkStatusChange: false,
   });
   const preview = previewData?.previewCronSchedule ?? null;
+
+  const isControllerOnline = (controllerId: string) =>
+    controllers.find((controller) => controller.id === controllerId)?.status === 'online';
+  const directoryOptionSuffix = (directory: (typeof allWorkingDirectories)[number]): string => {
+    const suffix: string[] = [];
+    if (!isControllerOnline(directory.controllerId)) suffix.push('（控制器离线）');
+    if (!directory.isEnabled) suffix.push('（已停用）');
+    return suffix.join('');
+  };
 
   const selectedWorkflow =
     configuredWorkflows.find((workflow) => workflow.id === form.wfConfiguredWorkflowId) ?? null;
   const workflowController = controllers.find(
     (controller) => controller.id === selectedWorkflow?.controllerId,
   );
-  const workflowDirectories = allWorkingDirectories.filter(
+  const workflowDirectoryBase = allWorkingDirectories.filter(
     (directory) =>
-      !selectedWorkflow || directory.controllerId === selectedWorkflow.controllerId,
+      directory.isEnabled &&
+      isControllerOnline(directory.controllerId) &&
+      (!selectedWorkflow || directory.controllerId === selectedWorkflow.controllerId),
   );
-  const sessionDirectories = allWorkingDirectories.filter(
-    (directory) => directory.controllerId === form.sessionControllerId,
+  // 仅展示在线且未停用控制器下的工作目录；编辑存量绑定时保留当前值并显式标注不可用原因
+  const selectedWorkflowDirectory = allWorkingDirectories.find(
+    (directory) => directory.id === form.wfWorkingDirectoryId,
   );
+  const workflowDirectories =
+    selectedWorkflowDirectory &&
+    !workflowDirectoryBase.some((directory) => directory.id === selectedWorkflowDirectory.id)
+      ? [...workflowDirectoryBase, selectedWorkflowDirectory]
+      : workflowDirectoryBase;
+
+  const sessionControllerOnline = isControllerOnline(form.sessionControllerId);
+  const sessionDirectoryBase = allWorkingDirectories.filter(
+    (directory) =>
+      directory.controllerId === form.sessionControllerId &&
+      directory.isEnabled &&
+      sessionControllerOnline,
+  );
+  const selectedSessionDirectory = allWorkingDirectories.find(
+    (directory) => directory.id === form.sessionWorkingDirectoryId,
+  );
+  const sessionDirectories =
+    selectedSessionDirectory &&
+    selectedSessionDirectory.controllerId === form.sessionControllerId &&
+    !sessionDirectoryBase.some((directory) => directory.id === selectedSessionDirectory.id)
+      ? [...sessionDirectoryBase, selectedSessionDirectory]
+      : sessionDirectoryBase;
   const acpCapabilities = (acpData?.acpCapabilities ?? []).filter((capability) => capability.available);
   const acpOptions = Array.from(
     new Set([
@@ -367,8 +410,8 @@ export default function AutomationTriggerFormDialog({
     if (form.kind === 'CRON') {
       if (!cronExprTrimmed) return '请填写 5 段 Cron 表达式（分 时 日 月 周）';
       if (!timezoneTrimmed) return '请填写时区（IANA，如 Asia/Shanghai）';
-      if (preview && !preview.valid) {
-        return preview.error || '定时表达式或时区不合法';
+      if (previewMatchesCurrent && preview && !preview.valid) {
+        return cronPreviewErrorMessage(preview.error);
       }
     } else {
       if (!isValidHeaderName(form.signatureHeader.trim())) {
@@ -554,10 +597,20 @@ export default function AutomationTriggerFormDialog({
 
   const previewButtonLabel = form.kind === 'CRON' ? '定时触发（Cron）' : 'Webhook 入站';
 
+  const previewRunsList = preview?.valid ? (
+    <ol className="mt-1.5 min-w-0 space-y-1">
+      {preview.nextRuns.map((iso, index) => (
+        <li key={iso} data-testid="automation-cron-preview-time" title={iso} className="min-w-0 overflow-hidden rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs tabular-nums text-foreground break-all">
+          {index + 1}. {formatDateTimeInTimeZone(iso, previewTimezone)}
+        </li>
+      ))}
+    </ol>
+  ) : null;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="min-w-0 sm:max-w-3xl"
+        className="min-w-0 grid-cols-1 sm:max-w-3xl"
         data-testid="automation-trigger-form-dialog"
         showCloseButton
       >
@@ -694,12 +747,17 @@ export default function AutomationTriggerFormDialog({
                   data-testid="automation-cron-preview"
                 >
                   <h4 className="min-w-0 wrap-anywhere text-xs font-medium text-muted-foreground">
-                    未来 5 次运行时间（时区：{timezoneTrimmed || '—'}）
+                    未来 5 次运行时间（时区：{previewTimezone || '—'}）
                   </h4>
                   {!cronExprTrimmed || !timezoneTrimmed ? (
                     <p className="mt-1 text-xs text-muted-foreground">
                       输入合法的 5 段 Cron 表达式与时区后展示未来 5 次运行时间。
                     </p>
+                  ) : previewPending ? (
+                    <>
+                      <p className="mt-1 text-xs text-muted-foreground">预览计算中…</p>
+                      {previewRunsList}
+                    </>
                   ) : previewLoading && !preview ? (
                     <p className="mt-1 text-xs text-muted-foreground">预览计算中…</p>
                   ) : previewError && !preview ? (
@@ -707,20 +765,14 @@ export default function AutomationTriggerFormDialog({
                       {automationErrorMessage(previewError, '定时表达式校验失败，请稍后重试')}
                     </p>
                   ) : preview?.valid ? (
-                    <ol className="mt-1.5 min-w-0 space-y-1">
-                      {preview.nextRuns.map((iso, index) => (
-                        <li key={iso} data-testid="automation-cron-preview-time" title={iso} className="min-w-0 overflow-hidden rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs tabular-nums text-foreground break-all">
-                          {index + 1}. {formatDateTime(iso)}
-                        </li>
-                      ))}
-                    </ol>
+                    previewRunsList
                   ) : (
                     <p
                       className="mt-1 text-xs text-destructive-text wrap-anywhere"
                       role="alert"
                       data-testid="automation-cron-preview-error"
                     >
-                      {preview?.error || '定时表达式或时区不合法'}
+                      {cronPreviewErrorMessage(preview?.error)}
                     </p>
                   )}
                 </div>
@@ -910,7 +962,9 @@ export default function AutomationTriggerFormDialog({
                           configuredWorkflows.find((workflow) => workflow.id === nextId) ?? null;
                         const matchingDirectories = allWorkingDirectories.filter(
                           (directory) =>
-                            !nextWorkflow || directory.controllerId === nextWorkflow.controllerId,
+                            directory.isEnabled &&
+                            isControllerOnline(directory.controllerId) &&
+                            (!nextWorkflow || directory.controllerId === nextWorkflow.controllerId),
                         );
                         setForm((prev) => ({
                           ...prev,
@@ -938,7 +992,9 @@ export default function AutomationTriggerFormDialog({
                       })}
                     </select>
                     {selectedWorkflow && workflowController && workflowController.status !== 'online' && (
-                      <p className="text-xs text-warning-text">目标控制器当前离线，触发时可能失败。</p>
+                      <p className="text-xs text-warning-text">
+                        目标控制器当前离线，暂无可用工作目录；触发时可能失败，请等待控制器上线。
+                      </p>
                     )}
                   </div>
                   <div className="min-w-0 space-y-1.5">
@@ -954,10 +1010,13 @@ export default function AutomationTriggerFormDialog({
                       {workflowDirectories.map((directory) => (
                         <option key={directory.id} value={directory.id}>
                           {directory.name}
-                          {directory.isEnabled ? '' : '（已停用）'}
+                          {directoryOptionSuffix(directory)}
                         </option>
                       ))}
                     </select>
+                    <p className="text-xs text-muted-foreground">
+                      仅展示在线控制器下已启用的工作目录。
+                    </p>
                   </div>
                 </div>
                 <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1036,10 +1095,18 @@ export default function AutomationTriggerFormDialog({
                       {sessionDirectories.map((directory) => (
                         <option key={directory.id} value={directory.id}>
                           {directory.name}
-                          {directory.isEnabled ? '' : '（已停用）'}
+                          {directoryOptionSuffix(directory)}
                         </option>
                       ))}
                     </select>
+                    {form.sessionControllerId && !sessionControllerOnline && (
+                      <p className="text-xs text-warning-text">
+                        目标控制器当前离线，暂无可用工作目录；请等待控制器上线或选择在线控制器。
+                      </p>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      仅展示在线控制器下已启用的工作目录。
+                    </p>
                   </div>
                   <div className="min-w-0 space-y-1.5">
                     <Label htmlFor="automation-form-session-harness">执行环境（Harness）</Label>

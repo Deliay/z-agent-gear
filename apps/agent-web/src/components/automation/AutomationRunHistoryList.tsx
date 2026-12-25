@@ -38,8 +38,11 @@ export default function AutomationRunHistoryList({
 }: AutomationRunHistoryListProps) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [autoFetchTick, setAutoFetchTick] = useState(0);
   const lastRefreshRef = useRef(refreshToken);
-  const autoFetchedRunRef = useRef<string | null>(null);
+  const autoFetchingRef = useRef(false);
+  const attemptedCursorsRef = useRef<Set<string>>(new Set());
+  const lastScrolledRunRef = useRef<string | null>(null);
 
   const { data, loading, error, fetchMore, refetch } = useQuery<
     GetAutomationRunsQuery,
@@ -47,6 +50,7 @@ export default function AutomationRunHistoryList({
   >(GET_AUTOMATION_RUNS, {
     variables: { triggerId, first: RUN_PAGE_SIZE },
     fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
   });
 
   const connection = data?.automationRuns;
@@ -57,8 +61,10 @@ export default function AutomationRunHistoryList({
   useEffect(() => {
     setLoadingMore(false);
     setLoadMoreError(null);
-    autoFetchedRunRef.current = null;
-  }, [triggerId]);
+    autoFetchingRef.current = false;
+    attemptedCursorsRef.current.clear();
+    lastScrolledRunRef.current = null;
+  }, [triggerId, highlightRunId]);
 
   useEffect(() => {
     if (lastRefreshRef.current === refreshToken) return;
@@ -66,17 +72,37 @@ export default function AutomationRunHistoryList({
     void Promise.resolve(refetch?.()).catch(() => undefined);
   }, [refreshToken, refetch]);
 
-  // 深链 runId 不在首页时自动加载下一页一次（避免通知直达落空）
+  // 深链 runId 不在当前页时按游标持续补拉直到命中或分页耗尽；
+  // 记录已尝试 cursor 并加 in-flight 守卫，防止 cursor 不变/并发导致死循环。
   useEffect(() => {
     if (!highlightRunId || !connection) return;
     if (runs.some((run) => run.id === highlightRunId)) return;
     if (!hasNextPage || !nextCursor) return;
-    if (autoFetchedRunRef.current === highlightRunId) return;
-    autoFetchedRunRef.current = highlightRunId;
+    if (autoFetchingRef.current) return;
+    if (attemptedCursorsRef.current.has(nextCursor)) return;
+    attemptedCursorsRef.current.add(nextCursor);
+    autoFetchingRef.current = true;
     void Promise.resolve(
       fetchMore({ variables: { triggerId, first: RUN_PAGE_SIZE, after: nextCursor } }),
-    ).catch(() => undefined);
-  }, [highlightRunId, connection, runs, hasNextPage, nextCursor, fetchMore, triggerId]);
+    )
+      .catch(() => undefined)
+      .finally(() => {
+        autoFetchingRef.current = false;
+        setAutoFetchTick((tick) => tick + 1);
+      });
+  }, [highlightRunId, connection, runs, hasNextPage, nextCursor, fetchMore, triggerId, autoFetchTick]);
+
+  // 命中目标 run 后滚动定位到高亮行（每个 runId 仅滚动一次）
+  useEffect(() => {
+    if (!highlightRunId || !connection) return;
+    if (!runs.some((run) => run.id === highlightRunId)) return;
+    if (lastScrolledRunRef.current === highlightRunId) return;
+    lastScrolledRunRef.current = highlightRunId;
+    const element = document.getElementById(`automation-run-${highlightRunId}`);
+    if (element && typeof element.scrollIntoView === 'function') {
+      element.scrollIntoView({ block: 'nearest' });
+    }
+  }, [highlightRunId, connection, runs]);
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasNextPage || !nextCursor) return;
@@ -152,6 +178,7 @@ export default function AutomationRunHistoryList({
           return (
             <li
               key={run.id}
+              id={`automation-run-${run.id}`}
               data-testid={`automation-run-${run.id}`}
               data-highlighted={highlighted ? 'true' : undefined}
               className={`min-w-0 rounded-lg border p-3 transition-colors ${

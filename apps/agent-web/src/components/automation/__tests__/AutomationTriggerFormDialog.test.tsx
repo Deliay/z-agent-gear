@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   CREATE_AUTOMATION_TRIGGER,
   PREVIEW_CRON_SCHEDULE,
@@ -9,7 +9,7 @@ import { GET_ACP_CAPABILITIES } from '@/graphql/queries';
 import { GET_BOTS } from '@/graphql/bot';
 import { GET_WORKGROUP_SUMMARIES } from '@/graphql/workgroup';
 import type { HomeOverviewData } from '@/graphql/types';
-import { DEFAULT_PRESETS, makeTrigger, makeWebhookTrigger } from './fixtures';
+import { DEFAULT_PRESETS, makeSessionTargetConfig, makeTrigger, makeWebhookTrigger } from './fixtures';
 
 const { h, mockToast } = vi.hoisted(() => ({
   h: {
@@ -41,11 +41,11 @@ const CREATE = vi.fn();
 const UPDATE = vi.fn();
 
 const PREVIEW_NEXT_RUNS = [
-  '2026-12-26T01:00:00+08:00',
-  '2026-12-27T01:00:00+08:00',
-  '2026-12-28T01:00:00+08:00',
-  '2026-12-29T01:00:00+08:00',
-  '2026-12-30T01:00:00+08:00',
+  '2026-12-26T09:00:00+08:00',
+  '2026-12-27T09:00:00+08:00',
+  '2026-12-28T09:00:00+08:00',
+  '2026-12-29T09:00:00+08:00',
+  '2026-12-30T09:00:00+08:00',
 ];
 
 const HOME_DATA = {
@@ -69,6 +69,15 @@ const HOME_DATA = {
       name: '前端仓库',
       path: '/web',
       isEnabled: true,
+      isGitRepo: true,
+      worktrees: [],
+    },
+    {
+      id: 'wd-disabled',
+      controllerId: 'ctrl-1',
+      name: '停用仓库',
+      path: '/disabled',
+      isEnabled: false,
       isGitRepo: true,
       worktrees: [],
     },
@@ -104,7 +113,7 @@ function installQueries() {
             data: {
               previewCronSchedule: {
                 valid: false,
-                error: '相邻两次计划运行间隔不能小于 5 分钟',
+                error: 'cron interval must be at least 5 minutes',
                 nextRuns: [],
                 minIntervalSeconds: null,
               },
@@ -212,6 +221,14 @@ describe('AutomationTriggerFormDialog 新建/编辑触发器表单', () => {
       'true',
     );
     expect(screen.getByLabelText('Cron 表达式')).toHaveValue('0 9 * * *');
+
+    // 目标时区与浏览器时区解耦：按目标时区 Asia/Shanghai 展示 +08:00 运行时间
+    fireEvent.change(screen.getByLabelText('时区'), { target: { value: 'Asia/Shanghai' } });
+    await waitFor(() =>
+      expect(screen.getAllByTestId('automation-cron-preview-time')[0]).toHaveTextContent(
+        '2026-12-26 09:00:00 (GMT+8)',
+      ),
+    );
     expect(screen.getAllByTestId('automation-cron-preview-time')).toHaveLength(5);
 
     fireEvent.click(screen.getByTestId('cron-preset-every-15-minutes'));
@@ -220,9 +237,11 @@ describe('AutomationTriggerFormDialog 新建/编辑触发器表单', () => {
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: '每日巡检' } });
     fireEvent.change(screen.getByLabelText('已配置工作流'), { target: { value: 'wf-1' } });
     const directorySelect = screen.getByLabelText('工作目录') as HTMLSelectElement;
-    expect(
-      Array.from(directorySelect.options).some((option) => option.value === 'wd-off'),
-    ).toBe(false);
+    const directoryValues = Array.from(directorySelect.options).map((option) => option.value);
+    expect(directoryValues).toContain('wd-1');
+    expect(directoryValues).toContain('wd-2');
+    expect(directoryValues).not.toContain('wd-disabled');
+    expect(directoryValues).not.toContain('wd-off');
     fireEvent.change(directorySelect, { target: { value: 'wd-1' } });
     fireEvent.click(
       screen.getByRole('button', { name: '插入占位符 {{trigger.name}}' }),
@@ -279,7 +298,7 @@ describe('AutomationTriggerFormDialog 新建/编辑触发器表单', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('automation-cron-preview-error')).toHaveTextContent(
-        '相邻两次计划运行间隔不能小于 5 分钟',
+        '定时触发最小周期不能短于 5 分钟',
       ),
     );
 
@@ -289,10 +308,47 @@ describe('AutomationTriggerFormDialog 新建/编辑触发器表单', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('automation-form-error')).toHaveTextContent(
-        '相邻两次计划运行间隔不能小于 5 分钟',
+        '定时触发最小周期不能短于 5 分钟',
       ),
     );
     expect(CREATE).not.toHaveBeenCalled();
+  });
+
+  it('快速连续修改 Cron 表达式仅以防抖后的最终稳定值请求预览（cache-first，防抖 300ms）', () => {
+    renderForm();
+    vi.useFakeTimers();
+    try {
+      h.useQuery.mockClear();
+      const previewCalls = () =>
+        h.useQuery.mock.calls
+          .filter(([document]) => document === PREVIEW_CRON_SCHEDULE)
+          .map(([, options]) => options as { variables?: { cronExpr?: string }; fetchPolicy?: string; notifyOnNetworkStatusChange?: boolean });
+
+      fireEvent.change(screen.getByLabelText('Cron 表达式'), { target: { value: '1 * * * *' } });
+      fireEvent.change(screen.getByLabelText('Cron 表达式'), { target: { value: '1 2 * * *' } });
+      fireEvent.change(screen.getByLabelText('Cron 表达式'), { target: { value: '1 2 3 * *' } });
+
+      const cronValues = () => previewCalls().map((call) => call.variables?.cronExpr);
+      expect(cronValues().filter((value) => value !== '0 9 * * *')).toEqual([]);
+
+      act(() => {
+        vi.advanceTimersByTime(299);
+      });
+      expect(cronValues().filter((value) => value !== '0 9 * * *')).toEqual([]);
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(cronValues()).toContain('1 2 3 * *');
+      expect(cronValues()).not.toContain('1 * * * *');
+      expect(cronValues()).not.toContain('1 2 * * *');
+
+      const latestPreviewOptions = previewCalls().at(-1);
+      expect(latestPreviewOptions?.fetchPolicy).toBe('cache-first');
+      expect(latestPreviewOptions?.notifyOnNetworkStatusChange).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Webhook 预设一键填充、鉴权模式切换归一，并创建返回一次性密钥', async () => {
@@ -498,6 +554,40 @@ describe('AutomationTriggerFormDialog 新建/编辑触发器表单', () => {
         },
       },
     });
+  });
+
+  it('会话目标目录选择器仅展示在线控制器下已启用目录；编辑存量离线绑定时保留当前项并显式标注', () => {
+    const { unmount } = renderForm();
+    fireEvent.click(screen.getByRole('radio', { name: '新建会话' }));
+    fireEvent.change(screen.getByLabelText('目标控制器'), { target: { value: 'ctrl-off' } });
+    const offlineDirectorySelect = screen.getByLabelText('工作目录') as HTMLSelectElement;
+    expect(Array.from(offlineDirectorySelect.options).map((option) => option.value)).toEqual(['']);
+    expect(screen.getByText(/目标控制器当前离线，暂无可用工作目录/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('目标控制器'), { target: { value: 'ctrl-1' } });
+    const onlineDirectorySelect = screen.getByLabelText('工作目录') as HTMLSelectElement;
+    const onlineValues = Array.from(onlineDirectorySelect.options).map((option) => option.value);
+    expect(onlineValues).toEqual(['', 'wd-1', 'wd-2']);
+    unmount();
+
+    const existing = makeWebhookTrigger({
+      targetConfig: {
+        workflow: null,
+        session: makeSessionTargetConfig({
+          controllerId: 'ctrl-off',
+          workingDirectoryId: 'wd-off',
+          controllerName: '离线机',
+          workingDirectoryName: '离线仓库',
+        }),
+        workgroup: null,
+        bot: null,
+      },
+    });
+    renderForm({ trigger: existing });
+    const keptSelect = screen.getByLabelText('工作目录') as HTMLSelectElement;
+    expect(keptSelect.value).toBe('wd-off');
+    const keptOption = Array.from(keptSelect.options).find((option) => option.value === 'wd-off');
+    expect(keptOption?.textContent).toContain('（控制器离线）');
   });
 
   it('缺少目标配置时阻止提交并展示校验错误', async () => {

@@ -44,17 +44,17 @@ function installQueries(previewValid = true) {
                 valid: true,
                 error: null,
                 nextRuns: [
-                  '2026-12-26T01:00:00+08:00',
-                  '2026-12-27T01:00:00+08:00',
-                  '2026-12-28T01:00:00+08:00',
-                  '2026-12-29T01:00:00+08:00',
-                  '2026-12-30T01:00:00+08:00',
+                  '2026-12-26T09:00:00+08:00',
+                  '2026-12-27T09:00:00+08:00',
+                  '2026-12-28T09:00:00+08:00',
+                  '2026-12-29T09:00:00+08:00',
+                  '2026-12-30T09:00:00+08:00',
                 ],
                 minIntervalSeconds: 300,
               }
             : {
                 valid: false,
-                error: '定时触发最小周期不能短于 5 分钟',
+                error: 'cron interval must be at least 5 minutes',
                 nextRuns: [],
                 minIntervalSeconds: null,
               },
@@ -94,7 +94,13 @@ describe('AutomationTriggerDetailPanel 详情面板', () => {
     expect(screen.getByTestId('automation-detail-panel')).toHaveTextContent('每日巡检');
     expect(screen.getByTestId('automation-detail-trigger-card')).toHaveTextContent('0 9 * * 1-5');
     expect(screen.getByTestId('automation-detail-trigger-card')).toHaveTextContent('Asia/Shanghai');
+    expect(screen.getByTestId('automation-detail-next-run')).toHaveTextContent(
+      '2026-12-26 09:00:00 (GMT+8)',
+    );
     expect(screen.getAllByTestId('automation-detail-cron-preview-time')).toHaveLength(5);
+    expect(screen.getAllByTestId('automation-detail-cron-preview-time')[0]).toHaveTextContent(
+      '2026-12-26 09:00:00 (GMT+8)',
+    );
     expect(screen.getByTestId('automation-detail-trigger-card')).toHaveTextContent(
       '最小触发间隔 300 秒',
     );

@@ -86,11 +86,11 @@ const HOME_DATA = {
 } as unknown as HomeOverviewData;
 
 const PREVIEW_RUNS = [
-  '2026-12-26T01:00:00+08:00',
-  '2026-12-27T01:00:00+08:00',
-  '2026-12-28T01:00:00+08:00',
-  '2026-12-29T01:00:00+08:00',
-  '2026-12-30T01:00:00+08:00',
+  '2026-12-26T09:00:00+08:00',
+  '2026-12-27T09:00:00+08:00',
+  '2026-12-28T09:00:00+08:00',
+  '2026-12-29T09:00:00+08:00',
+  '2026-12-30T09:00:00+08:00',
 ];
 
 function installQueries() {
@@ -119,7 +119,7 @@ function installQueries() {
             data: {
               previewCronSchedule: {
                 valid: false,
-                error: '定时触发最小周期不能短于 5 分钟',
+                error: 'cron interval must be at least 5 minutes',
                 nextRuns: [],
                 minIntervalSeconds: null,
               },
@@ -301,6 +301,9 @@ describe('AutomationsPage 真实浏览器交互（L2 browser）', () => {
     await screen.getByTestId('automations-new-button').click();
     await expect.element(screen.getByTestId('automation-trigger-form-dialog')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(
+      screen.getByTestId('automation-trigger-form-dialog').element() as HTMLElement,
+    );
   });
 
   it('新建 Cron 表单实时预览与报错、快捷预设、目标选择与提交闭环（375px 弹窗无溢出）', async () => {
@@ -339,12 +342,23 @@ describe('AutomationsPage 真实浏览器交互（L2 browser）', () => {
     expect((page.getByLabelText('Cron 表达式').element() as HTMLInputElement).value).toBe(
       '0 9 * * 1-5',
     );
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="automation-cron-preview-error"]')).toBeNull();
+      expect(
+        document.querySelectorAll('[data-testid="automation-cron-preview-time"]'),
+      ).toHaveLength(5);
+    });
+
+    // 目标时区 Asia/Shanghai（浏览器常为 UTC）：按目标时区展示 +08:00 运行时间
+    await page.getByLabelText('时区').fill('Asia/Shanghai');
     await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="automation-cron-preview-error"]')).toBeNull(),
+      expect(
+        document.querySelector('[data-testid="automation-cron-preview-time"]')?.textContent,
+      ).toContain('2026-12-26 09:00:00 (GMT+8)'),
     );
     expect(
-      document.querySelectorAll('[data-testid="automation-cron-preview-time"]'),
-    ).toHaveLength(5);
+      document.querySelector('[data-testid="automation-cron-preview-time"]')?.textContent,
+    ).not.toContain('17:00:00');
 
     await userEvent.selectOptions(
       page.getByLabelText('已配置工作流').element() as HTMLSelectElement,
@@ -359,6 +373,12 @@ describe('AutomationsPage 真实浏览器交互（L2 browser）', () => {
       (screen.getByTestId('automation-form-payload-template').element() as HTMLTextAreaElement)
         .value,
     ).toBe('{{trigger.name}}');
+    const longTemplate = `{{trigger.name}}${'x'.repeat(600)}`;
+    await screen.getByTestId('automation-form-payload-template').fill(longTemplate);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(
+      screen.getByTestId('automation-trigger-form-dialog').element() as HTMLElement,
+    );
 
     await screen.getByTestId('automation-form-submit').click();
     await vi.waitFor(() => expect(h.create).toHaveBeenCalledTimes(1));
@@ -379,7 +399,7 @@ describe('AutomationsPage 真实浏览器交互（L2 browser）', () => {
               autoCompleteFirstHumanNode: true,
             },
           },
-          payloadTemplate: '{{trigger.name}}',
+          payloadTemplate: longTemplate,
           cooldownSec: 0,
           dedupeKeyExpr: null,
           dedupeWindowSec: 0,

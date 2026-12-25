@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -82,7 +83,10 @@ describe('AutomationRunHistoryList 执行历史列表', () => {
     expect(screen.getByTestId('automation-runs-empty')).toHaveTextContent('暂无执行历史');
     expect(h.useQuery).toHaveBeenCalledWith(
       GET_AUTOMATION_RUNS,
-      expect.objectContaining({ variables: { triggerId: 'webhook-1', first: 20 } }),
+      expect.objectContaining({
+        variables: { triggerId: 'webhook-1', first: 20 },
+        notifyOnNetworkStatusChange: false,
+      }),
     );
   });
 
@@ -171,7 +175,7 @@ describe('AutomationRunHistoryList 执行历史列表', () => {
     expect(screen.getByText('加载更多失败，请重试')).toBeInTheDocument();
   });
 
-  it('深链 runId 不在首页时自动补拉下一页一次', () => {
+  it('深链 runId 不在首页且游标不变时同一游标仅自动补拉一次（防死循环）', () => {
     const first = makeRun({ id: 'run-1' });
     h.useQuery.mockReturnValue({
       data: { automationRuns: connection([first], 'cursor-1', true) },
@@ -186,6 +190,102 @@ describe('AutomationRunHistoryList 执行历史列表', () => {
     expect(fetchMore).toHaveBeenCalledWith({
       variables: { triggerId: 'webhook-1', first: 20, after: 'cursor-1' },
     });
+  });
+
+  it('深链 runId 位于第 3 页时按游标连续补拉直至命中高亮并滚动定位', async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+    });
+    const page1 = [makeRun({ id: 'run-1' })];
+    const page2 = [makeRun({ id: 'run-2' })];
+    const page3 = [makeRun({ id: 'target-run', status: 'FAILED', error: '失败原因' })];
+
+    let current = connection([...page1], 'cursor-1', true);
+    let forceRerender: () => void = () => {};
+    const fetchPage = vi.fn(async ({ variables }: { variables?: { after?: string } }) => {
+      if (variables?.after === 'cursor-1') {
+        current = connection([...page1, ...page2], 'cursor-2', true);
+        forceRerender();
+      } else if (variables?.after === 'cursor-2') {
+        current = connection([...page1, ...page2, ...page3], null, false);
+        forceRerender();
+      }
+      return { data: { automationRuns: current } };
+    });
+
+    function Harness() {
+      const [, setTick] = useState(0);
+      forceRerender = () => setTick((tick) => tick + 1);
+      return (
+        <MemoryRouter>
+          <AutomationRunHistoryList triggerId="webhook-1" highlightRunId="target-run" />
+        </MemoryRouter>
+      );
+    }
+
+    h.useQuery.mockImplementation(() => ({
+      data: { automationRuns: current },
+      loading: false,
+      error: undefined,
+      fetchMore: fetchPage,
+      refetch,
+    }));
+
+    render(<Harness />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('automation-run-target-run')).toHaveAttribute(
+        'data-highlighted',
+        'true',
+      ),
+    );
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(fetchPage.mock.calls.map(([arg]) => arg.variables?.after)).toEqual([
+      'cursor-1',
+      'cursor-2',
+    ]);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+
+    // 分页耗尽后不再补拉
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+  });
+
+  it('深链 runId 在分页耗尽后仍不存在时停止补拉，不循环请求', async () => {
+    const page1 = [makeRun({ id: 'run-1' })];
+    let current = connection([...page1], 'cursor-1', true);
+    let forceRerender: () => void = () => {};
+    const fetchPage = vi.fn(async () => {
+      current = connection([...page1], null, false);
+      forceRerender();
+      return { data: { automationRuns: current } };
+    });
+
+    function Harness() {
+      const [, setTick] = useState(0);
+      forceRerender = () => setTick((tick) => tick + 1);
+      return (
+        <MemoryRouter>
+          <AutomationRunHistoryList triggerId="webhook-1" highlightRunId="missing-run" />
+        </MemoryRouter>
+      );
+    }
+
+    h.useQuery.mockImplementation(() => ({
+      data: { automationRuns: current },
+      loading: false,
+      error: undefined,
+      fetchMore: fetchPage,
+      refetch,
+    }));
+
+    render(<Harness />);
+
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('automation-run-missing-run')).not.toBeInTheDocument();
   });
 
   it('refreshToken 递增时触发 refetch（初始不额外请求）', () => {

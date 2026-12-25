@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 
 export interface CopyButtonProps {
@@ -11,7 +12,7 @@ export interface CopyButtonProps {
   testId?: string;
 }
 
-/** 复制按钮：写入剪贴板后短暂展示「已复制」反馈；不打印敏感值到日志。 */
+/** 复制按钮：仅在剪贴板写入成功后展示「已复制」；无 API 或写入失败时提示手动复制。 */
 export default function CopyButton({ value, ariaLabel, label = '复制', testId }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -25,14 +26,16 @@ export default function CopyButton({ value, ariaLabel, label = '复制', testId 
   const handleCopy = async () => {
     if (!value) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('clipboard unavailable');
       }
+      await navigator.clipboard.writeText(value);
       setCopied(true);
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => setCopied(false), 1500);
     } catch {
       setCopied(false);
+      toast.error('复制失败，请手动选择文本复制');
     }
   };
 

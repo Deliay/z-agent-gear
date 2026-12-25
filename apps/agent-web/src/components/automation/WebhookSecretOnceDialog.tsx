@@ -69,7 +69,7 @@ export default function WebhookSecretOnceDialog({
   return (
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent
-        className="min-w-0 sm:max-w-2xl"
+        className="min-w-0 grid-cols-1 sm:max-w-2xl"
         data-testid="webhook-secret-once-dialog"
         showCloseButton
       >
