@@ -106,6 +106,7 @@ import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { checkPartSizes, mergeText, nextPartId, type PromptPart } from '../../lib/preview/prompt-parts';
 import { useHomeOverview } from '../../stores/homeOverview';
+import { useWorkspaceAccess } from '../../stores/workspace';
 import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
@@ -832,6 +833,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
   const imageBlocked = capabilities.isBlocked('prompt.image');
+  // 工作区只读（全局工作区 developer）：与只读会话/已结束会话共同约束预览写操作
+  const { readOnly: workspaceReadOnly } = useWorkspaceAccess();
 
   // 批注回传 → 提示词片段区（来源徽标 origin）：应用预览按裁决 C2/C10 追加结构化文本 + 可选局部截图
   const handleAnnotation = useCallback((batch: AnnotationBatch) => {
@@ -1949,20 +1952,40 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [refreshedGateways, setRefreshedGateways] = useState<{
     controllerId: string;
     gateways: GatewayData[];
+    /** 刷新时 HOME_OVERVIEW 网关签名：后续聚合内容变化即失效本地快照，避免陈旧覆盖 */
+    homeSignature: string;
   } | null>(null);
+  const homeControllerGateways = (controllerId: string): GatewayData[] =>
+    homeOverviewData?.controllers.find((controller) => controller.id === controllerId)?.gateways.gateways ?? [];
+  const gatewaySignature = (list: GatewayData[]): string =>
+    list
+      .map((gateway) => `${gateway.id}:${gateway.name}:${gateway.port}:${gateway.status}`)
+      .sort()
+      .join('|');
+  // HOME_OVERVIEW 网关列表有变化（其他端新建/删除/轮询刷新）时丢弃本地按需刷新快照
+  useEffect(() => {
+    if (!refreshedGateways || refreshedGateways.controllerId !== sessionControllerId) return;
+    const homeGateways = homeControllerGateways(sessionControllerId);
+    if (homeGateways.length === 0 && refreshedGateways.gateways.length === 0) return;
+    if (!homeOverviewData) return;
+    if (gatewaySignature(homeGateways) !== refreshedGateways.homeSignature) {
+      setRefreshedGateways(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeOverviewData, refreshedGateways, sessionControllerId]);
   // 活跃端口网关：优先复用 HOME_OVERVIEW 同源聚合（零额外轮询），新建/切换后按需 GET_GATEWAYS 刷新
   const activeGateways: GatewayData[] = useMemo(() => {
-    const homeGateways = homeOverviewData?.controllers.find(
-      (controller) => controller.id === sessionControllerId,
-    )?.gateways.gateways;
+    const homeGateways = homeControllerGateways(sessionControllerId);
     const refreshed =
       refreshedGateways?.controllerId === sessionControllerId ? refreshedGateways.gateways : undefined;
-    const list = refreshed ?? homeGateways ?? [];
+    const list = refreshed ?? homeGateways;
     return list.filter((gateway) => gateway.status === 'active');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeOverviewData, refreshedGateways, sessionControllerId]);
   const activeGatewayCount = activeGateways.length;
   const refreshGateways = useCallback(async () => {
     if (!sessionControllerId) return;
+    const signatureBefore = gatewaySignature(homeControllerGateways(sessionControllerId));
     try {
       const result = await client.query<GetGatewaysQuery>({
         query: GET_GATEWAYS,
@@ -1971,7 +1994,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       });
       const list = result.data?.gateways.gateways;
       if (Array.isArray(list)) {
-        setRefreshedGateways({ controllerId: sessionControllerId, gateways: list });
+        setRefreshedGateways({
+          controllerId: sessionControllerId,
+          gateways: list,
+          homeSignature: signatureBefore,
+        });
       }
     } catch (error) {
       logger.error({ err: error, controllerId: sessionControllerId }, 'Failed to refresh gateways');
@@ -1983,7 +2010,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         /* 首页聚合刷新失败不阻断预览侧新网关数据 */
       }
     }
-  }, [client, refetchHomeOverview, sessionControllerId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, homeOverviewData, refetchHomeOverview, sessionControllerId]);
   // 「应用预览」入口：单例页签幂等打开/激活，chat 态按宽度临时分屏（不写偏好）
   const handleOpenAppPreview = useCallback(() => {
     const store = getPreviewStore(id);
@@ -2023,6 +2051,20 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       ? null
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
+  const sessionReadOnlyReason: string | null = readOnly
+    ? '会话只读'
+    : status === 'ended'
+      ? '会话已结束'
+      : workspaceReadOnly
+        ? '当前工作区只读'
+        : null;
+  const previewWriteDisabled = sessionReadOnlyReason != null;
+  const previewWriteDisabledReason = sessionReadOnlyReason
+    ? `${sessionReadOnlyReason}，无法插入对话框`
+    : undefined;
+  const previewNewGatewayDisabledReason = sessionReadOnlyReason
+    ? `${sessionReadOnlyReason}，无法新建端口映射`
+    : undefined;
   // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
   const ptyAvailable = sessionData?.session?.ptyAvailable === true;
 
@@ -2454,7 +2496,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             reviewStatuses={reviewStatuses}
             onReviewStatusChange={handleReviewStatusChange}
             onBackToSession={handleBackToSessionFromReview}
-            readOnly={isGitWriteDisabled(readOnly, status)}
+            readOnly={isGitWriteDisabled(readOnly, status) || workspaceReadOnly}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}
             gitStatusError={gitStatusError}
@@ -2468,17 +2510,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             controllerId={sessionControllerId}
             controllerOnline={controllerOnline}
             activeGateways={activeGateways}
-            gatewaysLoading={homeOverviewLoading && activeGateways.length === 0}
+            gatewaysLoading={homeOverviewLoading && !homeOverviewData && activeGateways.length === 0}
             onGatewaysChanged={refreshGateways}
             imageBlocked={imageBlocked}
-            insertDisabled={readOnly || status === 'ended'}
-            insertDisabledReason={
-              readOnly
-                ? '会话只读，无法插入对话框'
-                : status === 'ended'
-                  ? '会话已结束，无法插入对话框'
-                  : undefined
-            }
+            insertDisabled={previewWriteDisabled}
+            insertDisabledReason={previewWriteDisabledReason}
+            newGatewayDisabledReason={previewNewGatewayDisabledReason}
           />
         </div>
       </div>

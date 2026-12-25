@@ -94,6 +94,21 @@ describe('element-screenshot（T-APV-SHOT1~4）', () => {
     };
     await expect(captureElementScreenshot(doc, '#save', { renderer: taintedRenderer2 }))
       .resolves.toEqual({ screenshot: null, status: 'tainted' });
+
+    // html-to-image 对外链图片/字体抓取失败：元素存在但资源受限，同样归类为 tainted 降级
+    const resourceRenderer: ElementScreenshotRenderer = {
+      toPng: vi.fn().mockRejectedValue(new Error('Failed to fetch')),
+      toJpeg: vi.fn(),
+    };
+    await expect(captureElementScreenshot(doc, '#save', { renderer: resourceRenderer }))
+      .resolves.toEqual({ screenshot: null, status: 'tainted' });
+
+    const resourceNamedRenderer: ElementScreenshotRenderer = {
+      toPng: vi.fn().mockRejectedValue(Object.assign(new Error('Resource request failed'), { name: 'ResourceFetchError' })),
+      toJpeg: vi.fn(),
+    };
+    await expect(captureElementScreenshot(doc, '#save', { renderer: resourceNamedRenderer }))
+      .resolves.toEqual({ screenshot: null, status: 'tainted' });
   });
 
   it('元素不存在 / 非法 selector / 空文档安全返回 unsupported', async () => {

@@ -51,7 +51,13 @@ function parseDataUrl(dataUrl: string, fallbackMime: 'image/png' | 'image/jpeg')
 function isTaintedError(error: unknown): boolean {
   const name = typeof error === 'object' && error !== null && 'name' in error ? String((error as { name: unknown }).name) : '';
   const message = error instanceof Error ? error.message : String(error ?? '');
-  return name === 'SecurityError' || /tainted|securityerror|security error|cross-origin|insecure/i.test(message);
+  return (
+    name === 'SecurityError'
+    || name === 'ResourceFetchError'
+    || /tainted|securityerror|security error|cross-origin|insecure|failed to fetch|networkerror|network error|resource request failed|resourcefetch|load error|fetch.*fail/i.test(
+      message,
+    )
+  );
 }
 
 async function loadRenderer(custom?: ElementScreenshotRenderer): Promise<ElementScreenshotRenderer> {
@@ -83,7 +89,8 @@ export async function captureElementScreenshot(
   } catch {
     return { screenshot: null, status: 'unsupported' };
   }
-  if (!element || !(element instanceof Element)) return { screenshot: null, status: 'unsupported' };
+  if (!element || element.nodeType !== 1) return { screenshot: null, status: 'unsupported' };
+  // 跨 realm 安全：同源 iframe 的节点属于 iframe realm，`instanceof Element` 会误判为 false
   const node = element as HTMLElement;
 
   let renderer: ElementScreenshotRenderer;

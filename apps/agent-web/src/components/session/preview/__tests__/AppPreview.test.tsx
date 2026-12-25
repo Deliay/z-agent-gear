@@ -5,8 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { AppPreview, type AppPreviewProps } from '../AppPreview';
 import {
   APP_READY_TIMEOUT_MS,
+  PREVIEW_TOKEN_RETRY_DELAY_MS,
   buildGatewayExternalUrl,
   buildGatewayPreviewUrl,
+  extractAppRouteFromIframeLocation,
 } from '../../../../lib/preview/app-preview-url';
 import type { PreviewAppTab } from '../../../../stores/preview';
 import type { GatewayData, GatewayPreviewTokenData } from '../../../../graphql/types';
@@ -198,6 +200,36 @@ function dispatchRoute(routeUrl: string, nonce = 'nonce-1'): void {
   dispatchBridge(buildEnvelope(nonce, 'zag:route-change', { routeUrl }));
 }
 
+function loadIframe(options: { body?: string; contentType?: string; url?: string } = {}): HTMLIFrameElement {
+  const iframe = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+  if (options.url) iframe.contentWindow?.history.replaceState({}, '', options.url);
+  const doc = iframe.contentDocument!;
+  if (options.body !== undefined) {
+    if (!doc.body) {
+      doc.open();
+      doc.write('<!doctype html><html><head></head><body></body></html>');
+      doc.close();
+    }
+    doc.body.textContent = options.body;
+  }
+  if (options.contentType) {
+    Object.defineProperty(doc, 'contentType', {
+      configurable: true,
+      get: () => options.contentType!,
+    });
+  }
+  act(() => {
+    fireEvent.load(iframe);
+  });
+  return iframe;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let index = 0; index < 6; index += 1) await Promise.resolve();
+  });
+}
+
 async function addAnnotationFlow(body: string): Promise<void> {
   fireEvent.click(screen.getByTestId('app-add-annotation'));
   const popup = await screen.findByTestId('annotation-popup');
@@ -243,6 +275,21 @@ describe('AppPreview · URL 构造（T-APV-URL）', () => {
     expect(buildGatewayExternalUrl('https://host/api/gateway/c/g', '/')).toBe(
       'https://host/api/gateway/c/g/',
     );
+    expect(
+      extractAppRouteFromIframeLocation(
+        { pathname: '/api/gateway/c/g/orders', search: '?status=open&__zag_preview=1&__zag_pt=tok', hash: '#top' },
+        '/api/gateway/c/g/',
+      ),
+    ).toBe('/orders?status=open#top');
+    expect(
+      extractAppRouteFromIframeLocation(
+        { pathname: '/api/gateway/c/g', search: '', hash: '' },
+        '/api/gateway/c/g/',
+      ),
+    ).toBe('/');
+    expect(
+      extractAppRouteFromIframeLocation({ pathname: '/login', search: '?next=%2F', hash: '' }, '/api/gateway/c/g/'),
+    ).toBe('/login?next=%2F');
   });
 });
 
@@ -574,11 +621,38 @@ describe('AppPreview · 元素批注、截图取证与优雅降级（T-APV10~14�
     fireEvent.click(screen.getAllByTestId('app-annotation-remove-screenshot')[0]);
     expect(screen.getAllByTestId('app-annotation-screenshot')).toHaveLength(1);
 
-    // 定位成功/失败
+    // 定位：发送 zag:locate 并按 locate-result 回执更新「位置已变化」
     const iframe = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
-    vi.spyOn(iframe.contentWindow as Window, 'postMessage');
+    const postSpy = vi.spyOn(iframe.contentWindow as Window, 'postMessage');
     fireEvent.click(screen.getAllByTestId('annotation-locate')[0]);
-    expect(true).toBe(true);
+    await waitFor(() =>
+      expect(postSpy.mock.calls.some(([message]) => (message as { type?: string }).type === 'zag:locate')).toBe(true),
+    );
+    const locateEnvelope = postSpy.mock.calls
+      .map(([message]) => message as { type?: string; requestId?: string; payload?: { selector?: string } })
+      .find((message) => message.type === 'zag:locate');
+    expect(locateEnvelope?.payload?.selector).toBe('#save.btn-primary');
+    dispatchBridge(
+      buildEnvelope('nonce-1', 'zag:locate-result', { requestId: locateEnvelope?.requestId, status: 'not-found' }, locateEnvelope?.requestId),
+    );
+    await waitFor(() => expect(screen.getByTestId('annotation-locate-failed')).toBeTruthy());
+    expect(screen.getByTestId('annotation-locate-failed').textContent).toContain('位置已变化');
+    // 再次定位成功：清除失效提示
+    fireEvent.click(screen.getAllByTestId('annotation-locate')[0]);
+    await waitFor(() => {
+      const envelopes = postSpy.mock.calls
+        .map(([message]) => message as { type?: string; requestId?: string })
+        .filter((message) => message.type === 'zag:locate');
+      expect(envelopes.length).toBeGreaterThanOrEqual(2);
+    });
+    const locateEnvelopes = postSpy.mock.calls
+      .map(([message]) => message as { type?: string; requestId?: string })
+      .filter((message) => message.type === 'zag:locate');
+    const latestLocate = locateEnvelopes[locateEnvelopes.length - 1];
+    dispatchBridge(
+      buildEnvelope('nonce-1', 'zag:locate-result', { requestId: latestLocate.requestId, status: 'located' }, latestLocate.requestId),
+    );
+    await waitFor(() => expect(screen.queryByTestId('annotation-locate-failed')).toBeNull());
 
     // 删除第二条
     fireEvent.click(screen.getAllByTestId('annotation-remove')[1]);
@@ -741,5 +815,310 @@ describe('AppPreview · 网关切换确认与只读限制（T-APV15~17）', () =
     await screen.findByTestId('app-gateway-menu');
     expect(screen.getByTestId('app-gateway-new')).toHaveAttribute('title', '会话只读，无法新建端口映射');
     expect(screen.getByTestId('app-gateway-new')).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('已结束会话与只读工作区透传准确的新建禁用原因，同时保留浏览能力', async () => {
+    renderApp({
+      readOnly: true,
+      newGatewayDisabledReason: '会话已结束，无法新建端口映射',
+    });
+    await waitForIframe();
+    expect(screen.getByTestId('app-preview-iframe')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('app-gateway-trigger'));
+    await screen.findByTestId('app-gateway-menu');
+    expect(screen.getByTestId('app-gateway-new')).toHaveAttribute('title', '会话已结束，无法新建端口映射');
+    expect(screen.getByTestId('app-gateway-new')).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('只读工作区空态：禁用新建并展示工作区只读原因', () => {
+    renderApp({
+      initialTab: { gatewayName: null },
+      activeGateways: [],
+      readOnly: true,
+      newGatewayDisabledReason: '当前工作区只读，无法新建端口映射',
+    });
+    const newButton = screen.getByTestId('app-preview-empty-new');
+    expect(newButton).toBeDisabled();
+    expect(newButton).toHaveAttribute('title', '当前工作区只读，无法新建端口映射');
+    expect(screen.getByTestId('app-preview-empty-new-reason').textContent).toBe(
+      '当前工作区只读，无法新建端口映射',
+    );
+  });
+});
+
+describe('AppPreview · 代理错误响应与非 HTML 响应（T-APV-ERR）', () => {
+  it('403 Invalid preview token 自动重签并重载当前路由；再次 403 进入错误态且不暴露原始 JSON', async () => {
+    let calls = 0;
+    const issueToken = vi.fn().mockImplementation((options: { variables: { gatewayName: string } }) => {
+      calls += 1;
+      return Promise.resolve({
+        data: {
+          createGatewayPreviewToken: tokenPayload(options.variables.gatewayName, {
+            token: `pt-${calls}`,
+            previewNonce: `nonce-${calls}`,
+          }),
+        },
+      });
+    });
+    mocks.useMutation.mockReturnValue([issueToken, { loading: false }]);
+    renderApp();
+    const iframe1 = await waitForIframe();
+    expect(issueToken).toHaveBeenCalledTimes(1);
+
+    loadIframe({ body: '{"error":"Invalid preview token"}' });
+    await waitFor(() => expect(issueToken).toHaveBeenCalledTimes(2));
+    const iframe2 = await waitFor(() => {
+      const current = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+      expect(current).not.toBe(iframe1);
+      return current;
+    });
+    expect(iframe2.getAttribute('src')).toContain('__zag_pt=pt-2');
+    expect(screen.queryByTestId('app-preview-error')).toBeNull();
+
+    // 重签后仍返回 403：进入内联错误态，iframe 卸载不暴露 {"error":...}
+    loadIframe({ body: '{"error":"Invalid preview token"}' });
+    await waitFor(() => expect(screen.getByTestId('app-preview-error')).toBeTruthy());
+    expect(screen.getByTestId('app-preview-error').getAttribute('data-error-kind')).toBe('invalid-token');
+    expect(screen.getByTestId('app-preview-error').textContent).toContain('预览凭证无效或已过期');
+    expect(issueToken).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('app-preview-iframe')).toBeNull();
+  });
+
+  it('iframe 加载 502 Bad gateway 展示内联错误态卡片与重试（即使令牌未过期）且不暴露原始 JSON', async () => {
+    renderApp();
+    const iframe1 = await waitForIframe();
+    const issueToken = mocks.useMutation.mock.results[0].value[0] as ReturnType<typeof vi.fn>;
+    loadIframe({ body: '{"error":"Bad gateway"}' });
+    await waitFor(() => expect(screen.getByTestId('app-preview-error')).toBeTruthy());
+    const card = screen.getByTestId('app-preview-error');
+    expect(card.getAttribute('data-error-kind')).toBe('proxy');
+    expect(card.textContent).toContain('无法连接到目标端口');
+    expect(card.textContent).toContain('本地服务未启动或代理请求超时');
+    expect(card.textContent).not.toContain('Bad gateway');
+    expect(screen.queryByTestId('app-preview-iframe')).toBeNull();
+    expect(screen.getByTestId('app-preview-error-switch-gateway')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('app-preview-retry'));
+    await waitFor(() => expect(issueToken).toHaveBeenCalledTimes(2));
+    const iframe2 = await waitFor(() => {
+      const current = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+      expect(current).not.toBe(iframe1);
+      return current;
+    });
+    expect(iframe2.getAttribute('src')).toContain('/api/gateway/ctrl-1/app-main/');
+  });
+
+  it('403 Forbidden / Gateway not found 映射为对应错误态文案', async () => {
+    renderApp();
+    await waitForIframe();
+    loadIframe({ body: '{"error":"Forbidden"}' });
+    await waitFor(() => expect(screen.getByTestId('app-preview-error')).toBeTruthy());
+    expect(screen.getByTestId('app-preview-error').getAttribute('data-error-kind')).toBe('forbidden');
+    expect(screen.getByTestId('app-preview-error').textContent).toContain('当前账号无权访问该端口映射');
+  });
+
+  it('非 HTML 响应自动关闭并禁用「拾取元素」，提示当前地址返回的不是网页', async () => {
+    renderApp();
+    const iframe = await waitForIframe();
+    fireEvent.click(screen.getByTestId('app-inspect-switch'));
+    expect(screen.getByTestId('app-inspect-switch')).toHaveAttribute('aria-checked', 'true');
+
+    loadIframe({ contentType: 'application/json', body: '{"ok":true}' });
+    await waitFor(() => expect(screen.getByTestId('app-preview-non-html')).toBeTruthy());
+    expect(screen.getByTestId('app-preview-non-html').textContent).toContain(
+      '当前地址返回的不是网页，无法拾取元素',
+    );
+    const inspectSwitch = screen.getByTestId('app-inspect-switch');
+    expect(inspectSwitch).toHaveAttribute('aria-disabled', 'true');
+    expect(inspectSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(inspectSwitch).toHaveAttribute('title', '当前地址返回的不是网页，无法拾取元素');
+    expect(screen.queryByTestId('app-preview-bridge-warning')).toBeNull();
+    // 非错误响应保持正常展示（不卸载 iframe）
+    expect(screen.getByTestId('app-preview-iframe')).toBe(iframe);
+  });
+});
+
+describe('AppPreview · 整页导航路由同步与重连、令牌续签（T-APV-NAV/TOKEN）', () => {
+  it('整页跳转/重定向后同步路由栏与 store；重连/再次开启拾取按当前路由重载并忽略过期旧页面 load', async () => {
+    const { onUpdateTabSpy } = renderApp();
+    const iframe1 = await waitForIframe();
+    dispatchReady('nonce-1', '/');
+
+    iframe1.contentWindow?.history.replaceState(
+      {},
+      '',
+      '/api/gateway/ctrl-1/app-main/orders/42?tab=open&__zag_preview=1&__zag_pt=old#details',
+    );
+    act(() => {
+      fireEvent.load(iframe1);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('app-route-input')).toHaveValue('/orders/42?tab=open#details'),
+    );
+    expect(onUpdateTabSpy).toHaveBeenCalledWith({ path: '/orders/42?tab=open#details' });
+
+    // 重连/刷新按最新同步路由重拼有效预览 URL
+    fireEvent.click(screen.getByTestId('app-refresh'));
+    const iframe2 = await waitFor(() => {
+      const current = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+      expect(current).not.toBe(iframe1);
+      return current;
+    });
+    expect(iframe2.getAttribute('src')).toBe(
+      '/api/gateway/ctrl-1/app-main/orders/42?tab=open&__zag_preview=1&__zag_pt=pt-token-1#details',
+    );
+
+    // 新页面加载后尚未建立桥接（模拟整页跳转脱连）
+    loadIframe({});
+    // 过期旧 iframe 的 load 事件被忽略，不回写旧路由
+    act(() => {
+      fireEvent.load(iframe1);
+    });
+    expect(screen.getByTestId('app-route-input')).toHaveValue('/orders/42?tab=open#details');
+
+    // 再次开启「拾取元素」：按当前实际路由自动无缝重连（复用有效令牌）
+    fireEvent.click(screen.getByTestId('app-inspect-switch'));
+    const iframe3 = await waitFor(() => {
+      const current = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+      expect(current).not.toBe(iframe2);
+      return current;
+    });
+    expect(iframe3.getAttribute('src')).toBe(
+      '/api/gateway/ctrl-1/app-main/orders/42?tab=open&__zag_preview=1&__zag_pt=pt-token-1#details',
+    );
+  });
+
+  it('静默续签不重载当前 iframe；后续导航使用续签后的新令牌', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const issueToken = vi.fn().mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({
+          data: {
+            createGatewayPreviewToken: tokenPayload('app-main', {
+              token: 'pt-1',
+              previewNonce: 'nonce-1',
+              expiresAt: new Date(Date.now() + 61_000).toISOString(),
+            }),
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          createGatewayPreviewToken: tokenPayload('app-main', {
+            token: 'pt-2',
+            previewNonce: 'nonce-2',
+            expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+          }),
+        },
+      });
+    });
+    mocks.useMutation.mockReturnValue([issueToken, { loading: false }]);
+    renderApp();
+    await flushMicrotasks();
+    const iframe = screen.getByTestId('app-preview-iframe');
+    expect(issueToken).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flushMicrotasks();
+    expect(issueToken).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('app-preview-iframe')).toBe(iframe);
+
+    // 导航使用新令牌与新 nonce 加载
+    const input = screen.getByTestId('app-route-input');
+    fireEvent.change(input, { target: { value: '/orders' } });
+    fireEvent.submit(input.closest('form')!);
+    await flushMicrotasks();
+    const nextIframe = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+    expect(nextIframe).not.toBe(iframe);
+    expect(nextIframe.getAttribute('src')).toBe(
+      '/api/gateway/ctrl-1/app-main/orders?__zag_preview=1&__zag_pt=pt-2',
+    );
+  });
+
+  it('静默续签失败按间隔自动重试，期间不重载 iframe', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const issueToken = vi.fn().mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({
+          data: {
+            createGatewayPreviewToken: tokenPayload('app-main', {
+              token: 'pt-1',
+              previewNonce: 'nonce-1',
+              expiresAt: new Date(Date.now() + 61_000).toISOString(),
+            }),
+          },
+        });
+      }
+      if (calls === 2) return Promise.reject(new Error('network down'));
+      return Promise.resolve({
+        data: {
+          createGatewayPreviewToken: tokenPayload('app-main', {
+            token: 'pt-3',
+            previewNonce: 'nonce-3',
+            expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+          }),
+        },
+      });
+    });
+    mocks.useMutation.mockReturnValue([issueToken, { loading: false }]);
+    renderApp();
+    await flushMicrotasks();
+    const iframe = screen.getByTestId('app-preview-iframe');
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flushMicrotasks();
+    expect(issueToken).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('app-preview-iframe')).toBe(iframe);
+
+    act(() => {
+      vi.advanceTimersByTime(PREVIEW_TOKEN_RETRY_DELAY_MS);
+    });
+    await flushMicrotasks();
+    expect(issueToken).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('app-preview-iframe')).toBe(iframe);
+  });
+
+  it('导航前令牌已过期自动重新签发，不带过期令牌触发 403', async () => {
+    let calls = 0;
+    const issueToken = vi.fn().mockImplementation((options: { variables: { gatewayName: string } }) => {
+      calls += 1;
+      return Promise.resolve({
+        data: {
+          createGatewayPreviewToken: tokenPayload(options.variables.gatewayName, {
+            token: `pt-${calls}`,
+            previewNonce: `nonce-${calls}`,
+            expiresAt:
+              calls === 1
+                ? new Date(Date.now() + 5_000).toISOString()
+                : new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+          }),
+        },
+      });
+    });
+    mocks.useMutation.mockReturnValue([issueToken, { loading: false }]);
+    renderApp();
+    const iframe1 = await waitForIframe();
+    expect(issueToken).toHaveBeenCalledTimes(1);
+
+    const input = screen.getByTestId('app-route-input');
+    fireEvent.change(input, { target: { value: '/orders?status=open' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(issueToken).toHaveBeenCalledTimes(2));
+    const iframe2 = await waitFor(() => {
+      const current = screen.getByTestId('app-preview-iframe') as HTMLIFrameElement;
+      expect(current).not.toBe(iframe1);
+      return current;
+    });
+    expect(iframe2.getAttribute('src')).toBe(
+      '/api/gateway/ctrl-1/app-main/orders?status=open&__zag_preview=1&__zag_pt=pt-2',
+    );
   });
 });

@@ -63,6 +63,8 @@ export interface PreviewPaneProps {
   /** 会话已结束或只读：禁用「插入对话框」 */
   insertDisabled?: boolean;
   insertDisabledReason?: string;
+  /** 只读会话 / 已结束 / 只读工作区：禁用「新建端口映射」并说明原因 */
+  newGatewayDisabledReason?: string;
 }
 
 /** 终端访问凭据（令牌只在内存中流转，不落到 tab 状态） */
@@ -118,6 +120,7 @@ export function PreviewPane({
   imageBlocked,
   insertDisabled,
   insertDisabledReason,
+  newGatewayDisabledReason,
 }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
@@ -240,6 +243,7 @@ export function PreviewPane({
                 imageBlocked={imageBlocked}
                 insertDisabled={insertDisabled}
                 insertDisabledReason={insertDisabledReason}
+                newGatewayDisabledReason={newGatewayDisabledReason}
               />
             </div>
           ))}

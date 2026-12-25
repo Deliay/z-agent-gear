@@ -36,11 +36,18 @@ import {
   type ZagPreviewEnvelope,
 } from '../../../lib/preview/html-protocol';
 import { captureElementScreenshot } from '../../../lib/preview/element-screenshot';
-import { PREVIEW_EVENTS, logPreviewEvent } from '../../../lib/preview/preview-events';
+import {
+  PREVIEW_EVENTS,
+  logPreviewEvent,
+} from '../../../lib/preview/preview-events';
 import {
   APP_READY_TIMEOUT_MS,
+  PREVIEW_TOKEN_REFRESH_LEAD_MS,
+  PREVIEW_TOKEN_RETRY_DELAY_MS,
   buildGatewayExternalUrl,
   buildGatewayPreviewUrl,
+  extractAppRouteFromIframeLocation,
+  isPreviewTokenUsable,
   normalizeAppRoutePath,
 } from '../../../lib/preview/app-preview-url';
 import { annotationAnchorLabel } from '../../../lib/preview/annotation-label';
@@ -71,7 +78,33 @@ import { useLocateFeedback } from './useLocateFeedback';
  */
 
 const LOCATE_TIMEOUT_MS = 3000;
-const TOKEN_REFRESH_LEAD_MS = 60_000;
+
+type FrameErrorKind = 'invalid-token' | 'forbidden' | 'gateway-inactive' | 'proxy';
+
+function frameErrorCopy(kind: FrameErrorKind): { title: string; description: string } {
+  switch (kind) {
+    case 'invalid-token':
+      return {
+        title: '预览凭证无效或已过期',
+        description: '预览凭证校验未通过，请点击重试加载重新签发预览凭证。',
+      };
+    case 'forbidden':
+      return {
+        title: '无法访问该应用预览',
+        description: '当前账号无权访问该端口映射，或登录态已失效，请确认权限后重试。',
+      };
+    case 'gateway-inactive':
+      return {
+        title: '端口映射不存在或未激活',
+        description: '该端口映射可能已被删除或暂停，请切换其他活跃端口映射。',
+      };
+    default:
+      return {
+        title: '无法连接到目标端口',
+        description: '本地服务未启动或代理请求超时，请确认开发服务已启动并在目标端口监听。',
+      };
+  }
+}
 
 type ViewportPreset = 'desktop' | 'tablet' | 'mobile';
 
@@ -95,6 +128,8 @@ export interface AppPreviewProps {
   imageBlocked?: boolean;
   insertDisabled?: boolean;
   insertDisabledReason?: string;
+  /** 只读会话 / 已结束 / 只读工作区：禁用新建端口映射的准确原因 */
+  newGatewayDisabledReason?: string;
   onManageGateways?: () => void;
   /** 测试 seam：缺省 buildGatewayPreviewUrl（同源代理 URL 构造） */
   previewUrlBuilder?: (basePath: string, routePath: string, token: string) => string;
@@ -144,6 +179,7 @@ export function AppPreview({
   imageBlocked = false,
   insertDisabled = false,
   insertDisabledReason,
+  newGatewayDisabledReason,
   onManageGateways,
   previewUrlBuilder,
 }: AppPreviewProps) {
@@ -159,6 +195,9 @@ export function AppPreview({
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
   const [loadError, setLoadError] = useState(false);
+  const [frameError, setFrameError] = useState<FrameErrorKind | null>(null);
+  const [nonHtmlContentType, setNonHtmlContentType] = useState<string | null>(null);
+  const [gatewayMenuOpen, setGatewayMenuOpen] = useState(false);
 
   const [routeInput, setRouteInput] = useState(() => normalizeAppRoutePath(tab.path));
   const [viewport, setViewport] = useState<ViewportPreset>('desktop');
@@ -186,9 +225,16 @@ export function AppPreview({
   const annotationsRef = useRef<ReviewComment[]>([]);
   const inspectModeRef = useRef(false);
   const bridgeReadyRef = useRef(false);
+  const bridgeDocRef = useRef<Document | null>(null);
+  const frameLoadedRef = useRef(false);
+  const currentFrameKeyRef = useRef(0);
+  const authRetryCountRef = useRef(0);
+  const nonHtmlRef = useRef<string | null>(null);
+  const tabGatewayNameRef = useRef(tab.gatewayName);
   const onUpdateTabRef = useRef(onUpdateTab);
   const previewUrlBuilderRef = useRef(previewUrlBuilder ?? buildGatewayPreviewUrl);
   const pendingLocatesRef = useRef<Map<string, PendingLocate>>(new Map());
+  const readyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeqRef = useRef(0);
   const locateSeqRef = useRef(0);
 
@@ -196,7 +242,8 @@ export function AppPreview({
   useEffect(() => {
     onUpdateTabRef.current = onUpdateTab;
     previewUrlBuilderRef.current = previewUrlBuilder ?? buildGatewayPreviewUrl;
-  }, [onUpdateTab, previewUrlBuilder]);
+    tabGatewayNameRef.current = tab.gatewayName;
+  }, [onUpdateTab, previewUrlBuilder, tab.gatewayName]);
 
   useEffect(() => {
     previewTokenRef.current = previewToken;
@@ -207,11 +254,13 @@ export function AppPreview({
     [activeGateways, tab.gatewayName],
   );
 
-  const newGatewayDisabledReason = readOnly
-    ? '会话只读，无法新建端口映射'
-    : controllerOnline === false
-      ? '控制器已离线，无法新建端口映射'
-      : null;
+  const gatewayCreationDisabledReason = newGatewayDisabledReason ?? (
+    readOnly
+      ? '会话只读，无法新建端口映射'
+      : controllerOnline === false
+        ? '控制器已离线，无法新建端口映射'
+        : null
+  );
 
   const postToIframe = useCallback(
     <T,>(type: ZagPreviewCommandType, payload?: T, requestId?: string): void => {
@@ -240,21 +289,46 @@ export function AppPreview({
     pendingLocatesRef.current.clear();
   }, []);
 
+  const clearReadyTimeout = useCallback((): void => {
+    if (readyTimeoutRef.current !== null) {
+      clearTimeout(readyTimeoutRef.current);
+      readyTimeoutRef.current = null;
+    }
+  }, []);
+
+  const armReadyTimeout = useCallback((): void => {
+    clearReadyTimeout();
+    readyTimeoutRef.current = setTimeout(() => {
+      readyTimeoutRef.current = null;
+      if (bridgeReadyRef.current || nonHtmlRef.current) return;
+      setBridgeWarning(true);
+      logPreviewEvent(PREVIEW_EVENTS.appNotReady, { reason: 'ready-timeout' });
+    }, APP_READY_TIMEOUT_MS);
+  }, [clearReadyTimeout]);
+
   const issueToken = useCallback(
-    async (gatewayName: string | null, options: { path?: string; silent?: boolean } = {}): Promise<void> => {
+    async (
+      gatewayName: string | null,
+      options: { path?: string; silent?: boolean } = {},
+    ): Promise<boolean> => {
+      const silent = options.silent === true;
+      const reload = !silent;
       if (!gatewayName) {
         setPreviewToken(null);
         setFrameUrl(null);
         setTokenLoading(false);
         setTokenError(null);
-        return;
+        return false;
       }
       const seq = requestSeqRef.current + 1;
       requestSeqRef.current = seq;
-      if (!options.silent) {
+      if (!silent) {
         setTokenLoading(true);
         setTokenError(null);
         setLoadError(false);
+        setFrameError(null);
+        setNonHtmlContentType(null);
+        nonHtmlRef.current = null;
       }
       try {
         const { data } = await issuePreviewToken({
@@ -262,27 +336,35 @@ export function AppPreview({
         });
         const payload = data?.createGatewayPreviewToken;
         if (!payload) throw new Error('未返回应用预览令牌');
-        if (seq !== requestSeqRef.current) return;
-        previewNonceRef.current = payload.previewNonce;
+        if (seq !== requestSeqRef.current) return false;
+        previewTokenRef.current = payload;
         setPreviewToken(payload);
-        const path = normalizeAppRoutePath(options.path ?? routeRef.current);
-        setFrameUrl(previewUrlBuilderRef.current(payload.basePath, path, payload.token));
-        setFrameKey((value) => value + 1);
-        setBridgeReady(false);
-        setBridgeWarning(false);
+        if (reload) {
+          previewNonceRef.current = payload.previewNonce;
+          const path = normalizeAppRoutePath(options.path ?? routeRef.current);
+          frameLoadedRef.current = false;
+          setFrameUrl(previewUrlBuilderRef.current(payload.basePath, path, payload.token));
+          setFrameKey((value) => value + 1);
+          setBridgeReady(false);
+          setBridgeWarning(false);
+        }
         setTokenLoading(false);
         setTokenError(null);
-        if (options.silent) {
+        if (silent) {
           logPreviewEvent(PREVIEW_EVENTS.appTokenRefreshed, {});
         }
+        return true;
       } catch (error) {
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current) return false;
         logger.error({ err: error, controllerId, gatewayName }, 'Failed to issue app preview token');
-        if (!options.silent) {
+        if (!silent) {
           setTokenLoading(false);
           setTokenError(error instanceof Error ? error.message : '加载应用预览失败');
           setFrameUrl(null);
+        } else {
+          logger.warn({ controllerId, gatewayName }, 'Silent preview token refresh failed');
         }
+        return false;
       }
     },
     [controllerId, issuePreviewToken, sessionId],
@@ -310,6 +392,11 @@ export function AppPreview({
 
   // 选中网关时签发/续签预览令牌
   useEffect(() => {
+    authRetryCountRef.current = 0;
+    frameLoadedRef.current = false;
+    nonHtmlRef.current = null;
+    setNonHtmlContentType(null);
+    setFrameError(null);
     if (!tab.gatewayName) {
       requestSeqRef.current += 1;
       previewNonceRef.current = null;
@@ -330,32 +417,49 @@ export function AppPreview({
     void issueToken(tab.gatewayName);
   }, [controllerOnline, issueToken, tab.gatewayName]);
 
-  // 令牌到期前静默续签（无感刷新，不要求用户重新登录）
+  // 令牌到期前静默续签（不重载当前运行态 iframe，仅刷新后续导航/重连可用凭证；失败按间隔重试）
   useEffect(() => {
     if (!previewToken || !tab.gatewayName) return;
     const expiresAt = Date.parse(previewToken.expiresAt);
     if (!Number.isFinite(expiresAt)) return;
-    const delay = Math.max(1000, expiresAt - Date.now() - TOKEN_REFRESH_LEAD_MS);
-    const timer = setTimeout(() => {
-      void issueToken(tab.gatewayName, { silent: true });
-    }, delay);
-    return () => clearTimeout(timer);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = (delay: number): void => {
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        void issueToken(tab.gatewayName, { silent: true }).then((ok) => {
+          if (cancelled || ok) return;
+          schedule(PREVIEW_TOKEN_RETRY_DELAY_MS);
+        });
+      }, delay);
+    };
+    const delay = Math.max(1000, expiresAt - Date.now() - PREVIEW_TOKEN_REFRESH_LEAD_MS);
+    schedule(delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [issueToken, previewToken, tab.gatewayName]);
 
   // iframe 重新加载后：桥接脚本 ready 超时提示（非 HTML 页面或跳转后脱离）
   useEffect(() => {
-    if (!frameUrl) return;
+    currentFrameKeyRef.current = frameKey;
+    frameLoadedRef.current = false;
+    if (!frameUrl) {
+      clearReadyTimeout();
+      return;
+    }
     bridgeReadyRef.current = false;
+    bridgeDocRef.current = null;
     setBridgeReady(false);
     setBridgeWarning(false);
     setLoadError(false);
-    const timer = setTimeout(() => {
-      if (bridgeReadyRef.current) return;
-      setBridgeWarning(true);
-      logPreviewEvent(PREVIEW_EVENTS.appNotReady, { reason: 'ready-timeout' });
-    }, APP_READY_TIMEOUT_MS);
-    return () => clearTimeout(timer);
-  }, [frameKey, frameUrl]);
+    setFrameError(null);
+    nonHtmlRef.current = null;
+    setNonHtmlContentType(null);
+    armReadyTimeout();
+    return () => clearReadyTimeout();
+  }, [armReadyTimeout, clearReadyTimeout, frameKey, frameUrl]);
 
   // 桥接就绪后：下发拾取模式开关；关闭时清空临时选区（保留已加入列表的批注）
   useEffect(() => {
@@ -406,7 +510,9 @@ export function AppPreview({
       switch (envelope.type) {
         case 'zag:ready': {
           const payload = (envelope.payload ?? {}) as Record<string, unknown>;
+          clearReadyTimeout();
           bridgeReadyRef.current = true;
+          bridgeDocRef.current = iframeRef.current?.contentDocument ?? null;
           setBridgeReady(true);
           setBridgeWarning(false);
           if (typeof payload.routeUrl === 'string' && payload.routeUrl.length > 0) {
@@ -466,38 +572,160 @@ export function AppPreview({
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [markFailed, markLocated, syncRouteFromBridge]);
+  }, [clearReadyTimeout, markFailed, markLocated, syncRouteFromBridge]);
 
-  useEffect(() => () => clearPendingLocates(), [clearPendingLocates]);
+  useEffect(
+    () => () => {
+      clearPendingLocates();
+      clearReadyTimeout();
+    },
+    [clearPendingLocates, clearReadyTimeout],
+  );
 
-  const navigateToRoute = useCallback((raw: string): void => {
-    const normalized = normalizeAppRoutePath(raw);
-    routeRef.current = normalized;
-    setRouteInput(normalized);
-    onUpdateTabRef.current({ path: normalized });
-    const token = previewTokenRef.current;
-    if (!token) return;
-    setFrameUrl(previewUrlBuilderRef.current(token.basePath, normalized, token.token));
-    setFrameKey((value) => value + 1);
-    setNotice(null);
-  }, []);
+  // iframe load：同步整页跳转/重定向后的实际路由；识别代理错误响应与非 HTML 响应
+  const handleIframeLoad = useCallback(
+    (key: number, iframe: HTMLIFrameElement): void => {
+      if (key !== currentFrameKeyRef.current) return;
+      const win = iframe.contentWindow;
+      const doc = iframe.contentDocument;
+      if (!win || !doc) return;
+      frameLoadedRef.current = true;
+      // 仅当当前文档尚未建立桥接（含整页跳转/服务端重定向的新文档）时重置 ready；
+      // 初始页面可能脚本先 postMessage(zag:ready) 再触发 load，此时保留同文档的 ready 状态
+      const bridgeStillValid = bridgeReadyRef.current && bridgeDocRef.current === doc;
+      if (!bridgeStillValid) {
+        bridgeReadyRef.current = false;
+        bridgeDocRef.current = null;
+        setBridgeReady(false);
+        setBridgeWarning(false);
+      }
+      clearReadyTimeout();
+      const route = extractAppRouteFromIframeLocation(
+        { pathname: win.location.pathname, search: win.location.search, hash: win.location.hash },
+        previewTokenRef.current?.basePath,
+      );
+      if (route !== routeRef.current) {
+        routeRef.current = route;
+        setRouteInput(route);
+        onUpdateTabRef.current({ path: route });
+      }
+
+      const contentType = (doc.contentType || '').toLowerCase();
+      const isHtml =
+        contentType === '' || contentType === 'text/html' || contentType === 'application/xhtml+xml';
+      const bodyText = (doc.body?.textContent ?? doc.documentElement?.textContent ?? '').trim();
+      let apiError: string | null = null;
+      if (bodyText.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(bodyText) as { error?: unknown };
+          if (parsed && typeof parsed.error === 'string') apiError = parsed.error;
+        } catch {
+          apiError = null;
+        }
+      }
+
+      if (apiError) {
+        if (apiError === 'Invalid preview token') {
+          if (authRetryCountRef.current < 1 && tabGatewayNameRef.current) {
+            authRetryCountRef.current += 1;
+            setFrameError(null);
+            setLoadError(false);
+            setFrameUrl(null);
+            void issueToken(tabGatewayNameRef.current, { path: route });
+            return;
+          }
+          setFrameError('invalid-token');
+          return;
+        }
+        if (apiError === 'Forbidden' || apiError === 'Not authenticated') {
+          setFrameError('forbidden');
+          return;
+        }
+        if (apiError === 'Gateway not found or not active') {
+          setFrameError('gateway-inactive');
+          return;
+        }
+        setFrameError('proxy');
+        return;
+      }
+
+      if (!isHtml) {
+        setFrameError(null);
+        setLoadError(false);
+        nonHtmlRef.current = contentType || 'unknown';
+        setNonHtmlContentType(contentType || 'unknown');
+        if (inspectModeRef.current) {
+          setInspectMode(false);
+        }
+        if (selectionRef.current.length > 0) {
+          selectionRef.current = [];
+          setSelection([]);
+        }
+        setPopupOpen(false);
+        return;
+      }
+      nonHtmlRef.current = null;
+      setNonHtmlContentType(null);
+      setFrameError(null);
+      setLoadError(false);
+      authRetryCountRef.current = 0;
+      if (!bridgeStillValid) armReadyTimeout();
+    },
+    [armReadyTimeout, clearReadyTimeout, issueToken],
+  );
+
+  const reloadWithRoute = useCallback(
+    (rawPath: string, options: { resetAuthRetry?: boolean } = {}): void => {
+      const path = normalizeAppRoutePath(rawPath);
+      routeRef.current = path;
+      setRouteInput(path);
+      onUpdateTabRef.current({ path });
+      if (options.resetAuthRetry) authRetryCountRef.current = 0;
+      setNotice(null);
+      setLoadError(false);
+      setFrameError(null);
+      nonHtmlRef.current = null;
+      setNonHtmlContentType(null);
+      const token = previewTokenRef.current;
+      if (token && isPreviewTokenUsable(token)) {
+        previewNonceRef.current = token.previewNonce;
+        frameLoadedRef.current = false;
+        setFrameUrl(previewUrlBuilderRef.current(token.basePath, path, token.token));
+        setFrameKey((value) => value + 1);
+        return;
+      }
+      if (tabGatewayNameRef.current) {
+        void issueToken(tabGatewayNameRef.current, { path });
+      }
+    },
+    [issueToken],
+  );
+
+  const navigateToRoute = useCallback(
+    (raw: string): void => {
+      reloadWithRoute(raw, { resetAuthRetry: true });
+    },
+    [reloadWithRoute],
+  );
 
   const handleRefresh = useCallback((): void => {
-    const path = normalizeAppRoutePath(routeInput);
-    routeRef.current = path;
-    const token = previewToken;
-    if (token && Date.parse(token.expiresAt) > Date.now() + 10_000) {
-      setFrameUrl(previewUrlBuilderRef.current(token.basePath, path, token.token));
-      setFrameKey((value) => value + 1);
-      setNotice(null);
-      return;
-    }
-    if (tab.gatewayName) void issueToken(tab.gatewayName, { path });
-  }, [issueToken, previewToken, routeInput, tab.gatewayName]);
+    reloadWithRoute(routeInput, { resetAuthRetry: true });
+  }, [reloadWithRoute, routeInput]);
+
+  const handleReconnect = useCallback((): void => {
+    reloadWithRoute(routeRef.current, { resetAuthRetry: true });
+  }, [reloadWithRoute]);
 
   const handleRetry = useCallback((): void => {
+    authRetryCountRef.current = 0;
     setLoadError(false);
-    if (tab.gatewayName) void issueToken(tab.gatewayName);
+    setTokenError(null);
+    setFrameError(null);
+    setNonHtmlContentType(null);
+    nonHtmlRef.current = null;
+    if (tab.gatewayName) {
+      void issueToken(tab.gatewayName, { path: routeRef.current });
+    }
   }, [issueToken, tab.gatewayName]);
 
   const openNewWindow = useCallback((): void => {
@@ -521,6 +749,15 @@ export function AppPreview({
     (name: string): void => {
       clearPendingLocates();
       resetLocateFeedback();
+      authRetryCountRef.current = 0;
+      frameLoadedRef.current = false;
+      nonHtmlRef.current = null;
+      setNonHtmlContentType(null);
+      setFrameError(null);
+      setGatewayMenuOpen(false);
+      setPreviewToken(null);
+      previewTokenRef.current = null;
+      setFrameUrl(null);
       selectionRef.current = [];
       annotationsRef.current = [];
       setSelection([]);
@@ -541,6 +778,7 @@ export function AppPreview({
 
   const requestGatewaySwitch = useCallback(
     (name: string): void => {
+      setGatewayMenuOpen(false);
       if (name === tab.gatewayName) return;
       if (annotationsRef.current.length > 0) {
         setPendingGateway(name);
@@ -551,12 +789,21 @@ export function AppPreview({
     [performGatewaySwitch, tab.gatewayName],
   );
 
-  const handleToggleInspect = useCallback((checked: boolean): void => {
-    setInspectMode(checked);
-    if (!checked) {
-      setNotice(null);
-    }
-  }, []);
+  const handleToggleInspect = useCallback(
+    (checked: boolean): void => {
+      if (checked && nonHtmlRef.current) return;
+      setInspectMode(checked);
+      if (!checked) {
+        setNotice(null);
+        return;
+      }
+      // 整页跳转/服务端重定向后脱离注入脚本：再次开启拾取时按当前实际路由无缝重连
+      if (!bridgeReadyRef.current && frameLoadedRef.current) {
+        reloadWithRoute(routeRef.current, { resetAuthRetry: true });
+      }
+    },
+    [reloadWithRoute],
+  );
 
   const handleOpenPopup = useCallback((): void => {
     if (selectionRef.current.length === 0) return;
@@ -787,6 +1034,11 @@ export function AppPreview({
   }, [selection]);
 
   const viewportWidth = viewport === 'desktop' ? null : VIEWPORT_OPTIONS.find((item) => item.value === viewport)?.width ?? null;
+  const errorCopy: { title: string; description: string } | null = frameError
+    ? frameErrorCopy(frameError)
+    : loadError || tokenError
+      ? frameErrorCopy('proxy')
+      : null;
 
   const renderGatewayDialog = gatewayDialogOpen ? (
     <GatewayDialog
@@ -828,11 +1080,11 @@ export function AppPreview({
             type="button"
             size="sm"
             data-testid="app-preview-empty-new"
-            disabled={Boolean(newGatewayDisabledReason)}
-            aria-disabled={Boolean(newGatewayDisabledReason) || undefined}
-            title={newGatewayDisabledReason ?? '新建端口映射'}
+            disabled={Boolean(gatewayCreationDisabledReason)}
+            aria-disabled={Boolean(gatewayCreationDisabledReason) || undefined}
+            title={gatewayCreationDisabledReason ?? '新建端口映射'}
             onClick={() => {
-              if (newGatewayDisabledReason) return;
+              if (gatewayCreationDisabledReason) return;
               setGatewayDialogOpen(true);
             }}
           >
@@ -850,9 +1102,9 @@ export function AppPreview({
             前往网关设置
           </Button>
         </div>
-        {newGatewayDisabledReason && (
+        {gatewayCreationDisabledReason && (
           <p className="text-xs text-muted-foreground" data-testid="app-preview-empty-new-reason">
-            {newGatewayDisabledReason}
+            {gatewayCreationDisabledReason}
           </p>
         )}
         {renderGatewayDialog}
@@ -866,10 +1118,10 @@ export function AppPreview({
       data-testid="app-preview"
     >
       <div
-        className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-card/60 px-2 py-1.5"
+        className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border bg-card/60 px-2 py-1.5"
         data-testid="app-preview-toolbar"
       >
-        <DropdownMenu>
+        <DropdownMenu open={gatewayMenuOpen} onOpenChange={setGatewayMenuOpen}>
           <DropdownMenuTrigger
             render={
               <Button
@@ -877,7 +1129,7 @@ export function AppPreview({
                 variant="outline"
                 size="sm"
                 data-testid="app-gateway-trigger"
-                className="h-7 max-w-52 min-w-0 gap-1 px-2 text-xs"
+                className="h-7 min-w-[7rem] max-w-52 shrink gap-1 px-2 text-xs"
                 title={selectedGateway ? gatewaySummaryLabel(selectedGateway) : tab.gatewayName ?? '选择端口映射'}
               />
             }
@@ -910,17 +1162,24 @@ export function AppPreview({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               data-testid="app-gateway-new"
-              disabled={Boolean(newGatewayDisabledReason)}
-              title={newGatewayDisabledReason ?? undefined}
+              disabled={Boolean(gatewayCreationDisabledReason)}
+              title={gatewayCreationDisabledReason ?? undefined}
               onClick={() => {
-                if (newGatewayDisabledReason) return;
+                if (gatewayCreationDisabledReason) return;
+                setGatewayMenuOpen(false);
                 setGatewayDialogOpen(true);
               }}
             >
               <Plus className="size-3.5" aria-hidden />
               <span className="min-w-0 flex-1 truncate">新建端口映射</span>
             </DropdownMenuItem>
-            <DropdownMenuItem data-testid="app-gateway-manage" onClick={manageGateways}>
+            <DropdownMenuItem
+              data-testid="app-gateway-manage"
+              onClick={() => {
+                setGatewayMenuOpen(false);
+                manageGateways();
+              }}
+            >
               <Settings className="size-3.5" aria-hidden />
               <span className="min-w-0 flex-1 truncate">管理端口映射</span>
             </DropdownMenuItem>
@@ -928,7 +1187,7 @@ export function AppPreview({
         </DropdownMenu>
 
         <form
-          className="flex min-w-0 flex-1 basis-40 items-center gap-1"
+          className="flex min-w-[10rem] flex-1 basis-40 items-center gap-1"
           onSubmit={(event) => {
             event.preventDefault();
             navigateToRoute(routeInput);
@@ -996,11 +1255,15 @@ export function AppPreview({
           })}
         </div>
 
-        <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-foreground">
+        <label
+          className={`flex shrink-0 items-center gap-1.5 text-xs ${nonHtmlContentType ? 'text-muted-foreground' : 'text-foreground'}`}
+        >
           <Switch
             aria-label="拾取元素"
             data-testid="app-inspect-switch"
             checked={inspectMode}
+            disabled={Boolean(nonHtmlContentType)}
+            title={nonHtmlContentType ? '当前地址返回的不是网页，无法拾取元素' : undefined}
             onCheckedChange={(checked) => handleToggleInspect(checked === true)}
           />
           <span>拾取元素</span>
@@ -1021,8 +1284,18 @@ export function AppPreview({
         </Button>
       </div>
 
-      {(degradedMessage || notice || (inspectMode && !bridgeReady) || bridgeWarning) && (
+      {(degradedMessage || notice || nonHtmlContentType || ((inspectMode && !bridgeReady) || bridgeWarning)) && (
         <div className="shrink-0 space-y-1 border-b border-border bg-card/40 px-2 py-1.5" data-testid="app-preview-banners">
+          {nonHtmlContentType && (
+            <div
+              role="status"
+              className="rounded-md border border-warning/25 bg-warning/10 px-2 py-1 text-xs text-warning-text"
+              data-testid="app-preview-non-html"
+              data-content-type={nonHtmlContentType}
+            >
+              当前地址返回的不是网页，无法拾取元素（{nonHtmlContentType}）
+            </div>
+          )}
           {notice && (
             <div
               role="status"
@@ -1041,7 +1314,7 @@ export function AppPreview({
               {degradedMessage}
             </div>
           )}
-          {((inspectMode && !bridgeReady) || bridgeWarning) && (
+          {!nonHtmlContentType && ((inspectMode && !bridgeReady) || bridgeWarning) && (
             <div
               role="status"
               className="flex flex-wrap items-center gap-2 rounded-md border border-warning/25 bg-warning/10 px-2 py-1 text-xs text-warning-text"
@@ -1053,7 +1326,7 @@ export function AppPreview({
               <button
                 type="button"
                 className="shrink-0 rounded-sm border border-input px-1.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={handleRefresh}
+                onClick={handleReconnect}
                 data-testid="app-preview-reconnect"
               >
                 重新连接预览
@@ -1085,40 +1358,65 @@ export function AppPreview({
             <p className="max-w-sm text-xs text-muted-foreground">
               控制器当前不在线，恢复在线后即可继续预览运行中的应用。
             </p>
-            <Button type="button" size="sm" data-testid="app-preview-retry" onClick={handleRetry}>
-              重试加载
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button type="button" size="sm" data-testid="app-preview-retry" onClick={handleRetry}>
+                重试加载
+              </Button>
+              {activeGateways.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="app-preview-offline-switch-gateway"
+                  onClick={() => setGatewayMenuOpen(true)}
+                >
+                  切换网关
+                </Button>
+              )}
+            </div>
           </div>
-        ) : tokenError || loadError ? (
+        ) : errorCopy ? (
           <div
             className="flex h-full min-h-[240px] flex-col items-center justify-center gap-2 rounded-lg border border-border bg-card p-6 text-center"
             data-testid="app-preview-error"
+            data-error-kind={frameError ?? (loadError ? 'proxy' : 'token')}
             role="alert"
           >
-            <p className="text-sm font-medium text-foreground">无法连接到目标端口</p>
-            <p className="max-w-sm text-xs text-muted-foreground">
-              本地服务未启动或代理请求超时，请确认开发服务已启动并在目标端口监听。
-            </p>
-            <Button type="button" size="sm" data-testid="app-preview-retry" onClick={handleRetry}>
-              重试加载
-            </Button>
+            <p className="text-sm font-medium text-foreground">{errorCopy.title}</p>
+            <p className="max-w-sm text-xs text-muted-foreground">{errorCopy.description}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button type="button" size="sm" data-testid="app-preview-retry" onClick={handleRetry}>
+                重试加载
+              </Button>
+              {activeGateways.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="app-preview-error-switch-gateway"
+                  onClick={() => setGatewayMenuOpen(true)}
+                >
+                  切换网关
+                </Button>
+              )}
+            </div>
           </div>
         ) : frameUrl ? (
           viewportWidth ? (
             <div
-              className="mx-auto min-h-[240px]"
+              className="mx-auto flex h-full min-h-[240px] flex-col"
               style={{ width: `${viewportWidth}px` }}
               data-testid="app-preview-viewport-frame"
               data-viewport={viewport}
             >
               <div
-                className="mb-1.5 text-center text-xs text-muted-foreground tabular-nums"
+                className="mb-1.5 shrink-0 text-center text-xs text-muted-foreground tabular-nums"
                 data-testid="app-preview-viewport-ruler"
               >
                 {viewport === 'tablet' ? '平板 · 768px' : '手机 · 390px'}
               </div>
               <div
-                className="h-[calc(100%-1.75rem)] min-h-[220px] overflow-hidden rounded-lg border border-border bg-card shadow-sm"
+                className="min-h-[220px] flex-1 overflow-hidden rounded-lg border border-border bg-card shadow-sm"
                 data-testid="app-preview-canvas"
                 data-viewport={viewport}
               >
@@ -1129,6 +1427,7 @@ export function AppPreview({
                   title="应用预览"
                   data-testid="app-preview-iframe"
                   className="h-full w-full border-0 bg-background"
+                  onLoad={(event) => handleIframeLoad(frameKey, event.currentTarget)}
                   onError={() => setLoadError(true)}
                 />
               </div>
@@ -1146,6 +1445,7 @@ export function AppPreview({
                 title="应用预览"
                 data-testid="app-preview-iframe"
                 className="h-full w-full border-0 bg-background"
+                onLoad={(event) => handleIframeLoad(frameKey, event.currentTarget)}
                 onError={() => setLoadError(true)}
               />
             </div>

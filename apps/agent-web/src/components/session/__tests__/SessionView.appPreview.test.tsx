@@ -6,6 +6,8 @@ import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
 import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import { getPreviewStore, destroyPreviewStore } from '../../../stores/preview';
 import { destroyPromptComposer, getPromptComposer } from '../../../stores/prompt-composer';
+import { resetWorkspaceStore, syncWorkspaceContext } from '../../../stores/workspace';
+import { toast } from 'sonner';
 
 const appBatch = vi.hoisted(() => ({
   batch: {
@@ -56,13 +58,17 @@ const appBatch = vi.hoisted(() => ({
 const mockUseQuery = vi.fn();
 const homeState = vi.hoisted(() => ({
   data: null as unknown,
+  loading: false,
   refetch: vi.fn().mockResolvedValue(undefined),
+}));
+const apolloState = vi.hoisted(() => ({
+  query: vi.fn(),
 }));
 
 vi.mock('../../../stores/homeOverview', () => ({
   useHomeOverview: () => ({
     data: homeState.data,
-    loading: false,
+    loading: homeState.loading,
     error: undefined,
     refetch: homeState.refetch,
   }),
@@ -71,7 +77,7 @@ vi.mock('../../../stores/homeOverview', () => ({
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: () => [vi.fn().mockResolvedValue({ data: {} }), { loading: false }],
-  useApolloClient: () => ({ query: vi.fn() }),
+  useApolloClient: () => ({ query: apolloState.query }),
 }));
 
 vi.mock('../MessageList', () => ({ default: () => <div data-testid="message-list" /> }));
@@ -85,6 +91,10 @@ vi.mock('../preview/AppPreview', () => ({
     imageBlocked?: boolean;
     insertDisabled?: boolean;
     insertDisabledReason?: string;
+    newGatewayDisabledReason?: string;
+    gatewaysLoading?: boolean;
+    activeGateways: Array<{ name: string }>;
+    onGatewaysChanged?: () => void | Promise<unknown>;
     onInsert: (batch: unknown) => void;
   }) => (
     <div
@@ -93,6 +103,9 @@ vi.mock('../preview/AppPreview', () => ({
       data-image-blocked={String(Boolean(props.imageBlocked))}
       data-insert-disabled={String(Boolean(props.insertDisabled))}
       data-insert-reason={props.insertDisabledReason ?? ''}
+      data-new-gateway-reason={props.newGatewayDisabledReason ?? ''}
+      data-gateways={props.activeGateways.map((gateway) => gateway.name).join(',')}
+      data-gateways-loading={String(Boolean(props.gatewaysLoading))}
     >
       <button
         type="button"
@@ -100,6 +113,13 @@ vi.mock('../preview/AppPreview', () => ({
         onClick={() => props.onInsert(appBatch.batch)}
       >
         插入对话框
+      </button>
+      <button
+        type="button"
+        data-testid="mock-app-refresh-gateways"
+        onClick={() => void props.onGatewaysChanged?.()}
+      >
+        刷新网关
       </button>
     </div>
   ),
@@ -179,7 +199,10 @@ beforeEach(() => {
   cleanup();
   localStorage.clear();
   currentSession = {};
+  homeState.loading = false;
   homeState.refetch.mockClear();
+  apolloState.query.mockReset();
+  resetWorkspaceStore();
   homeState.data = {
     controllers: [
       {
@@ -296,5 +319,189 @@ describe('SessionView · 应用预览集成（T-APV-SVIEW）', () => {
       expect(screen.getByTestId('preview-app-tab').className).toContain('hidden'),
     );
     expect(screen.getByTestId('mock-app-preview')).toBeTruthy();
+  });
+
+  it('已结束会话同时禁用新建端口映射与插入对话框，并给出准确原因', async () => {
+    currentSession = { status: 'ended' };
+    installQueryMock('sess-app');
+    render(<SessionView sessionId="sess-app" />);
+    fireEvent.click(await screen.findByTestId('session-app-preview'));
+    const preview = await screen.findByTestId('mock-app-preview');
+    expect(preview.getAttribute('data-insert-disabled')).toBe('true');
+    expect(preview.getAttribute('data-insert-reason')).toBe('会话已结束，无法插入对话框');
+    expect(preview.getAttribute('data-new-gateway-reason')).toBe('会话已结束，无法新建端口映射');
+  });
+
+  it('全局工作区 developer 只读：透传新建禁用原因与插入禁用，仍保留浏览入口', async () => {
+    const tenant = { id: 't-team', name: 'Team', type: 'team' as const, memberCount: 2 };
+    syncWorkspaceContext({
+      userId: 'u1',
+      tenants: [{ tenant, role: 'developer' }],
+      workspaces: [
+        {
+          id: 'ws-global',
+          name: 'Global',
+          type: 'global',
+          tenant,
+          memberCount: 2,
+          myRole: 'developer',
+          readOnly: true,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+    render(<SessionView sessionId="sess-app" />);
+    fireEvent.click(await screen.findByTestId('session-app-preview'));
+    const preview = await screen.findByTestId('mock-app-preview');
+    expect(preview.getAttribute('data-insert-disabled')).toBe('true');
+    expect(preview.getAttribute('data-insert-reason')).toBe('当前工作区只读，无法插入对话框');
+    expect(preview.getAttribute('data-new-gateway-reason')).toBe('当前工作区只读，无法新建端口映射');
+    // 浏览入口仍可打开应用预览
+    expect(screen.getByTestId('session-app-preview')).toBeTruthy();
+  });
+
+  it('10MB 总附件上限：第三张截图超限跳过并提示，结构化文本与已接受截图保持完整', async () => {
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    const big = 'A'.repeat(4 * 1024 * 1024);
+    const originalComments = appBatch.batch.comments;
+    const commentWithBigScreenshot = (id: string, selector: string) => ({
+      ...originalComments[0],
+      id,
+      anchor: {
+        ...originalComments[0].anchor,
+        selector,
+        screenshot: { ...originalComments[0].anchor.screenshot, data: big },
+      },
+    });
+    (appBatch.batch as { comments: unknown[] }).comments = [
+      commentWithBigScreenshot('b1', '#a'),
+      commentWithBigScreenshot('b2', '#b'),
+      commentWithBigScreenshot('b3', '#c'),
+    ];
+    try {
+      render(<SessionView sessionId="sess-app" />);
+      fireEvent.click(await screen.findByTestId('session-app-preview'));
+      fireEvent.click(await screen.findByTestId('mock-app-insert'));
+      const parts = getPromptComposer('sess-app').getSnapshot().parts;
+      // 文本 + 前两张 4MB 截图（合计 8MB ≤ 10MB）；第三张将超 10MB 上限被跳过
+      expect(parts).toHaveLength(3);
+      expect(parts[0].type).toBe('text');
+      expect(parts[0].text).toContain('#a');
+      expect(parts[0].text).toContain('#c');
+      expect(parts.filter((part) => part.type === 'image')).toHaveLength(2);
+      expect(warnSpy).toHaveBeenCalledWith('部分元素截图超过附件总体积上限，已仅插入文本上下文');
+    } finally {
+      (appBatch.batch as { comments: unknown[] }).comments = originalComments;
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('网关按需刷新快照随 HOME_OVERVIEW 变化失效，不长期覆盖最新聚合', async () => {
+    const view = render(<SessionView sessionId="sess-app" />);
+    fireEvent.click(await screen.findByTestId('session-app-preview'));
+    await screen.findByTestId('mock-app-preview');
+    expect(screen.getByTestId('mock-app-preview').getAttribute('data-gateways')).toBe('app-main,app-two');
+
+    apolloState.query.mockResolvedValue({
+      data: {
+        gateways: {
+          gateways: [
+            {
+              id: 'gw-new',
+              controllerId: 'c1',
+              name: 'app-three',
+              port: 5173,
+              status: 'active',
+              createdAt: '2026-12-25T00:00:00Z',
+              endpoint: 'https://host/api/gateway/c1/app-three/',
+            },
+            {
+              id: 'gw-1',
+              controllerId: 'c1',
+              name: 'app-main',
+              port: 3000,
+              status: 'active',
+              createdAt: '2026-12-25T00:00:00Z',
+              endpoint: 'https://host/api/gateway/c1/app-main/',
+            },
+          ],
+          total: 2,
+          limit: 5,
+        },
+      },
+    });
+    fireEvent.click(screen.getByTestId('mock-app-refresh-gateways'));
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-app-preview').getAttribute('data-gateways')).toBe('app-three,app-main'),
+    );
+    expect(homeState.refetch).toHaveBeenCalled();
+
+    // 其他端删除/变更网关：HOME_OVERVIEW 新数据签名变化后丢弃本地刷新快照
+    homeState.data = {
+      controllers: [
+        {
+          id: 'c1',
+          gateways: {
+            gateways: [
+              {
+                id: 'gw-1',
+                controllerId: 'c1',
+                name: 'app-main',
+                port: 3000,
+                status: 'active',
+                createdAt: '2026-12-25T00:00:00Z',
+                endpoint: 'https://host/api/gateway/c1/app-main/',
+              },
+            ],
+            total: 1,
+            limit: 5,
+          },
+        },
+      ],
+    };
+    // 触发一次重渲染，让 HOME_OVERVIEW 新数据进入组件
+    view.rerender(<SessionView sessionId="sess-app" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-app-preview').getAttribute('data-gateways')).toBe('app-main'),
+    );
+  });
+
+  it('轮询 loading 不卸载空态：首次加载完成后 gatewaysLoading 不再透传 true', async () => {
+    homeState.data = null;
+    homeState.loading = true;
+    homeState.refetch.mockResolvedValue(undefined);
+    const view = render(<SessionView sessionId="sess-app" />);
+    fireEvent.click(await screen.findByTestId('session-app-preview'));
+    await screen.findByTestId('mock-app-preview');
+    // 主流程 home loading=true 但尚未有数据；SessionView 仅首次无数据时传入 loading
+    expect(screen.getByTestId('mock-app-preview').getAttribute('data-gateways-loading')).toBe('true');
+
+    homeState.data = {
+      controllers: [
+        {
+          id: 'c1',
+          gateways: {
+            gateways: [
+              {
+                id: 'gw-1',
+                controllerId: 'c1',
+                name: 'app-main',
+                port: 3000,
+                status: 'active',
+                createdAt: '2026-12-25T00:00:00Z',
+                endpoint: 'https://host/api/gateway/c1/app-main/',
+              },
+            ],
+            total: 1,
+            limit: 5,
+          },
+        },
+      ],
+    };
+    // 后台轮询继续 loading=true，但已有数据时不再向预览透传 loading
+    view.rerender(<SessionView sessionId="sess-app" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-app-preview').getAttribute('data-gateways-loading')).toBe('false'),
+    );
   });
 });
