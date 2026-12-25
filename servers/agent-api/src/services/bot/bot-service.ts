@@ -28,6 +28,7 @@ import { normalizeAndValidateBotToolGroups } from './bot-tool-groups.js';
 import { assertBotModelVisible } from './bot-model-resolver.js';
 import { workspaceBotMemoryService } from './workspace-bot-memory-service.js';
 import { runWithSessionStoreContext } from './session-store-context.js';
+import { imChannelBindingService } from '../im/im-channel-binding-service.js';
 
 const log = rootLogger.child({ component: 'bot' });
 
@@ -750,6 +751,9 @@ export class BotService {
     if (current.scope === 'WORKSPACE') {
       await workspaceBotMemoryService.deleteByBot(id);
     }
+
+    // IM 频道绑定硬删除 + 会话映射置 CLOSED（历史会话保留只读）
+    await imChannelBindingService.deleteByBotCascade(id);
 
     const deleted = await Bot.deleteOne({ _id: current._id });
     log.info({ botId: id, scope: current.scope, workspaceId: ctx.id, userId }, 'bot.deleted');

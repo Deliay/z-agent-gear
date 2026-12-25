@@ -77,6 +77,9 @@ describe('NotificationEventPublisher', () => {
       memberSlug: null,
       automationTriggerId: null,
       automationRunId: null,
+      workflowInstanceId: null,
+      nodeId: null,
+      workflowNodeType: null,
       needsYouKey: 'permission:req-1',
     });
 

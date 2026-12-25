@@ -3,6 +3,8 @@ import { getRedisClient } from '../../middleware/redis.js';
 import { NotificationOutbox } from '../../models/notification-outbox.js';
 import { PushSubscription } from '../../models/push-subscription.js';
 import { WebhookEndpoint } from '../../models/webhook-endpoint.js';
+import { ImUserBinding } from '../../models/im-user-binding.js';
+import { ImAppConnection } from '../../models/im-app-connection.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { withSpan } from '../../observability/trace.js';
 import { notificationOutboxService, type OutboxDoc, type NotificationDispatchDeps } from './outbox-service.js';
@@ -10,6 +12,7 @@ import { notificationPreferencesService } from './preferences-service.js';
 import { presenceService } from './presence-service.js';
 import { webPushChannelAdapter } from './web-push-adapter.js';
 import { webhookChannelAdapter } from './webhook-adapter.js';
+import { sendImNotification } from './im-notification-adapter.js';
 import {
   NOTIFICATION_CONSUMER_GROUP,
   NOTIFICATION_DISPATCH_STREAM,
@@ -211,10 +214,32 @@ export class NotificationWorker {
 
     const webActive = await presenceService.isWebActive(userId);
 
+    // IM 目标：同租户同用户 ACTIVE 绑定 + 对应连接（含停用/软删状态，供 resolveTarget 区分原因）
+    const imBindingRows = (await ImUserBinding.find({
+      tenantId,
+      userId,
+      status: 'ACTIVE',
+    }).lean()) as Array<Record<string, unknown>>;
+    const connectionIds = [...new Set(imBindingRows.map((b) => String(b.appConnectionId)))];
+    const connectionRows = connectionIds.length
+      ? ((await ImAppConnection.find({ _id: { $in: connectionIds }, tenantId }).lean()) as Array<
+          Record<string, unknown>
+        >)
+      : [];
+    const connectionById = new Map<string, Record<string, unknown>>(
+      connectionRows.map((connection) => [String(connection._id), connection]),
+    );
+    const imBindings = imBindingRows.map((binding) => ({
+      ...binding,
+      connection: connectionById.get(String(binding.appConnectionId)) ?? null,
+    }));
+
     return {
       preferences,
       subscriptions,
       webhooks,
+      imBindings,
+      connectionById,
       webActive,
       sendPush: (event, subscription) =>
         webPushChannelAdapter.send(event, {
@@ -228,6 +253,7 @@ export class NotificationWorker {
           url: endpoint.url as string,
           secretEncrypted: endpoint.secretEncrypted as never,
         }),
+      sendIm: (event, target) => sendImNotification(event, target as Record<string, unknown>),
     };
   }
 }

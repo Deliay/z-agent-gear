@@ -84,7 +84,11 @@ import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-
 import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
 import * as migration052AutomationIndexes from './migrations/052-automation-indexes.js';
 import * as migration052BotIndexes from './migrations/052-bot-indexes.js';
+import * as migration053ImIndexes from './migrations/053-im-indexes.js';
 import * as migration053SessionInteractionInboxIndex from './migrations/053-session-interaction-inbox-index.js';
+import { imCallbacksRouter } from './routes/im-callbacks.js';
+import { imOauthRouter } from './routes/im-oauth.js';
+import { startImRuntime, stopImRuntime } from './services/im/im-bootstrap.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -113,6 +117,7 @@ import { notificationWorker } from './services/notification/worker.js';
 import { sessionService } from './services/session.js';
 import { sessionReviewService } from './services/session-review-service.js';
 import { workflowOrchestrator } from './services/workflow/orchestrator.js';
+import { registerWorkflowHumanPendingHooks } from './services/workflow/human-pending-notifier.js';
 import { prHandlerRegistry } from './services/workflow/pr-handler-registry.js';
 import { registerResourceScopeWorkflowHooks } from './services/resource-scope/workflow-hooks.js';
 import { scopeStatusSubscriber } from './services/resource-scope/scope-status-subscriber.js';
@@ -142,6 +147,9 @@ app.use('/api', githubWebhookRouter);
 // 端口网关代理：必须在全局 express.json() 之前挂载，避免消费被代理 POST JSON 请求体流（Issue #891 §5.2）
 app.use('/api', gatewayProxyRouter);
 app.use('/api', automationWebhookRouter);
+// IM 入站回调/OAuth 回调：原始字节验签，必须在全局 express.json() 之前挂载
+app.use('/api', imCallbacksRouter);
+app.use('/api', imOauthRouter);
 // 图片提示词片段（合计 ≤10MB，base64 ≈13.4MB）需要放宽 body 上限（裁决 8 / F22）；
 // webhook/事件回调路由在其之前挂载、读原始报文验签，不受影响。
 app.use(express.json({ limit: '20mb' }));
@@ -253,6 +261,8 @@ async function start() {
   registerResourceScopeWorkflowHooks();
   // 节点状态变化投影到 GitHub Check Runs（先于注销 hook 触发）
   registerPrCheckRunSyncHooks();
+  // HUMAN 节点进入待审批（READY/RUNNING）时入队 workflow.human.pending（追加监听）
+  registerWorkflowHumanPendingHooks();
 
 
   try {
@@ -323,6 +333,7 @@ async function start() {
       migration051WorkflowConcurrencyIndexes,
       migration052AutomationIndexes,
       migration052BotIndexes,
+      migration053ImIndexes,
       migration053SessionInteractionInboxIndex,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
@@ -441,6 +452,12 @@ async function start() {
     });
     logger.info({ component: 'notification-worker' }, 'notification worker started');
 
+    // IM 入站 Worker / 网关监督 / 会话进度投影（Redis 不可用时 fail-closed 不启动网关）
+    void startImRuntime().catch((err: unknown) => {
+      logger.error({ err }, 'im runtime start failed');
+    });
+    logger.info({ component: 'im-gateway' }, 'IM runtime starting');
+
     // Review 自动取消（T-SR5）：会话 close/ended/removed 收敛其 PENDING Review（session_closed）
     sessionService.onSessionStatus((event) => {
       if (event.status === 'ended' || event.status === 'removed') {
@@ -474,11 +491,15 @@ async function start() {
 
   process.once('SIGTERM', () => {
     automationCronScheduler.stop();
-    process.exit(0);
+    void stopImRuntime()
+      .catch(() => undefined)
+      .finally(() => process.exit(0));
   });
   process.once('SIGINT', () => {
     automationCronScheduler.stop();
-    process.exit(0);
+    void stopImRuntime()
+      .catch(() => undefined)
+      .finally(() => process.exit(0));
   });
 
   const server = app.listen(config.port, () => {

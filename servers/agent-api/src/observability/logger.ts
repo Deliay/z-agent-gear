@@ -55,6 +55,24 @@ export const REDACT_PATHS: string[] = [
   '["linear-signature"]', 'headers["linear-signature"]', 'req.headers["linear-signature"]',
   '["x-hub-signature"]', 'headers["x-hub-signature"]', 'req.headers["x-hub-signature"]',
   '["x-hub-signature-256"]', 'headers["x-hub-signature-256"]', 'req.headers["x-hub-signature-256"]',
+  // IM 平台回调签名/时间戳/随机数头与令牌/短码/上下文（fast-redact 方括号引号语法；禁止裸连字符点分路径）
+  '["x-slack-signature"]', 'headers["x-slack-signature"]', 'req.headers["x-slack-signature"]',
+  '["x-slack-request-timestamp"]', 'headers["x-slack-request-timestamp"]', 'req.headers["x-slack-request-timestamp"]',
+  '["x-lark-signature"]', 'headers["x-lark-signature"]', 'req.headers["x-lark-signature"]',
+  '["x-lark-request-timestamp"]', 'headers["x-lark-request-timestamp"]', 'req.headers["x-lark-request-timestamp"]',
+  '["x-lark-request-nonce"]', 'headers["x-lark-request-nonce"]', 'req.headers["x-lark-request-nonce"]',
+  '["x-signature-ed25519"]', 'headers["x-signature-ed25519"]', 'req.headers["x-signature-ed25519"]',
+  '["x-signature-timestamp"]', 'headers["x-signature-timestamp"]', 'req.headers["x-signature-timestamp"]',
+  '["msg_signature"]', 'headers["msg_signature"]', 'req.headers["msg_signature"]',
+  'query["msg_signature"]', 'req.query["msg_signature"]',
+  'headers["timestamp"]', 'req.headers["timestamp"]',
+  'headers["nonce"]', 'req.headers["nonce"]',
+  'verificationToken', 'encryptKey', 'encodingAesKey', 'botToken', 'signingSecret', 'appToken',
+  'contextToken', 'actionToken', 'shortCode', 'credentials',
+  'wechatCredentialEncrypted', 'credentialsEncrypted',
+  '*.verificationToken', '*.encryptKey', '*.encodingAesKey', '*.botToken', '*.signingSecret', '*.appToken',
+  '*.clientSecret', '*.contextToken', '*.actionToken', '*.shortCode', '*.credentials',
+  '*.wechatCredentialEncrypted', '*.credentialsEncrypted',
 ];
 
 /** 解析 `LOG_LEVEL`；非法/缺省回落 `info`（契约 §3）。 */

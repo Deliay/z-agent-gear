@@ -30,7 +30,7 @@
 | `hostname` | string | ✅ | pino 默认（K8s 下即 Pod 名） |
 | `pid` | number | ✅ | pino 默认 |
 | `msg` | string | ✅ | `messageKey: 'msg'`；描述「发生了什么」，变量一律进字段而非拼接 |
-| `component` | string | ⬜ | `logger.child({ component })`（如 `socketio`、`session-command`、`migration/015`） |
+| `component` | string | ⬜ | `logger.child({ component })`（如 `socketio`、`session-command`、`migration/015`、`im-webhook`、`im-gateway`、`im-inbound-worker`、`im-binding`、`im-notification-adapter`、`im-action`） |
 | `trace_id` / `span_id` | string | ⬜ | `mixin()` 从活跃 span 自动注入；无活跃 span 时缺省 |
 | `requestId` | string | ⬜ | `httpContext` → `runWithLogContext`（见 §5.2） |
 | `userId` / `tenantId` / `workspaceId` / `sessionId` / `controllerId` / `cloudHostId` / `containerId` / `workflowInstanceId` / `nodeId` / `subagentId` | string | ⬜ | `runWithLogContext` 上下文字段（见 §5.3）；`subagentId` 与 `sessionId` 同组，标识子会话作用域 |
@@ -156,6 +156,23 @@ webhookSecret  *.webhookSecret   # 自动化入站 Webhook 密钥明文（一次
 ["x-hub-signature"]  headers["x-hub-signature"]  req.headers["x-hub-signature"]
 ["x-hub-signature-256"]  headers["x-hub-signature-256"]  req.headers["x-hub-signature-256"]
                              # 自动化入站签名/令牌头（fast-redact 方括号引号语法；严禁裸连字符点分路径）
+["x-slack-signature"]  headers["x-slack-signature"]  req.headers["x-slack-signature"]
+["x-slack-request-timestamp"]  headers["x-slack-request-timestamp"]  req.headers["x-slack-request-timestamp"]
+["x-lark-signature"]  headers["x-lark-signature"]  req.headers["x-lark-signature"]
+["x-lark-request-timestamp"]  headers["x-lark-request-timestamp"]  req.headers["x-lark-request-timestamp"]
+["x-lark-request-nonce"]  headers["x-lark-request-nonce"]  req.headers["x-lark-request-nonce"]
+["x-signature-ed25519"]  headers["x-signature-ed25519"]  req.headers["x-signature-ed25519"]
+["x-signature-timestamp"]  headers["x-signature-timestamp"]  req.headers["x-signature-timestamp"]
+["msg_signature"]  headers["msg_signature"]  req.headers["msg_signature"]
+query["msg_signature"]  req.query["msg_signature"]
+headers["timestamp"]  req.headers["timestamp"]  # 仅 header 形态，避免误脱敏普通业务 timestamp
+headers["nonce"]  req.headers["nonce"]          # 仅 header 形态
+verificationToken  encryptKey  encodingAesKey  botToken  signingSecret  appToken
+contextToken  actionToken  shortCode  credentials  wechatCredentialEncrypted  credentialsEncrypted
+*.verificationToken  *.encryptKey  *.encodingAesKey  *.botToken  *.signingSecret  *.appToken
+*.clientSecret  *.contextToken  *.actionToken  *.shortCode  *.credentials
+*.wechatCredentialEncrypted  *.credentialsEncrypted
+                             # IM 平台回调签名头/令牌/短码/成员凭据/上下文（禁止裸 *.value；clientSecret 裸字段已在上方）
 ```
 
 > **PAT 原文防线**：令牌原文仅创建响应返回一次（`Cache-Control: no-store`），出参白名单 + 日志脱敏双防线；任何日志/响应/DB 均不得出现 `zag_pat_1_` 原文。
@@ -202,4 +219,4 @@ cloud-controller 创建 Job 时经 `buildHarnessJobEnv` 注入（详见 `cloud-c
 
 - 全部变更为可加性：`_meta` 缺失、env 缺失、旧容器均按旧行为工作。
 - 不提升 worker / harness 版本门禁；旧容器仅日志为旧格式。
-- 不新增 / 删除任何 GraphQL 字段。
+- 不新增 / 删除任何 GraphQL 字段（IM 契约见 `contracts/im-integration.graphql`，不新增 env 契约）

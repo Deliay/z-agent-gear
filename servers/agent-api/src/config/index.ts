@@ -60,6 +60,16 @@ function toNonNegativeInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+const NODE_ENV = process.env.NODE_ENV || 'development';
+
+/** 平台 API 基址：仅非生产允许运维 env 覆盖，生产强制官方地址（不接受用户可控 URL）。 */
+function resolvePlatformBaseUrl(envValue: string | undefined, officialUrl: string): string {
+  const official = officialUrl.replace(/\/+$/, '');
+  if (NODE_ENV === 'production') return official;
+  const override = (envValue ?? '').trim();
+  return override ? override.replace(/\/+$/, '') : official;
+}
+
 export const config = {
   port: parseInt(process.env.PORT || '4000', 10),
   mongodbUri: process.env.MONGODB_URI || process.env.MONGODB_CONNECTION_STRING || 'mongodb://localhost:27017/agent-gear',
@@ -280,5 +290,48 @@ export const config = {
     process.env.BOT_CLOUD_HOST_WAKE_TIMEOUT_MS,
     'BOT_CLOUD_HOST_WAKE_TIMEOUT_MS',
     180_000,
+  ),
+  // IM 双向交互闭环（Issue #895）
+  humanNodeNotificationWindowMs: toPositiveIntStrict(
+    process.env.HUMAN_NODE_NOTIFICATION_WINDOW_MS,
+    'HUMAN_NODE_NOTIFICATION_WINDOW_MS',
+    86_400_000,
+  ),
+  imWechatContextTokenTtlSeconds: toPositiveIntStrict(
+    process.env.IM_WECHAT_CONTEXT_TOKEN_TTL_SECONDS,
+    'IM_WECHAT_CONTEXT_TOKEN_TTL_SECONDS',
+    604_800,
+  ),
+  imWechatMaxActivePollers: toPositiveIntStrict(
+    process.env.IM_WECHAT_MAX_ACTIVE_POLLERS,
+    'IM_WECHAT_MAX_ACTIVE_POLLERS',
+    100,
+  ),
+  imHttpTimeoutMs: toPositiveIntStrict(
+    process.env.IM_HTTP_TIMEOUT_MS,
+    'IM_HTTP_TIMEOUT_MS',
+    10_000,
+  ),
+  imActionTokenSecret: process.env.IM_ACTION_TOKEN_SECRET || '',
+  // 平台 API 基址（仅非生产/测试运维注入 fake；生产强制官方域名）
+  imSlackApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_SLACK_API_BASE_URL,
+    'https://slack.com/api',
+  ),
+  imFeishuApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_FEISHU_API_BASE_URL,
+    'https://open.feishu.cn/open-apis',
+  ),
+  imQqApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_QQ_API_BASE_URL,
+    'https://api.sgroup.qq.com',
+  ),
+  imWechatApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_WECHAT_API_BASE_URL,
+    'https://ilinkai.weixin.qq.com',
+  ),
+  imWecomApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_WECOM_API_BASE_URL,
+    'https://qyapi.weixin.qq.com',
   ),
 };

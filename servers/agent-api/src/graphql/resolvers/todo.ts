@@ -4,27 +4,8 @@ import { sessionInteractionService } from '../../services/session-interaction-se
 import { sessionSSEService } from '../../services/session-sse.js';
 import { publish } from '../../middleware/publish.js';
 import { harnessLoginService } from '../../services/harness-login-service.js';
+import { sessionInteractionResponseService } from '../../services/session-interaction-response-service.js';
 import type { AuthContext } from './auth.js';
-
-type RespondedInteraction = {
-  sessionId?: string;
-  interactionId?: string;
-  status?: string;
-} | null;
-
-/** 用户作答终态的用户级 SSE：跨标签页/工作流实例页与同页 refetch 双通道一致（提案 §5.1） */
-function pushRespondedInteraction(userId: string, kind: 'ELICITATION' | 'PERMISSION', interaction: RespondedInteraction): void {
-  if (!interaction) return;
-  sessionSSEService.pushToUser(userId, {
-    type: 'session_interaction',
-    data: {
-      sessionId: interaction.sessionId,
-      interactionId: interaction.interactionId,
-      kind,
-      status: interaction.status,
-    },
-  });
-}
 
 export const todoResolvers = {
   // Mongoose 会把 schema 中声明的嵌套子文档物化为空对象（所有字段为 undefined），
@@ -73,23 +54,15 @@ export const todoResolvers = {
 
       // CAS 先行：以 SessionInteraction（PENDING + 未过期 + 本人）为唯一权威判定与互斥点。
       // 未命中（已终结/已过期/非本人）不向 Agent publish，文案保持不变。
-      const responded = (await sessionInteractionService.respondPermission({
+      const result = await sessionInteractionResponseService.respondPermission({
         userId: context.currentUser.id,
         interactionId: args.requestId,
         outcome: args.outcome,
         optionId: args.optionId,
-      })) as RespondedInteraction;
-      if (!responded) {
+      });
+      if (!result.ok) {
         throw new GraphQLError('Todo item not found or already handled');
       }
-
-      await publish('permission:response', {
-        requestId: args.requestId,
-        outcome: { outcome: args.outcome, optionId: args.optionId },
-      });
-
-      await todoService.markTodoAsResponded(args.requestId, context.currentUser.id);
-      pushRespondedInteraction(context.currentUser.id, 'PERMISSION', responded);
 
       return true;
     },
@@ -103,34 +76,15 @@ export const todoResolvers = {
       }
 
       // CAS 先行：以 SessionInteraction 为唯一权威判定与互斥点（并发双击只有一次回传 Agent）
-      const responded = (await sessionInteractionService.respondElicitation({
+      const result = await sessionInteractionResponseService.respondElicitation({
         userId: context.currentUser.id,
         interactionId: args.requestId,
         action: args.action,
         values: args.values,
-      })) as RespondedInteraction;
-      if (!responded) {
+      });
+      if (!result.ok) {
         throw new GraphQLError('Todo item not found or already handled');
       }
-
-      await publish('elicitation:response', {
-        requestId: args.requestId,
-        action: args.action,
-        ...(args.action === 'accept' && args.values ? { content: args.values } : {}),
-      });
-
-      await todoService.markTodoAsResponded(args.requestId, context.currentUser.id);
-
-      const resolution = args.action === 'accept'
-        ? 'accepted'
-        : args.action === 'decline'
-          ? 'declined'
-          : 'cancelled';
-      // 归属 + 终态单调由 Service 数据层强制：仅本人、仅 null→终态
-      await todoService.markElicitationResolved(args.requestId, resolution, {
-        userId: context.currentUser.id,
-      });
-      pushRespondedInteraction(context.currentUser.id, 'ELICITATION', responded);
 
       return true;
     },

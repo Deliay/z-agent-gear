@@ -18,7 +18,7 @@ export interface TenantIdCollection {
 }
 
 /**
- * 19 个带 `userId` 的集合（F10 清单）。
+ * 39 个带 `userId` 的集合（F10 清单）。
  *
  * 唯一索引扩展仅 3 个（F6，只新增不删除；personal 期 tenantId==userId 语义等价冗余）：
  * - `mcpservers`：`{tenantId,userId,name}`
@@ -83,10 +83,16 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   { collection: 'bots', model: 'Bot' },
   { collection: 'workspacebotmemories', model: 'WorkspaceBotMemory' },
   { collection: 'workspacebotmemoryevents', model: 'WorkspaceBotMemoryEvent' },
+  // IM 接入与双向交互（#895）：五集合注册；存量回填为 no-op，索引由迁移 053 兜底
+  { collection: 'imappconnections', model: 'ImAppConnection' },
+  { collection: 'imuserbindings', model: 'ImUserBinding' },
+  { collection: 'botimchannelbindings', model: 'BotImChannelBinding' },
+  { collection: 'imconversationmappings', model: 'ImConversationMapping' },
+  { collection: 'iminboundevents', model: 'ImInboundEvent' },
 ];
 
 /**
- * 迁移 013：19 个带 `userId` 的集合复制新增 `tenantId`（= userId），并建租户维度索引。
+ * 迁移 013：39 个带 `userId` 的集合复制新增 `tenantId`（= userId），并建租户维度索引。
  *
  * ⚠️ 集合名以模型 `model.collection.name` 为准（含显式 collection 声明的 `issue_workflow_triggers`），
  * 由 `models/tenant-isolation.test.ts` 互校；若历史版本已在某环境误建空集合 `issueworkflowtriggers`，
