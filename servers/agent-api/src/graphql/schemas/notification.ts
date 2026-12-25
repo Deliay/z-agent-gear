@@ -16,6 +16,11 @@ export const notificationTypeDefs = `#graphql
   enum NotificationChannelKind {
     WEB_PUSH
     WEBHOOK
+    SLACK
+    FEISHU
+    QQ
+    WECHAT
+    WECOM
   }
 
   enum WebhookScope {

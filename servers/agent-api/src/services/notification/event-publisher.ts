@@ -64,6 +64,10 @@ export interface NotificationScopeInput {
   sessionTitle?: string | null;
   /** 覆盖默认深链（工作流人工介入指向 `/workflows/<instanceId>`） */
   deepLink?: string;
+  /** 工作流元数据透传（AI 失败介入 todo.created 写 workflowNodeType='AI'） */
+  workflowInstanceId?: string | null;
+  nodeId?: string | null;
+  workflowNodeType?: 'HUMAN' | 'AI' | 'FLAG' | null;
 }
 
 interface TodoLike {
@@ -146,6 +150,9 @@ export class NotificationEventPublisher {
           memberSlug: input.data?.memberSlug ?? null,
           automationTriggerId: input.data?.automationTriggerId ?? null,
           automationRunId: input.data?.automationRunId ?? null,
+          workflowInstanceId: input.data?.workflowInstanceId ?? null,
+          nodeId: input.data?.nodeId ?? null,
+          workflowNodeType: input.data?.workflowNodeType ?? null,
         },
       };
 
@@ -245,7 +252,19 @@ export class NotificationEventPublisher {
         title: CATEGORY_TITLES[category],
         summary,
         deepLink,
-        data: { sessionId, todoId, interactionId, reviewId: null },
+        data: {
+          sessionId,
+          todoId,
+          interactionId,
+          reviewId: null,
+          ...(scope.workflowInstanceId
+            ? {
+                workflowInstanceId: scope.workflowInstanceId,
+                nodeId: scope.nodeId ?? null,
+                workflowNodeType: scope.workflowNodeType ?? null,
+              }
+            : {}),
+        },
       });
     } catch (err) {
       log.error({ err }, 'enqueue todo notification failed');

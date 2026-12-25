@@ -1,0 +1,558 @@
+import crypto from 'node:crypto';
+import type { ImPlatform } from '../../models/im-app-connection.js';
+
+export type ImInboundEventKind = 'MESSAGE' | 'ACTION_CALLBACK' | 'CHALLENGE' | 'OTHER';
+export type ImRouteTypeHint = 'DM' | 'GROUP' | 'CHANNEL';
+
+export interface NormalizedImInboundEvent {
+  platform: ImPlatform;
+  connectionId: string;
+  externalEventId: string;
+  eventKind: ImInboundEventKind;
+  externalUserId?: string | null;
+  displayName?: string | null;
+  channelId?: string | null;
+  threadKey?: string | null;
+  routeTypeHint?: ImRouteTypeHint | null;
+  mentionBot: boolean;
+  text?: string | null;
+  actionPayload?: Record<string, unknown> | null;
+  actionToken?: string | null;
+  messageId?: string | null;
+  qqMsgId?: string | null;
+  contextToken?: string | null;
+  callbackToken?: string | null;
+  rawType?: string | null;
+  challenge?: string | null;
+  opcode?: number | null;
+}
+
+export interface NormalizeInput {
+  platform: ImPlatform;
+  connectionId: string;
+  payload: Record<string, unknown>;
+  eventKindHint?: ImInboundEventKind;
+}
+
+function hashId(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function stableId(...parts: Array<unknown>): string {
+  return parts.map((part) => String(part ?? '')).join(':');
+}
+
+function parseSlack(input: NormalizeInput): NormalizedImInboundEvent[] {
+  const payload = input.payload;
+  const type = String(payload.type ?? '');
+
+  if (type === 'url_verification') {
+    return [
+      {
+        platform: 'SLACK',
+        connectionId: input.connectionId,
+        externalEventId: stableId('slack-challenge', payload.challenge),
+        eventKind: 'CHALLENGE',
+        mentionBot: false,
+        challenge: typeof payload.challenge === 'string' ? payload.challenge : null,
+        rawType: type,
+      },
+    ];
+  }
+
+  if (type === 'event_callback') {
+    const event = (payload.event ?? {}) as Record<string, unknown>;
+    const eventId =
+      (typeof payload.event_id === 'string' && payload.event_id) ||
+      stableId(payload.team_id, event.event_ts ?? event.ts);
+    if (event.bot_id || event.subtype === 'bot_message') return [];
+    if (!['message', 'app_mention'].includes(String(event.type ?? ''))) return [];
+    const text = typeof event.text === 'string' ? event.text : '';
+    const channelType = String(event.channel_type ?? '');
+    const isIm = channelType === 'im' || String(event.channel ?? '').startsWith('D');
+    return [
+      {
+        platform: 'SLACK',
+        connectionId: input.connectionId,
+        externalEventId: eventId,
+        eventKind: 'MESSAGE',
+        externalUserId: typeof event.user === 'string' ? event.user : null,
+        channelId: typeof event.channel === 'string' ? event.channel : null,
+        threadKey: typeof event.thread_ts === 'string' ? event.thread_ts : null,
+        routeTypeHint: isIm ? 'DM' : channelType === 'channel' ? 'CHANNEL' : 'GROUP',
+        mentionBot: String(event.type) === 'app_mention' || /<@[A-Z0-9]+>/.test(text),
+        text,
+        messageId: typeof event.ts === 'string' ? event.ts : null,
+        rawType: String(event.type ?? 'message'),
+      },
+    ];
+  }
+
+  // Slack interactions (block_actions / view_submission)
+  if (payload.user || payload.actions) {
+    const user = (payload.user ?? {}) as Record<string, unknown>;
+    const channel = (payload.channel ?? {}) as Record<string, unknown>;
+    const actions = Array.isArray(payload.actions) ? (payload.actions as Array<Record<string, unknown>>) : [];
+    const action = actions[0] ?? {};
+    const rawValue = action.value ?? action.selected_option ?? payload.value;
+    let parsedValue: Record<string, unknown> = {};
+    if (typeof rawValue === 'string') {
+      try {
+        const parsed = JSON.parse(rawValue);
+        if (parsed && typeof parsed === 'object') parsedValue = parsed as Record<string, unknown>;
+        else parsedValue = { value: rawValue };
+      } catch {
+        parsedValue = { value: rawValue };
+      }
+    } else if (rawValue && typeof rawValue === 'object') {
+      parsedValue = rawValue as Record<string, unknown>;
+    }
+    const actionToken = typeof parsedValue.at === 'string' ? parsedValue.at : null;
+    const message = (payload.message ?? {}) as Record<string, unknown>;
+    return [
+      {
+        platform: 'SLACK',
+        connectionId: input.connectionId,
+        externalEventId:
+          (typeof payload.trigger_id === 'string' && payload.trigger_id) ||
+          stableId('slack-action', user.id, action.action_ts, payload.token),
+        eventKind: 'ACTION_CALLBACK',
+        externalUserId: typeof user.id === 'string' ? user.id : null,
+        displayName: typeof user.username === 'string' ? user.username : null,
+        channelId: typeof channel.id === 'string' ? channel.id : null,
+        threadKey:
+          typeof message.thread_ts === 'string'
+            ? message.thread_ts
+            : typeof message.ts === 'string'
+              ? message.ts
+              : null,
+        routeTypeHint: typeof channel.id === 'string' && channel.id.startsWith('D') ? 'DM' : null,
+        mentionBot: true,
+        actionPayload: {
+          action: parsedValue.action ?? action.action_id ?? null,
+          optionId: parsedValue.optionId ?? parsedValue.option ?? (action.selected_option as Record<string, unknown> | undefined)?.value ?? null,
+          at: actionToken,
+          value: parsedValue,
+          input: parsedValue.input ?? null,
+          reason: parsedValue.reason ?? null,
+          responseUrl: payload.response_url ?? null,
+          messageTs: message.ts ?? null,
+          triggerId: payload.trigger_id ?? null,
+        },
+        actionToken,
+        callbackToken: payload.token ? String(payload.token) : null,
+        messageId: typeof message.ts === 'string' ? message.ts : null,
+        rawType: type || 'block_actions',
+      },
+    ];
+  }
+
+  return [];
+}
+
+function parseFeishu(input: NormalizeInput): NormalizedImInboundEvent[] {
+  const payload = input.payload;
+  const header = (payload.header ?? {}) as Record<string, unknown>;
+  const eventType = String(header.event_type ?? payload.type ?? '');
+
+  if (eventType === 'url_verification' || payload.type === 'url_verification') {
+    return [
+      {
+        platform: 'FEISHU',
+        connectionId: input.connectionId,
+        externalEventId: stableId('feishu-challenge', payload.challenge ?? payload.token),
+        eventKind: 'CHALLENGE',
+        mentionBot: false,
+        challenge: typeof payload.challenge === 'string' ? payload.challenge : null,
+        callbackToken: typeof payload.token === 'string' ? payload.token : null,
+        rawType: 'url_verification',
+      },
+    ];
+  }
+
+  // Card callback shape
+  if (payload.action || payload.open_id) {
+    const action = (payload.action ?? {}) as Record<string, unknown>;
+    const value = (action.value ?? payload.value ?? {}) as Record<string, unknown>;
+    let parsedValue = value;
+    if (typeof value === 'string') {
+      try {
+        parsedValue = JSON.parse(value) as Record<string, unknown>;
+      } catch {
+        parsedValue = { value };
+      }
+    }
+    const actionToken = typeof parsedValue.at === 'string' ? parsedValue.at : null;
+    const openId = payload.open_id ?? payload.openId ?? (payload.operator as Record<string, unknown>)?.open_id;
+    return [
+      {
+        platform: 'FEISHU',
+        connectionId: input.connectionId,
+        externalEventId:
+          (typeof payload.token === 'string' && payload.token) ||
+          stableId('feishu-action', openId, action.tag, action.value),
+        eventKind: 'ACTION_CALLBACK',
+        externalUserId: typeof openId === 'string' ? openId : null,
+        channelId: (payload.open_chat_id as string) ?? null,
+        mentionBot: true,
+        actionPayload: {
+          action: parsedValue.action ?? action.tag ?? null,
+          optionId: parsedValue.optionId ?? parsedValue.option ?? null,
+          at: actionToken,
+          value: parsedValue,
+          input: parsedValue.input ?? null,
+          reason: parsedValue.reason ?? null,
+        },
+        actionToken,
+        callbackToken: payload.token ? String(payload.token) : null,
+        rawType: 'card_callback',
+      },
+    ];
+  }
+
+  const event = (payload.event ?? {}) as Record<string, unknown>;
+  const message = (event.message ?? {}) as Record<string, unknown>;
+  const sender = (event.sender ?? {}) as Record<string, unknown>;
+  const senderId = (sender.sender_id ?? {}) as Record<string, unknown>;
+  const externalUserId =
+    (typeof senderId.open_id === 'string' && senderId.open_id) ||
+    (typeof senderId.user_id === 'string' && senderId.user_id) ||
+    (typeof senderId.union_id === 'string' && senderId.union_id) ||
+    null;
+  const eventId =
+    (typeof header.event_id === 'string' && header.event_id) ||
+    (typeof payload.uuid === 'string' && payload.uuid) ||
+    stableId('feishu', (event.message as Record<string, unknown> | undefined)?.message_id, externalUserId, message.create_time);
+  if (!event.message) {
+    return [
+      {
+        platform: 'FEISHU',
+        connectionId: input.connectionId,
+        externalEventId: eventId,
+        eventKind: 'OTHER',
+        externalUserId,
+        mentionBot: false,
+        rawType: eventType,
+      },
+    ];
+  }
+  let text = '';
+  const contentRaw = message.content;
+  if (typeof contentRaw === 'string') {
+    try {
+      const content = JSON.parse(contentRaw) as Record<string, unknown>;
+      text = typeof content.text === 'string' ? content.text : JSON.stringify(content);
+    } catch {
+      text = contentRaw;
+    }
+  }
+  const chatType = String(message.chat_type ?? '');
+  const mentions = Array.isArray(message.mentions) ? message.mentions : [];
+  return [
+    {
+      platform: 'FEISHU',
+      connectionId: input.connectionId,
+      externalEventId: eventId,
+      eventKind: 'MESSAGE',
+      externalUserId,
+      channelId: (message.chat_id as string) ?? null,
+      threadKey: (message.thread_id as string) ?? (message.root_id as string) ?? null,
+      routeTypeHint: chatType === 'p2p' ? 'DM' : chatType === 'group' ? 'GROUP' : null,
+      mentionBot: mentions.length > 0 || eventType.includes('mention') || /@_user_1/.test(text),
+      text,
+      messageId: (message.message_id as string) ?? null,
+      rawType: eventType || 'im.message.receive_v1',
+    },
+  ];
+}
+
+function parseQq(input: NormalizeInput): NormalizedImInboundEvent[] {
+  const payload = input.payload;
+  const op = typeof payload.op === 'number' ? payload.op : null;
+  if (op === 13) {
+    return [
+      {
+        platform: 'QQ',
+        connectionId: input.connectionId,
+        externalEventId: stableId('qq-op13', (payload.d as Record<string, unknown>)?.event_ts),
+        eventKind: 'CHALLENGE',
+        mentionBot: false,
+        opcode: 13,
+        actionPayload: payload as Record<string, unknown>,
+        rawType: 'op13',
+      },
+    ];
+  }
+  const d = (payload.d ?? payload) as Record<string, unknown>;
+  const author = (d.author ?? {}) as Record<string, unknown>;
+  if (author.bot) return [];
+  const t = String(payload.t ?? d.event_type ?? '');
+  const isInteraction = t === 'INTERACTION_CREATE' || d.type === 'interaction';
+  const externalUserId =
+    (typeof author.id === 'string' && author.id) ||
+    (typeof d.member_openid === 'string' && d.member_openid) ||
+    (typeof d.user_openid === 'string' && d.user_openid) ||
+    null;
+  const channelId =
+    (typeof d.channel_id === 'string' && d.channel_id) ||
+    (typeof d.group_openid === 'string' && d.group_openid) ||
+    (typeof d.guild_id === 'string' && d.guild_id) ||
+    externalUserId;
+  const isGroup = Boolean(d.group_openid || d.guild_id || d.channel_id);
+  const eventId = String(payload.id ?? d.id ?? stableId('qq', d.msg_id, t, externalUserId));
+
+  if (isInteraction) {
+    const data = (d.data ?? d) as Record<string, unknown>;
+    let resolved: Record<string, unknown> = {};
+    const rawValue = data.value ?? data.action ?? d.value;
+    if (typeof rawValue === 'string') {
+      try {
+        resolved = JSON.parse(rawValue) as Record<string, unknown>;
+      } catch {
+        resolved = { value: rawValue };
+      }
+    } else if (rawValue && typeof rawValue === 'object') {
+      resolved = rawValue as Record<string, unknown>;
+    }
+    return [
+      {
+        platform: 'QQ',
+        connectionId: input.connectionId,
+        externalEventId: eventId,
+        eventKind: 'ACTION_CALLBACK',
+        externalUserId,
+        channelId,
+        routeTypeHint: isGroup ? 'GROUP' : 'DM',
+        mentionBot: true,
+        actionPayload: {
+          action: resolved.action ?? data.action ?? null,
+          optionId: resolved.optionId ?? data.optionId ?? null,
+          at: resolved.at ?? null,
+          value: resolved,
+          input: resolved.input ?? null,
+          reason: resolved.reason ?? null,
+          interactionId: d.id ?? data.id ?? null,
+        },
+        actionToken: typeof resolved.at === 'string' ? resolved.at : null,
+        messageId: typeof d.id === 'string' ? d.id : null,
+        qqMsgId: typeof d.msg_id === 'string' ? d.msg_id : null,
+        rawType: t || 'INTERACTION_CREATE',
+      },
+    ];
+  }
+
+  if (!['MESSAGE_CREATE', 'AT_MESSAGE_CREATE', 'MESSAGE_REACTION_ADD', ''].includes(t) && !d.content) {
+    return [
+      {
+        platform: 'QQ',
+        connectionId: input.connectionId,
+        externalEventId: eventId,
+        eventKind: 'OTHER',
+        externalUserId,
+        channelId,
+        mentionBot: false,
+        rawType: t,
+      },
+    ];
+  }
+  return [
+    {
+      platform: 'QQ',
+      connectionId: input.connectionId,
+      externalEventId: eventId,
+      eventKind: 'MESSAGE',
+      externalUserId,
+      displayName: typeof author.username === 'string' ? author.username : null,
+      channelId,
+      threadKey: typeof d.channel_id === 'string' ? d.channel_id : null,
+      routeTypeHint: isGroup ? 'GROUP' : 'DM',
+      mentionBot: t === 'AT_MESSAGE_CREATE' || Boolean(d.mentions) || /@/.test(String(d.content ?? '')),
+      text: typeof d.content === 'string' ? d.content.trim() : '',
+      messageId: typeof d.id === 'string' ? d.id : null,
+      qqMsgId: typeof d.id === 'string' ? d.id : null,
+      rawType: t || 'MESSAGE_CREATE',
+    },
+  ];
+}
+
+function xmlField(xml: string, tag: string): string | null {
+  const match = new RegExp(`<${tag}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${tag}>`).exec(xml);
+  return match ? match[1] : null;
+}
+
+function parseWecom(input: NormalizeInput): NormalizedImInboundEvent[] {
+  const payload = input.payload;
+  let parsed: Record<string, unknown> = {};
+  if (typeof payload._xml === 'string') {
+    const xml = payload._xml;
+    parsed = {
+      MsgId: xmlField(xml, 'MsgId'),
+      FromUserName: xmlField(xml, 'FromUserName'),
+      ToUserName: xmlField(xml, 'ToUserName'),
+      MsgType: xmlField(xml, 'MsgType'),
+      Content: xmlField(xml, 'Content'),
+      ChatId: xmlField(xml, 'ChatId'),
+      AgentID: xmlField(xml, 'AgentID'),
+      Event: xmlField(xml, 'Event'),
+      EventKey: xmlField(xml, 'EventKey'),
+      Token: xmlField(xml, 'Token'),
+      EchoStr: xmlField(xml, 'EchoStr'),
+    };
+  } else {
+    parsed = payload;
+  }
+  const msgType = String(parsed.MsgType ?? parsed.msgtype ?? parsed.type ?? '');
+  const from = (parsed.FromUserName ?? parsed.from ?? parsed.userid ?? null) as string | null;
+  const chatId = (parsed.ChatId ?? parsed.chatid ?? parsed.chat_id ?? from) as string | null;
+  const msgId = (parsed.MsgId ?? parsed.msgid ?? parsed.id ?? stableId('wecom', from, parsed.CreateTime, parsed.Content)) as string;
+  if (String(parsed.Event ?? '').toLowerCase() === 'template_card_event' || parsed.action || parsed.card) {
+    const action = (parsed.action ?? parsed) as Record<string, unknown>;
+    const value = (action.value ?? {}) as Record<string, unknown>;
+    let parsedValue = value;
+    if (typeof value === 'string') {
+      try {
+        parsedValue = JSON.parse(value) as Record<string, unknown>;
+      } catch {
+        parsedValue = { value };
+      }
+    }
+    return [
+      {
+        platform: 'WECOM',
+        connectionId: input.connectionId,
+        externalEventId: String(parsed.EventKey ?? msgId),
+        eventKind: 'ACTION_CALLBACK',
+        externalUserId: from,
+        channelId: chatId,
+        routeTypeHint: chatId && chatId !== from ? 'GROUP' : 'DM',
+        mentionBot: true,
+        actionPayload: {
+          action: parsedValue.action ?? action.event ?? null,
+          optionId: parsedValue.optionId ?? null,
+          at: parsedValue.at ?? null,
+          value: parsedValue,
+          input: parsedValue.input ?? null,
+          reason: parsedValue.reason ?? null,
+        },
+        actionToken: typeof parsedValue.at === 'string' ? parsedValue.at : null,
+        messageId: typeof parsed.msgid === 'string' ? parsed.msgid : msgId,
+        rawType: String(parsed.Event ?? 'template_card_event'),
+      },
+    ];
+  }
+  const content = String(parsed.Content ?? parsed.content ?? parsed.text ?? '');
+  return [
+    {
+      platform: 'WECOM',
+      connectionId: input.connectionId,
+      externalEventId: msgId,
+      eventKind: msgType === 'event' ? 'OTHER' : 'MESSAGE',
+      externalUserId: from,
+      channelId: chatId,
+      routeTypeHint: chatId && from && chatId !== from ? 'GROUP' : 'DM',
+      mentionBot: msgType === 'event' || content.includes('@'),
+      text: content,
+      messageId: typeof parsed.MsgId === 'string' ? parsed.MsgId : msgId,
+      rawType: msgType,
+    },
+  ];
+}
+
+function parseWechat(input: NormalizeInput): NormalizedImInboundEvent[] {
+  const payload = input.payload;
+  const messages = Array.isArray(payload.msgs)
+    ? (payload.msgs as Array<Record<string, unknown>>)
+    : payload.message
+      ? [payload.message as Record<string, unknown>]
+      : [payload];
+  const results: NormalizedImInboundEvent[] = [];
+  for (const msg of messages) {
+    if (msg.from_user_id && msg.to_user_id && msg.from_user_id === msg.to_user_id) continue;
+    const items = Array.isArray(msg.item_list) ? (msg.item_list as Array<Record<string, unknown>>) : [];
+    const textItem = items.find((item) => item.type === 1 || item.text_item) as
+      | { text_item?: { text?: string } }
+      | undefined;
+    const text =
+      textItem?.text_item?.text ??
+      (typeof msg.text === 'string' ? msg.text : '');
+    const externalUserId =
+      (typeof msg.from_user_id === 'string' && msg.from_user_id) ||
+      (typeof msg.fromUserId === 'string' && msg.fromUserId) ||
+      (typeof msg.ilink_user_id === 'string' && msg.ilink_user_id) ||
+      (typeof msg.user_id === 'string' && msg.user_id) ||
+      null;
+    const messageId =
+      (typeof msg.message_id === 'string' && msg.message_id) ||
+      (typeof msg.msg_id === 'string' && msg.msg_id) ||
+      (typeof msg.id === 'string' && msg.id) ||
+      stableId('wechat', externalUserId, msg.create_time, text);
+    results.push({
+      platform: 'WECHAT',
+      connectionId: input.connectionId,
+      externalEventId: messageId,
+      eventKind: 'MESSAGE',
+      externalUserId,
+      channelId: externalUserId,
+      threadKey: null,
+      routeTypeHint: 'DM',
+      mentionBot: true,
+      text,
+      messageId,
+      contextToken:
+        typeof msg.context_token === 'string'
+          ? msg.context_token
+          : typeof payload.context_token === 'string'
+            ? payload.context_token
+            : null,
+      rawType: 'message',
+    });
+  }
+  return results;
+}
+
+export function normalizeImInboundEvent(input: NormalizeInput): NormalizedImInboundEvent[] {
+  try {
+    let events: NormalizedImInboundEvent[];
+    switch (input.platform) {
+      case 'SLACK':
+        events = parseSlack(input);
+        break;
+      case 'FEISHU':
+        events = parseFeishu(input);
+        break;
+      case 'QQ':
+        events = parseQq(input);
+        break;
+      case 'WECOM':
+        events = parseWecom(input);
+        break;
+      case 'WECHAT':
+        events = parseWechat(input);
+        break;
+      default:
+        events = [];
+    }
+    if (input.eventKindHint) {
+      for (const event of events) {
+        if (event.eventKind === 'OTHER') event.eventKind = input.eventKindHint;
+      }
+    }
+    return events.filter((event) => event.externalEventId && event.externalEventId.length <= 256);
+  } catch {
+    return [];
+  }
+}
+
+/** 最小载荷截断（≤64KB，不含 context_token/原始敏感字段）。 */
+export function sanitizeInboundPayload(event: NormalizedImInboundEvent): Record<string, unknown> {
+  const { contextToken: _contextToken, challenge: _challenge, ...safe } = event;
+  const raw = JSON.stringify(safe);
+  if (Buffer.byteLength(raw, 'utf8') > 64 * 1024) {
+    return { ...safe, text: typeof safe.text === 'string' ? safe.text.slice(0, 4096) : null };
+  }
+  return safe;
+}
+
+export function inboundDedupeHash(eventId: string): string {
+  return hashId(eventId);
+}

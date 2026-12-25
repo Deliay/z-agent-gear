@@ -6,8 +6,8 @@
 
 # ===== 枚举 =====
 
-# 通知类别（偏好开关粒度；对外投递事件为五类事件类型：
-# todo.created / session.status / session.review.requested / workgroup.idle.escalated / automation.run.failed）
+# 通知类别（偏好开关粒度；对外投递事件为六类事件类型：
+# todo.created / workflow.human.pending / session.status / session.review.requested / workgroup.idle.escalated / automation.run.failed）
 enum NotificationCategory {
   PERMISSION_REQUEST
   ELICITATION_REQUEST
@@ -26,6 +26,11 @@ enum NotificationCategory {
 enum NotificationChannelKind {
   WEB_PUSH
   WEBHOOK
+  SLACK
+  FEISHU
+  QQ
+  WECHAT
+  WECOM
 }
 
 enum WebhookScope {

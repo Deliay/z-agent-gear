@@ -13,7 +13,14 @@ const log = rootLogger.child({ component: 'notification-outbox' });
 
 async function safeEnqueueTodoCreated(
   todo: unknown,
-  context: { sessionId?: string | null; tenantId?: string | null; deepLink?: string },
+  context: {
+    sessionId?: string | null;
+    tenantId?: string | null;
+    deepLink?: string;
+    workflowInstanceId?: string | null;
+    nodeId?: string | null;
+    workflowNodeType?: 'HUMAN' | 'AI' | 'FLAG' | null;
+  },
 ): Promise<void> {
   try {
     const scope = context.sessionId ? await resolveSessionScope(context.sessionId) : null;
@@ -22,6 +29,13 @@ async function safeEnqueueTodoCreated(
       workspaceId: scope?.workspaceId ?? null,
       sessionTitle: scope?.title ?? null,
       ...(context.deepLink ? { deepLink: context.deepLink } : {}),
+      ...(context.workflowInstanceId
+        ? {
+            workflowInstanceId: context.workflowInstanceId,
+            nodeId: context.nodeId ?? null,
+            workflowNodeType: context.workflowNodeType ?? null,
+          }
+        : {}),
     });
   } catch (err) {
     // 旁路不变量：即使会话查询或实现层抛出，也不影响待办创建返回
@@ -184,6 +198,9 @@ export class TodoService {
       sessionId: data.sessionId,
       tenantId,
       deepLink: `${config.frontendUrl.replace(/\/+$/, '')}/workflows/${data.instanceId}`,
+      workflowInstanceId: data.instanceId,
+      nodeId: data.nodeId,
+      workflowNodeType: 'AI',
     });
 
     return todo;

@@ -22,6 +22,7 @@ import { knowledgeBaseTypeDefs } from './knowledge-base.js';
 import { botTypeDefs } from './bot.js';
 import { workgroupTypeDefs } from './workgroup.js';
 import { notificationTypeDefs } from './notification.js';
+import { imIntegrationTypeDefs } from './im-integration.js';
 import { patTypeDefs } from './pat.js';
 import { resourceScopeTypeDefs } from './resource-scope.js';
 import { automationTypeDefs } from './automation.js';
@@ -32,4 +33,4 @@ const baseTypeDefs = `#graphql
   type Mutation
 `;
 
-export const typeDefs = [baseTypeDefs, authTypeDefs, providerTypeDefs, modelTypeDefs, controllerTypeDefs, workingDirectoryTypeDefs, sessionTypeDefs, gatewayTypeDefs, resourceScopeTypeDefs, todoTypeDefs, mcpServerTypeDefs, githubTypeDefs, workflowTypeDefs, homeTypeDefs, billingTypeDefs, cloudHostTypeDefs, cloudStorageTypeDefs, workspaceTypeDefs, valutTypeDefs, customMcpTypeDefs, customToolTypeDefs, knowledgeBaseTypeDefs, botTypeDefs, workgroupTypeDefs, patTypeDefs, notificationTypeDefs, settingsTypeDefs, automationTypeDefs];
+export const typeDefs = [baseTypeDefs, authTypeDefs, providerTypeDefs, modelTypeDefs, controllerTypeDefs, workingDirectoryTypeDefs, sessionTypeDefs, gatewayTypeDefs, resourceScopeTypeDefs, todoTypeDefs, mcpServerTypeDefs, githubTypeDefs, workflowTypeDefs, homeTypeDefs, billingTypeDefs, cloudHostTypeDefs, cloudStorageTypeDefs, workspaceTypeDefs, valutTypeDefs, customMcpTypeDefs, customToolTypeDefs, knowledgeBaseTypeDefs, botTypeDefs, workgroupTypeDefs, patTypeDefs, notificationTypeDefs, imIntegrationTypeDefs, settingsTypeDefs, automationTypeDefs];

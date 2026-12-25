@@ -1,0 +1,269 @@
+import type { Redis } from 'ioredis';
+import { getRedisClient } from '../../middleware/redis.js';
+import { ImInboundEvent } from '../../models/im-inbound-event.js';
+import { ImAppConnection } from '../../models/im-app-connection.js';
+import { logger as rootLogger } from '../../observability/logger.js';
+import {
+  IM_INBOUND_CONSUMER_GROUP,
+  IM_INBOUND_STREAM,
+} from './im-inbound-service.js';
+import { IM_INTERNAL_REASONS } from './im-errors.js';
+
+const log = rootLogger.child({ component: 'im-inbound-worker' });
+
+export const IM_INBOUND_WORKER_TICK_MS = 30_000;
+export const IM_INBOUND_BATCH_SIZE = 50;
+export const IM_INBOUND_CLAIM_LEASE_MS = 120_000;
+export const IM_INBOUND_MAX_ATTEMPTS = 4;
+export const IM_INBOUND_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000] as const;
+
+export interface ImMessageRouterPort {
+  routeEvent(
+    event: Record<string, unknown>,
+    connection: Record<string, unknown>,
+  ): Promise<{ status: 'DONE' | 'SKIPPED'; errorCode?: string | null }>;
+}
+
+export interface ImInboundWorkerDeps {
+  redis?: () => Redis;
+  router?: ImMessageRouterPort;
+  now?: () => Date;
+}
+
+export class ImInboundWorker {
+  readonly workerId = `im-inbound-${process.env.HOSTNAME ?? 'local'}-${process.pid}`;
+  private readonly redisFactory: () => Redis;
+  private readonly nowFn: () => Date;
+  private consumer: Redis | null = null;
+  private running = false;
+  private timer: NodeJS.Timeout | null = null;
+  private loopPromise: Promise<void> | null = null;
+
+  constructor(private readonly deps: ImInboundWorkerDeps = {}) {
+    this.redisFactory = deps.redis ?? (() => getRedisClient().duplicate());
+    this.nowFn = deps.now ?? (() => new Date());
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.consumer = this.redisFactory();
+    try {
+      await this.consumer.xgroup(
+        'CREATE',
+        IM_INBOUND_STREAM,
+        IM_INBOUND_CONSUMER_GROUP,
+        '$',
+        'MKSTREAM',
+      );
+    } catch (err) {
+      if (!String((err as Error)?.message ?? '').includes('BUSYGROUP')) {
+        log.warn({ err }, 'im inbound consumer group setup failed');
+      }
+    }
+    this.loopPromise = this.consumeLoop();
+    this.timer = setInterval(() => {
+      void this.tick().catch((err: unknown) => log.error({ err }, 'im inbound worker tick failed'));
+    }, IM_INBOUND_WORKER_TICK_MS);
+    this.timer.unref?.();
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.consumer) {
+      this.consumer.disconnect();
+      this.consumer = null;
+    }
+    await this.loopPromise?.catch(() => undefined);
+    this.loopPromise = null;
+  }
+
+  private async consumeLoop(): Promise<void> {
+    while (this.running && this.consumer) {
+      try {
+        const result = (await this.consumer.xreadgroup(
+          'GROUP',
+          IM_INBOUND_CONSUMER_GROUP,
+          this.workerId,
+          'COUNT',
+          String(IM_INBOUND_BATCH_SIZE),
+          'BLOCK',
+          '5000',
+          'STREAMS',
+          IM_INBOUND_STREAM,
+          '>',
+        )) as Array<[string, Array<[string, string[]]>]> | null;
+        if (!result || result.length === 0) continue;
+        const ids: string[] = [];
+        for (const [, entries] of result) {
+          for (const [id] of entries) ids.push(id);
+        }
+        if (ids.length === 0) continue;
+        await this.processDue();
+        if (ids.length > 0) {
+          await this.consumer.xack(IM_INBOUND_STREAM, IM_INBOUND_CONSUMER_GROUP, ...ids);
+        }
+      } catch (err) {
+        if (!this.running) break;
+        log.warn({ err }, 'im inbound consume loop failed');
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
+    }
+  }
+
+  private async tick(): Promise<void> {
+    await this.reclaimStale();
+    await this.processDue();
+  }
+
+  private async reclaimStale(): Promise<void> {
+    if (!this.consumer) return;
+    try {
+      const result = (await (this.consumer as unknown as {
+        xautoclaim: (...args: unknown[]) => Promise<unknown>;
+      }).xautoclaim(
+        IM_INBOUND_STREAM,
+        IM_INBOUND_CONSUMER_GROUP,
+        this.workerId,
+        60_000,
+        '0-0',
+        'COUNT',
+        IM_INBOUND_BATCH_SIZE,
+      )) as [string, Array<[string, string[]]>, unknown[]?];
+      const ids = (result?.[1] ?? []).map(([id]) => id).filter(Boolean);
+      if (ids.length > 0) {
+        await this.consumer.xack(IM_INBOUND_STREAM, IM_INBOUND_CONSUMER_GROUP, ...ids);
+      }
+    } catch (err) {
+      log.warn({ err }, 'im inbound XAUTOCLAIM failed');
+    }
+  }
+
+  private async claimDue(now: Date): Promise<Array<Record<string, unknown>>> {
+    const claimed: Array<Record<string, unknown>> = [];
+    const leaseExpiry = new Date(now.getTime() - IM_INBOUND_CLAIM_LEASE_MS);
+    for (let i = 0; i < IM_INBOUND_BATCH_SIZE; i += 1) {
+      const doc = (await ImInboundEvent.findOneAndUpdate(
+        {
+          nextRetryAt: { $lte: now },
+          $or: [
+            { status: 'PENDING' },
+            { status: 'FAILED' },
+            { status: 'PROCESSING', claimedAt: { $lte: leaseExpiry } },
+          ],
+        },
+        { $set: { status: 'PROCESSING', claimedAt: now, claimedBy: this.workerId } },
+        { new: true, sort: { nextRetryAt: 1 } },
+      ).lean()) as Record<string, unknown> | null;
+      if (!doc) break;
+      claimed.push(doc);
+    }
+    return claimed;
+  }
+
+  async processDue(now: Date = this.nowFn()): Promise<number> {
+    const claimed = await this.claimDue(now);
+    let processed = 0;
+    for (const event of claimed) {
+      const eventId = String(event._id);
+      try {
+        const connection = await ImAppConnection.findOne({
+          _id: event.appConnectionId,
+        }).lean();
+        if (!connection || connection.deletedAt || !connection.enabled) {
+          await this.markTerminal(event, 'SKIPPED', IM_INTERNAL_REASONS.IM_CONNECTION_DISABLED, now);
+          processed += 1;
+          continue;
+        }
+        const router =
+          this.deps.router ?? (await import('./im-message-router.js')).imMessageRouter;
+        const outcome = await router.routeEvent(
+          { ...(event.payload as Record<string, unknown>), _id: eventId, imUserBindingId: event.imUserBindingId },
+          connection as unknown as Record<string, unknown>,
+        );
+        if (outcome.status === 'SKIPPED') {
+          await this.markTerminal(
+            event,
+            'SKIPPED',
+            outcome.errorCode ?? null,
+            now,
+          );
+        } else {
+          await this.markTerminal(event, 'DONE', null, now);
+        }
+        processed += 1;
+      } catch (err) {
+        const attempts = Number(event.attempts ?? 0) + 1;
+        const code = this.sanitizeErrorCode(err);
+        if (attempts >= IM_INBOUND_MAX_ATTEMPTS) {
+          await ImInboundEvent.updateOne(
+            { _id: eventId },
+            {
+              $set: {
+                status: 'DEAD_LETTER',
+                attempts,
+                lastErrorCode: code,
+                processedAt: now,
+                claimedAt: null,
+                claimedBy: null,
+              },
+            },
+          );
+          log.error({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound dead-lettered');
+        } else {
+          const delay = IM_INBOUND_RETRY_DELAYS_MS[Math.min(attempts - 1, IM_INBOUND_RETRY_DELAYS_MS.length - 1)];
+          await ImInboundEvent.updateOne(
+            { _id: eventId },
+            {
+              $set: {
+                status: 'FAILED',
+                attempts,
+                lastErrorCode: code,
+                nextRetryAt: new Date(now.getTime() + delay),
+                claimedAt: null,
+                claimedBy: null,
+              },
+            },
+          );
+          log.warn({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound processing failed; retry scheduled');
+        }
+      }
+    }
+    return processed;
+  }
+
+  private sanitizeErrorCode(err: unknown): string {
+    const message = err instanceof Error ? err.message : String(err);
+    const known = Object.values(IM_INTERNAL_REASONS) as string[];
+    if (known.includes(message)) return message;
+    return 'IM_PROCESSING_FAILED';
+  }
+
+  private async markTerminal(
+    event: Record<string, unknown>,
+    status: 'DONE' | 'SKIPPED',
+    errorCode: string | null,
+    now: Date,
+  ): Promise<void> {
+    const eventId = String(event._id);
+    await ImInboundEvent.updateOne(
+      { _id: eventId },
+      {
+        $set: {
+          status,
+          attempts: Number(event.attempts ?? 0) + 1,
+          lastErrorCode: errorCode,
+          processedAt: now,
+          claimedAt: null,
+          claimedBy: null,
+        },
+      },
+    );
+  }
+}
+
+export const imInboundWorker = new ImInboundWorker();

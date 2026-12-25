@@ -1,13 +1,22 @@
+import { config } from '../../config/index.js';
 import { NotificationOutbox } from '../../models/notification-outbox.js';
-import { sessionReviewModelRef, sessionInteractionModelRef, todoItemModelRef } from './reference-models.js';
+import {
+  sessionReviewModelRef,
+  sessionInteractionModelRef,
+  todoItemModelRef,
+  workflowInstanceModelRef,
+} from './reference-models.js';
 import { isQuietHoursActive, nextQuietHoursEnd } from './quiet-hours.js';
 import {
   DELIVERY_REASONS,
+  IM_DELIVERY_CHANNELS,
   INTERACTION_WINDOWS_MS,
   LEASE_MS,
   MAX_DELIVERY_ATTEMPTS,
+  NOTIFICATION_EVENT_TYPES,
   RETRY_DELAYS_MS,
   type DeliveryOutcome,
+  type OutboxDeliveryChannel,
 } from './types.js';
 import type { NotificationCategory } from '../../models/notification-preferences.js';
 import type {
@@ -19,7 +28,7 @@ import { logger as rootLogger } from '../../observability/logger.js';
 const log = rootLogger.child({ component: 'notification-worker' });
 
 export interface OutboxDeliveryDoc {
-  channel: 'WEB_PUSH' | 'WEBHOOK';
+  channel: OutboxDeliveryChannel;
   targetId: unknown;
   status: 'PENDING' | 'DELIVERED' | 'FAILED' | 'SKIPPED' | 'DEAD_LETTER';
   attempts: number;
@@ -49,13 +58,24 @@ export interface ChannelTarget {
   [key: string]: unknown;
 }
 
+export interface ImBindingTarget extends ChannelTarget {
+  status?: string;
+  platform?: string;
+  appConnectionId?: unknown;
+  connection?: ChannelTarget | null;
+}
+
 export interface NotificationDispatchDeps {
   preferences: NotificationPreferencesView;
   subscriptions: ChannelTarget[];
   webhooks: ChannelTarget[];
+  /** IM 目标绑定（含 ACTIVE 与连接状态；planDeliveries 只对 ACTIVE+启用未删连接生成投递） */
+  imBindings?: ImBindingTarget[];
+  connectionById?: Map<string, ChannelTarget>;
   webActive: boolean;
   sendPush: (envelope: NotificationEventEnvelope, subscription: ChannelTarget) => Promise<DeliveryOutcome>;
   sendWebhook: (envelope: NotificationEventEnvelope, endpoint: ChannelTarget) => Promise<DeliveryOutcome>;
+  sendIm?: (envelope: NotificationEventEnvelope, target: ChannelTarget) => Promise<DeliveryOutcome>;
   now?: Date;
 }
 
@@ -113,6 +133,36 @@ export async function resolveReferenceState(envelope: NotificationEventEnvelope)
     }
   }
 
+  // HUMAN 待审批消解仅对 workflow.human.pending 生效；AI 失败介入 todo.created 不进入此分支
+  const isHumanPending =
+    envelope.eventType === NOTIFICATION_EVENT_TYPES.humanPending ||
+    (envelope.data?.workflowNodeType === 'HUMAN' && Boolean(envelope.data?.workflowInstanceId));
+  const workflowInstanceId = referenceKey(envelope.data?.workflowInstanceId);
+  const nodeId = referenceKey(envelope.data?.nodeId);
+  if (isHumanPending && workflowInstanceId && nodeId) {
+    const instance = (await workflowInstanceModelRef()
+      .findOne({ _id: workflowInstanceId, tenantId: envelope.tenantId, deletedAt: null })
+      .lean()
+      .catch(() => null)) as
+      | {
+          nodes?: Array<{ nodeId?: string; type?: string; status?: string }>;
+          archivedAt?: Date | null;
+          finishedAt?: Date | null;
+        }
+      | null;
+    if (!instance) return { state: 'resolved', reason: DELIVERY_REASONS.referenceGone };
+    const node = instance.nodes?.find((n) => String(n.nodeId) === nodeId);
+    if (!node) return { state: 'resolved', reason: DELIVERY_REASONS.referenceGone };
+    if (
+      node.type !== 'HUMAN' ||
+      instance.archivedAt ||
+      instance.finishedAt ||
+      (node.status !== 'READY' && node.status !== 'RUNNING')
+    ) {
+      return { state: 'resolved', reason: DELIVERY_REASONS.notPending };
+    }
+  }
+
   return { state: 'ok', expiresAt };
 }
 
@@ -133,7 +183,10 @@ function eventDeadline(envelope: NotificationEventEnvelope, expiresAt?: Date | n
   if (expiresAt) return expiresAt.getTime();
   const occurredAt = Date.parse(envelope.occurredAt);
   if (!Number.isFinite(occurredAt)) return Number.POSITIVE_INFINITY;
-  const window = INTERACTION_WINDOWS_MS[envelope.category] ?? 5 * 60 * 1000;
+  const window =
+    envelope.eventType === NOTIFICATION_EVENT_TYPES.humanPending
+      ? config.humanNodeNotificationWindowMs
+      : (INTERACTION_WINDOWS_MS[envelope.category] ?? 5 * 60 * 1000);
   return occurredAt + window;
 }
 
@@ -243,6 +296,46 @@ export class NotificationOutboxService {
       deliveries.push(delivery);
     }
 
+    // IM 目标：仅 ACTIVE 绑定且对应连接启用未软删生成 delivery（targetId = ImUserBinding._id）
+    for (const binding of deps.imBindings ?? []) {
+      if ((binding.status ?? 'ACTIVE') !== 'ACTIVE') continue;
+      const connectionId = referenceKey(binding.appConnectionId);
+      const connection = binding.connection ?? deps.connectionById?.get(connectionId ?? '') ?? null;
+      if (!connection || connection.enabled === false || connection.deletedAt) continue;
+      const platform = String(binding.platform ?? '');
+      if (!IM_DELIVERY_CHANNELS.has(platform)) continue;
+      const delivery: OutboxDeliveryDoc = {
+        channel: platform as OutboxDeliveryChannel,
+        targetId: binding._id,
+        status: 'PENDING',
+        attempts: 0,
+        nextRetryAt: now,
+      };
+      if (!categoryEnabled) {
+        delivery.status = 'SKIPPED';
+        delivery.lastError = DELIVERY_REASONS.preferenceOff;
+      } else if (reference.state === 'resolved') {
+        delivery.status = 'SKIPPED';
+        delivery.lastError = reference.reason;
+      } else if (quietActive && quietEnd) {
+        if (!withinEventWindow(envelope, now, expiresAt)) {
+          delivery.status = 'SKIPPED';
+          delivery.lastError = DELIVERY_REASONS.quietHoursExpired;
+        } else {
+          delivery.nextRetryAt = quietEnd;
+        }
+      } else if (deps.webActive) {
+        if (suppression.mode === 'SUPPRESS') {
+          delivery.status = 'SKIPPED';
+          delivery.lastError = DELIVERY_REASONS.webActive;
+        } else if (suppression.mode === 'DELAY') {
+          delivery.nextRetryAt = new Date(now.getTime() + suppression.delaySeconds * 1000);
+          delivery.lastError = DELIVERY_REASONS.webActiveDelayed;
+        }
+      }
+      deliveries.push(delivery);
+    }
+
     return deliveries;
   }
 
@@ -267,15 +360,13 @@ export class NotificationOutboxService {
       const dueAt = delivery.nextRetryAt ? new Date(delivery.nextRetryAt).getTime() : 0;
       if (dueAt > now.getTime()) continue;
 
-      const target = this.findTarget(delivery, deps);
-      if (!target) {
+      const resolvedTarget = this.resolveTarget(delivery, deps);
+      if (resolvedTarget.kind === 'gone') {
         delivery.status = 'SKIPPED';
-        delivery.lastError =
-          delivery.channel === 'WEB_PUSH'
-            ? DELIVERY_REASONS.subscriptionGone
-            : DELIVERY_REASONS.endpointGone;
+        delivery.lastError = resolvedTarget.reason;
         continue;
       }
+      const target = resolvedTarget.target;
 
       // 派发时刻复查（偏好即时生效；消解 / 免打扰 / 在线抑制在顺延后可能变化）
       const gate = await this.evaluatePushGate(outbox, delivery, deps, now);
@@ -291,10 +382,7 @@ export class NotificationOutboxService {
         continue;
       }
 
-      const outcome =
-        delivery.channel === 'WEB_PUSH'
-          ? await deps.sendPush(outbox.payload, target)
-          : await deps.sendWebhook(outbox.payload, target);
+      const outcome = await this.dispatch(outbox.payload, delivery, target, deps);
       this.applyOutcome(outbox, delivery, outcome, now);
     }
 
@@ -402,11 +490,56 @@ export class NotificationOutboxService {
     }
   }
 
-  private findTarget(delivery: OutboxDeliveryDoc, deps: NotificationDispatchDeps): ChannelTarget | null {
+  private async dispatch(
+    envelope: NotificationEventEnvelope,
+    delivery: OutboxDeliveryDoc,
+    target: ChannelTarget,
+    deps: NotificationDispatchDeps,
+  ): Promise<DeliveryOutcome> {
+    if (delivery.channel === 'WEB_PUSH') return deps.sendPush(envelope, target);
+    if (delivery.channel === 'WEBHOOK') return deps.sendWebhook(envelope, target);
+    if (!deps.sendIm) {
+      return { status: 'FAILED', error: 'im-adapter-unavailable' };
+    }
+    return deps.sendIm(envelope, target);
+  }
+
+  resolveTarget(
+    delivery: OutboxDeliveryDoc,
+    deps: NotificationDispatchDeps,
+  ): { kind: 'ok'; target: ChannelTarget } | { kind: 'gone'; reason: string } {
     const targetId = referenceKey(delivery.targetId);
-    if (!targetId) return null;
-    const pool = delivery.channel === 'WEB_PUSH' ? deps.subscriptions : deps.webhooks;
-    return pool.find((candidate) => referenceKey(candidate._id) === targetId) ?? null;
+    if (!targetId) {
+      if (delivery.channel === 'WEB_PUSH') {
+        return { kind: 'gone', reason: DELIVERY_REASONS.subscriptionGone };
+      }
+      if (delivery.channel === 'WEBHOOK') {
+        return { kind: 'gone', reason: DELIVERY_REASONS.endpointGone };
+      }
+      return { kind: 'gone', reason: DELIVERY_REASONS.imBindingGone };
+    }
+    if (delivery.channel === 'WEB_PUSH') {
+      const found = deps.subscriptions.find((candidate) => referenceKey(candidate._id) === targetId);
+      return found
+        ? { kind: 'ok', target: found }
+        : { kind: 'gone', reason: DELIVERY_REASONS.subscriptionGone };
+    }
+    if (delivery.channel === 'WEBHOOK') {
+      const found = deps.webhooks.find((candidate) => referenceKey(candidate._id) === targetId);
+      return found
+        ? { kind: 'ok', target: found }
+        : { kind: 'gone', reason: DELIVERY_REASONS.endpointGone };
+    }
+    const binding = (deps.imBindings ?? []).find((candidate) => referenceKey(candidate._id) === targetId);
+    if (!binding || (binding.status ?? 'ACTIVE') !== 'ACTIVE') {
+      return { kind: 'gone', reason: DELIVERY_REASONS.imBindingGone };
+    }
+    const connectionId = referenceKey(binding.appConnectionId);
+    const connection = binding.connection ?? deps.connectionById?.get(connectionId ?? '') ?? null;
+    if (!connection || connection.enabled === false || connection.deletedAt) {
+      return { kind: 'gone', reason: DELIVERY_REASONS.imConnectionDisabled };
+    }
+    return { kind: 'ok', target: binding };
   }
 
   /** 聚合状态收敛：全部终态 → DELIVERED / DEAD_LETTER；否则保持 PENDING 并排下一次 */

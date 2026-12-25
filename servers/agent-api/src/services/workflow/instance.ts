@@ -442,6 +442,12 @@ class WorkflowInstanceService {
         isolationMode: scopeResolution.isolationMode,
       });
       createdScopeIdToRollback = null;
+      // 首节点 HUMAN READY 不经 onNodesTransitioned，落库后 best-effort 触发待审批通知
+      void import('./human-pending-notifier.js')
+        .then((mod) => mod.humanPendingNotifier.notifyForCreatedInstance(created as never))
+        .catch((err) => {
+          logger.warn({ err, workflowInstanceId: String(created._id) }, 'workflow human pending created-instance notify failed');
+        });
       return created;
     } catch (err) {
       if (createdScopeIdToRollback) {

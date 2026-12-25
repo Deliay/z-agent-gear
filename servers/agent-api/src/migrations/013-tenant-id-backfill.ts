@@ -83,6 +83,12 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   { collection: 'bots', model: 'Bot' },
   { collection: 'workspacebotmemories', model: 'WorkspaceBotMemory' },
   { collection: 'workspacebotmemoryevents', model: 'WorkspaceBotMemoryEvent' },
+  // IM 接入与双向交互（#895）：五集合注册；存量回填为 no-op，索引由迁移 053 兜底
+  { collection: 'imappconnections', model: 'ImAppConnection' },
+  { collection: 'imuserbindings', model: 'ImUserBinding' },
+  { collection: 'botimchannelbindings', model: 'BotImChannelBinding' },
+  { collection: 'imconversationmappings', model: 'ImConversationMapping' },
+  { collection: 'iminboundevents', model: 'ImInboundEvent' },
 ];
 
 /**

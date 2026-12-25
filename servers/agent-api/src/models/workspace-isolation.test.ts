@@ -20,6 +20,8 @@ import { WorkspaceBotMemoryEvent } from './workspace-bot-memory-event.js';
 import { KnowledgeBase } from './knowledge-base.js';
 import { KnowledgeBaseDocument } from './knowledge-base-document.js';
 import { KnowledgeBaseEvent } from './knowledge-base-event.js';
+import { BotImChannelBinding } from './bot-im-channel-binding.js';
+import { ImConversationMapping } from './im-conversation-mapping.js';
 import { WORKSPACE_ID_COLLECTIONS } from '../migrations/015-team-workspaces.js';
 import { runWithWorkspace, type WorkspaceContext } from '../services/workspace-context.js';
 
@@ -92,6 +94,8 @@ const CASES: Case[] = [
   { name: 'bots', model: Bot as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
   { name: 'workspacebotmemories', model: WorkspaceBotMemory as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
   { name: 'workspacebotmemoryevents', model: WorkspaceBotMemoryEvent as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'botimchannelbindings', model: BotImChannelBinding as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'imconversationmappings', model: ImConversationMapping as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
 ];
 
 function isSharedType(name: string): boolean {
@@ -128,6 +132,20 @@ function uniqueSeedFields(name: string, seed: number): Record<string, unknown> {
         botId: new mongoose.Types.ObjectId(),
         version: seed,
       };
+    case 'botimchannelbindings':
+      return {
+        appConnectionId: new mongoose.Types.ObjectId(),
+        channelId: `workspace-isolation-channel-${seed}`,
+      };
+    case 'imconversationmappings':
+      return {
+        appConnectionId: new mongoose.Types.ObjectId(),
+        channelBindingId: new mongoose.Types.ObjectId(),
+        botId: new mongoose.Types.ObjectId(),
+        botSessionId: new mongoose.Types.ObjectId(),
+        channelId: `workspace-isolation-channel-${seed}`,
+        conversationKey: `workspace-isolation-conv-${seed}`,
+      };
     default:
       return {};
   }
@@ -150,7 +168,7 @@ describe('workspace-isolation 矩阵（T-WS，真库）', () => {
       ),
     );
     // user_commit_settings 自本需求起为成员级（键 userId、无工作区维度），不参与工作区隔离矩阵
-    expect(CASES).toHaveLength(13);
+    expect(CASES).toHaveLength(15);
   });
 
   it.each(CASES)('$name：工作区 / 角色两档可见集', async (testCase) => {
