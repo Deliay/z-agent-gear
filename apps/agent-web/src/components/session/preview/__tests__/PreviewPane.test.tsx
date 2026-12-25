@@ -36,6 +36,15 @@ vi.mock('../MarkdownPreview', () => ({
 vi.mock('../GitChangesPanel', () => ({
   default: (props: { sessionId: string }) => <div data-testid="mock-git-panel">{props.sessionId}</div>,
 }));
+vi.mock('../AppPreview', () => ({
+  AppPreview: (props: { tab: { gatewayName: string | null }; sessionId: string }) => (
+    <div
+      data-testid="mock-app-preview"
+      data-session-id={props.sessionId}
+      data-gateway={props.tab.gatewayName ?? ''}
+    />
+  ),
+}));
 
 import { PreviewPane } from '../PreviewPane';
 import { getPreviewStore, destroyPreviewStore } from '../../../../stores/preview';
@@ -265,5 +274,40 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
     }
+  });
+
+  it('应用预览 Tab 常驻挂载：切走仅 hidden 不卸载，切回保持挂载', async () => {
+    const store = getPreviewStore('pane-sess');
+    store.openAppPreview({ controllerId: 'ctrl-1', gatewayName: 'app-main' });
+    render(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        controllerId="ctrl-1"
+        controllerOnline
+        activeGateways={[
+          {
+            id: 'gw-1',
+            controllerId: 'ctrl-1',
+            name: 'app-main',
+            port: 3000,
+            status: 'active',
+            createdAt: '2026-12-25T00:00:00Z',
+          },
+        ]}
+      />,
+    );
+    expect(await screen.findByTestId('mock-app-preview')).toBeTruthy();
+    const wrapper = screen.getByTestId('preview-app-tab');
+    expect(wrapper.className).not.toContain('hidden');
+
+    store.openGit();
+    await waitFor(() => expect(screen.getByTestId('preview-app-tab').className).toContain('hidden'));
+    expect(screen.getByTestId('mock-app-preview')).toBeTruthy();
+    expect(screen.getByTestId('mock-app-preview').getAttribute('data-gateway')).toBe('app-main');
+
+    store.setActive('tab-app');
+    await waitFor(() => expect(screen.getByTestId('preview-app-tab').className).not.toContain('hidden'));
+    expect(screen.getByTestId('mock-app-preview')).toBeTruthy();
   });
 });

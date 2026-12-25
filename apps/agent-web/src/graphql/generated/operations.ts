@@ -1565,7 +1565,16 @@ export type CreateGatewayMutationVariables = Exact<{
 }>;
 
 
-export type CreateGatewayMutation = { createGateway: { id: string, controllerId: string, name: string, port: number, status: string, createdAt: string } };
+export type CreateGatewayMutation = { createGateway: { id: string, controllerId: string, name: string, port: number, status: string, createdAt: string, endpoint: string } };
+
+export type CreateGatewayPreviewTokenMutationVariables = Exact<{
+  sessionId?: string | number | null | undefined;
+  controllerId: string | number;
+  gatewayName: string;
+}>;
+
+
+export type CreateGatewayPreviewTokenMutation = { createGatewayPreviewToken: { token: string, previewNonce: string, basePath: string, endpoint: string, expiresAt: string } };
 
 export type DeleteGatewayMutationVariables = Exact<{
   controllerId: string | number;

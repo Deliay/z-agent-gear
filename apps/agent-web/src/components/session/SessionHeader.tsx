@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight } from 'lucide-react';
+import { AppWindow, GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
@@ -136,11 +136,15 @@ interface SessionHeaderProps {
   reviewRecords?: { pending: number; hasAny: boolean } | null;
   /** 打开「评审记录」弹层 */
   onOpenReviewRecords?: () => void;
+  /** 当前控制器活跃端口网关数量（应用预览按钮角标；0 不展示角标） */
+  activeGatewayCount?: number;
+  /** 打开/激活分屏「应用预览」页签 */
+  onOpenAppPreview?: () => void;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -191,6 +195,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const showReviewRecords = Boolean(onOpenReviewRecords) && Boolean(reviewRecords?.hasAny);
   const reviewPendingCount = reviewRecords?.pending ?? 0;
   const gitChangeCount = gitChanges?.totalCount ?? 0;
+  const showAppPreview = Boolean(onOpenAppPreview);
+  const appPreviewBadgeCount = activeGatewayCount > 0 ? activeGatewayCount : 0;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -440,6 +446,20 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Info className="size-4" />
               能力清单
             </DropdownMenuItem>
+            {showAppPreview && (
+              <DropdownMenuItem data-testid="overflow-app-preview" onClick={onOpenAppPreview}>
+                <AppWindow className="size-4" />
+                应用预览
+                {appPreviewBadgeCount > 0 && (
+                  <span
+                    className="ml-auto inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                    data-testid="overflow-app-preview-badge"
+                  >
+                    {appPreviewBadgeCount}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )}
             {showGitChanges && (
               <DropdownMenuItem data-testid="overflow-git-changes" onClick={onOpenGitChanges}>
                 <GitBranch className="size-4" />
@@ -640,6 +660,28 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
           </span>
         </Button>
+        {showAppPreview && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="应用预览"
+            title="应用预览"
+            onClick={onOpenAppPreview}
+            data-testid="session-app-preview"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <AppWindow className="size-3.5" />
+            <span>应用预览</span>
+            {appPreviewBadgeCount > 0 && (
+              <span
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                data-testid="session-app-preview-badge"
+              >
+                {appPreviewBadgeCount}
+              </span>
+            )}
+          </Button>
+        )}
         {showGitChanges && (
           <Button
             variant="ghost"

@@ -2,14 +2,19 @@ import { useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { CREATE_GATEWAY } from '../graphql/mutations';
 import { HOME_OVERVIEW } from '../graphql/home';
-import type { CreateGatewayMutation } from '../graphql/types';
+import { GET_GATEWAYS } from '../graphql/queries';
+import type { CreateGatewayMutation, GatewayData } from '../graphql/types';
 
 interface GatewayDialogProps {
   controllerId: string;
   onClose: () => void;
+  /** 新建成功后透传网关数据（供应用预览自动选中并开始加载） */
+  onCreated?: (gateway: GatewayData) => void;
+  /** 传入时额外按需刷新该控制器的 GET_GATEWAYS 查询 */
+  refetchControllerId?: string;
 }
 
-export default function GatewayDialog({ controllerId, onClose }: GatewayDialogProps) {
+export default function GatewayDialog({ controllerId, onClose, onCreated, refetchControllerId }: GatewayDialogProps) {
   const [name, setName] = useState('');
   const [port, setPort] = useState('');
   const [error, setError] = useState('');
@@ -17,8 +22,17 @@ export default function GatewayDialog({ controllerId, onClose }: GatewayDialogPr
   const [createGateway, { loading }] = useMutation<CreateGatewayMutation>(
     CREATE_GATEWAY,
     {
-      refetchQueries: [{ query: HOME_OVERVIEW }],
-      onCompleted: () => onClose(),
+      refetchQueries: [
+        { query: HOME_OVERVIEW },
+        ...(refetchControllerId
+          ? [{ query: GET_GATEWAYS, variables: { controllerId: refetchControllerId } }]
+          : []),
+      ],
+      onCompleted: (data) => {
+        const gateway = data?.createGateway;
+        if (gateway) onCreated?.(gateway);
+        onClose();
+      },
       onError: (err) => setError(err.message),
     },
   );
@@ -46,7 +60,7 @@ export default function GatewayDialog({ controllerId, onClose }: GatewayDialogPr
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-      <div className="w-80 rounded-lg bg-popover p-4 shadow-lg">
+      <div className="w-80 rounded-lg bg-popover p-4 shadow-lg" data-testid="gateway-dialog">
         <h3 className="mb-3 text-sm font-medium text-popover-foreground">新建网关暴露</h3>
         <form onSubmit={handleSubmit}>
           <input

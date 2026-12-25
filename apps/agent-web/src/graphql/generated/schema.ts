@@ -1295,6 +1295,15 @@ export type GatewayList = {
   total: Scalars['Int']['output'];
 };
 
+export type GatewayPreviewToken = {
+  __typename?: 'GatewayPreviewToken';
+  basePath: Scalars['String']['output'];
+  endpoint: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+  previewNonce: Scalars['String']['output'];
+  token: Scalars['String']['output'];
+};
+
 export type GeneratedCommitMessage = {
   __typename?: 'GeneratedCommitMessage';
   message: Scalars['String']['output'];
@@ -1762,6 +1771,7 @@ export type Mutation = {
   createFolder: FolderEntry;
   createFrontBindTicket: Scalars['String']['output'];
   createGateway: Gateway;
+  createGatewayPreviewToken: GatewayPreviewToken;
   createKnowledgeBase: KnowledgeBase;
   createKnowledgeBaseDocument: KnowledgeBaseDocument;
   createMcpProxyKey: CreateMcpProxyKeyPayload;
@@ -2121,6 +2131,13 @@ export type MutationCreateGatewayArgs = {
   controllerId: Scalars['ID']['input'];
   name: Scalars['String']['input'];
   port: Scalars['Int']['input'];
+};
+
+
+export type MutationCreateGatewayPreviewTokenArgs = {
+  controllerId: Scalars['ID']['input'];
+  gatewayName: Scalars['String']['input'];
+  sessionId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
