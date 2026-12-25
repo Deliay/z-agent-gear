@@ -32,13 +32,45 @@ const workflowInstancesFieldPolicy: FieldPolicy = {
   },
 };
 
-/** 创建 agent-web 统一的 Apollo 缓存（含工作流实例分页字段策略） */
+/**
+ * 自动化执行历史分页连接（`Query.automationRuns`）的缓存策略。
+ *
+ * - `keyArgs` 仅区分 `triggerId`，不区分 `first` / `after`：同一触发器的各页写入同一缓存条目；
+ * - 首页（无 `after`）替换条目（刷新 / 切换触发器回到第一页）；
+ * - 追加页按 id 去重后并入已有 `items`，保留服务端倒序顺序。
+ *
+ * 与 `workflowInstancesFieldPolicy` 同构，支撑 `AutomationRunHistoryList`
+ * `fetchMore` 稳定累积历史页，不被触发器/状态刷新覆盖丢失。
+ */
+const automationRunsFieldPolicy: FieldPolicy = {
+  keyArgs: ['triggerId'],
+  merge(existing, incoming, { args }) {
+    if (!incoming) return existing;
+    if (!existing || !args?.after) return incoming;
+    const existingItems = Array.isArray(existing.items) ? existing.items : [];
+    const incomingItems = Array.isArray(incoming.items) ? incoming.items : [];
+    const itemKey = (item: { __ref?: string; id?: string } | null | undefined) =>
+      item?.__ref ?? item?.id;
+    const seen = new Set(existingItems.map(itemKey));
+    const items = [...existingItems];
+    for (const item of incomingItems) {
+      const key = itemKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      items.push(item);
+    }
+    return { ...incoming, items };
+  },
+};
+
+/** 创建 agent-web 统一的 Apollo 缓存（含工作流实例与自动化执行历史分页字段策略） */
 export function createAgentGearCache(): InMemoryCache {
   return new InMemoryCache({
     typePolicies: {
       Query: {
         fields: {
           workflowInstances: workflowInstancesFieldPolicy,
+          automationRuns: automationRunsFieldPolicy,
         },
       },
     },
