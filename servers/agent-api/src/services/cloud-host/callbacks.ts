@@ -83,9 +83,11 @@ export class CallbacksManager {
 
     let current = host;
     const harnessKeys = resolveHostHarnessKeys(current);
+    const isWake = Number(current.wakeCount ?? 0) > 0;
     if (
       harnessKeys.length === 1 &&
       current.createDefaultSession !== false &&
+      !isWake &&
       (current.workingDirectoryId ?? current.workspaceId) &&
       !current.defaultSessionId
     ) {
@@ -112,11 +114,15 @@ export class CallbacksManager {
     } else if (harnessKeys.length === 1 && !current.defaultSessionId) {
       this.rt.logger.info(
         {
-          event: 'skip-default-session',
+          event: isWake ? 'wake.skip_default_session' : 'skip-default-session',
           cloudHostId: id,
-          reason: current.workspaceId ? 'createDefaultSession=false' : 'no default workspace',
+          reason: isWake
+            ? 'wakeCount>0'
+            : current.workspaceId
+              ? 'createDefaultSession=false'
+              : 'no default workspace',
         },
-        'skip default session',
+        isWake ? 'wake skip default session' : 'skip default session',
       );
     }
     const refreshed = (await this.rt.findRawHost(id)) ?? current;

@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GraphQLError } from 'graphql';
 
 vi.mock('../models/session.js', () => ({
-  SESSION_RUNTIME_KINDS: ['CONTROLLER_ACP', 'HOSTED_TOOL_LOOP'],
+  SESSION_RUNTIME_KINDS: ['ACP_CONTROLLER', 'HOSTED_TOOL_LOOP'],
   normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
-    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'CONTROLLER_ACP',
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
   Session: {
     find: vi.fn(),
     findOne: vi.fn(),
@@ -4454,6 +4454,26 @@ describe('SessionService 只读终端流（T-TSG1~3）', () => {
     expect(SessionTerminal.findOne).not.toHaveBeenCalled();
   });
 
+  it('T-TSG1b Bot 会话同工作区非本人拒绝；托管会话终端不可用', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      leanQuery(mockSessionDoc({ botId: oid('bot-1'), userId: oid('other-user') })),
+    );
+    await expect(sessionService.getSessionTerminals('sess-1', 'user-1')).rejects.toThrow(
+      'Session not found',
+    );
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).rejects.toThrow('Session not found');
+
+    vi.mocked(Session.findOne).mockReturnValue(
+      leanQuery(mockSessionDoc({ runtimeKind: 'HOSTED_TOOL_LOOP' })),
+    );
+    await expect(sessionService.getSessionTerminals('sess-1', 'user-1')).resolves.toEqual([]);
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).resolves.toMatchObject({ success: false, errorCode: 'TERMINAL_NOT_FOUND' });
+  });
+
   it('T-TSG2 取消预检：不存在 / 已退出 / 不可取消均不发布命令', async () => {
     vi.mocked(SessionTerminal.findOne).mockReturnValue(leanQuery(null));
     await expect(
@@ -4710,6 +4730,39 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
     vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
     await expect(sessionService.fork('other-session', 'user-1')).rejects.toMatchObject({
       message: 'Session not found',
+    });
+  });
+
+  it('T-SXPSESS5b: fork 拒绝同工作区非本人 Bot 会话与 HOSTED_TOOL_LOOP 源', async () => {
+    vi.spyOn(sessionService, 'resolveSessionReadOnlyReason').mockResolvedValue(null);
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        botId: oid('bot-1'),
+        userId: oid('other-user'),
+        controllerId: oid('ctrl-1'),
+        acpServerType: 'opencode',
+        status: 'idling',
+        externalSessionId: 'ext-source',
+        cwd: '/tmp',
+      }),
+    } as never);
+    await expect(sessionService.fork('sess-source', 'user-1')).rejects.toMatchObject({
+      message: 'Session not found',
+    });
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        botId: oid('bot-1'),
+        userId: oid('user-1'),
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        status: 'idling',
+      }),
+    } as never);
+    await expect(sessionService.fork('sess-source', 'user-1')).rejects.toMatchObject({
+      message: 'FORK_SOURCE_UNAVAILABLE',
+      extensions: { code: 'FORK_SOURCE_UNAVAILABLE' },
     });
   });
 

@@ -14,7 +14,9 @@ import {
 import { Controller } from '../../models/controller.js';
 import { WorkingDirectory } from '../../models/working-directory.js';
 import { CloudHost } from '../../models/cloud-host.js';
-import { Session } from '../../models/session.js';
+import { Session, normalizeSessionRuntimeKind } from '../../models/session.js';
+import { publish } from '../../middleware/publish.js';
+import { billingClient } from '../billing-client.js';
 import { cloudWorkloadReader } from '../cloud-workload-reader.js';
 import {
   actorFilter,
@@ -530,10 +532,23 @@ export class BotService {
       }
     }
 
-    const nextControllerId = input.controllerId !== undefined ? input.controllerId : (current.controllerId ? String(current.controllerId) : null);
-    const nextWorkingDirectoryId = input.workingDirectoryId !== undefined
-      ? input.workingDirectoryId
-      : (current.workingDirectoryId ? String(current.workingDirectoryId) : null);
+    const switchingToHosted = scope === 'WORKSPACE' && nextRuntimeMode === 'HOSTED';
+    const nextControllerId =
+      input.controllerId !== undefined
+        ? input.controllerId
+        : switchingToHosted
+          ? null
+          : current.controllerId
+            ? String(current.controllerId)
+            : null;
+    const nextWorkingDirectoryId =
+      input.workingDirectoryId !== undefined
+        ? input.workingDirectoryId
+        : switchingToHosted
+          ? null
+          : current.workingDirectoryId
+            ? String(current.workingDirectoryId)
+            : null;
 
     if (scope === 'PROJECT') {
       if (nextRuntimeMode !== 'CONTROLLER' || !nextControllerId || !nextWorkingDirectoryId) {
@@ -572,6 +587,8 @@ export class BotService {
       updateSet.defaultHarnessKey = nextRuntimeMode === 'CONTROLLER'
         ? await this.validateHarnessKey(ctx.tenantId, input.defaultHarnessKey)
         : null;
+    } else if (switchingToHosted) {
+      updateSet.defaultHarnessKey = null;
     }
 
     if (input.enabledToolGroups !== undefined || runtimeChanged) {
@@ -666,12 +683,40 @@ export class BotService {
 
     // 结束所有未结束的该 Bot 会话（保留历史只读；项目 Bot 不删除仓库文件）
     const now = new Date();
-    await runWithSessionStoreContext(ctx.id, async () => {
-      await Session.updateMany(
-        { botId: current._id, status: { $ne: 'ended' } },
-        { $set: { status: 'ended', endedAt: now } },
-      );
+    const activeSessions = await runWithSessionStoreContext(ctx.id, async () => {
+      const docs = await Session.find({ botId: current._id, status: { $ne: 'ended' } })
+        .select('_id runtimeKind')
+        .lean();
+      if (docs.length > 0) {
+        await Session.updateMany(
+          { _id: { $in: docs.map((d) => d._id) }, status: { $ne: 'ended' } },
+          { $set: { status: 'ended', endedAt: now } },
+        );
+      }
+      return docs;
     });
+
+    if (activeSessions.length > 0) {
+      let hostedCancel: ((sid: string) => Promise<void>) | null = null;
+      if (activeSessions.some((d) => normalizeSessionRuntimeKind(d.runtimeKind) === 'HOSTED_TOOL_LOOP')) {
+        const mod = await import('./hosted-runner.js');
+        hostedCancel = (sid) => mod.hostedRunner.publishCancel(sid);
+      }
+      await Promise.allSettled(
+        activeSessions.map(async (s) => {
+          const sid = String(s._id);
+          if (hostedCancel && normalizeSessionRuntimeKind(s.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+            await hostedCancel(sid).catch(() => undefined);
+          }
+          await publish('session:status', {
+            sessionId: sid,
+            status: 'ended',
+            statusSeq: Date.now(),
+          }).catch(() => undefined);
+          await billingClient.revokeApiKeysBySession(sid).catch(() => undefined);
+        }),
+      );
+    }
 
     if (current.scope === 'WORKSPACE') {
       await workspaceBotMemoryService.deleteByBot(id);

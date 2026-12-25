@@ -140,10 +140,12 @@ export class ProjectBotRuntime {
         file: 'MEMORY.md',
       });
       const now = new Date();
-      await Bot.updateOne(
-        { _id: bot._id },
-        { $set: { memoryMarkdownCache: file.content, memorySyncedAt: now } },
-      );
+      if (!getWorkspaceContext()?.readOnly) {
+        await Bot.updateOne(
+          { _id: bot._id },
+          { $set: { memoryMarkdownCache: file.content, memorySyncedAt: now } },
+        );
+      }
       return {
         botId: String(bot._id),
         contentMarkdown: file.content,
@@ -156,10 +158,12 @@ export class ProjectBotRuntime {
       const msg = err instanceof Error ? err.message : '';
       if (msg === 'not found') {
         const now = new Date();
-        await Bot.updateOne(
-          { _id: bot._id },
-          { $set: { memoryMarkdownCache: '', memorySyncedAt: now } },
-        );
+        if (!getWorkspaceContext()?.readOnly) {
+          await Bot.updateOne(
+            { _id: bot._id },
+            { $set: { memoryMarkdownCache: '', memorySyncedAt: now } },
+          );
+        }
         return {
           botId: String(bot._id),
           contentMarkdown: '',
@@ -241,7 +245,7 @@ export class ProjectBotRuntime {
       if (host.status === 'RUNNING' && controller.status === 'online') {
         return;
       }
-      if (host.status === 'STOPPED' && bot.scope === 'PROJECT' && bot.autoWakeCloudHost) {
+      if ((host.status === 'STOPPED' || host.status === 'STARTING') && bot.scope === 'PROJECT' && bot.autoWakeCloudHost) {
         await cloudHostWakeService.wakeAndWait({
           cloudHostId: String(host._id),
           userId,
@@ -269,30 +273,32 @@ export class ProjectBotRuntime {
     const bot = await Bot.findById(botId).lean();
     if (!bot) throw createBotError(BOT_ERRORS.botNotFound);
 
-    // 复用个人归属最近一个未结束（未归档）会话
-    if (!forceNew) {
-      const existing = await Session.findOne({
-        userId,
-        workspaceId: ctx.id,
-        botId: bot._id,
-        status: { $ne: 'ended' },
-        archivedAt: null,
-      })
-        .sort({ createdAt: -1, _id: -1 })
-        .lean();
-      if (existing) {
-        log.info({ botId, sessionId: String(existing._id), userId }, 'project.session.reuse');
-        return {
-          session: sessionService.mapSession(existing as unknown as Record<string, unknown>),
-          reused: true,
-          errorCode: null,
-          errorMessage: null,
-        };
-      }
-    }
+    const isHostedBot = bot.scope === 'WORKSPACE' && bot.runtimeMode === 'HOSTED';
+    const expectedRuntimeKind = isHostedBot ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER';
 
-    // 分流 1：WORKSPACE + HOSTED（允许只读工作区成员创建自己的托管会话）
-    if (bot.scope === 'WORKSPACE' && bot.runtimeMode === 'HOSTED') {
+    // 分流 1：WORKSPACE + HOSTED（允许只读工作区成员创建/复用自己的托管会话）
+    if (isHostedBot) {
+      if (!forceNew) {
+        const existing = await Session.findOne({
+          userId,
+          workspaceId: ctx.id,
+          botId: bot._id,
+          runtimeKind: expectedRuntimeKind,
+          status: { $ne: 'ended' },
+          archivedAt: null,
+        })
+          .sort({ createdAt: -1, _id: -1 })
+          .lean();
+        if (existing) {
+          log.info({ botId, sessionId: String(existing._id), userId }, 'project.session.reuse');
+          return {
+            session: sessionService.mapSession(existing as unknown as Record<string, unknown>),
+            reused: true,
+            errorCode: null,
+            errorMessage: null,
+          };
+        }
+      }
       const created = await sessionService.createHosted({
         userId,
         tenantId: ctx.tenantId,
@@ -309,6 +315,7 @@ export class ProjectBotRuntime {
     }
 
     // 分流 2：控制器 Bot（PROJECT 或 WORKSPACE+CONTROLLER）
+    // 门禁与控制器就绪校验必须先于会话复用
     if (ctx.readOnly) {
       return {
         session: null,
@@ -347,7 +354,7 @@ export class ProjectBotRuntime {
       _id: bot.workingDirectoryId,
       controllerId: controller._id,
     }).lean();
-    if (!wd) {
+    if (!wd || wd.isEnabled === false) {
       return {
         session: null,
         reused: false,
@@ -372,6 +379,30 @@ export class ProjectBotRuntime {
         errorCode,
         errorMessage: msg,
       };
+    }
+
+    if (!forceNew) {
+      const existing = await Session.findOne({
+        userId,
+        workspaceId: ctx.id,
+        botId: bot._id,
+        runtimeKind: expectedRuntimeKind,
+        controllerId: controller._id,
+        workingDirectoryId: wd._id,
+        status: { $ne: 'ended' },
+        archivedAt: null,
+      })
+        .sort({ createdAt: -1, _id: -1 })
+        .lean();
+      if (existing) {
+        log.info({ botId, sessionId: String(existing._id), userId }, 'project.session.reuse');
+        return {
+          session: sessionService.mapSession(existing as unknown as Record<string, unknown>),
+          reused: true,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
     }
 
     // 装配 botContext（PROJECT 从仓库读最新 SOUL.md/MEMORY.md；WORKSPACE+CONTROLLER 仅读库字段）

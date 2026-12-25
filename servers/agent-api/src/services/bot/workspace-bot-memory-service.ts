@@ -151,6 +151,7 @@ export class WorkspaceBotMemoryService {
   }
 
   async getMemory(botId: string): Promise<WorkspaceBotMemoryView | null> {
+    if (!getWorkspaceContext()) throw createBotError(BOT_ERRORS.workspaceNotFound);
     await this.loadWorkspaceBot(botId);
     const doc = await WorkspaceBotMemory.findOne({ botId }).lean();
     if (!doc) return null;
@@ -162,6 +163,7 @@ export class WorkspaceBotMemoryService {
     limit = 50,
     before?: string | null,
   ): Promise<WorkspaceBotMemoryEventView[]> {
+    if (!getWorkspaceContext()) throw createBotError(BOT_ERRORS.workspaceNotFound);
     await this.loadWorkspaceBot(botId);
     const clampedLimit = Math.max(1, Math.min(200, Number.isFinite(limit) ? Math.floor(limit) : 50));
     const filter: Record<string, unknown> = { botId: new mongoose.Types.ObjectId(botId) };

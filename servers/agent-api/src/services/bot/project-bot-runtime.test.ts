@@ -193,4 +193,67 @@ describe('ProjectBotRuntime', () => {
     expect(created).toMatchObject({ reused: false, session: { id: 'sess-new' }, errorCode: null });
     expect(h.enqueue).toHaveBeenCalledWith('sess-new', 'u1', { content: expect.stringContaining('soul') });
   });
+
+  it('readProjectMemory skips Bot.updateOne in readOnly workspace context', async () => {
+    h.ctx = { id: 'ws-global', tenantId: 't-1', readOnly: true, role: 'developer' };
+    h.botFindById.mockReturnValue({
+      _id: BOT_ID,
+      scope: 'PROJECT',
+      slug: 'rev',
+      controllerId: CTRL_ID,
+      workingDirectoryId: WD_ID,
+      memoryMarkdownCache: '# old',
+    });
+    h.controllerFindById.mockReturnValue({ _id: CTRL_ID, status: 'online' });
+    h.wdFindById.mockReturnValue({ _id: WD_ID, path: '/repo' });
+    h.readBotFile.mockResolvedValue({ content: '# fresh', sha256: 's1', path: '.zag/bots/rev/MEMORY.md' });
+
+    const view = await runtime.readProjectMemory('u1', BOT_ID);
+    expect(view.contentMarkdown).toBe('# fresh');
+    expect(view.isOfflineSnapshot).toBe(false);
+    expect(h.botUpdateOne).not.toHaveBeenCalled();
+  });
+
+  it('openBotSession rejects readOnly or offline controller before reusing an existing project bot session', async () => {
+    const existingId = new mongoose.Types.ObjectId();
+    h.sessionFindOne.mockReturnValue({ _id: existingId });
+    h.botFindById.mockReturnValue({
+      _id: BOT_ID,
+      scope: 'PROJECT',
+      runtimeMode: 'CONTROLLER',
+      controllerId: CTRL_ID,
+      workingDirectoryId: WD_ID,
+      name: 'Proj',
+    });
+
+    h.ctx = { id: 'ws-global', tenantId: 't-1', readOnly: true, role: 'developer' };
+    const ro = await runtime.openBotSession('u1', BOT_ID, false);
+    expect(ro).toMatchObject({ session: null, reused: false, errorCode: 'WORKSPACE_READ_ONLY' });
+
+    h.ctx = { id: 'ws-1', tenantId: 't-1', readOnly: false, role: 'admin' };
+    h.controllerFindById.mockReturnValue({ _id: CTRL_ID, type: 'local', status: 'offline' });
+    h.wdFindOne.mockReturnValue({ _id: WD_ID, path: '/repo', isEnabled: true });
+    const offline = await runtime.openBotSession('u1', BOT_ID, false);
+    expect(offline).toMatchObject({ session: null, reused: false, errorCode: 'CONTROLLER_OFFLINE' });
+
+    h.controllerFindById.mockReturnValue({ _id: CTRL_ID, type: 'local', status: 'online' });
+    h.wdFindOne.mockReturnValue({ _id: WD_ID, path: '/repo', isEnabled: false });
+    const disabledWd = await runtime.openBotSession('u1', BOT_ID, false);
+    expect(disabledWd).toMatchObject({ session: null, reused: false, errorCode: 'WORKING_DIRECTORY_NOT_FOUND' });
+  });
+
+  it('ensureControllerReady waits on STARTING cloud host when PROJECT + autoWakeCloudHost=true', async () => {
+    h.botFindById.mockReturnValue({
+      _id: BOT_ID,
+      scope: 'PROJECT',
+      autoWakeCloudHost: true,
+      controllerId: CTRL_ID,
+    });
+    h.controllerFindById.mockReturnValue({ _id: CTRL_ID, type: 'cloud', status: 'offline' });
+    h.cloudHostFindOne.mockReturnValue({ _id: HOST_ID, status: 'STARTING' });
+    h.wakeAndWait.mockResolvedValue(undefined);
+
+    await runtime.ensureControllerReady(BOT_ID, 'u1');
+    expect(h.wakeAndWait).toHaveBeenCalledWith({ cloudHostId: HOST_ID, userId: 'u1' });
+  });
 });

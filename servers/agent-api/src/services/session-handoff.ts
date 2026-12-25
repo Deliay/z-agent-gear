@@ -10,7 +10,7 @@
 
 import mongoose from 'mongoose';
 import { GraphQLError } from 'graphql';
-import { Session } from '../models/session.js';
+import { Session, normalizeSessionRuntimeKind } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
@@ -25,6 +25,7 @@ import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { config } from '../config/index.js';
 import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
+import { isBotSessionOwnedBy } from './bot/session-ownership.js';
 import { assertHarnessKey } from './workload-visibility.js';
 import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { sessionService } from './session.js';
@@ -192,8 +193,11 @@ export class SessionHandoffService {
       _id: input.sourceSessionId,
       ...actorFilter(userId),
     }).lean()) as unknown as SourceSessionDoc | null;
-    if (!source) {
+    if (!source || !isBotSessionOwnedBy(source as unknown as Record<string, unknown>, userId)) {
       throw new GraphQLError('Session not found');
+    }
+    if (normalizeSessionRuntimeKind((source as unknown as { runtimeKind?: string | null }).runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      throw handoffError('HANDOFF_SOURCE_UNSUPPORTED', 'HANDOFF_SOURCE_UNSUPPORTED');
     }
 
     // G2 只读六场景（WORKGROUP_MEMBER_FAILED 不放行）

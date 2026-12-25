@@ -6,6 +6,8 @@ import { WorkingDirectory } from '../../models/working-directory.js';
 import { Session } from '../../models/session.js';
 import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { WorkspaceBotMemoryEvent } from '../../models/workspace-bot-memory-event.js';
+import { billingClient } from '../billing-client.js';
+import { hostedRunner } from './hosted-runner.js';
 import { botService } from './bot-service.js';
 import { workspaceService } from '../workspace-service.js';
 import { runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
@@ -71,7 +73,7 @@ describe('BotService', () => {
         }),
       ).rejects.toThrow('invalid bot slug');
 
-      await Session.create({
+      const sessDoc = await Session.create({
         userId,
         tenantId,
         workspaceId: wsId,
@@ -79,6 +81,8 @@ describe('BotService', () => {
         botId: new mongoose.Types.ObjectId(bot.id),
         status: 'idling',
       });
+      const cancelSpy = vi.spyOn(hostedRunner, 'publishCancel').mockResolvedValue(undefined);
+      const revokeSpy = vi.spyOn(billingClient, 'revokeApiKeysBySession').mockResolvedValue(undefined);
 
       const deleted = await botService.delete(String(userId), bot.id);
       expect(deleted).toBe(true);
@@ -86,6 +90,8 @@ describe('BotService', () => {
       expect(await WorkspaceBotMemoryEvent.countDocuments({ botId: bot.id })).toBe(0);
       const sess = await Session.findOne({ botId: bot.id }).lean();
       expect(sess?.status).toBe('ended');
+      expect(cancelSpy).toHaveBeenCalledWith(String(sessDoc._id));
+      expect(revokeSpy).toHaveBeenCalledWith(String(sessDoc._id));
     });
   });
 
@@ -179,6 +185,49 @@ describe('BotService', () => {
         enabledToolGroups: ['valut'],
       });
       expect(bot.enabledToolGroups).toEqual(['valut', 'bot_memory']);
+    });
+  });
+
+  it('clears controllerId/workingDirectoryId/defaultHarnessKey when switching WORKSPACE bot CONTROLLER -> HOSTED', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const ctrl = await Controller.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        keyId: new mongoose.Types.ObjectId(),
+        name: 'c-switch',
+        hostname: 'h-switch',
+        version: '1.0.0',
+        type: 'local',
+        status: 'online',
+      });
+      const wd = await WorkingDirectory.create({
+        userId,
+        tenantId,
+        controllerId: ctrl._id,
+        name: 'wd-switch',
+        path: '/tmp/switch',
+      });
+
+      const created = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'switch-bot',
+        name: 'Switch',
+        runtimeMode: 'CONTROLLER',
+        controllerId: String(ctrl._id),
+        workingDirectoryId: String(wd._id),
+      });
+      expect(created.runtimeMode).toBe('CONTROLLER');
+      expect(created.controllerId).toBe(String(ctrl._id));
+
+      const updated = await botService.update(String(userId), created.id, {
+        runtimeMode: 'HOSTED',
+      });
+      expect(updated.runtimeMode).toBe('HOSTED');
+      expect(updated.controllerId).toBeNull();
+      expect(updated.workingDirectoryId).toBeNull();
+      expect(updated.defaultHarnessKey).toBeNull();
+      expect(updated.enabledToolGroups).toContain('bot_memory');
     });
   });
 });

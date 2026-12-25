@@ -11,7 +11,10 @@ import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { SessionInteraction } from '../../models/session-interaction.js';
 import { billingClient, InsufficientBalanceError } from '../billing-client.js';
 import { llmApiService, type StreamChatMessage } from '../llm-api.js';
-import { workspaceService } from '../workspace-service.js';
+import { resolveWorkspaceContext } from '../../middleware/auth.js';
+import { User } from '../../models/user.js';
+import { runWithRequestAuth, runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
+import { sessionSSEService } from '../session-sse.js';
 import { assembleBotContext } from './bot-context.js';
 import { resolveBotModel } from './bot-model-resolver.js';
 import { botToolRegistry, type BotRegisteredTool } from './bot-tool-registry.js';
@@ -35,6 +38,9 @@ export interface HostedRunnerDeps {
   billing?: typeof billingClient;
   registry?: typeof botToolRegistry;
   baseUrl?: () => string;
+  workspaceResolver?: (userId: string, workspaceId: string) => Promise<WorkspaceContext>;
+  permissionTimeoutMs?: () => number;
+  toolTimeoutMs?: () => number;
 }
 
 export function truncateRawOutput(value: unknown, maxBytes = HOSTED_TOOL_OUTPUT_MAX_BYTES): {
@@ -58,6 +64,37 @@ export function truncateRawOutput(value: unknown, maxBytes = HOSTED_TOOL_OUTPUT_
     truncated: true,
     textForModel: `${sliced}\n...[truncated: ${bytes} bytes total]`,
   };
+}
+
+export function parsePermissionResponsePayload(payload: Record<string, unknown>): {
+  requestId: string;
+  outcome: string;
+  optionId?: string;
+} {
+  const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+  // 真实 resolvers/todo.ts 载荷为 { requestId, outcome: { outcome: 'selected', optionId } }；
+  // 同时兼容扁平形态 { requestId, outcome: 'selected', optionId }。
+  if (payload.outcome && typeof payload.outcome === 'object') {
+    const nested = payload.outcome as Record<string, unknown>;
+    return {
+      requestId,
+      outcome: typeof nested.outcome === 'string' ? nested.outcome : 'cancelled',
+      optionId: typeof nested.optionId === 'string' ? nested.optionId : undefined,
+    };
+  }
+  return {
+    requestId,
+    outcome: typeof payload.outcome === 'string' ? payload.outcome : 'cancelled',
+    optionId: typeof payload.optionId === 'string' ? payload.optionId : undefined,
+  };
+}
+
+function isUnauthorizedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const status = (err as { status?: unknown; statusCode?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode;
+  if (status === 401) return true;
+  const msg = err instanceof Error ? err.message : '';
+  return /\b401\b/.test(msg);
 }
 
 function isInsufficientBalanceError(err: unknown): boolean {
@@ -131,16 +168,7 @@ export class HostedRunner {
               this.abortLocalTurn(sessionId);
             }
           } else if (channel === PERMISSION_RESPONSE_CHANNEL) {
-            // 现网 permission:response 载荷为 { requestId, outcome, optionId? }（无 sessionId），精确按 requestId === interactionId 匹配
-            const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-            if (requestId && this.permissionWaiters.has(requestId)) {
-              const resolver = this.permissionWaiters.get(requestId)!;
-              this.permissionWaiters.delete(requestId);
-              resolver({
-                outcome: typeof payload.outcome === 'string' ? payload.outcome : 'cancelled',
-                optionId: typeof payload.optionId === 'string' ? payload.optionId : undefined,
-              });
-            }
+            this.handlePermissionResponsePayload(payload);
           }
         } catch {
           // ignore malformed pubsub messages
@@ -149,6 +177,20 @@ export class HostedRunner {
     } catch (err) {
       log.warn({ err }, 'hosted runner subscriber init failed');
     }
+  }
+
+  handlePermissionResponsePayload(payload: Record<string, unknown>): boolean {
+    const parsed = parsePermissionResponsePayload(payload);
+    if (!parsed.requestId || !this.permissionWaiters.has(parsed.requestId)) {
+      return false;
+    }
+    const resolver = this.permissionWaiters.get(parsed.requestId)!;
+    this.permissionWaiters.delete(parsed.requestId);
+    resolver({
+      outcome: parsed.outcome,
+      optionId: parsed.optionId,
+    });
+    return true;
   }
 
   abortLocalTurn(sessionId: string): boolean {
@@ -247,6 +289,7 @@ export class HostedRunner {
     signal: AbortSignal;
   }): Promise<'APPROVED' | 'DENIED' | 'TIMEOUT' | 'CANCELLED'> {
     const interactionId = `hosted_perm_${params.toolCallId}`;
+    const permTimeoutMs = this.deps.permissionTimeoutMs ? this.deps.permissionTimeoutMs() : PERMISSION_TIMEOUT_MS;
     await sessionInteractionService.createHostedPermissionInteraction({
       userId: params.userId,
       tenantId: params.tenantId,
@@ -258,16 +301,18 @@ export class HostedRunner {
         kind: 'other',
         rawInput: params.rawInput,
       },
-      timeoutMs: PERMISSION_TIMEOUT_MS,
+      timeoutMs: permTimeoutMs,
     });
 
-    await publish('session_interaction', {
-      userId: params.userId,
-      sessionId: params.sessionId,
-      interactionId,
-      kind: 'PERMISSION',
-      status: 'PENDING',
-    }).catch(() => undefined);
+    sessionSSEService.pushToUser(params.userId, {
+      type: 'session_interaction',
+      data: {
+        sessionId: params.sessionId,
+        interactionId,
+        kind: 'PERMISSION',
+        status: 'PENDING',
+      },
+    });
 
     return new Promise((resolve) => {
       let settled = false;
@@ -317,11 +362,12 @@ export class HostedRunner {
 
       const timeoutTimer = setTimeout(() => {
         void finish('TIMEOUT');
-      }, PERMISSION_TIMEOUT_MS);
+      }, permTimeoutMs);
     });
   }
 
   private async runWithToolTimeout<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    const toolTimeoutMs = this.deps.toolTimeoutMs ? this.deps.toolTimeoutMs() : HOSTED_TOOL_TIMEOUT_MS;
     if (signal.aborted) {
       const err = new Error('aborted');
       err.name = 'AbortError';
@@ -330,7 +376,7 @@ export class HostedRunner {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         reject(new Error('tool execution timed out'));
-      }, HOSTED_TOOL_TIMEOUT_MS);
+      }, toolTimeoutMs);
       const onAbort = () => {
         clearTimeout(timer);
         const err = new Error('aborted');
@@ -417,6 +463,7 @@ export class HostedRunner {
     let billingApiKeyId: string | null = null;
     let shouldAutoDistill = false;
     let autoDistillEnabled = false;
+    let authRetried = false;
 
     try {
       await publish('session:status', {
@@ -427,8 +474,36 @@ export class HostedRunner {
 
       log.info({ sessionId, botId, turnId }, 'hosted.turn.start');
 
-      const bot = await Bot.findById(botId).lean();
-      if (!bot) {
+      const wsResolver =
+        this.deps.workspaceResolver ??
+        ((uid: string, wsId: string) =>
+          resolveWorkspaceContext(
+            { id: uid, email: '', name: '', role: 'user', tenantId } as never,
+            wsId,
+          ));
+      const ws = await wsResolver(effectiveUserId, workspaceId);
+      const userDoc = (await User.findById(effectiveUserId)
+        .select('username displayName name email')
+        .lean()
+        .catch(() => null)) as { displayName?: string; name?: string; username?: string; email?: string } | null;
+      const authUser = {
+        id: effectiveUserId,
+        tenantId: ws.tenantId,
+        name: userDoc?.displayName || userDoc?.name || userDoc?.username || userDoc?.email || '用户',
+      };
+
+      const ctxLoaded = await runWithRequestAuth({ user: authUser, workspace: ws }, () =>
+        runWithWorkspace(ws, async () => {
+          const loadedBot = await Bot.findById(botId).lean();
+          if (!loadedBot) return null;
+          const loadedModel = await resolveBotModel(
+            loadedBot.defaultModelId ? String(loadedBot.defaultModelId) : null,
+          );
+          const loadedMemory = await WorkspaceBotMemory.findOne({ botId: loadedBot._id }).lean();
+          return { loadedBot, loadedModel, loadedMemory };
+        }),
+      );
+      if (!ctxLoaded) {
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:error:${turnId}`,
@@ -437,6 +512,7 @@ export class HostedRunner {
         });
         return;
       }
+      const { loadedBot: bot, loadedModel: resolvedModel, loadedMemory: memoryDoc } = ctxLoaded;
       autoDistillEnabled = Boolean(bot.autoDistillMemory);
 
       const baseUrl = this.deps.baseUrl ? this.deps.baseUrl() : config.cloudHostModelBaseUrl;
@@ -450,8 +526,6 @@ export class HostedRunner {
         return;
       }
 
-      const resolvedModel = await resolveBotModel(bot.defaultModelId ? String(bot.defaultModelId) : null);
-      const memoryDoc = await WorkspaceBotMemory.findOne({ botId: bot._id }).lean();
       const systemPrompt = assembleBotContext({
         name: bot.name,
         description: bot.description,
@@ -511,7 +585,7 @@ export class HostedRunner {
         sessionId,
       });
       billingApiKeyId = keyResult.apiKey.id;
-      const apiKeySecret = keyResult.secret;
+      let apiKeySecret = keyResult.secret;
 
       const assistantMsgId = `hosted:assistant:${turnId}`;
       let accumulatedText = '';
@@ -532,28 +606,53 @@ export class HostedRunner {
           usage: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
         } | null = null;
 
-        for await (const evt of llm.streamChatCompletion({
-          baseUrl,
-          apiKey: apiKeySecret,
-          model: resolvedModel.name,
-          messages,
-          tools: openAiTools,
-          toolChoice: 'auto',
-          signal: abortController.signal,
-          timeoutMs: HOSTED_TURN_TIMEOUT_MS,
-          maxRetries: 0,
-        })) {
-          if (evt.type === 'text_delta') {
-            stepText += evt.delta;
-            accumulatedText += evt.delta;
-            await this.upsertMessage({
-              sessionId,
-              messageId: assistantMsgId,
-              type: 'text',
-              content: { type: 'text', text: accumulatedText },
-            });
-          } else if (evt.type === 'done') {
-            doneEvent = evt;
+        while (true) {
+          try {
+            for await (const evt of llm.streamChatCompletion({
+              baseUrl,
+              apiKey: apiKeySecret,
+              model: resolvedModel.name,
+              messages,
+              tools: openAiTools,
+              toolChoice: 'auto',
+              signal: abortController.signal,
+              timeoutMs: HOSTED_TURN_TIMEOUT_MS,
+              maxRetries: 0,
+            })) {
+              if (evt.type === 'text_delta') {
+                stepText += evt.delta;
+                accumulatedText += evt.delta;
+                await this.upsertMessage({
+                  sessionId,
+                  messageId: assistantMsgId,
+                  type: 'text',
+                  content: { type: 'text', text: accumulatedText },
+                });
+              } else if (evt.type === 'done') {
+                doneEvent = evt;
+              }
+            }
+            break;
+          } catch (streamErr) {
+            if (!authRetried && !stepText && isUnauthorizedError(streamErr)) {
+              authRetried = true;
+              log.warn({ sessionId, botId, turnId }, 'hosted.turn.key_401_remint');
+              if (billingApiKeyId) {
+                await billing.revokeApiKeyById(billingApiKeyId).catch(() => undefined);
+                billingApiKeyId = null;
+              }
+              const freshKey = await billing.createSessionApiKey({
+                accountId: account.id,
+                ownerType: 'tenant',
+                ownerId: tenantId,
+                name: `bot:${botId}:${sessionId}`.slice(0, 64),
+                sessionId,
+              });
+              billingApiKeyId = freshKey.apiKey.id;
+              apiKeySecret = freshKey.secret;
+              continue;
+            }
+            throw streamErr;
           }
         }
 
@@ -639,19 +738,28 @@ export class HostedRunner {
                 message: approval === 'TIMEOUT' ? 'approval timed out' : 'approval denied',
               };
             } else {
-              toolResult = await this.runWithToolTimeout(
-                () =>
-                  registry.executeTool(tools, tc.function.name, parsedArgs, {
-                    initiatorUserId: effectiveUserId,
-                    workspaceId,
-                    sessionId,
-                    botId,
-                    scope: 'WORKSPACE',
-                    runtimeMode: 'HOSTED',
-                    signal: abortController.signal,
-                  }),
-                abortController.signal,
-              );
+              try {
+                toolResult = await this.runWithToolTimeout(
+                  () =>
+                    registry.executeTool(tools, tc.function.name, parsedArgs, {
+                      initiatorUserId: effectiveUserId,
+                      workspaceId,
+                      sessionId,
+                      botId,
+                      scope: 'WORKSPACE',
+                      runtimeMode: 'HOSTED',
+                      signal: abortController.signal,
+                    }),
+                  abortController.signal,
+                );
+              } catch (err) {
+                if (isAbortError(err)) throw err;
+                toolResult = {
+                  isError: true,
+                  code: 'TOOL_TIMEOUT',
+                  message: err instanceof Error ? err.message : 'tool execution failed',
+                };
+              }
             }
           } else {
             try {
@@ -756,21 +864,23 @@ export class HostedRunner {
         await billing.revokeApiKeyById(billingApiKeyId).catch(() => undefined);
       }
 
-      await runWithSessionStoreContext(workspaceId, () =>
+      const reverted = await runWithSessionStoreContext(workspaceId, () =>
         Session.updateOne(
           { _id: sessionId, runtimeKind: 'HOSTED_TOOL_LOOP', status: 'running' },
           { $set: { status: 'idling' } },
         ),
-      ).catch(() => undefined);
+      ).catch(() => null);
 
       await this.releaseTurnLock(sessionId, lockToken);
 
-      await publish('session:status', {
-        sessionId,
-        status: 'idling',
-        promptCompleted: true,
-        statusSeq: this.nextStatusSeq(),
-      }).catch(() => undefined);
+      if (reverted && reverted.modifiedCount > 0) {
+        await publish('session:status', {
+          sessionId,
+          status: 'idling',
+          promptCompleted: true,
+          statusSeq: this.nextStatusSeq(),
+        }).catch(() => undefined);
+      }
 
       log.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.end');
 

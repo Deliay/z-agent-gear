@@ -12,7 +12,8 @@ import { handleAdminPlatformMcpRequest } from '../workflow/admin-tools.js';
 import { handleWorkgroupToolsMcpRequest } from '../workgroup/tool-handlers.js';
 import { handleCloudHostToolRequest } from '../cloud-host-tools.js';
 import { handleValutToolsMcpRequest } from '../valut-tools.js';
-import { handleCustomToolsMcpRequest } from '../custom-tools-mcp.js';
+import { handleCustomToolsMcpRequest, resolveExposedName } from '../custom-tools-mcp.js';
+import { customToolService } from '../custom-tool-service.js';
 import {
   BOT_MEMORY_TOOL_DEFINITIONS,
   handleBotMemoryToolsMcpRequest,
@@ -55,13 +56,13 @@ export interface BotRegisteredTool {
 
 export type BotToolGroupProvider = (ctx: BotToolExecutionContext) => Promise<BotRegisteredTool[]>;
 
-const READ_ONLY_CONTROL_PLANE_TOOLS = new Set([
+export const READ_ONLY_CONTROL_PLANE_TOOLS = new Set([
   'list_workspaces',
   'list_controllers',
   'list_sessions',
   'get_session_summary',
   'list_workflows',
-  'get_workflow_instance',
+  'get_workflow_run',
   'list_workgroups',
 ]);
 
@@ -87,14 +88,33 @@ const WRITE_TOOL_NAME_PATTERNS = [
   /fail/i,
   /resume/i,
   /move/i,
+  /instantiate/i,
 ];
+
+const EXPLICIT_WRITE_TOOLS = new Set([
+  'instantiateWorkflowFromTemplate',
+  'instantiateWorkflowFromConfigured',
+  'instantiateWorkflowFromContent',
+  'createWorkflowTemplate',
+  'deleteWorkflowTemplate',
+  'createConfiguredWorkflow',
+  'deleteConfiguredWorkflow',
+  'knowledge_base_create',
+  'knowledge_base_document_update',
+  'knowledge_base_document_delete',
+  'workload_install',
+  'workgroup_create',
+]);
+
+const READ_ONLY_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 function inferWriteFlag(name: string): boolean {
   if (READ_ONLY_CONTROL_PLANE_TOOLS.has(name)) return false;
+  if (EXPLICIT_WRITE_TOOLS.has(name)) return true;
   return WRITE_TOOL_NAME_PATTERNS.some((re) => re.test(name));
 }
 
-function zodSchemaToJsonSchema(raw: unknown): Record<string, unknown> {
+export function zodSchemaToJsonSchema(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object') return { type: 'object', properties: {} };
   if ('type' in raw && (raw as { type?: unknown }).type === 'object' && 'properties' in raw) {
     return raw as Record<string, unknown>;
@@ -262,9 +282,23 @@ export class BotToolRegistry {
     this.providers.set('valut', (ctx) =>
       loadMcpGroupTools('valut', handleValutToolsMcpRequest, ctx),
     );
-    this.providers.set('custom_tools', (ctx) =>
-      loadMcpGroupTools('custom_tools', handleCustomToolsMcpRequest, ctx),
-    );
+    this.providers.set('custom_tools', async (ctx) => {
+      const [tools, entries] = await Promise.all([
+        loadMcpGroupTools('custom_tools', handleCustomToolsMcpRequest, ctx),
+        customToolService.listForMcp().catch(() => []),
+      ]);
+      const writeByExposedName = new Map<string, boolean>();
+      for (const entry of entries) {
+        const exposedName = resolveExposedName(entry);
+        const method = entry.http?.method ? String(entry.http.method).toUpperCase() : '';
+        const isWrite = entry.type === 'http' && (!method || !READ_ONLY_HTTP_METHODS.has(method));
+        writeByExposedName.set(exposedName, isWrite);
+      }
+      return tools.map((tool) => ({
+        ...tool,
+        write: writeByExposedName.get(tool.name) ?? true,
+      }));
+    });
     this.providers.set('bot_memory', async (ctx) => {
       if (ctx.scope !== 'WORKSPACE' || ctx.runtimeMode !== 'HOSTED') return [];
       return BOT_MEMORY_TOOL_DEFINITIONS.map((def) => ({

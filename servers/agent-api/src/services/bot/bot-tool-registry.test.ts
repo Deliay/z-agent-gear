@@ -8,8 +8,10 @@ vi.mock('../../models/user.js', () => ({
     }),
   },
 }));
-import { BotToolRegistry } from './bot-tool-registry.js';
-import type { WorkspaceContext } from '../workspace-context.js';
+import { BotToolRegistry, READ_ONLY_CONTROL_PLANE_TOOLS } from './bot-tool-registry.js';
+import { handleBotControlPlaneToolsMcpRequest } from './bot-control-plane-tools.js';
+import { customToolService } from '../custom-tool-service.js';
+import { runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
 
 const baseWs: WorkspaceContext = {
   id: '507f1f77bcf86cd7994390b1',
@@ -131,5 +133,100 @@ describe('BotToolRegistry', () => {
     const res = await registry.executeTool(tools, 'ext_create', { a: 1 }, ctx);
     expect(res.isError).toBe(false);
     expect(res.output).toEqual({ created: true });
+  });
+
+  it('marks get_workflow_run read-only and exposes full inputSchema + readOnly denial in bot-control-plane-tools', async () => {
+    expect(READ_ONLY_CONTROL_PLANE_TOOLS.has('get_workflow_run')).toBe(true);
+    expect(READ_ONLY_CONTROL_PLANE_TOOLS.has('get_workflow_instance')).toBe(false);
+
+    const listResp = await handleBotControlPlaneToolsMcpRequest(
+      { userId: '507f1f77bcf86cd7994390c1', sessionId: 's1' },
+      { method: 'tools/list' },
+    );
+    const listed = (listResp.result as { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }> }).tools;
+    const createSessTool = listed.find((t) => t.name === 'create_session');
+    expect(createSessTool).toBeDefined();
+    expect(Object.keys(createSessTool!.inputSchema.properties).length).toBeGreaterThan(0);
+
+    const denied = await runWithWorkspace(baseWs, () =>
+      handleBotControlPlaneToolsMcpRequest(
+        { userId: '507f1f77bcf86cd7994390c1', sessionId: 's1' },
+        { method: 'tools/call', params: { name: 'create_session', arguments: {} } },
+      ),
+    );
+    expect(denied.error).toEqual({
+      code: 'READ_ONLY_WORKSPACE',
+      message: 'global workspace is read-only',
+    });
+  });
+
+  it('marks instantiateWorkflow* as write:true and uses HTTP method for custom_tools aliases', async () => {
+    registry.setWorkspaceResolver(async () => baseWs);
+    const ctx = {
+      initiatorUserId: '507f1f77bcf86cd7994390c1',
+      workspaceId: baseWs.id,
+      sessionId: 's1',
+      botId: 'b1',
+      scope: 'WORKSPACE' as const,
+      runtimeMode: 'HOSTED' as const,
+    };
+
+    const controlPlaneTools = await registry.resolveToolsForBot(['control_plane'], ctx);
+    const wfRun = controlPlaneTools.find((t) => t.name === 'get_workflow_run');
+    expect(wfRun?.write).toBe(false);
+
+    const adminTools = await registry.resolveToolsForBot(['workflow_admin'], ctx);
+    for (const name of [
+      'instantiateWorkflowFromTemplate',
+      'instantiateWorkflowFromConfigured',
+      'instantiateWorkflowFromContent',
+    ]) {
+      expect(adminTools.find((t) => t.name === name)?.write).toBe(true);
+    }
+
+    const listSpy = vi.spyOn(customToolService, 'listForMcp').mockResolvedValue([
+      {
+        id: 'tool-0001-1111aaaa',
+        name: '读取别名',
+        description: null,
+        type: 'http',
+        args: [],
+        prompt: null,
+        http: { method: 'GET' },
+        workspaceId: baseWs.id,
+        createdBy: ctx.initiatorUserId,
+      },
+      {
+        id: 'tool-0002-2222bbbb',
+        name: '写入别名',
+        description: null,
+        type: 'http',
+        args: [],
+        prompt: null,
+        http: { method: 'POST' },
+        workspaceId: baseWs.id,
+        createdBy: ctx.initiatorUserId,
+      },
+      {
+        id: 'tool-0003-3333cccc',
+        name: 'safe_prompt',
+        description: null,
+        type: 'prompt',
+        args: [],
+        prompt: [],
+        http: null,
+        workspaceId: baseWs.id,
+        createdBy: ctx.initiatorUserId,
+      },
+    ] as never);
+    try {
+      const customTools = await registry.resolveToolsForBot(['custom_tools'], ctx);
+      const byName = new Map(customTools.map((t) => [t.name, t.write]));
+      expect(byName.get('ct-1111aaaa')).toBe(false);
+      expect(byName.get('ct-2222bbbb')).toBe(true);
+      expect(byName.get('safe_prompt')).toBe(false);
+    } finally {
+      listSpy.mockRestore();
+    }
   });
 });

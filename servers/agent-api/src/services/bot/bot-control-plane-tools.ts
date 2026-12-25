@@ -5,6 +5,7 @@ import {
   getControlPlaneToolDefinitions,
 } from '../control-plane-mcp/tools.js';
 import { BOT_CONTROL_PLANE_TOOLS_SERVER_NAME } from '../platform-mcp-servers.js';
+import { READ_ONLY_CONTROL_PLANE_TOOLS, zodSchemaToJsonSchema } from './bot-tool-registry.js';
 
 export { BOT_CONTROL_PLANE_TOOLS_SERVER_NAME };
 
@@ -68,7 +69,7 @@ export async function handleBotControlPlaneToolsMcpRequest(
           tools: defs.map((tool) => ({
             name: tool.name,
             description: tool.description,
-            inputSchema: { type: 'object', properties: {} },
+            inputSchema: zodSchemaToJsonSchema(tool.inputSchema),
           })),
         },
       };
@@ -80,6 +81,9 @@ export async function handleBotControlPlaneToolsMcpRequest(
       const ws = getWorkspaceContext();
       if (!ws) {
         return { error: { code: 'WORKSPACE_NOT_FOUND', message: 'workspace not found' } };
+      }
+      if (ws.readOnly && !READ_ONLY_CONTROL_PLANE_TOOLS.has(toolName)) {
+        return { error: { code: 'READ_ONLY_WORKSPACE', message: 'global workspace is read-only' } };
       }
       const outcome = await executeControlPlaneToolInProcess(
         {

@@ -1226,8 +1226,13 @@ export class SessionService {
       _id: sourceSessionId,
       ...actorFilter(userId),
     }).lean()) as Record<string, unknown> | null;
-    if (!source) {
+    if (!source || !isBotSessionOwnedBy(source, userId)) {
       throw new GraphQLError('Session not found');
+    }
+    if (normalizeSessionRuntimeKind(source.runtimeKind as string | null) === 'HOSTED_TOOL_LOOP') {
+      throw new GraphQLError('FORK_SOURCE_UNAVAILABLE', {
+        extensions: { code: 'FORK_SOURCE_UNAVAILABLE' },
+      });
     }
 
     const readOnlyReason = await this.resolveSessionReadOnlyReason(source, userId);
@@ -2350,8 +2355,11 @@ export class SessionService {
 
   async getSessionTerminals(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new Error('Session not found');
+    }
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      return [];
     }
     const terminals = await SessionTerminal.find({ sessionId })
       .sort({ createdAt: 1 })
@@ -2374,8 +2382,11 @@ export class SessionService {
     terminal: Record<string, unknown> | null;
   }> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new Error('Session not found');
+    }
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      return this.cancelTerminalFailure('TERMINAL_NOT_FOUND', 'terminal not available for hosted session', null);
     }
     await this.assertControllerWritable(session, userId);
 

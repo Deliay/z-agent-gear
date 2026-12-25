@@ -3,11 +3,25 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { CloudHost, normalizeCloudHostEverReady } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
 import { CloudStorage } from '../models/cloud-storage.js';
+import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { billingClient } from './billing-client.js';
-import { cloudControllerClient } from './cloud-controller-client.js';
+import {
+  cloudControllerClient,
+  type StartHarnessInput,
+  type StartHarnessStorageInput,
+} from './cloud-controller-client.js';
 import { controllerKeyService } from './controller-key.js';
 import { cloudStorageService } from './cloud-storage-service.js';
-import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
+import { cloudWorkloadReader, toHarnessSpec, type HarnessPreset } from './cloud-workload-reader.js';
+import { cloudWorkloadCatalog } from './cloud-workload-catalog.js';
+import { resolveCreateWorkloadPlan } from './cloud-host-workload-plan.js';
+import { DistributedKeyedMutex } from './distributed-keyed-mutex.js';
+import {
+  assembleStartHarnessInput,
+  buildStartHarnessSecrets,
+  buildStartHarnessStoragePayload,
+} from './cloud-host/start-payload.js';
+import { resolveAgentGearMinVersion, type Doc, type KeyedMutexLike } from './cloud-host/shared.js';
 import { BOT_ERRORS, createBotError } from './bot/bot-errors.js';
 
 const log = rootLogger.child({ component: 'cloud-host-wake' });
@@ -25,19 +39,27 @@ export interface CloudHostWakeDeps {
   billing?: typeof billingClient;
   keyService?: typeof controllerKeyService;
   storageService?: typeof cloudStorageService;
+  workloadReader?: typeof cloudWorkloadReader;
+  catalog?: typeof cloudWorkloadCatalog;
+  hostMutex?: KeyedMutexLike;
+  buildSecrets?: typeof buildStartHarnessSecrets;
+  ttlSeconds?: number;
   timeoutMs?: () => number;
 }
 
 export class CloudHostWakeService {
-  private deps: CloudHostWakeDeps;
+  private readonly deps: CloudHostWakeDeps;
+  private readonly hostMutex: KeyedMutexLike;
 
   constructor(deps: CloudHostWakeDeps = {}) {
     this.deps = deps;
+    this.hostMutex = deps.hostMutex ?? new DistributedKeyedMutex();
   }
 
   /**
    * 唤醒休眠云电脑（复用同一 CloudHost 行 / controllerId / workingDirectoryId，
    * 不二次收取 cloud_host.create 创建费）。
+   * 持 `cloud-host:host:${cloudHostId}` 锁完成 CAS + 拉起容器，轮询在锁外进行以允许回调落库。
    */
   async wakeAndWait(params: {
     cloudHostId: string;
@@ -48,58 +70,63 @@ export class CloudHostWakeService {
     const billing = this.deps.billing ?? billingClient;
     const keyService = this.deps.keyService ?? controllerKeyService;
     const storageService = this.deps.storageService ?? cloudStorageService;
+    const workloadReader = this.deps.workloadReader ?? cloudWorkloadReader;
+    const catalog = this.deps.catalog ?? cloudWorkloadCatalog;
+    const buildSecrets = this.deps.buildSecrets ?? buildStartHarnessSecrets;
+    const ttlSeconds = this.deps.ttlSeconds ?? config.harnessContainerTtlSeconds;
     const timeoutMs =
       params.timeoutMs ?? (this.deps.timeoutMs ? this.deps.timeoutMs() : config.botCloudHostWakeTimeoutMs);
 
-    const existing = await CloudHost.findOne({ _id: params.cloudHostId, deletedAt: null }).lean();
-    if (!existing) {
-      throw createBotError(BOT_ERRORS.cloudHostWakeFailed);
-    }
-
-    if (existing.status === 'STOPPING' || existing.status === 'FAILED') {
-      throw createBotError(BOT_ERRORS.cloudHostWakeFailed);
-    }
-
-    if (existing.status === 'RUNNING') {
-      const ctrl = await Controller.findById(existing.controllerId).select('status').lean();
-      if (ctrl?.status === 'online') {
-        return {
-          cloudHostId: String(existing._id),
-          controllerId: String(existing.controllerId),
-          status: 'RUNNING',
-        };
-      }
-      return this.waitForRunning(String(existing._id), String(existing.controllerId), timeoutMs);
-    }
-
-    // 仅当 STOPPED 时执行 CAS 唤醒；若已被并发请求推到 STARTING 则直接等待
-    if (existing.status === 'STOPPED') {
-      let wakeStorageFrom: 'IDLE' | 'ARCHIVED' | null = null;
-      if (existing.storageId) {
-        const storage = await CloudStorage.findById(existing.storageId).select('status').lean();
-        if (storage?.status === 'IDLE' || storage?.status === 'ARCHIVED') {
-          wakeStorageFrom = storage.status;
+    const immediate = await this.hostMutex.runExclusive(
+      `cloud-host:host:${params.cloudHostId}`,
+      async (): Promise<{ controllerId: string; alreadyReady: boolean }> => {
+        const existing = await CloudHost.findOne({ _id: params.cloudHostId, deletedAt: null }).lean();
+        if (!existing) {
+          throw createBotError(BOT_ERRORS.cloudHostWakeFailed);
         }
-      }
+        if (existing.status === 'STOPPING' || existing.status === 'FAILED') {
+          throw createBotError(BOT_ERRORS.cloudHostWakeFailed);
+        }
 
-      const cas = await CloudHost.findOneAndUpdate(
-        { _id: existing._id, deletedAt: null, status: 'STOPPED' },
-        {
-          $set: {
-            status: 'STARTING',
-            wakeStartedAt: new Date(),
-            stoppedAt: null,
-            failureReason: null,
-            readyAt: null,
-            everReady: normalizeCloudHostEverReady(existing),
-            wakeStorageFrom,
+        const controllerId = String(existing.controllerId);
+        if (existing.status === 'RUNNING') {
+          const ctrl = await Controller.findById(controllerId).select('status').lean();
+          return { controllerId, alreadyReady: ctrl?.status === 'online' };
+        }
+        if (existing.status === 'STARTING') {
+          return { controllerId, alreadyReady: false };
+        }
+
+        // status === 'STOPPED'：CAS 切到 STARTING 并复用同一 CloudHost / controllerId
+        let wakeStorageFrom: 'IDLE' | 'ARCHIVED' | null = null;
+        if (existing.storageId) {
+          const storage = await CloudStorage.findById(existing.storageId).select('status').lean();
+          if (storage?.status === 'IDLE' || storage?.status === 'ARCHIVED') {
+            wakeStorageFrom = storage.status;
+          }
+        }
+
+        const cas = await CloudHost.findOneAndUpdate(
+          { _id: existing._id, deletedAt: null, status: 'STOPPED' },
+          {
+            $set: {
+              status: 'STARTING',
+              wakeStartedAt: new Date(),
+              stoppedAt: null,
+              failureReason: null,
+              readyAt: null,
+              everReady: normalizeCloudHostEverReady(existing),
+              wakeStorageFrom,
+            },
+            $inc: { wakeCount: 1 },
           },
-          $inc: { wakeCount: 1 },
-        },
-        { returnDocument: 'after', lean: true },
-      );
+          { returnDocument: 'after', lean: true },
+        );
 
-      if (cas) {
+        if (!cas) {
+          return { controllerId, alreadyReady: false };
+        }
+
         log.info(
           { cloudHostId: String(cas._id), controllerId: String(cas.controllerId), wakeCount: cas.wakeCount },
           'wake.cas',
@@ -114,6 +141,7 @@ export class CloudHostWakeService {
               $set: {
                 status: 'FAILED',
                 wakeStartedAt: null,
+                wakeStorageFrom: null,
                 failureReason: 'missing spec or harness snapshot for wake',
               },
             },
@@ -122,24 +150,47 @@ export class CloudHostWakeService {
           throw createBotError(BOT_ERRORS.cloudHostWakeFailed);
         }
 
+        let modelKeyId: string | null = null;
+        let attachedStorage = false;
+        let containerStarted = false;
         try {
+          const tenantId = String(cas.tenantId);
+          const presets: HarnessPreset[] = [];
+          for (const key of harnessKeys) {
+            const found = await workloadReader.findHarnessWorkload(key, tenantId);
+            if (!found) {
+              throw new Error(`harness is not available: ${key}`);
+            }
+            presets.push(found);
+          }
+          const allStandard = await catalog.listStandardAll();
+          const workloadPlan = resolveCreateWorkloadPlan({
+            harnessPresets: presets.map((preset) => ({
+              id: preset.id,
+              paramSchema: preset.paramSchema,
+            })),
+            selectedIds: [],
+            standardCatalog: allStandard,
+          });
+          const harnessSpecs = presets.map(toHarnessSpec);
+
           const rotated = await keyService.rotateForCloudHostWake(String(cas.controllerId), params.userId);
           if (!rotated) {
             throw new Error('controller key rotation failed');
           }
           log.info({ cloudHostId: String(cas._id), controllerId: String(cas.controllerId) }, 'wake.key_rotated');
 
-          const tenantId = String(cas.tenantId);
           const account = await billing.getOrCreateAccount('tenant', tenantId);
           const modelKey = await billing.createCloudHostApiKey({
             accountId: account.id,
             ownerType: 'tenant',
             ownerId: tenantId,
             cloudHostId: String(cas._id),
-            name: `cloud-host:${String(cas._id)}`.slice(0, 64),
+            name: `cloud-host:${String(cas.name || cas._id)}`.slice(0, 64),
           });
+          modelKeyId = modelKey.apiKey.id;
 
-          let storagePayload: Record<string, unknown> | undefined;
+          let storagePayload: StartHarnessStorageInput | undefined;
           if (cas.storageId) {
             const attached = await storageService.attachStorage({
               storageId: String(cas.storageId),
@@ -148,61 +199,106 @@ export class CloudHostWakeService {
               controllerId: String(cas.controllerId),
             });
             if (attached?.storage) {
-              storagePayload = {
-                id: String(cas.storageId),
-                pvcName: (attached.storage as { pvcName?: string }).pvcName,
-              };
+              attachedStorage = true;
+              storagePayload = buildStartHarnessStoragePayload(
+                attached.storage as Doc,
+                attached.fromStatus,
+              );
             }
           }
 
-          const started = await controllerClient.startHarness({
-            hostId: String(cas._id),
+          const secrets = await buildSecrets({
             hostKey: rotated.rawKey,
-            userId: String(cas.userId),
-            controllerEndpoint: config.controllerApiInternalEndpoint,
-            modelBaseUrl: config.cloudHostModelBaseUrl,
             modelApiKey: modelKey.secret,
-            harnessKeys,
-            ...(storagePayload ? { storage: storagePayload } : {}),
-            spec: {
-              cpu: cas.specCpu,
-              memoryGi: cas.specMemoryGi,
-              ephemeralStorageGi: cas.specEphemeralStorageGi,
-            },
-          } as never);
+          });
 
-          const containerId = (started as { containerId?: string })?.containerId;
-          if (containerId) {
-            await CloudHost.updateOne({ _id: cas._id }, { $set: { containerId } });
-            if (cas.storageId) {
-              await storageService.recordContainer(String(cas.storageId), String(cas._id), containerId).catch(() => undefined);
-            }
+          const startInput: StartHarnessInput = assembleStartHarnessInput({
+            input: {
+              hostId: String(cas._id),
+              controllerId: String(cas.controllerId),
+              controllerKeyId: String(rotated.key.id ?? cas.keyId),
+              containerApiKeyId: modelKeyId,
+              userId: String(cas.userId),
+              tenantId,
+              workspaceId: cas.resourceWorkspaceId ? String(cas.resourceWorkspaceId) : null,
+              hostName: String(cas.name),
+              harnessTypes: harnessKeys,
+              harnessSpecs,
+              expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+              billingAccountId: account.id,
+              agentGearMinVersion: resolveAgentGearMinVersion(harnessKeys),
+              workloadPlan,
+              spec: {
+                id: cas.specId ? String(cas.specId) : String(cas._id),
+                name: cas.specName ? String(cas.specName) : 'custom',
+                cpu: Number(cas.specCpu),
+                memoryGi: Number(cas.specMemoryGi),
+                ephemeralStorageGi: Number(cas.specEphemeralStorageGi ?? 0),
+              },
+            },
+            storage: storagePayload,
+            secrets,
+          });
+
+          const started = await controllerClient.startHarness(startInput);
+          containerStarted = true;
+
+          await CloudHost.updateOne({ _id: cas._id }, { $set: { containerId: started.id } });
+          if (cas.storageId && attachedStorage) {
+            await storageService
+              .recordContainer(String(cas.storageId), String(cas._id), started.id)
+              .catch(() => undefined);
+            await storageService
+              .markAttached(String(cas.storageId), String(cas._id))
+              .catch(() => undefined);
           }
-          log.info({ cloudHostId: String(cas._id), controllerId: String(cas.controllerId) }, 'wake.container_started');
+          log.info(
+            { cloudHostId: String(cas._id), controllerId: String(cas.controllerId), containerId: started.id },
+            'wake.container_started',
+          );
+          return { controllerId: String(cas.controllerId), alreadyReady: false };
         } catch (err) {
+          if (modelKeyId && !containerStarted) {
+            await billing.revokeApiKeyById(modelKeyId).catch(() => undefined);
+          }
+          if (cas.storageId && (attachedStorage || wakeStorageFrom)) {
+            const released = await storageService
+              .releaseStorage(String(cas.storageId), String(cas._id))
+              .catch(() => null);
+            if (!released && wakeStorageFrom === 'IDLE') {
+              await storageService
+                .detachToIdle(String(cas.storageId), String(cas._id))
+                .catch(() => undefined);
+            }
+            log.info({ cloudHostId: String(cas._id), wakeStorageFrom }, 'wake.storage_rollback');
+          }
           await CloudHost.updateOne(
             { _id: cas._id },
             {
               $set: {
                 status: 'FAILED',
                 wakeStartedAt: null,
+                wakeStorageFrom: null,
                 failureReason: err instanceof Error ? err.message : 'wake start failed',
               },
             },
           ).catch(() => undefined);
-          if (cas.storageId && wakeStorageFrom) {
-            if (wakeStorageFrom === 'IDLE') {
-              await storageService.detachToIdle(String(cas.storageId), String(cas._id)).catch(() => undefined);
-            }
-            log.info({ cloudHostId: String(cas._id), wakeStorageFrom }, 'wake.storage_rollback');
-          }
           log.error({ err, cloudHostId: String(cas._id) }, 'wake.failed');
           throw createBotError(BOT_ERRORS.cloudHostWakeFailed);
         }
-      }
+      },
+      { lockKey: `cloud-host:host:${params.cloudHostId}` },
+    );
+
+    if (immediate.alreadyReady) {
+      return {
+        cloudHostId: params.cloudHostId,
+        controllerId: immediate.controllerId,
+        status: 'RUNNING',
+      };
     }
 
-    return this.waitForRunning(String(existing._id), String(existing.controllerId), timeoutMs);
+    return this.waitForRunning(params.cloudHostId, immediate.controllerId, timeoutMs);
   }
 
   private async waitForRunning(

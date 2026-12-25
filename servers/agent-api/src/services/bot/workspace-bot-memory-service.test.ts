@@ -184,5 +184,12 @@ describe('WorkspaceBotMemoryService', () => {
         }),
       ).rejects.toThrow('global workspace is read-only');
     });
+
+    await expect(workspaceBotMemoryService.getMemory(String(wsBot._id))).rejects.toThrow(
+      'workspace not found',
+    );
+    await expect(workspaceBotMemoryService.getEvents(String(wsBot._id))).rejects.toThrow(
+      'workspace not found',
+    );
   });
 });

@@ -11,6 +11,7 @@ import { resolveWorkspaceContext } from '../../middleware/auth.js';
 import {
   assertWorkspaceWritable,
   getWorkspaceContext,
+  runWithRequestAuth,
   runWithWorkspace,
 } from '../workspace-context.js';
 import { BOT_ERRORS, createBotError, PROJECT_MEMORY_NOTICE } from './bot-errors.js';
@@ -377,7 +378,18 @@ export class BotDistillService {
       return false;
     }
 
-    return runWithWorkspace(ws, async () => {
+    const userDoc = (await User.findById(params.userId)
+      .select('username displayName name email')
+      .lean()
+      .catch(() => null)) as { displayName?: string; name?: string; username?: string; email?: string } | null;
+    const authUser = {
+      id: params.userId,
+      tenantId: ws.tenantId,
+      name: userDoc?.displayName || userDoc?.name || userDoc?.username || userDoc?.email || '用户',
+    };
+
+    return runWithRequestAuth({ user: authUser, workspace: ws }, () =>
+      runWithWorkspace(ws, async () => {
       const bot = await Bot.findById(params.botId).lean();
       if (!bot || !bot.autoDistillMemory) return false;
 
@@ -424,7 +436,8 @@ export class BotDistillService {
       );
       log.info({ botId: params.botId, sessionId: params.sessionId, target: 'PROJECT' }, 'distill.auto');
       return true;
-    });
+    }),
+    );
   }
 }
 
