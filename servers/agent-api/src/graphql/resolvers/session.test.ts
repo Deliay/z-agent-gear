@@ -47,6 +47,7 @@ const gitChangesMock = vi.hoisted(() => ({
   status: vi.fn(),
   diff: vi.fn(),
   getPullRequest: vi.fn(),
+  resolveSessionPullRequestContext: vi.fn(),
   stage: vi.fn(),
   commit: vi.fn(),
   push: vi.fn(),
@@ -151,7 +152,27 @@ vi.mock('../../services/session-queue-steering.js', () => ({
   },
 }));
 
+const trackerMock = vi.hoisted(() => ({
+  repoPullRequestDetailForSession: vi.fn(),
+}));
+vi.mock('../../services/github-tracker-service.js', () => ({
+  githubTrackerService: trackerMock,
+}));
+const issueSessionMock = vi.hoisted(() => ({
+  createSessionFromIssue: vi.fn(),
+}));
+vi.mock('../../services/github-issue-session.js', () => ({
+  githubIssueSessionService: issueSessionMock,
+}));
+const prFeedbackMock = vi.hoisted(() => ({
+  dispatchPrFeedbackToSession: vi.fn(),
+}));
+vi.mock('../../services/pr-feedback-dispatch.js', () => ({
+  prFeedbackDispatchService: prFeedbackMock,
+}));
+
 import { sessionResolvers } from './session.js';
+import { GitHubTrackerError } from '../../services/github-tracker-errors.js';
 import { workingDirectoryResolvers } from './working-directory.js';
 import { GitChangesError } from '../../services/git-changes-service.js';
 import { checkpointService } from '../../services/checkpoint-service.js';
@@ -1281,5 +1302,183 @@ describe('submitSessionReview 错误映射（T-RLH30）', () => {
       'Review not found or already resolved',
     );
     expect((notFoundError as GraphQLError).extensions?.code).toBeUndefined();
+  });
+});
+
+describe('GitHub Tracker 会话 Query/Mutation 接线（Issue #892 / #515）', () => {
+  it('未认证统一 Not authenticated（sessionPullRequestDetails / createSessionFromIssue / dispatchPrFeedbackToSession）', async () => {
+    const empty = { currentUser: null } as unknown as AuthContext;
+    await expect(
+      sessionResolvers.Query.sessionPullRequestDetails({}, { sessionId: 's1' }, empty),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      sessionResolvers.Mutation.createSessionFromIssue({}, { input: {} as never }, empty),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      sessionResolvers.Mutation.dispatchPrFeedbackToSession(
+        {},
+        { sessionId: 's1', input: {} as never },
+        empty,
+      ),
+    ).rejects.toThrow('Not authenticated');
+  });
+
+  it('sessionPullRequestDetails：无 PR 返回 null；有 PR 复用会话上下文读取并返回详情', async () => {
+    const ctx = createContext();
+    gitChangesMock.resolveSessionPullRequestContext.mockResolvedValueOnce(null);
+    await expect(
+      sessionResolvers.Query.sessionPullRequestDetails({}, { sessionId: 's1' }, ctx),
+    ).resolves.toBeNull();
+
+    gitChangesMock.resolveSessionPullRequestContext.mockResolvedValueOnce({
+      pullRequest: { number: 42 },
+      repoFullName: 'owner/repo',
+      number: 42,
+    });
+    const detail = {
+      repoFullName: 'owner/repo',
+      source: 'GH_CLI',
+      fetchedAt: '2026-12-21T00:00:00.000Z',
+      pullRequest: { number: 42 },
+    };
+    trackerMock.repoPullRequestDetailForSession.mockResolvedValueOnce(detail);
+    await expect(
+      sessionResolvers.Query.sessionPullRequestDetails({}, { sessionId: 's1' }, ctx),
+    ).resolves.toEqual(detail);
+    expect(trackerMock.repoPullRequestDetailForSession).toHaveBeenCalledWith('user-1', {
+      sessionId: 's1',
+      repoFullName: 'owner/repo',
+      number: 42,
+    });
+  });
+
+  it('sessionPullRequestDetails 错误映射：Session not found 透传、GitHubTrackerError 带 extensions、未知错误 internal error', async () => {
+    const ctx = createContext();
+    gitChangesMock.resolveSessionPullRequestContext.mockRejectedValueOnce(new Error('Session not found'));
+    await expect(
+      sessionResolvers.Query.sessionPullRequestDetails({}, { sessionId: 'missing' }, ctx),
+    ).rejects.toThrow('Session not found');
+
+    gitChangesMock.resolveSessionPullRequestContext.mockResolvedValueOnce({
+      pullRequest: { number: 42 },
+      repoFullName: 'owner/repo',
+      number: 42,
+    });
+    trackerMock.repoPullRequestDetailForSession.mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_PR_NOT_FOUND'),
+    );
+    await expect(
+      sessionResolvers.Query.sessionPullRequestDetails({}, { sessionId: 's1' }, ctx),
+    ).rejects.toMatchObject({
+      message: 'pull request not found',
+      extensions: { code: 'GITHUB_PR_NOT_FOUND' },
+    });
+
+    gitChangesMock.resolveSessionPullRequestContext.mockResolvedValueOnce({
+      pullRequest: { number: 42 },
+      repoFullName: 'owner/repo',
+      number: 42,
+    });
+    trackerMock.repoPullRequestDetailForSession.mockRejectedValueOnce(new Error('database credentials leaked'));
+    await expect(
+      sessionResolvers.Query.sessionPullRequestDetails({}, { sessionId: 's1' }, ctx),
+    ).rejects.toMatchObject({ message: 'internal error' });
+  });
+
+  it('createSessionFromIssue：返回 payload 全字段；预检查错误映射 extensions/安全文案/未知遮蔽', async () => {
+    const ctx = createContext();
+    const payload = {
+      session: { id: 'sess-new' },
+      queuedPrompt: { id: 'qp-1', mode: 'QUEUE', status: 'PENDING' },
+      contextAccepted: true,
+      code: null,
+      error: null,
+    };
+    issueSessionMock.createSessionFromIssue.mockResolvedValueOnce(payload);
+    const input = {
+      repoFullName: 'owner/repo',
+      issueNumber: 123,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+      acpServerType: 'opencode',
+    };
+    await expect(
+      sessionResolvers.Mutation.createSessionFromIssue({}, { input }, ctx),
+    ).resolves.toEqual(payload);
+    expect(issueSessionMock.createSessionFromIssue).toHaveBeenCalledWith('user-1', input);
+
+    issueSessionMock.createSessionFromIssue.mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_REPO_NOT_AUTHORIZED'),
+    );
+    await expect(
+      sessionResolvers.Mutation.createSessionFromIssue({}, { input }, ctx),
+    ).rejects.toMatchObject({
+      message: 'repository is not authorized',
+      extensions: { code: 'GITHUB_REPO_NOT_AUTHORIZED' },
+    });
+
+    issueSessionMock.createSessionFromIssue.mockRejectedValueOnce(
+      new Error('unsupported harness type: unknown-harness'),
+    );
+    await expect(
+      sessionResolvers.Mutation.createSessionFromIssue({}, { input }, ctx),
+    ).rejects.toThrow('unsupported harness type: unknown-harness');
+
+    issueSessionMock.createSessionFromIssue.mockRejectedValueOnce(new Error('global workspace is read-only'));
+    await expect(
+      sessionResolvers.Mutation.createSessionFromIssue({}, { input }, ctx),
+    ).rejects.toThrow('global workspace is read-only');
+
+    issueSessionMock.createSessionFromIssue.mockRejectedValueOnce(new Error('internal secret'));
+    await expect(
+      sessionResolvers.Mutation.createSessionFromIssue({}, { input }, ctx),
+    ).rejects.toMatchObject({ message: 'internal error' });
+  });
+
+  it('dispatchPrFeedbackToSession：透传 QueuedPrompt、GraphQLError/逐字只读文案/未知遮蔽', async () => {
+    const ctx = createContext();
+    const input = {
+      repoFullName: 'owner/repo',
+      pullRequestNumber: 42,
+      checkRunIds: ['FAIL_1'],
+      reviewThreadIds: ['TH_1'],
+      customInstruction: 'fix',
+      deliveryMode: 'QUEUE' as const,
+    };
+    const queued = { id: 'qp-1', mode: 'QUEUE', status: 'DISPATCHING' };
+    prFeedbackMock.dispatchPrFeedbackToSession.mockResolvedValueOnce(queued);
+    await expect(
+      sessionResolvers.Mutation.dispatchPrFeedbackToSession({}, { sessionId: 's1', input }, ctx),
+    ).resolves.toEqual(queued);
+    expect(prFeedbackMock.dispatchPrFeedbackToSession).toHaveBeenCalledWith('user-1', 's1', input);
+
+    prFeedbackMock.dispatchPrFeedbackToSession.mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_FEEDBACK_STALE'),
+    );
+    await expect(
+      sessionResolvers.Mutation.dispatchPrFeedbackToSession({}, { sessionId: 's1', input }, ctx),
+    ).rejects.toMatchObject({
+      message: 'selected feedback is stale',
+      extensions: { code: 'GITHUB_FEEDBACK_STALE' },
+    });
+
+    prFeedbackMock.dispatchPrFeedbackToSession.mockRejectedValueOnce(
+      new GraphQLError('session is ended'),
+    );
+    await expect(
+      sessionResolvers.Mutation.dispatchPrFeedbackToSession({}, { sessionId: 's1', input }, ctx),
+    ).rejects.toThrow('session is ended');
+
+    prFeedbackMock.dispatchPrFeedbackToSession.mockRejectedValueOnce(
+      new GraphQLError('queue is full', { extensions: { code: 'QUEUE_FULL' } }),
+    );
+    await expect(
+      sessionResolvers.Mutation.dispatchPrFeedbackToSession({}, { sessionId: 's1', input }, ctx),
+    ).rejects.toMatchObject({ extensions: { code: 'QUEUE_FULL' } });
+
+    prFeedbackMock.dispatchPrFeedbackToSession.mockRejectedValueOnce(new Error('connection string secret'));
+    await expect(
+      sessionResolvers.Mutation.dispatchPrFeedbackToSession({}, { sessionId: 's1', input }, ctx),
+    ).rejects.toMatchObject({ message: 'internal error' });
   });
 });

@@ -16,6 +16,12 @@ vi.mock('./resource-scope-relay.js', () => ({
   },
 }));
 
+vi.mock('./github-tracker-service.js', () => ({
+  githubTrackerRelayService: {
+    handleTrackerResult: vi.fn(),
+  },
+}));
+
 const mockRedis = {
   publish: vi.fn().mockResolvedValue(1),
   lrange: vi.fn().mockResolvedValue([]),
@@ -87,6 +93,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import bcrypt from 'bcryptjs';
 import { createTestLogger } from '../observability/testing.js';
 import { resourceScopeRelayService } from './resource-scope-relay.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 
 const fixturePath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

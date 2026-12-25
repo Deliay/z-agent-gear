@@ -15,6 +15,7 @@ import { acpSessionSyncService } from './acp-session-sync.js';
 import { folderBrowserService } from './folder-browser.js';
 import { gitBrowserService } from './git-browser.js';
 import { worktreeService } from './worktree-service.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
@@ -89,9 +90,19 @@ interface SessionCommandPayload {
   toRef?: string | null;
   remote?: string;
   setUpstream?: boolean;
-  action?: 'create' | 'view';
+  action?: 'create' | 'view' | 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log';
   body?: string;
   draft?: boolean;
+  /** github:tracker 只读命令族白名单字段（Issue #892 / #515） */
+  repoFullName?: string;
+  number?: number;
+  state?: 'open' | 'closed' | 'all';
+  labels?: string[];
+  page?: number;
+  perPage?: number;
+  checkRunId?: string;
+  jobId?: string;
+  runId?: string;
   mcpEndpoint?: { token: string; serverNames: string[] };
   /** 平台模型网关 Provider 注入载荷（acp:start/acp:resume/acp:providers:sync） */
   providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
@@ -368,6 +379,24 @@ export class SessionCommandService {
         ...(command.baseBranch !== undefined ? { baseBranch: command.baseBranch } : {}),
         ...(command.draft !== undefined ? { draft: command.draft } : {}),
       });
+    } else if (command.type === 'github:tracker' && command.requestId && command.controllerId && command.path) {
+      await githubTrackerRelayService.handleTracker(
+        command.requestId,
+        command.controllerId,
+        {
+          action: command.action,
+          path: command.path,
+          repoFullName: command.repoFullName,
+          ...(command.number !== undefined ? { number: command.number } : {}),
+          ...(command.state !== undefined ? { state: command.state } : {}),
+          ...(command.labels !== undefined ? { labels: command.labels } : {}),
+          ...(command.page !== undefined ? { page: command.page } : {}),
+          ...(command.perPage !== undefined ? { perPage: command.perPage } : {}),
+          ...(command.checkRunId !== undefined ? { checkRunId: command.checkRunId } : {}),
+          ...(command.jobId !== undefined ? { jobId: command.jobId } : {}),
+          ...(command.runId !== undefined ? { runId: command.runId } : {}),
+        },
+      );
     } else if (command.type === 'git:checkpoint:preview' && command.requestId && command.controllerId && command.sessionId && command.path && command.treeSha && command.commitSha) {
       await worktreeService.handleCheckpointPreview(command.requestId, command.controllerId, {
         sessionId: command.sessionId,
