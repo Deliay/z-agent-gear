@@ -880,6 +880,13 @@ type ImportSessionResult {
 
 type CreateSessionPayload {
   session: Session!
+  # 仅 createSessionFromIssue 填充：已入队的结构化 Issue 初始任务；其余入口为 null
+  queuedPrompt: QueuedPrompt
+  # 仅 createSessionFromIssue 填充：初始任务是否成功入队；其余入口为 null
+  contextAccepted: Boolean
+  # 初始任务入队失败时的错误码与可读文案（其余入口为 null）
+  code: GitHubTrackerErrorCode
+  error: String
 }
 
 type DeleteHistorySessionPayload {
@@ -1310,4 +1317,58 @@ type Mutation {
     baseBranch: String
     draft: Boolean = false
   ): CreatePrPayload!
+}
+
+# ---------------------------------------------------------------------------
+# 应用内 GitHub Issue / PR 面板与 CI 失败 / Review 评论回传（Issue #892 / #515）
+# ---------------------------------------------------------------------------
+
+enum PrFeedbackDeliveryMode {
+  QUEUE
+  STEER
+}
+
+input CreateSessionFromIssueInput {
+  repoFullName: String!
+  issueNumber: Int!
+  controllerId: ID!
+  workingDirectoryId: ID!
+  # 缺省 opencode；须为当前控制器可用 Harness（沿用既有 assertHarnessKey / 云容器 harnessTypes 校验）
+  acpServerType: String! = "opencode"
+  modeId: ID
+  modelId: ID
+}
+
+input DispatchPrFeedbackInput {
+  repoFullName: String!
+  pullRequestNumber: Int!
+  # 选中失败类 Check Run id 列表（GitHub check run id 字符串）；可为空数组
+  checkRunIds: [ID!] = []
+  # 选中未解决 Review Thread id 列表（GitHub GraphQL node id）；可为空数组
+  reviewThreadIds: [ID!] = []
+  # 可选补充说明：trim 后 ≤2000 字符；空白归一为 null
+  customInstruction: String
+  deliveryMode: PrFeedbackDeliveryMode = QUEUE
+}
+
+extend type Query {
+  # 当前会话分支关联 PR 的完整详情（等价于从 sessionPullRequest 解析 repo + number 后读取 repoPullRequestDetail）
+  # 返回 RepoPullRequestDetail（自带 repoFullName / source / fetchedAt，供页签展示来源与更新时间并直接用于反馈回传入参）。
+  # 会话不存在/不可见按既有归属口径处理；无 PR 或 PR 无法解析返回 null；
+  # 授权/限流/仓库不可见错误按 GitHubTrackerErrorCode 抛出；已结束/只读会话允许只读查询。
+  sessionPullRequestDetails(sessionId: ID!): RepoPullRequestDetail
+}
+
+extend type Mutation {
+  # 从 Issue 一键创建带结构化上下文的 Worktree 会话：
+  # - 预校验失败（未授权/Issue 不可见/控制器不可用/工作目录不可用/无写权限）抛错且不建会话；
+  # - 会话创建成功但初始任务入队失败：保留会话，payload 返回 contextAccepted=false + code/error；
+  # - 成功：contextAccepted=true，queuedPrompt 为已入队项（PENDING 或已开始派发）。
+  createSessionFromIssue(input: CreateSessionFromIssueInput!): CreateSessionPayload!
+
+  # 将选中 PR 反馈回传至当前/关联会话；成功返回本次入队的 QueuedPrompt（或纠偏项）。
+  # 校验顺序：归属 → 显式拦截 session.status==='ended' → assertWorkspaceWritable/assertSessionWritable →
+  # 会话当前分支 PR 与 repoFullName+pullRequestNumber 一致 → 反馈非空 → 最新 PR 详情复核所选反馈 →
+  # 抓取/裁剪 → 组装提示词 → 入队或纠偏（复用既有队列守卫与上限）。
+  dispatchPrFeedbackToSession(sessionId: ID!, input: DispatchPrFeedbackInput!): QueuedPrompt!
 }

@@ -4,7 +4,7 @@ import { Session } from '../models/session.js';
 import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { sessionService } from './session.js';
 import { commitSettingsService, type ResolvedWorktreeCommitter } from './commit-settings-service.js';
-import { githubService, type SessionPullRequestFact } from './github.js';
+import { githubService, parseGitHubPullRequestUrl, type SessionPullRequestFact } from './github.js';
 import { resolveWorkingDirectoryDefaultBranch } from './working-directory-default-branch.js';
 import { modelSummaryClient, ModelSummaryError } from './model-summary-client.js';
 import { config } from '../config/index.js';
@@ -731,6 +731,30 @@ export class GitChangesService {
       headBranch: result.headBranch ?? status.currentBranch,
       source: 'gh_cli',
     };
+  }
+
+  /**
+   * 解析会话当前分支关联 PR 上下文（供 PR 反馈回传与 sessionPullRequestDetails 复用）：
+   * 复用既有 getPullRequest 双通道解析；repoFullName 由 PR URL 优先，回退 origin/binding 归一。
+   */
+  async resolveSessionPullRequestContext(
+    sessionId: string,
+    userId: string,
+  ): Promise<{ pullRequest: PullRequestView; repoFullName: string; number: number } | null> {
+    const pullRequest = await this.getPullRequest(sessionId, userId);
+    if (!pullRequest) return null;
+    const parsed = parseGitHubPullRequestUrl(pullRequest.url);
+    let repoFullName = parsed?.repoFullName ?? null;
+    if (!repoFullName) {
+      const session = await this.requireSession(sessionId, userId);
+      const status = await this.status(sessionId, userId);
+      const path = this.sessionPath(session);
+      repoFullName = await githubService
+        .resolveRepoFullNameForSession(userId, String(session.controllerId), path, status.originUrl ?? null)
+        .catch(() => null);
+    }
+    if (!repoFullName) return null;
+    return { pullRequest, repoFullName, number: pullRequest.number };
   }
 
   async generateCommitMessage(

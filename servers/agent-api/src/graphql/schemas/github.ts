@@ -78,4 +78,233 @@ export const githubTypeDefs = `#graphql
     """保存当前成员的提交人设置；非法输入返回白名单错误文案"""
     updateCommitSettings(input: CommitSettingsInput!): CommitSettings!
   }
+
+  enum RepoListState {
+    OPEN
+    CLOSED
+    ALL
+  }
+
+  enum GitHubTrackerSource {
+    GITHUB_APP
+    GH_CLI
+  }
+
+  enum RepoIssueState {
+    OPEN
+    CLOSED
+  }
+
+  enum RepoPullRequestState {
+    OPEN
+    CLOSED
+    MERGED
+  }
+
+  enum RepoCheckStatus {
+    QUEUED
+    IN_PROGRESS
+    COMPLETED
+  }
+
+  enum RepoCheckConclusion {
+    SUCCESS
+    FAILURE
+    NEUTRAL
+    CANCELLED
+    SKIPPED
+    TIMED_OUT
+    ACTION_REQUIRED
+    STALE
+    STARTUP_FAILURE
+  }
+
+  enum GitHubTrackerErrorCode {
+    GITHUB_VALIDATION_ERROR
+    GITHUB_REPO_NOT_AUTHORIZED
+    GITHUB_NOT_BOUND
+    GITHUB_SCOPE_INSUFFICIENT
+    GITHUB_RATE_LIMITED
+    GITHUB_ISSUE_NOT_FOUND
+    GITHUB_PR_NOT_FOUND
+    GITHUB_GH_UNAVAILABLE
+    GITHUB_UPSTREAM_ERROR
+    GITHUB_ISSUE_CONTEXT_QUEUE_FAILED
+    GITHUB_FEEDBACK_EMPTY
+    GITHUB_FEEDBACK_STALE
+    PR_SESSION_MISMATCH
+    CONTROLLER_UNAVAILABLE
+    SESSION_NOT_WRITABLE
+  }
+
+  type RepoIssueLabel {
+    name: String!
+    color: String
+    description: String
+  }
+
+  type RepoIssueSummary {
+    id: ID!
+    repoFullName: String!
+    number: Int!
+    title: String!
+    state: RepoIssueState!
+    authorLogin: String
+    authorAvatarUrl: String
+    labels: [RepoIssueLabel!]!
+    commentCount: Int!
+    createdAt: String!
+    updatedAt: String!
+    url: String!
+  }
+
+  type RepoIssueComment {
+    id: ID!
+    authorLogin: String
+    authorAvatarUrl: String
+    body: String!
+    createdAt: String!
+    updatedAt: String!
+    url: String
+  }
+
+  type RepoIssueDetail {
+    repoFullName: String!
+    source: GitHubTrackerSource!
+    fetchedAt: String!
+    issue: RepoIssueSummary!
+    body: String!
+    comments: [RepoIssueComment!]!
+    commentsTruncated: Boolean!
+  }
+
+  type RepoIssueConnection {
+    items: [RepoIssueSummary!]!
+    page: Int!
+    perPage: Int!
+    hasMore: Boolean!
+    source: GitHubTrackerSource!
+    fetchedAt: String!
+  }
+
+  type RepoPullRequestSummary {
+    id: ID!
+    repoFullName: String!
+    number: Int!
+    title: String!
+    state: RepoPullRequestState!
+    draft: Boolean!
+    authorLogin: String
+    authorAvatarUrl: String
+    headBranch: String!
+    baseBranch: String!
+    createdAt: String!
+    updatedAt: String!
+    url: String!
+  }
+
+  type RepoCheckRun {
+    id: ID!
+    name: String!
+    status: RepoCheckStatus!
+    conclusion: RepoCheckConclusion
+    summary: String
+    failureExcerpt: String
+    url: String
+    startedAt: String
+    completedAt: String
+  }
+
+  type RepoReviewComment {
+    id: ID!
+    authorLogin: String
+    authorAvatarUrl: String
+    body: String!
+    createdAt: String!
+    url: String
+  }
+
+  type RepoReviewThread {
+    id: ID!
+    path: String!
+    line: Int
+    side: String
+    diffHunk: String!
+    body: String!
+    authorLogin: String
+    isResolved: Boolean!
+    isOutdated: Boolean!
+    comments: [RepoReviewComment!]!
+    url: String
+  }
+
+  type RepoPullRequestDetail {
+    repoFullName: String!
+    source: GitHubTrackerSource!
+    fetchedAt: String!
+    pullRequest: RepoPullRequestSummary!
+    body: String!
+    additions: Int!
+    deletions: Int!
+    changedFiles: Int!
+    commits: Int!
+    comments: [RepoIssueComment!]!
+    reviewThreads: [RepoReviewThread!]!
+    checkRuns: [RepoCheckRun!]!
+    reviewThreadsTruncated: Boolean!
+    checkRunsTruncated: Boolean!
+  }
+
+  type RepoPullRequestConnection {
+    items: [RepoPullRequestSummary!]!
+    page: Int!
+    perPage: Int!
+    hasMore: Boolean!
+    source: GitHubTrackerSource!
+    fetchedAt: String!
+  }
+
+  type WorkingDirectoryGitHubRepo {
+    repoFullName: String
+    source: GitHubTrackerSource
+    canBrowse: Boolean!
+    code: GitHubTrackerErrorCode
+  }
+
+  extend type Query {
+    workingDirectoryGitHubRepo(controllerId: ID!, workingDirectoryId: ID!): WorkingDirectoryGitHubRepo!
+    repoIssues(
+      repoFullName: String!
+      state: RepoListState = OPEN
+      labels: [String!]
+      page: Int = 1
+      perPage: Int = 20
+      refresh: Boolean = false
+      controllerId: ID
+      workingDirectoryId: ID
+    ): RepoIssueConnection!
+    repoIssueDetail(
+      repoFullName: String!
+      number: Int!
+      refresh: Boolean = false
+      controllerId: ID
+      workingDirectoryId: ID
+    ): RepoIssueDetail!
+    repoPullRequests(
+      repoFullName: String!
+      state: RepoListState = OPEN
+      page: Int = 1
+      perPage: Int = 20
+      refresh: Boolean = false
+      controllerId: ID
+      workingDirectoryId: ID
+    ): RepoPullRequestConnection!
+    repoPullRequestDetail(
+      repoFullName: String!
+      number: Int!
+      refresh: Boolean = false
+      controllerId: ID
+      workingDirectoryId: ID
+    ): RepoPullRequestDetail!
+  }
 `;

@@ -1605,6 +1605,8 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | Controller → Server | `workflow-templates:scan:result` | 返回模板文件列表与内容 |
 | Server → Controller | `knowledge-bases:scan` | 请求扫描项目仓库内建知识库目录（`.zag/knowledges/`、`docs/knowledges/` 与 `docs/` 一层文件夹） |
 | Controller → Server | `knowledge-bases:scan:result` | 返回仓库知识库列表与文档内容 |
+| Server → Controller | `github:tracker` | 只读 GitHub Tracker 命令族（Issue/PR 列表详情、check_log；载荷白名单、cwd 与仓库一致校验、禁止写 GitHub/落盘） |
+| Controller → Server | `github:tracker:result` | 返回只读 Tracker 结果（`success/data/code/error/retryAfterSeconds`） |
 
 ### 3.2 `fs:browse`（Server → Controller）
 

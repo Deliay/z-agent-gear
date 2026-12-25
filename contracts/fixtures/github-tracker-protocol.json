@@ -1,0 +1,241 @@
+{
+  "requestIds": {
+    "issueList": "ght_issue_list_1",
+    "issueDetail": "ght_issue_detail_1",
+    "prList": "ght_pr_list_1",
+    "prDetail": "ght_pr_detail_1",
+    "checkLog": "ght_check_log_1",
+    "checkLogJob": "ght_check_log_2",
+    "checkLogLarge": "ght_check_log_large_1",
+    "invalid": "ght_invalid_1"
+  },
+  "engine": {
+    "controllerId": "64b000000000000000000001",
+    "repoFullName": "owner/repo",
+    "path": "/home/fake/project",
+    "labels": ["bug", "p1"]
+  },
+  "requests": {
+    "issue_list": {
+      "type": "github:tracker",
+      "requestId": "ght_issue_list_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "issue_list",
+      "repoFullName": "owner/repo",
+      "state": "open",
+      "labels": ["bug", "p1"],
+      "page": 1,
+      "perPage": 20
+    },
+    "issue_detail": {
+      "type": "github:tracker",
+      "requestId": "ght_issue_detail_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "issue_detail",
+      "repoFullName": "owner/repo",
+      "number": 123
+    },
+    "pr_list": {
+      "type": "github:tracker",
+      "requestId": "ght_pr_list_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "pr_list",
+      "repoFullName": "owner/repo",
+      "state": "all",
+      "page": 1,
+      "perPage": 20
+    },
+    "pr_detail": {
+      "type": "github:tracker",
+      "requestId": "ght_pr_detail_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "pr_detail",
+      "repoFullName": "owner/repo",
+      "number": 42
+    },
+    "check_log": {
+      "type": "github:tracker",
+      "requestId": "ght_check_log_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "check_log",
+      "repoFullName": "owner/repo",
+      "checkRunId": "9001"
+    },
+    "check_log_job": {
+      "type": "github:tracker",
+      "requestId": "ght_check_log_2",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "check_log",
+      "repoFullName": "owner/repo",
+      "checkRunId": "9001",
+      "jobId": "123",
+      "runId": "77"
+    },
+    "invalid_payload": {
+      "type": "github:tracker",
+      "requestId": "ght_invalid_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "issue_list",
+      "repoFullName": "owner/repo",
+      "unknown": "forbidden",
+      "shell": "rm -rf /"
+    }
+  },
+  "issueSummary": {
+    "id": "I_kwDO123",
+    "repoFullName": "owner/repo",
+    "number": 123,
+    "title": "Fix issue panel",
+    "state": "OPEN",
+    "authorLogin": "octo-user",
+    "authorAvatarUrl": "https://avatars.example/octo-user.png",
+    "labels": [{ "name": "bug", "color": "d73a4a", "description": "Something is broken" }],
+    "commentCount": 2,
+    "createdAt": "2026-12-20T01:00:00.000Z",
+    "updatedAt": "2026-12-21T01:00:00.000Z",
+    "url": "https://github.com/owner/repo/issues/123"
+  },
+  "issueDetail": {
+    "repoFullName": "owner/repo",
+    "issue": "issueSummary",
+    "body": "Issue body markdown",
+    "comments": [
+      {
+        "id": "IC_1",
+        "authorLogin": "octo-user",
+        "authorAvatarUrl": null,
+        "body": "First comment",
+        "createdAt": "2026-12-20T02:00:00.000Z",
+        "updatedAt": "2026-12-20T02:00:00.000Z",
+        "url": "https://github.com/owner/repo/issues/123#issuecomment-1"
+      }
+    ],
+    "commentsTruncated": false
+  },
+  "prSummary": {
+    "id": "PR_kwDO42",
+    "repoFullName": "owner/repo",
+    "number": 42,
+    "title": "Add in-app issue panel",
+    "state": "OPEN",
+    "draft": false,
+    "authorLogin": "octo-user",
+    "authorAvatarUrl": null,
+    "headBranch": "feat/x",
+    "baseBranch": "main",
+    "createdAt": "2026-12-20T01:00:00.000Z",
+    "updatedAt": "2026-12-21T01:00:00.000Z",
+    "url": "https://github.com/owner/repo/pull/42"
+  },
+  "checkRun": {
+    "id": "9001",
+    "name": "build",
+    "status": "COMPLETED",
+    "conclusion": "FAILURE",
+    "summary": "Build failed",
+    "failureExcerpt": "Build failed summary",
+    "url": "https://github.com/owner/repo/actions/runs/77/job/123",
+    "startedAt": "2026-12-21T00:00:00.000Z",
+    "completedAt": "2026-12-21T00:02:00.000Z"
+  },
+  "reviewThread": {
+    "id": "TH_1",
+    "path": "src/a.ts",
+    "line": 10,
+    "side": "RIGHT",
+    "diffHunk": "@@ -1,3 +1,4 @@\n+const x = 1;",
+    "body": "Please rename x",
+    "authorLogin": "reviewer",
+    "isResolved": false,
+    "isOutdated": false,
+    "comments": [
+      {
+        "id": "PRRC_1",
+        "authorLogin": "reviewer",
+        "authorAvatarUrl": null,
+        "body": "Please rename x",
+        "createdAt": "2026-12-21T03:00:00.000Z",
+        "url": "https://github.com/owner/repo/pull/42#discussion_r1"
+      }
+    ],
+    "url": "https://github.com/owner/repo/pull/42#discussion_r1"
+  },
+  "prDetail": {
+    "repoFullName": "owner/repo",
+    "pullRequest": "prSummary",
+    "body": "PR body markdown",
+    "additions": 12,
+    "deletions": 3,
+    "changedFiles": 2,
+    "commits": 1,
+    "comments": [],
+    "reviewThreads": ["reviewThread"],
+    "checkRuns": ["checkRun"],
+    "reviewThreadsTruncated": false,
+    "checkRunsTruncated": false
+  },
+  "results": {
+    "issue_list": {
+      "success": true,
+      "data": { "items": ["issueSummary"], "page": 1, "perPage": 20, "hasMore": false }
+    },
+    "issue_detail": {
+      "success": true,
+      "data": "issueDetail"
+    },
+    "pr_list": {
+      "success": true,
+      "data": { "items": ["prSummary"], "page": 1, "perPage": 20, "hasMore": false }
+    },
+    "pr_detail": {
+      "success": true,
+      "data": "prDetail"
+    },
+    "check_log": {
+      "success": true,
+      "data": {
+        "text": "line 1\n…（日志前部已截断）\nTAIL_MARKER",
+        "truncated": true,
+        "source": "job_logs"
+      }
+    },
+    "check_log_null": {
+      "success": true,
+      "data": { "text": null, "truncated": false, "source": "check_run" }
+    },
+    "errors": {
+      "GH_UNAVAILABLE": { "success": false, "code": "GH_UNAVAILABLE", "error": "github cli unavailable" },
+      "GH_SCOPE_INSUFFICIENT": { "success": false, "code": "GH_SCOPE_INSUFFICIENT", "error": "github scope insufficient" },
+      "GH_RATE_LIMITED": { "success": false, "code": "GH_RATE_LIMITED", "retryAfterSeconds": 30, "error": "github rate limited" },
+      "GH_NOT_FOUND": { "success": false, "code": "GH_NOT_FOUND", "error": "github not found" },
+      "INVALID_PAYLOAD": { "success": false, "code": "INVALID_PAYLOAD", "error": "invalid payload" }
+    }
+  },
+  "handlerExpectations": {
+    "issue_list": {
+      "args": ["issue", "list", "--repo", "owner/repo", "--state", "open", "--json", "number,title,state,author,labels,comments,createdAt,updatedAt,url", "--label", "bug", "--label", "p1", "--limit", "21"]
+    },
+    "issue_detail": {
+      "args": ["issue", "view", "123", "--repo", "owner/repo", "--json", "number,title,state,author,labels,body,comments,createdAt,updatedAt,url"]
+    },
+    "pr_list": {
+      "args": ["pr", "list", "--repo", "owner/repo", "--state", "all", "--json", "number,title,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,url", "--limit", "21"]
+    },
+    "pr_detail": {
+      "args": ["pr", "view", "42", "--repo", "owner/repo", "--json", "number,title,state,isDraft,author,body,additions,deletions,changedFiles,commits,comments,createdAt,updatedAt,url,headRefName,baseRefName,headRefOid"]
+    }
+  },
+  "largeLogTail": {
+    "headMarker": "HEAD_LOG_MARKER_123",
+    "tailMarker": "TAIL_LOG_MARKER_123",
+    "maxBytes": 8192,
+    "marker": "…（日志前部已截断）"
+  }
+}
