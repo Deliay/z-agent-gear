@@ -44,6 +44,7 @@ import {
   createGatewayViaMcp,
   createGraphqlGateway,
   queryGateways,
+  GATEWAYS_QUERY,
   mcpCall,
   callWorkflowTool,
   callAdminTool,
@@ -1280,8 +1281,9 @@ describe('WFRS 4.3 scope dispatch and resource binding (API-WFRS22~31)', () => {
       );
 
       const other = await createUser();
-      const otherList = await queryGateways(other.token, fake.controllerId);
-      expect(otherList.gateways).toHaveLength(0);
+      const otherError = await gqlError(GATEWAYS_QUERY, { controllerId: fake.controllerId }, other.token);
+      expect(otherError.message).toBe('Controller not found');
+      expect(otherError.code).toBe('NOT_FOUND');
     },
     90_000,
   );
