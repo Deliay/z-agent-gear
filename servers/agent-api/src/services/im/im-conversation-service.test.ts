@@ -192,4 +192,25 @@ describe('ImConversationService force-new 隔离、失败恢复与映射并发',
       { $set: { status: 'CLOSED' } },
     );
   });
+
+  it('会话锁竞争超时抛可重试错误（不返回静默 SKIPPED），前条释放后重试成功', async () => {
+    const quickService = new ImConversationService(() => redis as never, 40);
+    let resolveOpen!: (value: unknown) => void;
+    mocks.openBotSession.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveOpen = resolve; }),
+    );
+    const first = quickService.drive({ ...baseInput, channelId: 'D-LOCK' });
+    await vi.waitFor(() => expect(mocks.openBotSession).toHaveBeenCalledTimes(1));
+    await expect(quickService.drive({ ...baseInput, channelId: 'D-LOCK' }))
+      .rejects.toThrow('IM_CONVERSATION_LOCK_BUSY');
+    resolveOpen({
+      session: { id: '507f1f77bcf86cd799439011', userId: 'u1', botId: 'bot1', status: 'idling' },
+      reused: false, errorCode: null, errorMessage: null,
+    });
+    await expect(first).resolves.toMatchObject({ status: 'DONE' });
+    // Worker 收到可重试失败后会重试；锁释放后重试应正常处理，不静默丢弃
+    const retried = await quickService.drive({ ...baseInput, channelId: 'D-LOCK' });
+    expect(retried.status).toBe('DONE');
+  });
+
 });

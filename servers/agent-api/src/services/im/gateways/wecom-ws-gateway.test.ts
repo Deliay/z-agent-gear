@@ -35,4 +35,36 @@ describe('WecomWsGateway 官方智能机器人 WS 协议', () => {
     await params.onMessage(socket, { cmd: 'aibot_event', event: { msgid: 'm1' } });
     expect(onEnvelope).toHaveBeenCalled();
   });
+
+  it('鉴权失效 errcode 48001/40014 不永久停止：关闭连接触发外层指数退避重连并重新订阅', async () => {
+    vi.useFakeTimers();
+    try {
+      const onEnvelope = vi.fn();
+      const onDisconnected = vi.fn();
+      const gateway = new WecomWsGateway(
+        { _id: 'c1', platform: 'WECOM', mode: 'WECOM_WS', publicConfig: { corpId: 'corp-1', agentId: '1000002' } },
+        { corpSecret: 's', token: 'wecom-token-secret', encodingAesKey: 'wecom-aes-secret' },
+        { onEnvelope, onDisconnected },
+      );
+      await gateway.start();
+      const params1 = mocks.connect.mock.calls[0][0];
+      expect(params1.shouldStopReconnect({ errcode: 40014 })).toBe(false);
+      const socket = { send: vi.fn(), close: vi.fn(), readyState: 1 };
+      params1.onOpen(socket);
+      await params1.onMessage(socket, { errcode: 40014 });
+      expect(socket.close).toHaveBeenCalled();
+      // 模拟底层连接 close 回调；应更新健康状态为鉴权失效并安排重连
+      params1.onDisconnected();
+      expect(onDisconnected).toHaveBeenCalledWith('IM_AUTH_INVALID');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mocks.connect).toHaveBeenCalledTimes(2);
+      const params2 = mocks.connect.mock.calls[1][0];
+      const socket2 = { send: vi.fn(), close: vi.fn(), readyState: 1 };
+      params2.onOpen(socket2);
+      expect(JSON.parse(socket2.send.mock.calls[0][0]).cmd).toBe('aibot_subscribe');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
 });

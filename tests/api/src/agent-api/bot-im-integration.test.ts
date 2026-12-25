@@ -1428,7 +1428,7 @@ describe('API-IM 契约集成', () => {
       userId: oid(user.userId), channelId: 'D-CONC-11', status: 'ACTIVE',
     }), 25_000, 300);
     await waitFor(async () => {
-      const doneCount = await db.collection('iminboundevents').countDocuments({ externalEventId: { $in: ['Ev-conc-1', 'Ev-conc-2'] }, status: { $in: ['DONE', 'SKIPPED'] } });
+      const doneCount = await db.collection('iminboundevents').countDocuments({ externalEventId: { $in: ['Ev-conc-1', 'Ev-conc-2'] }, status: 'DONE' });
       return doneCount >= 2 ? doneCount : null;
     }, 25_000, 300);
     expect(await db.collection('imconversationmappings').countDocuments({ userId: oid(user.userId), channelId: 'D-CONC-11', status: 'ACTIVE' })).toBe(1);
@@ -1555,7 +1555,47 @@ describe('API-IM 契约集成', () => {
       250,
     );
     expect(JSON.stringify(finalReq.json ?? {})).not.toContain('secret-body-13');
-    // 非映射会话事件不产生平台请求
+    // QQ C2C 入站后阶段/终态进度：resolveTargetForMapping 恢复 externalUserId，必须走 /v2/users/{openid}/messages
+    const qq = await createQqWithSecret(user.token, headers);
+    tracker.connectionIds.push(qq.connection.id);
+    const qqBot = await createImBot(user.token, headers, workspaceId);
+    tracker.botIds.push(qqBot.id);
+    await bindViaQqLink({ token: user.token, headers, connectionId: qq.connection.id, botSecret: qq.botSecret, externalUserId: 'qquser-13' });
+    const qqDm = await gql<any>(IM_MUTATIONS.createBotImChannelBinding, {
+      botId: qqBot.id,
+      input: { appConnectionId: qq.connection.id, routeType: 'DM', channelId: 'qquser-13' },
+    }, user.token, headers);
+    tracker.channelBindingIds.push(qqDm.createBotImChannelBinding.id);
+    const qqEvent = signQqRequest(qq.botSecret, {
+      op: 0, id: 'qq-ev-13-msg', t: 'C2C_MESSAGE_CREATE',
+      d: { id: 'qq-msg-13', content: '开始QQ任务', author: { user_openid: 'qquser-13', username: 'QQ13' } },
+    });
+    expect((await postImCallback(qq.connection.id, '/qq/events', qqEvent.rawBody, qqEvent.headers)).status).toBe(200);
+    const qqMapping = await waitFor(async () => db.collection('imconversationmappings').findOne({
+      userId: oid(user.userId), platform: 'QQ', channelId: 'qquser-13', status: 'ACTIVE',
+    }), 25_000, 300);
+    const qqSessionId = String(qqMapping!.botSessionId);
+    const qqMappingId = String(qqMapping!._id);
+    await redis.publish('session:message', JSON.stringify({
+      sessionId: qqSessionId,
+      message: { direction: 'output', type: 'tool_call', content: { text: 'qq-secret-body-13' } },
+    }));
+    const qqProgressReq = await waitFor(
+      () => mock!.requests.find((r) => r.path.endsWith('/qq/v2/users/qquser-13/messages') && String(r.json?.content ?? '').includes(`/sessions/${qqSessionId}`)),
+      20_000,
+      250,
+    );
+    expect(JSON.stringify(qqProgressReq.json ?? {})).not.toContain('qq-secret-body-13');
+    await redis.publish('session:status', JSON.stringify({ sessionId: qqSessionId, status: 'idling', promptCompleted: true }));
+    const qqFinalReq = await waitFor(
+      () => mock!.requests.find((r) => r.path.endsWith('/qq/v2/users/qquser-13/messages') && String(r.json?.content ?? '').includes(`/sessions/${qqSessionId}`) && String(r.json?.content ?? '').includes('任务已完成')),
+      20_000,
+      250,
+    );
+    expect(JSON.stringify(qqFinalReq.json ?? {})).not.toContain('qq-secret-body-13');
+
+    // 非映射会话事件不产生平台请求（先等待 QQ 入站触发的后台消息/事件请求落稳）
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
     const before = mock.requests.length;
     await redis.publish('session:message', JSON.stringify({
       sessionId: oid().toString(),

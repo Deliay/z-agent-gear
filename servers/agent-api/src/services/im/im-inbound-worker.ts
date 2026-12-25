@@ -22,6 +22,12 @@ export const IM_INBOUND_HEARTBEAT_MS = 15_000;
 export const IM_INBOUND_MAX_ATTEMPTS = 4;
 export const IM_INBOUND_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000] as const;
 
+function isOwnedUpdate(result: { matchedCount?: number; modifiedCount?: number } | null | undefined): boolean {
+  if (!result) return false;
+  // 同毫秒续租可能 matched=1/modified=0；必须按 matchedCount 判定持有权
+  return (result.matchedCount ?? result.modifiedCount ?? 0) > 0;
+}
+
 export interface ImMessageRouterPort {
   routeEvent(
     event: Record<string, unknown>,
@@ -184,40 +190,51 @@ export class ImInboundWorker {
       this.claimFilter(event),
       { $set: { claimedAt: now } },
     );
-    if ((updated.modifiedCount ?? 0) > 0) {
+    if (isOwnedUpdate(updated as { matchedCount?: number; modifiedCount?: number })) {
       event.claimedAt = now;
       return true;
     }
     return false;
   }
 
-  async processDue(now: Date = this.nowFn()): Promise<number> {
+  async processDue(nowOverride?: Date): Promise<number> {
     let processed = 0;
-    // 逐条认领并立即处理，禁止一次性预认领大批事件后长时间排队导致租约过期重复消费
+    // 逐条认领并立即处理：每次认领/处理都取当前时钟；禁止复用 tick 起始 now 导致租约回填过期
+    const useOverride = nowOverride !== undefined && !this.deps.now;
     for (let i = 0; i < IM_INBOUND_BATCH_SIZE; i += 1) {
-      const event = await this.claimOne(now);
+      const claimNow = useOverride ? nowOverride : this.nowFn();
+      const event = await this.claimOne(claimNow);
       if (!event) break;
-      await this.processClaimedEvent(event, now);
+      await this.processClaimedEvent(event);
       processed += 1;
     }
     return processed;
   }
 
-  private async processClaimedEvent(event: Record<string, unknown>, now: Date): Promise<void> {
+  private async processClaimedEvent(event: Record<string, unknown>): Promise<void> {
     const eventId = String(event._id);
     let claimLost = false;
     let heartbeatPromise: Promise<void> | null = null;
     let heartbeat: NodeJS.Timeout | null = null;
+    let heartbeatBusy = false;
+    const heartbeatTick = async (): Promise<void> => {
+      if (heartbeatBusy) return;
+      heartbeatBusy = true;
+      try {
+        const ok = await this.renewClaim(event, this.nowFn());
+        if (!ok) claimLost = true;
+      } catch {
+        claimLost = true;
+      } finally {
+        heartbeatBusy = false;
+      }
+    };
     const startHeartbeat = () => {
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = setInterval(() => {
-        heartbeatPromise = this.renewClaim(event, this.nowFn())
-          .then((ok) => {
-            if (!ok) claimLost = true;
-          })
-          .catch(() => {
-            claimLost = true;
-          });
+        // 串行化心跳续租：慢 Mongo 时不允许并发续租互相覆盖 claimedAt
+        if (heartbeatBusy) return;
+        heartbeatPromise = heartbeatTick();
       }, IM_INBOUND_HEARTBEAT_MS);
       heartbeat.unref?.();
     };
@@ -239,7 +256,7 @@ export class ImInboundWorker {
       }).lean();
       if (!connection || connection.deletedAt || !connection.enabled) {
         await stopHeartbeat();
-        await this.markTerminal(event, 'SKIPPED', IM_INTERNAL_REASONS.IM_CONNECTION_DISABLED, now);
+        await this.markTerminal(event, 'SKIPPED', IM_INTERNAL_REASONS.IM_CONNECTION_DISABLED);
         return;
       }
       const sensitive = await readImInboundSensitive(eventId, () => this.getRedisClientForWorker());
@@ -278,14 +295,15 @@ export class ImInboundWorker {
         return;
       }
       if (outcome.status === 'SKIPPED') {
-        await this.markTerminal(event, 'SKIPPED', outcome.errorCode ?? null, now);
+        await this.markTerminal(event, 'SKIPPED', outcome.errorCode ?? null);
       } else {
-        await this.markTerminal(event, 'DONE', null, now);
+        await this.markTerminal(event, 'DONE', null);
       }
     } catch (err) {
       await stopHeartbeat();
       const attempts = Number(event.attempts ?? 0) + 1;
       const code = this.sanitizeErrorCode(err);
+      const errorNow = this.nowFn();
       if (attempts >= IM_INBOUND_MAX_ATTEMPTS) {
         const updated = await ImInboundEvent.updateOne(
           this.claimFilter(event),
@@ -294,13 +312,13 @@ export class ImInboundWorker {
               status: 'DEAD_LETTER',
               attempts,
               lastErrorCode: code,
-              processedAt: now,
+              processedAt: errorNow,
               claimedAt: null,
               claimedBy: null,
             },
           },
         );
-        if (updated.modifiedCount ?? 0) {
+        if (isOwnedUpdate(updated as { matchedCount?: number; modifiedCount?: number })) {
           await deleteImInboundSensitive(eventId, () => this.getRedisClientForWorker());
           log.error({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound dead-lettered');
         } else {
@@ -315,13 +333,13 @@ export class ImInboundWorker {
               status: 'FAILED',
               attempts,
               lastErrorCode: code,
-              nextRetryAt: new Date(now.getTime() + delay),
+              nextRetryAt: new Date(errorNow.getTime() + delay),
               claimedAt: null,
               claimedBy: null,
             },
           },
         );
-        if (updated.modifiedCount ?? 0) {
+        if (isOwnedUpdate(updated as { matchedCount?: number; modifiedCount?: number })) {
           log.warn({ inboundEventId: eventId, attempts, errorCode: code }, 'im inbound processing failed; retry scheduled');
         } else {
           log.warn({ inboundEventId: eventId }, 'im inbound claim lost before retry update');
@@ -343,9 +361,9 @@ export class ImInboundWorker {
     event: Record<string, unknown>,
     status: 'DONE' | 'SKIPPED',
     errorCode: string | null,
-    now: Date,
   ): Promise<void> {
     const eventId = String(event._id);
+    const terminalNow = this.nowFn();
     const updated = await ImInboundEvent.updateOne(
       this.claimFilter(event),
       {
@@ -353,18 +371,19 @@ export class ImInboundWorker {
           status,
           attempts: Number(event.attempts ?? 0) + 1,
           lastErrorCode: errorCode,
-          processedAt: now,
+          processedAt: terminalNow,
           claimedAt: null,
           claimedBy: null,
         },
       },
     );
-    if ((updated.modifiedCount ?? 0) > 0) {
+    if (isOwnedUpdate(updated as { matchedCount?: number; modifiedCount?: number })) {
       await deleteImInboundSensitive(eventId, () => this.getRedisClientForWorker());
     } else {
       log.warn({ inboundEventId: eventId, status }, 'im inbound claim lost before terminal update');
     }
   }
+
 }
 
 export const imInboundWorker = new ImInboundWorker();

@@ -109,4 +109,60 @@ describe('ImInboundWorker claim fencing / sidecar / lease', () => {
     });
     expect((terminalCall![0] as { claimedAt?: unknown }).claimedAt).toBeInstanceOf(Date);
   });
+
+  it('批次中前序事件推进时钟超过租约：后续 claim/失败退避使用新当前时钟，而非 tick 起始 now', async () => {
+    let clock = new Date('2026-03-01T00:00:00.000Z').getTime();
+    const t0 = new Date(clock);
+    mocks.findOneAndUpdate.mockResolvedValueOnce({
+      _id: 'batch-1', status: 'PROCESSING', claimedAt: t0, claimedBy: 'w:1', attempts: 0,
+      payload: { platform: 'SLACK', eventKind: 'MESSAGE', sensitiveSidecarRequired: true }, appConnectionId: 'c1',
+    }).mockResolvedValueOnce({
+      _id: 'batch-2', status: 'PROCESSING', claimedAt: new Date(clock + 601_000), claimedBy: 'w:2', attempts: 0,
+      payload: { platform: 'SLACK', eventKind: 'MESSAGE', sensitiveSidecarRequired: true }, appConnectionId: 'c1',
+    }).mockResolvedValueOnce(null);
+    mocks.updateOne.mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+    let calls = 0;
+    const worker = new ImInboundWorker({
+      redis,
+      now: () => new Date(clock),
+      router: {
+        routeEvent: async () => {
+          calls += 1;
+          if (calls === 1) {
+            clock += 601_000;
+            return { status: 'DONE' };
+          }
+          throw new Error('BOOM');
+        },
+      },
+    });
+    const processed = await worker.processDue();
+    expect(processed).toBe(2);
+    // 第二次认领使用前序事件推进后的当前时间，而不是 tick 起始 t0
+    expect(mocks.findOneAndUpdate.mock.calls[1][1].$set.claimedAt).toEqual(new Date(clock));
+    const failureCall = mocks.updateOne.mock.calls.find(
+      (call) => (call[1] as { $set?: { status?: string } })?.$set?.status === 'FAILED',
+    );
+    expect(failureCall).toBeTruthy();
+    // 失败退避也基于当前时钟（errorNow + 1s），不是 tick 起始 now
+    expect((failureCall![1] as { $set: Record<string, unknown> }).$set.nextRetryAt).toEqual(
+      new Date(clock + 1_000),
+    );
+  });
+
+  it('同毫秒续租 matchedCount=1/modifiedCount=0 不误判失锁', async () => {
+    mocks.findOneAndUpdate.mockResolvedValueOnce({
+      _id: 'same-ms', status: 'PROCESSING', claimedAt, claimedBy: 'w:same', attempts: 0,
+      payload: { platform: 'SLACK', eventKind: 'MESSAGE', sensitiveSidecarRequired: true }, appConnectionId: 'c1',
+    }).mockResolvedValueOnce(null);
+    mocks.updateOne.mockResolvedValue({ matchedCount: 1, modifiedCount: 0 });
+    const worker = new ImInboundWorker({ redis, router: { routeEvent: mocks.routeEvent } });
+    await worker.processDue(new Date('2026-01-01T00:01:00Z'));
+    expect(mocks.routeEvent).toHaveBeenCalledTimes(1);
+    const terminalCall = mocks.updateOne.mock.calls.find(
+      (call) => (call[1] as { $set?: { status?: string } })?.$set?.status === 'DONE',
+    );
+    expect(terminalCall).toBeTruthy();
+  });
+
 });

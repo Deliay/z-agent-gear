@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   healthSetWechat: vi.fn(),
   healthClear: vi.fn(),
   slackHandlers: null as any,
+  wecomHandlers: null as any,
   normalizeEvents: vi.fn(),
   executeActionPayload: vi.fn(),
   recordActionCallback: vi.fn(),
@@ -56,7 +57,17 @@ vi.mock('./gateways/slack-socket-gateway.js', () => ({
 }));
 vi.mock('./gateways/feishu-long-connection-gateway.js', () => ({ FeishuLongConnectionGateway: class {} }));
 vi.mock('./gateways/qq-ws-gateway.js', () => ({ QqWsGateway: class {} }));
-vi.mock('./gateways/wecom-ws-gateway.js', () => ({ WecomWsGateway: class {} }));
+vi.mock('./gateways/wecom-ws-gateway.js', () => ({
+  WecomWsGateway: class {
+    constructor(_connection: unknown, _credentials: unknown, handlers: any) {
+      mocks.wecomHandlers = handlers;
+    }
+    async start() {
+      mocks.startedConnections.push(`wecom-${mocks.startedConnections.length + 1}`);
+      return { stop: vi.fn() };
+    }
+  },
+}));
 vi.mock('./gateways/wechat-ilink-poller.js', () => ({
   WechatIlinkPoller: class {
     constructor(public connection: any, public creds: any, public callbacks: any) {}
@@ -82,6 +93,7 @@ describe('ImGatewaySupervisor 租约单活/微信按 bindingId 独立/fail-close
     mocks.inboundAccept.mockResolvedValue({ duplicate: false, eventId: 'e1' });
     mocks.recordActionCallback.mockResolvedValue({ duplicate: false, eventId: 'a1' });
     mocks.slackHandlers = null;
+    mocks.wecomHandlers = null;
   });
 
   it('连接级租约仅持有者可启动网关；另一副本获取失败不启动', async () => {
@@ -249,6 +261,27 @@ describe('ImGatewaySupervisor 租约单活/微信按 bindingId 独立/fail-close
         blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '已批准' } }],
       },
     });
+  });
+
+
+  it('企微 WS 鉴权失效断开时健康状态更新为 DISCONNECTED/IM_AUTH_INVALID，runtime 由网关重连而非死占用', async () => {
+    mocks.connectionFind.mockResolvedValue([{
+      _id: 'c-wc', platform: 'WECOM', mode: 'WECOM_WS', enabled: true, deletedAt: null,
+      tenantId: 't1', userId: 'u1', publicConfig: { corpId: 'corp-1', agentId: '1000002' },
+      credentialsEncrypted: { iv: 'a', ciphertext: 'c', tag: 't' },
+    }]);
+    mocks.bindingFind.mockResolvedValue([]);
+    const lease = { acquire: mocks.acquire, renew: mocks.renew, release: mocks.release };
+    const supervisor = new ImGatewaySupervisor({ lease: lease as never, reconcileIntervalMs: 60_000 });
+    await supervisor.reconcile();
+    expect(mocks.wecomHandlers).toBeTruthy();
+    mocks.healthSet.mockClear();
+    mocks.wecomHandlers.onDisconnected('IM_AUTH_INVALID');
+    expect(mocks.healthSet).toHaveBeenCalledWith('c-wc', {
+      status: 'DISCONNECTED', lastErrorCode: 'IM_AUTH_INVALID',
+    });
+    await supervisor.stopAll();
+    expect(mocks.release).toHaveBeenCalledWith('im:gateway:lease:c-wc', expect.any(String));
   });
 
 });

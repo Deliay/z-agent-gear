@@ -13,6 +13,14 @@ const COLLECTIONS = [
   'iminboundevents',
 ];
 
+const EXPECTED_COUNTS: Record<string, number> = {
+  imappconnections: 4,
+  imuserbindings: 5,
+  botimchannelbindings: 4,
+  imconversationmappings: 5,
+  iminboundevents: 4,
+};
+
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri('agent-api-migration-053-test'));
@@ -31,9 +39,9 @@ beforeEach(async () => {
 });
 
 describe('053-im-indexes', () => {
-  it('exports expected migration name and creates all 20 indexes idempotently', async () => {
+  it('exports expected migration name and creates all 22 indexes idempotently', async () => {
     expect(name).toBe('053-im-indexes');
-    expect(IM_INDEXES).toHaveLength(20);
+    expect(IM_INDEXES).toHaveLength(22);
     const db = mongoose.connection.db!;
 
     await run();
@@ -42,7 +50,7 @@ describe('053-im-indexes', () => {
     for (const col of COLLECTIONS) {
       const idxs = await db.collection(col).indexes();
       const expected = IM_INDEXES.filter((idx) => idx.collection === col);
-      expect(expected).toHaveLength(4);
+      expect(expected).toHaveLength(EXPECTED_COUNTS[col]);
       for (const idx of expected) {
         const found = idxs.find((item) => item.name === idx.options.name);
         expect(found, `${col}.${idx.options.name}`).toBeTruthy();
@@ -62,8 +70,23 @@ describe('053-im-indexes', () => {
 
     const bindingIdx = await db.collection('imuserbindings').indexes();
     expect(bindingIdx.find((i) => i.name === 'uniq_im_user_binding_external')?.unique).toBe(true);
+    const wechatUnique = bindingIdx.find((i) => i.name === 'uniq_im_user_binding_wechat_user_active');
+    expect(wechatUnique).toMatchObject({
+      key: { tenantId: 1, userId: 1, appConnectionId: 1, platform: 1 },
+      unique: true,
+      partialFilterExpression: { status: 'ACTIVE', platform: 'WECHAT' },
+    });
+
     const channelIdx = await db.collection('botimchannelbindings').indexes();
     expect(channelIdx.find((i) => i.name === 'uniq_bot_im_channel_binding_route')?.unique).toBe(true);
+
+    const mappingIdx = await db.collection('imconversationmappings').indexes();
+    const activeUnique = mappingIdx.find((i) => i.name === 'uniq_im_conversation_mapping_active');
+    expect(activeUnique).toMatchObject({
+      key: { tenantId: 1, appConnectionId: 1, platform: 1, channelId: 1, threadKey: 1, userId: 1 },
+      unique: true,
+      partialFilterExpression: { status: 'ACTIVE' },
+    });
   });
 
   it('does not rewrite existing notificationoutbox documents', async () => {

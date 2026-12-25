@@ -50,7 +50,10 @@ export interface DriveConversationInput {
 }
 
 export class ImConversationService {
-  constructor(private readonly redisFactory: () => Redis = () => getRedisClient()) {}
+  constructor(
+    private readonly redisFactory: () => Redis = () => getRedisClient(),
+    private readonly lockWaitMs = 5_000,
+  ) {}
 
   private replyTarget(input: {
     connection: Record<string, unknown>;
@@ -91,11 +94,11 @@ export class ImConversationService {
   private async withConversationLock<T>(
     input: DriveConversationInput,
     fn: () => Promise<T>,
-  ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+  ): Promise<T> {
     const key = `im:conv:drive:${input.tenantId}:${String(input.connection._id)}:${input.platform}:${input.channelId}:${input.threadKey ?? ''}:${input.userId}`;
     const redis = this.redisFactory();
     const token = crypto.randomBytes(8).toString('hex');
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + this.lockWaitMs;
     let acquired = false;
     let lockUnavailable = false;
     while (Date.now() < deadline) {
@@ -112,9 +115,12 @@ export class ImConversationService {
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    if (!acquired && !lockUnavailable) return { acquired: false };
+    if (!acquired && !lockUnavailable) {
+      // 锁竞争超时不得静默 SKIPPED：抛出可重试失败让 Worker 退避重试（尚未产生任何副作用）
+      throw new Error(IM_INTERNAL_REASONS.IM_CONVERSATION_LOCK_BUSY);
+    }
     try {
-      return { acquired: true, value: await fn() };
+      return await fn();
     } finally {
       if (acquired) {
         const rawRedis = redis as unknown as {
@@ -140,36 +146,39 @@ export class ImConversationService {
   }
 
   async handleNew(input: DriveConversationInput): Promise<{ status: 'DONE' | 'SKIPPED'; errorCode?: string | null }> {
-    const markerKey = forceNewKey(
-      String(input.channelBinding._id),
-      input.userId,
-      input.channelId,
-      input.threadKey,
-    );
-    try {
-      // 只有 marker 写入成功后才关闭映射并回成功确认，避免“回执撒谎”
-      await this.redisFactory().set(markerKey, '1', 'EX', IM_FORCE_NEW_TTL_SECONDS);
-    } catch (err) {
-      log.warn({ err, userId: input.userId }, 'im /new force-new marker write failed');
+    // 与普通消息共用同一会话锁，避免 /new 与在途消息/建档竞态
+    return await this.withConversationLock(input, async () => {
+      const markerKey = forceNewKey(
+        String(input.channelBinding._id),
+        input.userId,
+        input.channelId,
+        input.threadKey,
+      );
+      try {
+        // 只有 marker 写入成功后才关闭映射并回成功确认，避免“回执撒谎”
+        await this.redisFactory().set(markerKey, '1', 'EX', IM_FORCE_NEW_TTL_SECONDS);
+      } catch (err) {
+        log.warn({ err, userId: input.userId }, 'im /new force-new marker write failed');
+        await imReplyService.sendText(
+          this.replyTarget(input),
+          '暂时无法开始新会话，请稍后重试。',
+        );
+        return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_NEW_SESSION_MARKER_FAILED };
+      }
+      await this.closeActiveMappings(input);
       await imReplyService.sendText(
         this.replyTarget(input),
-        '暂时无法开始新会话，请稍后重试。',
+        '已关闭当前会话，下一条消息将开启全新的 Bot 会话。',
       );
-      return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_NEW_SESSION_MARKER_FAILED };
-    }
-    await this.closeActiveMappings(input);
-    await imReplyService.sendText(
-      this.replyTarget(input),
-      '已关闭当前会话，下一条消息将开启全新的 Bot 会话。',
-    );
-    return { status: 'DONE' };
+      return { status: 'DONE' };
+    });
   }
 
   async drive(input: DriveConversationInput): Promise<{ status: 'DONE' | 'SKIPPED'; errorCode?: string | null }> {
     const botId = String(input.channelBinding.botId);
     const channelBindingId = String(input.channelBinding._id);
     const markerKey = forceNewKey(channelBindingId, input.userId, input.channelId, input.threadKey);
-    const locked = await this.withConversationLock<{ status: 'DONE' | 'SKIPPED'; errorCode?: string | null }>(input, async () => {
+    return await this.withConversationLock<{ status: 'DONE' | 'SKIPPED'; errorCode?: string | null }>(input, async () => {
       let forceNew = false;
       let markerClaimed = false;
       let committed = false;
@@ -399,10 +408,6 @@ export class ImConversationService {
         }
       }
     });
-    if (!locked.acquired) {
-      return { status: 'SKIPPED', errorCode: IM_INTERNAL_REASONS.IM_BOT_UNAVAILABLE };
-    }
-    return locked.value;
   }
 
 }

@@ -222,8 +222,9 @@ export class ImReplyService {
     const connection = await ImAppConnection.findById(mapping.appConnectionId).lean();
     if (!connection || connection.deletedAt || !connection.enabled) return null;
     const platform = mapping.platform as ImPlatform;
+    const routeType = (mapping.routeType as string) ?? 'DM';
     let binding: Record<string, unknown> | null = null;
-    if (platform === 'WECHAT') {
+    if (platform === 'WECHAT' || (platform === 'QQ' && routeType === 'DM')) {
       binding = (await ImUserBinding.findOne({
         tenantId: mapping.tenantId,
         userId: mapping.userId,
@@ -232,13 +233,19 @@ export class ImReplyService {
         status: 'ACTIVE',
       } as never).lean()) as unknown as Record<string, unknown> | null;
     }
+    // QQ C2C DM 的 mapping.channelId 回退存的是用户 openid；必须恢复 externalUserId 走 /v2/users/{openid}/messages
+    const externalUserId =
+      (binding?.externalUserId as string | undefined) ??
+      (platform === 'QQ' && routeType === 'DM' && mapping.channelId && mapping.channelId !== '*'
+        ? String(mapping.channelId)
+        : undefined);
     return {
       connection: connection as unknown as Record<string, unknown>,
       binding,
       platform,
-      routeType: (mapping.routeType as string) ?? 'DM',
+      routeType,
       channelId: mapping.channelId as string,
-      externalUserId: binding?.externalUserId as string | undefined,
+      externalUserId,
       threadKey: (mapping.threadKey as string | null) ?? null,
       redactSensitiveContent: true,
     };
