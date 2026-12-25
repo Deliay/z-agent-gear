@@ -12,15 +12,46 @@ const configOptionSchema = new mongoose.Schema({
   options: [{ value: String, name: String }],
 }, { _id: false });
 
+export const SESSION_RUNTIME_KINDS = ['ACP_CONTROLLER', 'HOSTED_TOOL_LOOP'] as const;
+export type SessionRuntimeKind = (typeof SESSION_RUNTIME_KINDS)[number];
+
+export function normalizeSessionRuntimeKind(raw: unknown): SessionRuntimeKind {
+  return raw === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER';
+}
+
 const sessionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
   // 多租户二期：租户工作区归属（创建时继承其控制器/云容器；引擎建节点会话继承 instance）
   workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: false, default: null, index: true },
-  controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', required: true, index: true },
-  controllerName: { type: String, required: true },
-  // Harness key（小写 slug，= ACP server type）；自定义 Harness 无法穷举，去枚举 + 格式约束
-  acpServerType: { type: String, required: true, match: /^[a-z][a-z0-9_-]{0,31}$/ },
+  // 常驻 Bot 双运行时（Issue #889）：存量缺失读侧归一 ACP_CONTROLLER
+  runtimeKind: { type: String, enum: SESSION_RUNTIME_KINDS, default: 'ACP_CONTROLLER', index: true },
+  botId: { type: mongoose.Schema.Types.ObjectId, ref: 'Bot', default: null },
+  controllerId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Controller',
+    required: function requireControllerId(this: { runtimeKind?: string }) {
+      return this.runtimeKind !== 'HOSTED_TOOL_LOOP';
+    },
+    default: null,
+    index: true,
+  },
+  controllerName: {
+    type: String,
+    required: function requireControllerName(this: { runtimeKind?: string }) {
+      return this.runtimeKind !== 'HOSTED_TOOL_LOOP';
+    },
+    default: null,
+  },
+  // Harness key（小写 slug，= ACP server type）；自定义 Harness 无法穷举，去枚举 + 格式约束；托管会话为 null
+  acpServerType: {
+    type: String,
+    required: function requireAcpServerType(this: { runtimeKind?: string }) {
+      return this.runtimeKind !== 'HOSTED_TOOL_LOOP';
+    },
+    default: null,
+    match: /^[a-z][a-z0-9_-]{0,31}$/,
+  },
   status: { type: String, enum: ['creating', 'connecting', 'idling', 'running', 'disconnected', 'ended'], default: 'creating' },
   // 会话内单调状态迁移序号（controller-api 唯一写方，本服务只读镜像）；
   // 随 `session:status` 信封下发，用于跨副本稳定拼装通知幂等键。
@@ -96,6 +127,15 @@ sessionSchema.index(
 sessionSchema.index(
   { handedOffFromSessionId: 1 },
   { partialFilterExpression: { handedOffFromSessionId: { $type: 'objectId' } } },
+);
+// Bot 会话状态与个人归属复用查询（Issue #889；与迁移 052 同名同键）
+sessionSchema.index(
+  { botId: 1, status: 1 },
+  { name: 'session_bot_status', partialFilterExpression: { botId: { $type: 'objectId' } } },
+);
+sessionSchema.index(
+  { userId: 1, workspaceId: 1, botId: 1, createdAt: -1 },
+  { name: 'session_user_workspace_bot_created' },
 );
 
 applyTenantScope(sessionSchema);

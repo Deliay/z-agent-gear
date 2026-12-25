@@ -130,6 +130,14 @@ describe('GitChangesService 守卫与取数（T-GDCS1~3）', () => {
     });
   });
 
+  it('Bot 会话归属校验：同工作区非本人抛 Session not found', async () => {
+    useSession(sessionDoc({ botId: 'bot-1', userId: 'other-user' }));
+    await expect(gitChangesService.status('sess-1', 'user-1')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Session not found',
+    });
+  });
+
   it('status 映射三清单，totalCount 对 MM 文件去重', async () => {
     useSession();
     queueResult({

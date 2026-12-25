@@ -14,6 +14,7 @@ import {
   type PromptPartInput,
 } from './prompt-content.js';
 import { sessionService } from './session.js';
+import { isBotSessionOwnedBy } from './bot/session-store-context.js';
 
 const logger = rootLogger.child({ component: 'session-queue' });
 
@@ -150,10 +151,12 @@ export class SessionQueueService {
     return this.mutex.runExclusive(sessionId, task);
   }
 
-  /** 归属校验（`Session not found` 不泄露存在性）；返回原始会话文档 */
+  /** 归属校验（`Session not found` 不泄露存在性）；Bot 会话强制个人归属；返回原始会话文档 */
   async assertOwnedSession(sessionId: string, userId: string): Promise<Record<string, unknown>> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) throw new GraphQLError(QUEUE_ERROR_MESSAGES.sessionNotFound);
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
+      throw new GraphQLError(QUEUE_ERROR_MESSAGES.sessionNotFound);
+    }
     return session as Record<string, unknown>;
   }
 

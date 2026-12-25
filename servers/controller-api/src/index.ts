@@ -17,6 +17,7 @@ import { gitBrowserService } from './services/git-browser.js';
 import { worktreeService } from './services/worktree-service.js';
 import { fsMkdirService } from './services/fs-mkdir-service.js';
 import { fsReadFileService } from './services/fs-read-file-service.js';
+import { botMemoryService } from './services/bot-memory-service.js';
 import { workflowTemplatesService } from './services/workflow-templates-service.js';
 import { knowledgeBasesService } from './services/knowledge-bases-service.js';
 import { acpAuthService } from './services/acp-auth-service.js';
@@ -92,6 +93,7 @@ async function start() {
   worktreeService.start(io);
   fsMkdirService.start(io);
   fsReadFileService.start(io);
+  botMemoryService.start(io);
   workflowTemplatesService.start(io);
   knowledgeBasesService.start(io);
   acpAuthService.start(io);

@@ -80,6 +80,7 @@ import * as migration045ResourceScopeIndexes from './migrations/045-resource-sco
 import * as migration049CloudHostCloudStorageQueryIndexes from './migrations/049-cloud-host-cloud-storage-query-indexes.js';
 import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-cloud-host-setup-github-running-index.js';
 import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
+import * as migration052BotIndexes from './migrations/052-bot-indexes.js';
 import * as migration046WorkingDirectoryExpand from './migrations/046-working-directory-expand.js';
 import * as migration047WorkingDirectoryMigrate from './migrations/047-working-directory-migrate.js';
 import { selectStartupMigrations } from './migrations/startup-migrations.js';
@@ -93,6 +94,8 @@ import { scheduleCloudStorageReconcile } from './services/cloud-storage-service.
 import { startCloudHostReconciler } from './services/cloud-host-reconciler.js';
 import { startAgentGearVersionRefresh } from './services/agent-gear-version.js';
 import { startSessionReviewSweeper } from './services/session-review-sweeper.js';
+import { ensureBotRuntimeWired } from './services/bot/bootstrap.js';
+import { hostedRunner } from './services/bot/hosted-runner.js';
 import { valutService } from './services/valut-service.js';
 import { permissionSubscriberService } from './services/permission-subscriber.js';
 import { elicitationSubscriberService } from './services/elicitation-subscriber.js';
@@ -311,6 +314,7 @@ async function start() {
       migration049CloudHostCloudStorageQueryIndexes,
       migration050CloudHostSetupGithubRunningIndex,
       migration051WorkflowConcurrencyIndexes,
+      migration052BotIndexes,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -321,6 +325,15 @@ async function start() {
     await startWorkflowConcurrencyRuntime();
   } catch (err) {
     logger.warn({ component: 'workflow-concurrency-runtime', err }, 'workflow concurrency runtime start failed');
+  }
+
+  // 常驻 Bot 运行时装配与崩溃遗留托管会话对账
+  try {
+    ensureBotRuntimeWired();
+    hostedRunner.ensureSubscriptions();
+    await hostedRunner.reconcileStaleHostedSessions();
+  } catch (err) {
+    logger.warn({ component: 'bot-hosted-runner', err }, 'hosted runner startup reconcile failed');
   }
 
   // 第三方登录配置自检（D1/D14）：存在启用中的 provider 且加密键/对外地址为缺省值时仅告警，不阻塞启动。
