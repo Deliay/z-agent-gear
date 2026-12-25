@@ -367,4 +367,42 @@ describe('PrFeedbackSelector', () => {
     await waitFor(() => expect(onSelectionChange).toHaveBeenCalledWith({ checkRunIds: ['fail'], reviewThreadIds: ['open'] }))
     expect(screen.getByTestId('pr-feedback-removed-notice')).toHaveTextContent('已自动取消 1 项')
   })
+
+  it('GITHUB_FEEDBACK_STALE 提示在刷新取回新详情后自动清除', async () => {
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const onDispatch = vi
+      .fn()
+      .mockRejectedValue({ graphQLErrors: [{ message: 'stale', extensions: { code: 'GITHUB_FEEDBACK_STALE' } }] })
+    const { rerender } = render(
+      <Harness
+        detail={makeDetail()}
+        draftKey="stale-clear-key"
+        onDispatch={onDispatch}
+        onRefresh={onRefresh}
+        initialSelection={{ checkRunIds: ['fail'], reviewThreadIds: ['open'] }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('pr-feedback-queue'))
+    await waitFor(() => expect(screen.getByTestId('pr-feedback-stale-notice')).toBeInTheDocument())
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+
+    const refreshed = makeDetail({
+      fetchedAt: '2026-12-24T04:00:00.000Z',
+      checkRuns: [
+        { id: 'fail', name: 'unit', status: 'COMPLETED', conclusion: 'FAILURE', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+        { id: 'new-fail', name: 'build', status: 'COMPLETED', conclusion: 'FAILURE', summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+      ],
+    })
+    rerender(
+      <Harness
+        detail={refreshed}
+        draftKey="stale-clear-key"
+        onDispatch={onDispatch}
+        onRefresh={onRefresh}
+        initialSelection={{ checkRunIds: ['fail', 'new-fail'], reviewThreadIds: [] }}
+      />,
+    )
+    await waitFor(() => expect(screen.queryByTestId('pr-feedback-stale-notice')).toBeNull())
+    expect(screen.queryByTestId('pr-feedback-error')).toBeNull()
+  })
 })

@@ -669,12 +669,13 @@ export default function GitChangesPanel({
                 未解决评论：{countUnresolvedReviewThreads(prDetail.reviewThreads)}
               </span>
             </>
-          ) : prDetailErrorMessage ? (
-            <span className="min-w-0 text-destructive-text" data-testid="git-pr-summary-error">
+          ) : prDetailErrorMessage ? null : (
+            <span className="text-muted-foreground" data-testid="git-pr-summary-loading">正在读取 CI 与 Review 汇总…</span>
+          )}
+          {prDetailErrorMessage && (
+            <span className="min-w-0 text-destructive-text wrap-anywhere" data-testid="git-pr-summary-error">
               CI 与 Review 汇总加载失败：{prDetailErrorMessage}
             </span>
-          ) : (
-            <span className="text-muted-foreground" data-testid="git-pr-summary-loading">正在读取 CI 与 Review 汇总…</span>
           )}
           {prDetailErrorMessage && (
             <button

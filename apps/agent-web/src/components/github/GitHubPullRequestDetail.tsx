@@ -280,9 +280,6 @@ export default function GitHubPullRequestDetail({
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
                           <span className="min-w-0 font-medium text-sm text-foreground wrap-anywhere">{run.name}</span>
                           <Badge variant={badgeVariant(visual.variant)} size="sm">{visual.label}</Badge>
-                          {run.status !== 'COMPLETED' && (
-                            <span className="text-xs text-muted-foreground">{checkStatusText(run.status)}</span>
-                          )}
                           {run.url && (
                             <a
                               href={run.url}
@@ -310,7 +307,11 @@ export default function GitHubPullRequestDetail({
                           )}
                           {!selectable && (
                             <span data-testid="github-pr-check-non-selectable">
-                              {run.status !== 'COMPLETED' ? '检查进行中，暂不可选择' : '非失败类检查项不可选'}
+                              {run.status === 'QUEUED'
+                                ? '检查排队中，暂不可选择'
+                                : run.status === 'IN_PROGRESS'
+                                  ? '检查进行中，暂不可选择'
+                                  : '非失败类检查项不可选'}
                             </span>
                           )}
                         </div>
@@ -545,10 +546,4 @@ export default function GitHubPullRequestDetail({
       )}
     </div>
   )
-}
-
-function checkStatusText(status: 'QUEUED' | 'IN_PROGRESS' | 'COMPLETED'): string {
-  if (status === 'QUEUED') return '排队中'
-  if (status === 'IN_PROGRESS') return '进行中'
-  return '已完成'
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { GraphQLError } from 'graphql';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { InMemoryCache } from '@apollo/client';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockLink } from '@apollo/client/testing';
 import GitChangesPanel, { type GitStatusData } from '../GitChangesPanel';
@@ -515,6 +516,47 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     expect(screen.getByTestId('git-view-pr')).toHaveTextContent('查看 PR #9');
     expect(screen.getByTestId('git-refresh')).toBeInTheDocument();
     expect(screen.getByTestId('git-open-pr-details')).toBeInTheDocument();
+  });
+
+  it('PR 详情已有缓存汇总 + 查询级 error 时同时展示旧摘要、错误文案与授权入口，不卸载其余面板', async () => {
+    const [prMock, ...rest] = baseMocks();
+    const fallback = 'https://github.com/settings/installations/123';
+    const cache = new InMemoryCache();
+    cache.writeQuery({
+      query: REPO_PULL_REQUEST_DETAIL,
+      variables: { repoFullName: 'o/r', number: 9, refresh: false },
+      data: { repoPullRequestDetail: prDetailData() },
+    });
+    render(
+      <MockedProvider
+        cache={cache}
+        mocks={[
+          { ...prMock, result: { data: { sessionPullRequest: pullRequest('open') } } },
+          {
+            ...prDetailRequest(9),
+            error: new GraphQLError('forbidden', {
+              extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' },
+            }),
+          },
+          ...rest,
+        ]}
+      >
+        <GitChangesPanel sessionId="s1" status={status} managementUrlFallback={fallback} />
+      </MockedProvider>,
+    );
+    expect(await screen.findByTestId('git-pr-ci-summary')).toHaveTextContent('CI：2 通过 · 1 失败 · 1 进行中');
+    expect(screen.getByTestId('git-pr-review-summary')).toHaveTextContent('未解决评论：1');
+    const error = await screen.findByTestId('git-pr-summary-error');
+    expect(error).toHaveTextContent('CI 与 Review 汇总加载失败');
+    expect(error).toHaveTextContent('GitHub 授权权限不足');
+    const link = screen.getByTestId('git-pr-summary-management-link');
+    expect(link).toHaveAttribute('href', fallback);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByTestId('git-pr-summary-retry')).toBeInTheDocument();
+    expect(screen.getByTestId('git-open-pr-details')).toBeInTheDocument();
+    expect(screen.getByTestId('git-refresh')).toBeInTheDocument();
+    expect(screen.getByTestId('git-group-staged')).toBeInTheDocument();
   });
 
   it('PR 详情汇总权限不足时展示授权更新链接（优先 extensions.managementUrl，缺失用兜底）', async () => {

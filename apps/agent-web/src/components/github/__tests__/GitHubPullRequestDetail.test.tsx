@@ -79,12 +79,28 @@ describe('GitHubPullRequestDetail', () => {
 
     expect(screen.getByTestId('github-pr-check-checkbox-ok')).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByTestId('github-pr-check-checkbox-run')).toHaveAttribute('aria-disabled', 'true')
-    expect(within(runs[2]).getByTestId('github-pr-check-non-selectable')).toHaveTextContent('进行中')
+    expect(within(runs[2]).getByTestId('github-pr-check-non-selectable')).toHaveTextContent('检查进行中，暂不可选择')
+    expect(within(runs[2]).getAllByText('进行中')).toHaveLength(1)
     expect(within(runs[0]).queryByTestId('github-pr-check-excerpt')).toBeNull()
     fireEvent.click(within(runs[0]).getByRole('button', { name: '展开摘要' }))
     expect(within(runs[0]).getByTestId('github-pr-check-excerpt')).toHaveTextContent('expected 1 to be 2')
     fireEvent.click(within(runs[0]).getByRole('button', { name: '收起摘要' }))
     expect(within(runs[0]).queryByTestId('github-pr-check-excerpt')).toBeNull()
+  })
+
+  it('QUEUED 检查项只展示单一状态且非可选说明区分排队中', () => {
+    render(
+      <GitHubPullRequestDetail
+        detail={makeDetail({
+          checkRuns: [
+            { id: 'q', name: 'deploy', status: 'QUEUED', conclusion: null, summary: null, failureExcerpt: null, url: null, startedAt: null, completedAt: null },
+          ],
+        })}
+      />,
+    )
+    const run = screen.getByTestId('github-pr-check-run')
+    expect(within(run).getAllByText('排队中')).toHaveLength(1)
+    expect(within(run).getByTestId('github-pr-check-non-selectable')).toHaveTextContent('检查排队中，暂不可选择')
   })
 
   it('Review Threads 未解决优先、行号缺失/过期标注、Diff/回复折叠、已解决折叠且不可选', () => {

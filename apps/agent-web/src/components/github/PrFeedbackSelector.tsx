@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { CheckSquare, Loader2, RotateCw, Send } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -91,14 +91,36 @@ export default function PrFeedbackSelector({
   const [errorManagementUrl, setErrorManagementUrl] = useState<string | null>(null)
   const [staleNotice, setStaleNotice] = useState(false)
   const [removedNotice, setRemovedNotice] = useState<string | null>(null)
+  const staleSignatureRef = useRef<string | null>(null)
+  const detailSignature = `${detail.repoFullName}|${detail.pullRequest.number}|${detail.fetchedAt}|${detail.checkRuns
+    .map((run) => `${run.id}:${run.status}:${run.conclusion ?? ''}`)
+    .join(',')}|${detail.reviewThreads.map((thread) => `${thread.id}:${String(thread.isResolved)}`).join(',')}`
 
   useEffect(() => {
     setInstruction(readDraft(draftKey))
     setErrorMessage(null)
     setErrorManagementUrl(null)
     setStaleNotice(false)
+    staleSignatureRef.current = null
     setRemovedNotice(null)
   }, [draftKey])
+
+  // stale 错误提示在父级刷新并取回新详情后清除，不持续残留
+  useEffect(() => {
+    if (!staleNotice) {
+      staleSignatureRef.current = null
+      return
+    }
+    if (staleSignatureRef.current === null) {
+      staleSignatureRef.current = detailSignature
+      return
+    }
+    if (staleSignatureRef.current !== detailSignature) {
+      staleSignatureRef.current = null
+      setStaleNotice(false)
+      setErrorMessage(null)
+    }
+  }, [detailSignature, staleNotice])
 
   useEffect(() => {
     writeDraft(draftKey, instruction)

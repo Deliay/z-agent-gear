@@ -583,6 +583,8 @@ describe('GitHubTrackerPanel', () => {
     expect(error).toHaveTextContent('17')
     expect(screen.queryByText('前往更新 GitHub 授权')).toBeNull()
     expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    // 手动刷新失败后旧列表与分页保留，加载更多入口仍可见
+    expect(screen.getByTestId('github-load-more')).toBeInTheDocument()
 
     issueRefetch.mockResolvedValueOnce({
       data: {
@@ -735,5 +737,134 @@ describe('GitHubTrackerPanel', () => {
     const ghError = await screen.findByTestId('github-issue-refresh-error')
     expect(ghError).toHaveTextContent('本地只读来源不可用')
     expect(within(ghError).queryByTestId('github-issue-refresh-management-link')).toBeNull()
+  })
+
+  it('列表已有缓存数据且查询级 error 时不吞错误：限流无外链、权限不足显示兜底外链，旧列表/分页/加载更多保留', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    setupQueries({
+      issueConnection: {
+        items: [issueSummary(42), issueSummary(43)],
+        hasMore: true,
+        error: queueError('GITHUB_RATE_LIMITED', { retryAfterSeconds: 17 }),
+      },
+    })
+    const first = render(<Harness managementUrlFallback={fallback} />)
+    expect(await screen.findByTestId('github-list-item-43')).toBeInTheDocument()
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    const rateError = await screen.findByTestId('github-refresh-error')
+    expect(rateError).toHaveTextContent('GitHub 请求过于频繁')
+    expect(within(rateError).queryByText('前往更新 GitHub 授权')).toBeNull()
+    const loadMore = screen.getByTestId('github-load-more')
+    expect(loadMore).not.toBeDisabled()
+    expect(screen.getByTestId('github-refresh-retry')).toBeInTheDocument()
+    first.unmount()
+
+    setupQueries({
+      issueConnection: {
+        items: [issueSummary(42), issueSummary(43)],
+        hasMore: true,
+        error: queueError('GITHUB_SCOPE_INSUFFICIENT'),
+      },
+    })
+    render(<Harness managementUrlFallback={fallback} />)
+    expect(await screen.findByTestId('github-list-item-43')).toBeInTheDocument()
+    const scopeError = await screen.findByTestId('github-refresh-error')
+    expect(scopeError).toHaveTextContent('GitHub 授权权限不足')
+    const link = within(scopeError).getByText('前往更新 GitHub 授权')
+    expect(link).toHaveAttribute('href', fallback)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    expect(screen.getByTestId('github-load-more')).toBeInTheDocument()
+
+    issueRefetch.mockResolvedValueOnce({
+      data: {
+        repoIssues: {
+          items: [issueSummary(42)],
+          page: 1,
+          perPage: 20,
+          hasMore: false,
+          source: 'GITHUB_APP',
+          fetchedAt: '2026-12-25T00:00:00.000Z',
+        },
+      },
+    })
+    fireEvent.click(screen.getByTestId('github-refresh-retry'))
+    await waitFor(() => expect(issueRefetch).toHaveBeenCalled())
+    expect(issueRefetch.mock.calls[issueRefetch.mock.calls.length - 1]?.[0]).toMatchObject({
+      page: 1,
+      refresh: true,
+    })
+  })
+
+  it('Issue 详情已有缓存数据 + 查询级错误：权限不足显示外链，非权限码不显示，重试保留分页与选中', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    setupQueries({ issueDetailError: queueError('GITHUB_SCOPE_INSUFFICIENT') })
+    const first = render(<Harness managementUrlFallback={fallback} />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-load-more'))
+    await screen.findByTestId('github-list-item-44')
+    fireEvent.click(screen.getByTestId('github-list-item-44'))
+    expect(await screen.findByTestId('github-issue-detail')).toHaveTextContent('#44')
+    const scopeError = await screen.findByTestId('github-issue-refresh-error')
+    expect(scopeError).toHaveTextContent('GitHub 授权权限不足')
+    const link = within(scopeError).getByTestId('github-issue-refresh-management-link')
+    expect(link).toHaveAttribute('href', fallback)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    expect(screen.getByTestId('github-list-item-44')).toHaveAttribute('aria-current', 'true')
+
+    issueDetailRefetch.mockResolvedValueOnce({ data: undefined })
+    fireEvent.click(within(scopeError).getByTestId('github-issue-refresh-retry'))
+    await waitFor(() => expect(issueDetailRefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: 'owner/repo', number: 44, refresh: true }),
+    ))
+    await waitFor(() => expect(screen.queryByTestId('github-issue-refresh-error')).toBeNull())
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    expect(screen.getByTestId('github-list-item-44')).toHaveAttribute('aria-current', 'true')
+    first.unmount()
+
+    setupQueries({ issueDetailError: queueError('GITHUB_GH_UNAVAILABLE') })
+    render(<Harness managementUrlFallback={fallback} />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-list-item-42'))
+    const ghError = await screen.findByTestId('github-issue-refresh-error')
+    expect(ghError).toHaveTextContent('本地只读来源不可用')
+    expect(within(ghError).queryByTestId('github-issue-refresh-management-link')).toBeNull()
+  })
+
+  it('PR 详情已有缓存数据 + 查询级错误：权限不足显示外链，非权限码不显示，重试保留选中', async () => {
+    const fallback = 'https://github.com/settings/installations/123'
+    setupQueries({ prDetailError: queueError('GITHUB_SCOPE_INSUFFICIENT') })
+    const first = render(<Harness initialTab="pulls" managementUrlFallback={fallback} />)
+    await screen.findByTestId('github-list-item-9')
+    fireEvent.click(screen.getByTestId('github-list-item-9'))
+    expect(await screen.findByTestId('github-pr-detail')).toBeInTheDocument()
+    const scopeError = await screen.findByTestId('github-pr-refresh-error')
+    expect(scopeError).toHaveTextContent('GitHub 授权权限不足')
+    const link = within(scopeError).getByTestId('github-pr-refresh-management-link')
+    expect(link).toHaveAttribute('href', fallback)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByTestId('github-list-item-9')).toHaveAttribute('aria-current', 'true')
+
+    prDetailRefetch.mockResolvedValueOnce({ data: undefined })
+    fireEvent.click(within(scopeError).getByTestId('github-pr-refresh-retry'))
+    await waitFor(() => expect(prDetailRefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: 'owner/repo', number: 9, refresh: true }),
+    ))
+    await waitFor(() => expect(screen.queryByTestId('github-pr-refresh-error')).toBeNull())
+    expect(screen.getByTestId('github-list-item-9')).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByTestId('github-pr-detail')).toBeInTheDocument()
+    first.unmount()
+
+    setupQueries({ prDetailError: queueError('GITHUB_RATE_LIMITED', { retryAfterSeconds: 9 }) })
+    render(<Harness initialTab="pulls" managementUrlFallback={fallback} />)
+    await screen.findByTestId('github-list-item-9')
+    fireEvent.click(screen.getByTestId('github-list-item-9'))
+    const rateError = await screen.findByTestId('github-pr-refresh-error')
+    expect(rateError).toHaveTextContent('GitHub 请求过于频繁')
+    expect(within(rateError).queryByTestId('github-pr-refresh-management-link')).toBeNull()
   })
 })
