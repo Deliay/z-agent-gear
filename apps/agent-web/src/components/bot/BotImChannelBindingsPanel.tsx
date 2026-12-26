@@ -94,7 +94,7 @@ export default function BotImChannelBindingsPanel({
 
   const bindings = bindingsData?.botImChannelBindings ?? EMPTY_BINDINGS;
   const apps = appsData?.imBindableApps ?? EMPTY_APPS;
-  const appsLoaded = Boolean(appsData) && !appsError;
+  const appsLoaded = Boolean(appsData);
   const availableAppIds = new Set(apps.map((app) => app.appConnectionId));
 
   const refresh = async () => {
@@ -166,6 +166,7 @@ export default function BotImChannelBindingsPanel({
     try {
       const result = await deleteBinding({ variables: { id: deleteTarget.id } });
       if (result.data?.deleteBotImChannelBinding === false) {
+        setDeleteTarget(null);
         setActionError('删除频道绑定失败，请稍后重试');
         return;
       }
@@ -173,6 +174,7 @@ export default function BotImChannelBindingsPanel({
       setActionNotice('IM 频道绑定已删除');
       await refresh();
     } catch (error) {
+      setDeleteTarget(null);
       setActionError(imErrorMessage(error, '删除频道绑定失败，请重试'));
     } finally {
       setBusyId(null);
@@ -252,14 +254,50 @@ export default function BotImChannelBindingsPanel({
         </p>
       ) : null}
       {appsError && appsData ? (
-        <p className="text-xs text-destructive-text" role="status">
-          可绑定平台接入刷新失败，新增表单可能无法选择最新接入。
-        </p>
+        <div
+          role="status"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2"
+          data-testid="bot-im-apps-refresh-error"
+        >
+          <span className="min-w-0 break-words text-xs text-destructive-text">
+            可绑定平台接入刷新失败，已展示缓存数据。
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            onClick={() => {
+              setActionError(null);
+              void refetchApps();
+            }}
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+            重试
+          </Button>
+        </div>
       ) : null}
       {appsError && !appsData && !appsLoading ? (
-        <p className="text-xs text-warning-text" role="status">
-          可绑定平台接入加载失败，请刷新后重试。
-        </p>
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2"
+          data-testid="bot-im-apps-error"
+        >
+          <p className="break-words text-sm text-destructive-text">
+            可绑定平台接入加载失败，请重试。
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            onClick={() => {
+              setActionError(null);
+              void refetchApps();
+            }}
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+            重试
+          </Button>
+        </div>
       ) : null}
       {actionError ? (
         <div
@@ -412,6 +450,8 @@ export default function BotImChannelBindingsPanel({
         onOpenChange={setDialogOpen}
         botId={bot.id}
         apps={apps}
+        appsLoading={appsLoading}
+        appsError={Boolean(appsError)}
         bindings={bindings}
         editing={editing}
         readOnly={readOnly}

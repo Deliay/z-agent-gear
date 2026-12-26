@@ -219,6 +219,64 @@ describe('BotImChannelBindingDialog 频道绑定表单', () => {
     expect(hoisted.toast.success).toHaveBeenCalledWith('IM 频道绑定已更新');
   });
 
+  it('appsError 且无数据时展示接入列表加载失败而非业务空态，提交禁用', () => {
+    render(
+      <BotImChannelBindingDialog
+        open
+        onOpenChange={vi.fn()}
+        botId="bot-1"
+        apps={[]}
+        appsError
+        bindings={[]}
+        editing={null}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('im-channel-apps-error')).toHaveTextContent(
+      '可绑定平台接入加载失败',
+    );
+    expect(screen.queryByText(/当前租户没有已启用的 IM 平台接入/)).toBeNull();
+    expect(screen.getByTestId('im-channel-binding-submit')).toBeDisabled();
+  });
+
+  it('appsLoading 且无数据时展示加载中而非业务空态，提交禁用', () => {
+    render(
+      <BotImChannelBindingDialog
+        open
+        onOpenChange={vi.fn()}
+        botId="bot-1"
+        apps={[]}
+        appsLoading
+        bindings={[]}
+        editing={null}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('im-channel-apps-loading')).toHaveTextContent(
+      '正在加载可用的 IM 平台接入',
+    );
+    expect(screen.queryByText(/当前租户没有已启用的 IM 平台接入/)).toBeNull();
+    expect(screen.getByTestId('im-channel-binding-submit')).toBeDisabled();
+  });
+
+  it('appsError 但有缓存接入时可继续使用缓存并提示刷新失败', () => {
+    render(
+      <BotImChannelBindingDialog
+        open
+        onOpenChange={vi.fn()}
+        botId="bot-1"
+        apps={[slackApp]}
+        appsError
+        bindings={[]}
+        editing={null}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/可绑定平台接入刷新失败，已展示缓存数据/)).toBeInTheDocument();
+    expect(screen.getByText(/Slack · 研发机器人/)).toBeInTheDocument();
+    expect(screen.getByTestId('im-channel-binding-submit')).not.toBeDisabled();
+  });
+
   it('只读工作区展示提示并禁用提交；无可用接入时表单提示', () => {
     const { rerender } = render(
       <BotImChannelBindingDialog

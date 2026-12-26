@@ -47,6 +47,7 @@ export interface ImWechatQrDialogProps {
  * - 通过 `wechatQrAuthSession` 轮询状态（`notifyOnNetworkStatusChange: false`，仅 `loading && !data` 骨架，
  *   不因后台刷新卸载二维码/弹窗）；
  * - 过期/失败可重新生成；`CONFIRMED` 触发上层列表刷新并提示凭据仅本人保存。
+ * - 关闭/重新生成会同步清空旧会话状态，并用 qrId 匹配过滤旧轮询响应，避免误判授权成功或旧状态覆盖新二维码。
  */
 export default function ImWechatQrDialog({
   open,
@@ -63,33 +64,60 @@ export default function ImWechatQrDialog({
   const [startError, setStartError] = useState<string | null>(null);
   const [observedStatus, setObservedStatus] = useState<WechatQrAuthStatus | null>(null);
   const notifiedQrRef = useRef<string | null>(null);
+  const activeQrIdRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const start = useCallback(async () => {
+    const requestId = requestSeqRef.current + 1;
+    requestSeqRef.current = requestId;
+    activeQrIdRef.current = null;
+    notifiedQrRef.current = null;
     setStartError(null);
     setPayload(null);
     setObservedStatus(null);
     try {
       const result = await startAuth({ variables: { appConnectionId } });
+      if (requestSeqRef.current !== requestId) return;
       const next = result.data?.startWechatQrAuth ?? null;
       if (!next) {
         setStartError('生成授权二维码失败，请稍后重试');
         return;
       }
+      activeQrIdRef.current = next.qrId;
       setPayload(next);
+      setObservedStatus(next.status);
     } catch (error) {
+      if (requestSeqRef.current !== requestId) return;
       setStartError(imErrorMessage(error, '生成授权二维码失败，请稍后重试'));
     }
   }, [appConnectionId, startAuth]);
 
   useEffect(() => {
-    if (!open || !appConnectionId) return;
+    if (!open || !appConnectionId) {
+      requestSeqRef.current += 1;
+      activeQrIdRef.current = null;
+      notifiedQrRef.current = null;
+      setStartError(null);
+      setPayload(null);
+      setObservedStatus(null);
+      return;
+    }
     notifiedQrRef.current = null;
+    activeQrIdRef.current = null;
     void start();
+    return () => {
+      requestSeqRef.current += 1;
+      activeQrIdRef.current = null;
+    };
   }, [open, appConnectionId, start]);
 
   const effectivePollingStatus = observedStatus ?? payload?.status ?? null;
   const shouldPoll = Boolean(
-    open && payload?.qrId && effectivePollingStatus && !isWechatQrTerminal(effectivePollingStatus),
+    open &&
+      !startError &&
+      payload?.qrId &&
+      effectivePollingStatus &&
+      !isWechatQrTerminal(effectivePollingStatus),
   );
 
   const {
@@ -105,22 +133,28 @@ export default function ImWechatQrDialog({
   });
 
   useEffect(() => {
-    const next = pollData?.wechatQrAuthSession?.status;
-    if (next) setObservedStatus(next);
-  }, [pollData]);
+    const polled = pollData?.wechatQrAuthSession ?? null;
+    if (!polled || !payload || polled.qrId !== payload.qrId) return;
+    setObservedStatus(polled.status);
+  }, [pollData, payload]);
 
-  const session = pollData?.wechatQrAuthSession ?? payload;
+  const polledSession = pollData?.wechatQrAuthSession ?? null;
+  const session =
+    polledSession && payload && polledSession.qrId === payload.qrId
+      ? polledSession
+      : payload;
   const status = session?.status ?? null;
   const terminal = Boolean(status && isWechatQrTerminal(status));
 
   useEffect(() => {
-    if (!open || status !== 'CONFIRMED' || !payload?.qrId) return;
+    if (!open || starting || status !== 'CONFIRMED' || !payload?.qrId) return;
+    if (activeQrIdRef.current !== payload.qrId) return;
     if (notifiedQrRef.current === payload.qrId) return;
     notifiedQrRef.current = payload.qrId;
     onBound?.();
-  }, [open, status, payload?.qrId, onBound]);
+  }, [open, starting, status, payload?.qrId, onBound]);
 
-  const showSkeleton = !session && (starting || pollLoading);
+  const showSkeleton = !session && !startError && (starting || pollLoading);
   const failed = status === 'EXPIRED' || status === 'FAILED';
   const statusErrorText =
     status === 'EXPIRED'
@@ -147,7 +181,7 @@ export default function ImWechatQrDialog({
             </div>
           ) : null}
 
-          {startError && !session ? (
+          {startError ? (
             <div
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text"
@@ -227,7 +261,7 @@ export default function ImWechatQrDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             关闭
           </Button>
-          {failed || (startError && !session) ? (
+          {failed || startError ? (
             <Button
               variant="outline"
               disabled={starting}

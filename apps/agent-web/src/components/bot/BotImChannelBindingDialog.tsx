@@ -51,6 +51,10 @@ export interface BotImChannelBindingDialogProps {
   onOpenChange: (open: boolean) => void;
   botId: string;
   apps: ImBindableAppData[];
+  /** 可绑定接入列表加载中（避免把加载态误报为空态） */
+  appsLoading?: boolean;
+  /** 可绑定接入列表查询失败（避免把失败态误报为业务空态） */
+  appsError?: boolean;
   bindings: BotImChannelBindingData[];
   /** null=新增；非空=编辑（Bot/路由类型/频道标识不可变） */
   editing: BotImChannelBindingData | null;
@@ -71,6 +75,8 @@ export default function BotImChannelBindingDialog({
   onOpenChange,
   botId,
   apps,
+  appsLoading = false,
+  appsError = false,
   bindings,
   editing,
   readOnly = false,
@@ -251,7 +257,13 @@ export default function BotImChannelBindingDialog({
                   onChange={(event) => handleAppChange(event.target.value)}
                 >
                   {apps.length === 0 ? (
-                    <option value="">暂无已启用接入</option>
+                    <option value="">
+                      {appsLoading
+                        ? '加载中…'
+                        : appsError
+                          ? '接入列表加载失败'
+                          : '暂无已启用接入'}
+                    </option>
                   ) : (
                     apps.map((app) => (
                       <option key={app.appConnectionId} value={app.appConnectionId}>
@@ -260,9 +272,26 @@ export default function BotImChannelBindingDialog({
                     ))
                   )}
                 </select>
-                {apps.length === 0 ? (
+                {apps.length === 0 && appsLoading ? (
+                  <p className="break-words text-xs text-muted-foreground" role="status" data-testid="im-channel-apps-loading">
+                    正在加载可用的 IM 平台接入…
+                  </p>
+                ) : apps.length === 0 && appsError ? (
+                  <p
+                    className="break-words text-xs text-destructive-text"
+                    role="alert"
+                    data-testid="im-channel-apps-error"
+                  >
+                    可绑定平台接入加载失败，请关闭弹窗后重试或刷新页面。
+                  </p>
+                ) : apps.length === 0 ? (
                   <p className="break-words text-xs text-warning-text" role="status">
                     当前租户没有已启用的 IM 平台接入，请先由管理员在设置中心「IM 集成」中启用。
+                  </p>
+                ) : null}
+                {appsError && apps.length > 0 ? (
+                  <p className="break-words text-xs text-destructive-text" role="status">
+                    可绑定平台接入刷新失败，已展示缓存数据。
                   </p>
                 ) : null}
               </div>

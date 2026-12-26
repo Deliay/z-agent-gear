@@ -202,6 +202,27 @@ describe('ImIntegrationSection 管理员/成员视图', () => {
     expect(hoisted.queryState.GetImAppConnections.refetch).toHaveBeenCalled();
   });
 
+  it('删除接入失败（返回 false / 抛错）关闭确认弹窗并在页面可见区展示错误', async () => {
+    hoisted.mutationState.DeleteImAppConnection.fn.mockResolvedValueOnce({
+      data: { deleteImAppConnection: false },
+    });
+    const view = render(<ImIntegrationSection />);
+    fireEvent.click(screen.getByTestId('im-delete-conn-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByText('删除 IM 接入「研发机器人」？')).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('删除 IM 接入失败，请稍后重试');
+    view.unmount();
+
+    hoisted.mutationState.DeleteImAppConnection.fn.mockRejectedValueOnce(
+      new Error('Im connection not found'),
+    );
+    render(<ImIntegrationSection />);
+    fireEvent.click(screen.getByTestId('im-delete-conn-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByText('删除 IM 接入「研发机器人」？')).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('IM 接入不存在或无权访问');
+  });
+
   it('首次加载且无数据展示骨架，失败展示内联重试', () => {
     hoisted.queryState.GetImAppConnections = {
       data: undefined,

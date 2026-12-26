@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BotData, BotImChannelBindingData, ImBindableAppData } from '@/graphql/types';
 
 const hoisted = vi.hoisted(() => ({
@@ -247,6 +247,61 @@ describe('BotImChannelBindingsPanel 绑定 IM 频道标签页', () => {
     // 编辑/删除仍可用于清理或调整绑定
     expect(screen.getByTestId('bot-im-binding-edit-b-1')).not.toBeDisabled();
     expect(screen.getByTestId('bot-im-binding-delete-b-1')).not.toBeDisabled();
+  });
+
+  it('删除失败（返回 false / 抛错）关闭确认弹窗并在页面可见区展示错误', async () => {
+    hoisted.mutationState.DeleteBotImChannelBinding.fn.mockResolvedValueOnce({
+      data: { deleteBotImChannelBinding: false },
+    });
+    const view = render(<BotImChannelBindingsPanel bot={bot} />);
+    fireEvent.click(screen.getByTestId('bot-im-binding-delete-b-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByText('删除 IM 频道绑定？')).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('删除频道绑定失败，请稍后重试');
+    view.unmount();
+
+    hoisted.mutationState.DeleteBotImChannelBinding.fn.mockRejectedValueOnce(
+      new Error('im channel binding not found'),
+    );
+    render(<BotImChannelBindingsPanel bot={bot} />);
+    fireEvent.click(screen.getByTestId('bot-im-binding-delete-b-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(screen.queryByText('删除 IM 频道绑定？')).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('IM 频道绑定不存在或无权访问');
+  });
+
+  it('imBindableApps 单查询失败展示独立错误与重试入口，保留绑定列表且不误报可用', async () => {
+    const appsRefetch = vi.fn();
+    hoisted.queryState.GetImBindableApps = {
+      data: undefined,
+      loading: false,
+      error: new Error('apps down'),
+      refetch: appsRefetch,
+    };
+    render(<BotImChannelBindingsPanel bot={bot} />);
+    const appsError = screen.getByTestId('bot-im-apps-error');
+    expect(appsError).toHaveTextContent('可绑定平台接入加载失败，请重试。');
+    expect(screen.getByTestId('bot-im-binding-b-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-im-binding-unavailable-b-1')).toBeNull();
+    fireEvent.click(within(appsError).getByRole('button', { name: '重试' }));
+    expect(appsRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('有缓存 appsData 时后台刷新失败仍按缓存标识接入不可用并展示刷新失败提示与重试', () => {
+    const appsRefetch = vi.fn();
+    hoisted.queryState.GetImBindableApps = {
+      data: { imBindableApps: [] },
+      loading: false,
+      error: new Error('refresh failed'),
+      refetch: appsRefetch,
+    };
+    render(<BotImChannelBindingsPanel bot={bot} />);
+    expect(screen.getByTestId('bot-im-binding-unavailable-b-1')).toHaveTextContent('接入不可用');
+    expect(screen.getByTestId('bot-im-binding-test-b-1')).toBeDisabled();
+    const refreshError = screen.getByTestId('bot-im-apps-refresh-error');
+    expect(refreshError).toHaveTextContent('可绑定平台接入刷新失败，已展示缓存数据。');
+    fireEvent.click(within(refreshError).getByRole('button', { name: '重试' }));
+    expect(appsRefetch).toHaveBeenCalledTimes(1);
   });
 
   it('只读工作区禁用全部写操作并展示只读胶囊/提示，仍可浏览列表', () => {

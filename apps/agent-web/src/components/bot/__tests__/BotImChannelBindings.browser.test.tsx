@@ -145,6 +145,27 @@ describe('Bot 详情绑定 IM 频道真实浏览器布局（L2 browser）', () =
     );
   });
 
+  it('320px 窄视口下可绑定平台接入加载失败提示与重试按钮无横向溢出', async () => {
+    await setViewport('MOBILE_NARROW');
+    hoisted.queryState.GetImBindableApps = {
+      data: undefined,
+      loading: false,
+      error: new Error('apps down'),
+    };
+    await renderWithProviders(
+      <div className="min-h-dvh w-full min-w-0 bg-background p-3">
+        <BotImChannelBindingsPanel bot={bot} />
+      </div>,
+      { theme: 'dark' },
+    );
+    await expect.element(page.getByTestId('bot-im-apps-error')).toBeVisible();
+    await expect.element(page.getByText('可绑定平台接入加载失败，请重试。')).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(
+      page.getByTestId('bot-im-apps-error').element() as HTMLElement,
+    );
+  });
+
   it('320px 窄视口下频道绑定弹窗（公开频道强制脱敏）无横向溢出', async () => {
     await setViewport('MOBILE_NARROW');
     await renderWithProviders(

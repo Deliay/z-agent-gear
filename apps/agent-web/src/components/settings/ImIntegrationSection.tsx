@@ -156,6 +156,7 @@ function ImAdminConnectionSection() {
     try {
       const result = await deleteConnection({ variables: { id: deleteTarget.id } });
       if (result.data?.deleteImAppConnection === false) {
+        setDeleteTarget(null);
         setActionError('删除 IM 接入失败，请稍后重试');
         return;
       }
@@ -163,6 +164,7 @@ function ImAdminConnectionSection() {
       setActionNotice('IM 接入已删除并停用，既有频道绑定将标记不可用');
       await refetch();
     } catch (err) {
+      setDeleteTarget(null);
       setActionError(imErrorMessage(err, '删除 IM 接入失败，请重试'));
     } finally {
       setBusyId(null);

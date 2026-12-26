@@ -278,6 +278,27 @@ describe('ImMemberBindingSection 成员绑定视图', () => {
     expect(await screen.findByText('已解绑 IM 账号')).toBeInTheDocument();
   });
 
+  it('解绑失败（返回 false / 抛错）关闭确认弹窗并在页面可见区展示错误', async () => {
+    hoisted.mutationState.RevokeImUserBinding.fn.mockResolvedValueOnce({
+      data: { revokeImUserBinding: false },
+    });
+    const view = render(<ImMemberBindingSection />);
+    fireEvent.click(screen.getByTestId('im-unbind-bind-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认解绑' }));
+    await waitFor(() => expect(screen.queryByText('确认解绑 Slack 账号')).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('解绑失败，请稍后重试');
+    view.unmount();
+
+    hoisted.mutationState.RevokeImUserBinding.fn.mockRejectedValueOnce(
+      new Error('IM_BINDING_NOT_FOUND'),
+    );
+    render(<ImMemberBindingSection />);
+    fireEvent.click(screen.getByTestId('im-unbind-bind-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认解绑' }));
+    await waitFor(() => expect(screen.queryByText('确认解绑 Slack 账号')).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('IM 账号绑定不存在或无权访问');
+  });
+
   it('全局只读用户仍可操作本人绑定并展示只读说明；空态可见', () => {
     hoisted.readOnly = true;
     hoisted.queryState.GetImBindableApps = {

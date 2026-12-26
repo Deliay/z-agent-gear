@@ -188,6 +188,7 @@ export default function ImMemberBindingSection() {
     try {
       const result = await revokeBinding({ variables: { id: unbindTarget.id } });
       if (result.data?.revokeImUserBinding === false) {
+        setUnbindTarget(null);
         setActionError('解绑失败，请稍后重试');
         return;
       }
@@ -195,6 +196,7 @@ export default function ImMemberBindingSection() {
       setActionNotice('已解绑 IM 账号');
       await refreshBindings();
     } catch (error) {
+      setUnbindTarget(null);
       setActionError(imErrorMessage(error, '解绑 IM 账号失败，请重试'));
     } finally {
       setBusyId(null);
