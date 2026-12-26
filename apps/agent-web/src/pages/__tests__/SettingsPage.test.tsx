@@ -62,6 +62,9 @@ vi.mock('@/components/settings/WorkflowSection', () => ({
 vi.mock('@/components/settings/CloudStorageSection', () => ({
   default: () => <div data-testid="stub-storage" />,
 }));
+vi.mock('@/components/settings/ImIntegrationSection', () => ({
+  default: () => <div data-testid="stub-im-integration" />,
+}));
 vi.mock('../ControllerConfigPage', () => ({ default: () => <div data-testid="stub-config-page" /> }));
 vi.mock('../../components/MobileBackButton', () => ({ default: () => null }));
 vi.mock('@/components/cloud-host/NewCloudHostDialog', () => ({
@@ -154,7 +157,7 @@ function mockQueries(options: boolean | QueryMockOptions = false) {
 
 const rail = () => screen.getByRole('navigation', { name: '设置导航' });
 
-describe('SettingsPage 8 分类主从工作室', () => {
+describe('SettingsPage 9 分类主从工作室', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -165,7 +168,7 @@ describe('SettingsPage 8 分类主从工作室', () => {
     mockHomeOverview.mockReturnValue({ data: null, loading: false, error: undefined, refetch: vi.fn() });
   });
 
-  it('左侧分类轨固定 8 类（云存储未开通时 7 类可见），默认账号分类', () => {
+  it('左侧分类轨固定 9 类（云存储未开通时 8 类可见），默认账号分类', () => {
     render(<SettingsPage />);
     const labels = within(rail()).getAllByRole('button').map((b) => b.textContent);
     expect(labels).toEqual([
@@ -176,15 +179,28 @@ describe('SettingsPage 8 分类主从工作室', () => {
       'MCP 与自定义工具',
       '工作流编排',
       '通知',
+      'IM 集成',
     ]);
     expect(screen.getByText('个人资料')).toBeInTheDocument();
     expect(screen.queryByTestId('stub-provider')).not.toBeInTheDocument();
   });
 
-  it('云存储能力开通后显示第 7 类', () => {
+  it('云存储能力开通后显示云存储分类', () => {
     mockQueries(true);
     render(<SettingsPage />);
     expect(within(rail()).getByRole('button', { name: '云存储' })).toBeInTheDocument();
+  });
+
+  it('?category=im 与 ?section=im-section 渲染 IM 集成区块', () => {
+    mocks.searchParams = new URLSearchParams('category=im');
+    const { unmount } = render(<SettingsPage />);
+    expect(screen.getByTestId('stub-im-integration')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'IM 集成' })).toBeInTheDocument();
+    unmount();
+
+    mocks.searchParams = new URLSearchParams('section=im-section');
+    render(<SettingsPage />);
+    expect(screen.getByTestId('stub-im-integration')).toBeInTheDocument();
   });
 
   it('点击分类仅渲染该分类并同步 ?category=', () => {
@@ -234,6 +250,8 @@ describe('SettingsPage 8 分类主从工作室', () => {
       workflows: 'workflows',
       'cloud-storage': 'storage',
       notification: 'notifications',
+      'im-section': 'im',
+      'im-integration': 'im',
     };
     for (const [section, cat] of Object.entries(map)) {
       expect(resolveSettingsCategory(new URLSearchParams(`section=${section}`))).toBe(cat);

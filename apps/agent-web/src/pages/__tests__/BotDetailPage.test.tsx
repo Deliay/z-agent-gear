@@ -29,6 +29,11 @@ vi.mock('@/components/bot/ProjectBotMemoryPanel', () => ({
     <div data-testid="project-memory-stub">{bot.id}:{String(readOnly)}</div>
   ),
 }));
+vi.mock('@/components/bot/BotImChannelBindingsPanel', () => ({
+  default: ({ bot, readOnly }: { bot: BotData; readOnly?: boolean }) => (
+    <div data-testid="im-bindings-stub">{bot.id}:{String(readOnly)}</div>
+  ),
+}));
 
 const queryState: Record<string, { data?: unknown; loading?: boolean; error?: unknown; refetch?: ReturnType<typeof vi.fn> }> = {};
 const mutationState: Record<string, { fn: ReturnType<typeof vi.fn>; loading: boolean }> = {};
@@ -199,5 +204,20 @@ describe('BotDetailPage', () => {
     queryState.GetBot = { data: { bot: null }, loading: false, error: new Error('Bot not found') };
     render(<BotDetailPage />);
     expect(screen.getByTestId('bot-detail-unavailable')).toHaveTextContent('Bot 不存在或无权访问');
+  });
+
+  it('Bot 记忆与绑定 IM 频道标签页切换，按需懒加载并透传 readOnly', () => {
+    access.readOnly = true;
+    render(<BotDetailPage />);
+    expect(screen.getByTestId('workspace-memory-stub')).toHaveTextContent('bot-1:true');
+    expect(screen.queryByTestId('im-bindings-stub')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('bot-detail-tab-im'));
+    expect(screen.getByTestId('im-bindings-stub')).toHaveTextContent('bot-1:true');
+    expect(screen.queryByTestId('workspace-memory-stub')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('bot-detail-tab-memory'));
+    expect(screen.getByTestId('workspace-memory-stub')).toHaveTextContent('bot-1:true');
+    expect(screen.queryByTestId('im-bindings-stub')).toBeNull();
   });
 });

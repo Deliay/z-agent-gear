@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@apollo/client/react';
+import { RefreshCw } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  GET_WECHAT_QR_AUTH_SESSION,
+  START_WECHAT_QR_AUTH,
+} from '@/graphql/im';
+import type {
+  GetWechatQrAuthSessionQuery,
+  StartWechatQrAuthMutation,
+  WechatQrAuthPayloadData,
+  WechatQrAuthStatus,
+} from '@/graphql/types';
+import { formatDateTime } from '@/lib/format';
+import { imErrorMessage } from '@/lib/im-errors';
+import {
+  isWechatQrTerminal,
+  wechatQrStatusLabel,
+  wechatQrStatusTone,
+} from '@/lib/im-labels';
+
+export interface ImWechatQrDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  appConnectionId: string;
+  appName?: string | null;
+  onBound?: () => void;
+  /** 轮询间隔（默认 2000ms；测试可注入更短间隔） */
+  pollIntervalMs?: number;
+}
+
+/**
+ * 个人微信扫码授权弹窗（PRD 3.4 / 提案 §5.6）。
+ *
+ * - 打开时调用 `startWechatQrAuth` 获取二维码；
+ * - 通过 `wechatQrAuthSession` 轮询状态（`notifyOnNetworkStatusChange: false`，仅 `loading && !data` 骨架，
+ *   不因后台刷新卸载二维码/弹窗）；
+ * - 过期/失败可重新生成；`CONFIRMED` 触发上层列表刷新并提示凭据仅本人保存。
+ */
+export default function ImWechatQrDialog({
+  open,
+  onOpenChange,
+  appConnectionId,
+  appName,
+  onBound,
+  pollIntervalMs = 2000,
+}: ImWechatQrDialogProps) {
+  const [startAuth, { loading: starting }] = useMutation<StartWechatQrAuthMutation>(
+    START_WECHAT_QR_AUTH,
+  );
+  const [payload, setPayload] = useState<WechatQrAuthPayloadData | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [observedStatus, setObservedStatus] = useState<WechatQrAuthStatus | null>(null);
+  const notifiedQrRef = useRef<string | null>(null);
+
+  const start = useCallback(async () => {
+    setStartError(null);
+    setPayload(null);
+    setObservedStatus(null);
+    try {
+      const result = await startAuth({ variables: { appConnectionId } });
+      const next = result.data?.startWechatQrAuth ?? null;
+      if (!next) {
+        setStartError('生成授权二维码失败，请稍后重试');
+        return;
+      }
+      setPayload(next);
+    } catch (error) {
+      setStartError(imErrorMessage(error, '生成授权二维码失败，请稍后重试'));
+    }
+  }, [appConnectionId, startAuth]);
+
+  useEffect(() => {
+    if (!open || !appConnectionId) return;
+    notifiedQrRef.current = null;
+    void start();
+  }, [open, appConnectionId, start]);
+
+  const effectivePollingStatus = observedStatus ?? payload?.status ?? null;
+  const shouldPoll = Boolean(
+    open && payload?.qrId && effectivePollingStatus && !isWechatQrTerminal(effectivePollingStatus),
+  );
+
+  const {
+    data: pollData,
+    loading: pollLoading,
+    error: pollError,
+  } = useQuery<GetWechatQrAuthSessionQuery>(GET_WECHAT_QR_AUTH_SESSION, {
+    variables: { qrId: payload?.qrId ?? '' },
+    skip: !shouldPoll,
+    pollInterval: pollIntervalMs,
+    notifyOnNetworkStatusChange: false,
+    fetchPolicy: 'no-cache',
+  });
+
+  useEffect(() => {
+    const next = pollData?.wechatQrAuthSession?.status;
+    if (next) setObservedStatus(next);
+  }, [pollData]);
+
+  const session = pollData?.wechatQrAuthSession ?? payload;
+  const status = session?.status ?? null;
+  const terminal = Boolean(status && isWechatQrTerminal(status));
+
+  useEffect(() => {
+    if (!open || status !== 'CONFIRMED' || !payload?.qrId) return;
+    if (notifiedQrRef.current === payload.qrId) return;
+    notifiedQrRef.current = payload.qrId;
+    onBound?.();
+  }, [open, status, payload?.qrId, onBound]);
+
+  const showSkeleton = !session && (starting || pollLoading);
+  const failed = status === 'EXPIRED' || status === 'FAILED';
+  const statusErrorText =
+    status === 'EXPIRED'
+      ? '二维码已过期，请重新生成'
+      : status === 'FAILED'
+        ? imErrorMessage(session?.errorCode, '授权失败，请重新生成二维码')
+        : null;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="min-w-0 sm:max-w-md" data-testid="im-wechat-qr-dialog">
+        <DialogHeader>
+          <DialogTitle>扫码绑定个人微信</DialogTitle>
+          <DialogDescription className="break-words">
+            {appName ? `使用个人微信扫描二维码，绑定「${appName}」` : '使用个人微信扫描二维码完成授权绑定'}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-w-0 space-y-4">
+          {showSkeleton ? (
+            <div className="space-y-3" data-testid="im-wechat-qr-skeleton">
+              <Skeleton className="mx-auto h-40 w-40" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          ) : null}
+
+          {startError && !session ? (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text"
+            >
+              {startError}
+            </div>
+          ) : null}
+
+          {session ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={wechatQrStatusTone(session.status)} data-testid="im-wechat-qr-status">
+                  {wechatQrStatusLabel(session.status)}
+                </Badge>
+                <span className="text-xs tabular-nums text-muted-foreground">有效期至 {formatDateTime(session.expiresAt)}</span>
+              </div>
+
+              {!terminal ? (
+                <div className="flex min-w-0 flex-col items-center gap-2 rounded-lg border border-border bg-card p-3">
+                  {session.qrImageDataUrl ? (
+                    <img
+                      src={session.qrImageDataUrl}
+                      alt="个人微信授权二维码"
+                      className="size-44 max-w-full rounded-md bg-card object-contain"
+                      data-testid="im-wechat-qr-image"
+                    />
+                  ) : null}
+                  {session.qrContent ? (
+                    <p
+                      className="min-w-0 break-all text-center font-mono text-xs text-muted-foreground"
+                      data-testid="im-wechat-qr-content"
+                    >
+                      {session.qrContent}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {session.status === 'CONFIRMED' ? (
+                <div
+                  role="status"
+                  className="rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm text-success-text"
+                  data-testid="im-wechat-qr-confirmed"
+                >
+                  个人微信已授权，凭据仅保存于你本人的绑定记录，不会展示给管理员，也不影响其他成员。
+                </div>
+              ) : null}
+
+              {failed ? (
+                <div
+                  role="alert"
+                  className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning-text"
+                  data-testid="im-wechat-qr-error"
+                >
+                  {statusErrorText}
+                </div>
+              ) : null}
+
+              {!terminal ? (
+                <p className="text-xs text-muted-foreground">
+                  {session.status === 'SCANNED'
+                    ? '已扫码，请在手机个人微信中确认授权。'
+                    : '请在有效期内使用个人微信扫码；二维码过期后可重新生成。'}
+                </p>
+              ) : null}
+
+              {pollError ? (
+                <p className="text-xs text-destructive-text" role="status">
+                  状态刷新失败，正在重试…
+                </p>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            关闭
+          </Button>
+          {failed || (startError && !session) ? (
+            <Button
+              variant="outline"
+              disabled={starting}
+              onClick={() => void start()}
+              data-testid="im-wechat-qr-regenerate"
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              {starting ? '生成中…' : '重新生成'}
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

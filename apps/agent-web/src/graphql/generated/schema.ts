@@ -564,6 +564,25 @@ export type Bot = {
   workspaceId: Scalars['ID']['output'];
 };
 
+export type BotImChannelBinding = {
+  __typename?: 'BotImChannelBinding';
+  appConnectionId: Scalars['ID']['output'];
+  appName: Scalars['String']['output'];
+  botId: Scalars['ID']['output'];
+  channelId: Scalars['String']['output'];
+  channelName?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  createdByUserId: Scalars['ID']['output'];
+  enabled: Scalars['Boolean']['output'];
+  id: Scalars['ID']['output'];
+  lastMessageAt?: Maybe<Scalars['String']['output']>;
+  platform: ImPlatform;
+  redactSensitiveContent: Scalars['Boolean']['output'];
+  routeType: ImChannelRouteType;
+  updatedAt: Scalars['String']['output'];
+  workspaceId: Scalars['ID']['output'];
+};
+
 export type BotOpenSessionErrorCode =
   | 'CLOUD_HOST_WAKE_FAILED'
   | 'CLOUD_HOST_WAKE_IN_PROGRESS'
@@ -1192,6 +1211,15 @@ export type CreateAutomationTriggerPayload = {
   webhookSecret?: Maybe<Scalars['String']['output']>;
 };
 
+export type CreateBotImChannelBindingInput = {
+  appConnectionId: Scalars['ID']['input'];
+  channelId: Scalars['String']['input'];
+  channelName?: InputMaybe<Scalars['String']['input']>;
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  redactSensitiveContent?: InputMaybe<Scalars['Boolean']['input']>;
+  routeType: ImChannelRouteType;
+};
+
 export type CreateBotInput = {
   autoDistillMemory?: InputMaybe<Scalars['Boolean']['input']>;
   autoWakeCloudHost?: InputMaybe<Scalars['Boolean']['input']>;
@@ -1243,6 +1271,15 @@ export type CreateCustomToolInput = {
   name: Scalars['String']['input'];
   prompt?: InputMaybe<Array<FragmentInput>>;
   type: CustomToolType;
+};
+
+export type CreateImAppConnectionInput = {
+  credentials: Array<ImCredentialInput>;
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  mode: ImConnectionMode;
+  name: Scalars['String']['input'];
+  platform: ImPlatform;
+  publicConfig?: InputMaybe<Scalars['JSON']['input']>;
 };
 
 export type CreateKeyInput = {
@@ -1866,6 +1903,129 @@ export type HomeOverview = {
   workspaces: Array<ControllerWorkspace>;
 };
 
+export type ImAppConnection = {
+  __typename?: 'ImAppConnection';
+  callbackEndpoints: Array<ImCallbackEndpoint>;
+  configuredCredentials: Array<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  createdByUserId: Scalars['ID']['output'];
+  enabled: Scalars['Boolean']['output'];
+  healthUpdatedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  lastErrorCode?: Maybe<Scalars['String']['output']>;
+  lastEventAt?: Maybe<Scalars['String']['output']>;
+  mode: ImConnectionMode;
+  name: Scalars['String']['output'];
+  platform: ImPlatform;
+  publicConfig?: Maybe<Scalars['JSON']['output']>;
+  status: ImConnectionStatus;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type ImBindableApp = {
+  __typename?: 'ImBindableApp';
+  appConnectionId: Scalars['ID']['output'];
+  bindMethods: Array<ImBindingMethod>;
+  mode: ImConnectionMode;
+  name: Scalars['String']['output'];
+  platform: ImPlatform;
+};
+
+export type ImBindingMethod =
+  | 'LINK_CODE'
+  | 'OAUTH'
+  | 'QR';
+
+export type ImCallbackEndpoint = {
+  __typename?: 'ImCallbackEndpoint';
+  purpose: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
+
+export type ImChannelRouteType =
+  | 'CHANNEL'
+  | 'DM'
+  | 'GROUP';
+
+export type ImChannelTestResult = {
+  __typename?: 'ImChannelTestResult';
+  durationMs: Scalars['Int']['output'];
+  errorCode?: Maybe<Scalars['String']['output']>;
+  errorMessage?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
+export type ImConnectionMode =
+  | 'EVENTS_API'
+  | 'ILINK_POLLING'
+  | 'LONG_CONNECTION'
+  | 'SOCKET_MODE'
+  | 'WEBHOOK'
+  | 'WEBSOCKET'
+  | 'WECOM_WS';
+
+export type ImConnectionStatus =
+  | 'CONNECTED'
+  | 'CONNECTING'
+  | 'DISABLED'
+  | 'DISCONNECTED'
+  | 'ERROR';
+
+export type ImConnectivityTestResult = {
+  __typename?: 'ImConnectivityTestResult';
+  durationMs: Scalars['Int']['output'];
+  errorCode?: Maybe<Scalars['String']['output']>;
+  errorMessage?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
+export type ImCredentialInput = {
+  key: Scalars['String']['input'];
+  secret: Scalars['String']['input'];
+};
+
+export type ImLinkCodePayload = {
+  __typename?: 'ImLinkCodePayload';
+  appConnectionId: Scalars['ID']['output'];
+  code: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+  instruction: Scalars['String']['output'];
+  platform: ImPlatform;
+};
+
+export type ImOAuthStartPayload = {
+  __typename?: 'ImOAuthStartPayload';
+  authorizeUrl: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+};
+
+export type ImPlatform =
+  | 'FEISHU'
+  | 'QQ'
+  | 'SLACK'
+  | 'WECHAT'
+  | 'WECOM';
+
+export type ImUserBinding = {
+  __typename?: 'ImUserBinding';
+  appConnectionId: Scalars['ID']['output'];
+  appName: Scalars['String']['output'];
+  bindMethod: ImBindingMethod;
+  boundAt: Scalars['String']['output'];
+  credentialSet: Scalars['Boolean']['output'];
+  displayName?: Maybe<Scalars['String']['output']>;
+  externalUserId: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  lastUsedAt?: Maybe<Scalars['String']['output']>;
+  platform: ImPlatform;
+  revokedAt?: Maybe<Scalars['String']['output']>;
+  status: ImUserBindingStatus;
+};
+
+export type ImUserBindingStatus =
+  | 'ACTIVE'
+  | 'REVOKED';
+
 export type ImportSessionResult = {
   __typename?: 'ImportSessionResult';
   acpSessionId: Scalars['String']['output'];
@@ -2130,6 +2290,8 @@ export type Mutation = {
   /** 创建自动化触发器（工作区可写；WEBHOOK 类型一次性返回明文密钥） */
   createAutomationTrigger: CreateAutomationTriggerPayload;
   createBot: Bot;
+  /** 为指定 Bot 创建 IM 频道路由绑定（Bot 所属工作区可写） */
+  createBotImChannelBinding: BotImChannelBinding;
   createCloudHost: CloudHost;
   createCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   createCloudStorage: CloudStorage;
@@ -2141,6 +2303,8 @@ export type Mutation = {
   createFrontBindTicket: Scalars['String']['output'];
   createGateway: Gateway;
   createGatewayPreviewToken: GatewayPreviewToken;
+  /** 创建租户级 IM 应用接入（仅租户管理员；凭据加密落库） */
+  createImAppConnection: ImAppConnection;
   createKnowledgeBase: KnowledgeBase;
   createKnowledgeBaseDocument: KnowledgeBaseDocument;
   createMcpProxyKey: CreateMcpProxyKeyPayload;
@@ -2163,6 +2327,8 @@ export type Mutation = {
   /** 软删除自动化触发器（工作区可写；立即停止调度与 Webhook 接收） */
   deleteAutomationTrigger: Scalars['Boolean']['output'];
   deleteBot: Scalars['Boolean']['output'];
+  /** 删除 IM 频道路由绑定（Bot 所属工作区可写） */
+  deleteBotImChannelBinding: Scalars['Boolean']['output'];
   deleteCloudHost: Scalars['Boolean']['output'];
   deleteCloudHostIssuesLinkage: Scalars['Boolean']['output'];
   deleteConfiguredWorkflow: Scalars['Boolean']['output'];
@@ -2171,6 +2337,8 @@ export type Mutation = {
   deleteCustomTool: Scalars['Boolean']['output'];
   deleteGateway: Scalars['Boolean']['output'];
   deleteHistorySession: DeleteHistorySessionPayload;
+  /** 删除接入配置（仅租户管理员；删除即停用并入站拒绝，既有频道绑定标记不可用） */
+  deleteImAppConnection: Scalars['Boolean']['output'];
   deleteKnowledgeBase: Scalars['Boolean']['output'];
   deleteKnowledgeBaseDocument: Scalars['Boolean']['output'];
   deleteProvider: Scalars['Boolean']['output'];
@@ -2198,6 +2366,8 @@ export type Mutation = {
   failNode: WorkflowNode;
   forkCloudStorage: CloudStorage;
   forkSession: ForkSessionPayload;
+  /** 生成一次性账号绑定码（当前用户；短时效，仅可用于目标接入平台） */
+  generateImUserLinkCode: ImLinkCodePayload;
   generateSessionCommitMessage: GeneratedCommitMessage;
   handoffSession: CreateSessionPayload;
   importHistorySessions: Array<ImportSessionResult>;
@@ -2244,6 +2414,8 @@ export type Mutation = {
   retryWorkgroupMember: WorkgroupMember;
   revertSessionToCheckpoint: RevertCheckpointPayload;
   revertWorkspaceBotMemory: WorkspaceBotMemory;
+  /** 解绑本人 IM 账号（仅本人绑定可解绑） */
+  revokeImUserBinding: Scalars['Boolean']['output'];
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
   revokePersonalAccessToken: PersonalAccessToken;
@@ -2265,12 +2437,20 @@ export type Mutation = {
   setupCloudHostGithubProject: CloudHostSetupOperation;
   stageSessionGitFiles: StageGitFilesPayload;
   startHarnessLogin: StartHarnessLoginPayload;
+  /** 开始平台 OAuth 绑定（平台支持时；返回授权地址，回调完成显式绑定） */
+  startImOAuthBinding: ImOAuthStartPayload;
+  /** 开始个人微信扫码授权绑定（仅当前用户；返回二维码与过期时间；确认后凭据加密写入该成员 ImUserBinding 并启动按 bindingId 的长轮询，不写租户级接入凭据） */
+  startWechatQrAuth: WechatQrAuthPayload;
   steerSession: QueuedPrompt;
   stopCloudHost: CloudHost;
   submitSessionReview: SessionReview;
   switchWorkgroupMemberModel: WorkgroupMember;
   /** 测试自动化触发器：支持 dryRun 模板渲染预览或真实执行一次测试触发（工作区可写） */
   testAutomationTrigger: TestAutomationTriggerPayload;
+  /** 向指定频道绑定发送测试卡片/文本消息（Bot 所属工作区可写） */
+  testBotImChannelBinding: ImChannelTestResult;
+  /** 接入连通性测试（仅租户管理员；按平台验证订阅/握手/发送测试消息，结果脱敏） */
+  testImAppConnection: ImConnectivityTestResult;
   /** 向本人全部有效订阅发送测试推送 */
   testPushNotification: Scalars['Boolean']['output'];
   /** 发送测试事件（即时验证连通性与验签载荷） */
@@ -2292,6 +2472,8 @@ export type Mutation = {
   /** 更新自动化触发器（工作区可写；kind 不可更改） */
   updateAutomationTrigger: AutomationTrigger;
   updateBot: Bot;
+  /** 更新频道绑定启停/名称/脱敏策略（公开频道脱敏不可关闭；Bot 归属不可变） */
+  updateBotImChannelBinding: BotImChannelBinding;
   updateCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   /** 保存当前成员的提交人设置；非法输入返回白名单错误文案 */
   updateCommitSettings: CommitSettings;
@@ -2299,6 +2481,8 @@ export type Mutation = {
   updateCustomMcpServer: CustomMcpServer;
   updateCustomTool: CustomTool;
   updateGlobalPermissionTimeout: Scalars['Boolean']['output'];
+  /** 更新接入配置/启停/轮换凭据（仅租户管理员；凭据永不回读） */
+  updateImAppConnection: ImAppConnection;
   updateKnowledgeBaseDocument: KnowledgeBaseDocument;
   updateKnowledgeBasePermission: KnowledgeBase;
   updateModelContextLength: Model;
@@ -2476,6 +2660,12 @@ export type MutationCreateBotArgs = {
 };
 
 
+export type MutationCreateBotImChannelBindingArgs = {
+  botId: Scalars['ID']['input'];
+  input: CreateBotImChannelBindingInput;
+};
+
+
 export type MutationCreateCloudHostArgs = {
   input: CreateCloudHostInput;
 };
@@ -2534,6 +2724,11 @@ export type MutationCreateGatewayPreviewTokenArgs = {
   controllerId: Scalars['ID']['input'];
   gatewayName: Scalars['String']['input'];
   sessionId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type MutationCreateImAppConnectionArgs = {
+  input: CreateImAppConnectionInput;
 };
 
 
@@ -2638,6 +2833,11 @@ export type MutationDeleteBotArgs = {
 };
 
 
+export type MutationDeleteBotImChannelBindingArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationDeleteCloudHostArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2677,6 +2877,11 @@ export type MutationDeleteGatewayArgs = {
 export type MutationDeleteHistorySessionArgs = {
   sessionId: Scalars['ID']['input'];
   syncAgent?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
+export type MutationDeleteImAppConnectionArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2826,6 +3031,11 @@ export type MutationForkCloudStorageArgs = {
 
 export type MutationForkSessionArgs = {
   input: ForkSessionInput;
+};
+
+
+export type MutationGenerateImUserLinkCodeArgs = {
+  appConnectionId: Scalars['ID']['input'];
 };
 
 
@@ -3084,6 +3294,11 @@ export type MutationRevertWorkspaceBotMemoryArgs = {
 };
 
 
+export type MutationRevokeImUserBindingArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationRevokeMcpProxyKeyArgs = {
   id: Scalars['ID']['input'];
 };
@@ -3200,6 +3415,16 @@ export type MutationStartHarnessLoginArgs = {
 };
 
 
+export type MutationStartImOAuthBindingArgs = {
+  appConnectionId: Scalars['ID']['input'];
+};
+
+
+export type MutationStartWechatQrAuthArgs = {
+  appConnectionId: Scalars['ID']['input'];
+};
+
+
 export type MutationSteerSessionArgs = {
   attachments?: InputMaybe<Array<MessageAttachmentInput>>;
   content?: InputMaybe<Scalars['String']['input']>;
@@ -3234,6 +3459,17 @@ export type MutationSwitchWorkgroupMemberModelArgs = {
 export type MutationTestAutomationTriggerArgs = {
   id: Scalars['ID']['input'];
   input?: InputMaybe<TestAutomationTriggerInput>;
+};
+
+
+export type MutationTestBotImChannelBindingArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationTestImAppConnectionArgs = {
+  id: Scalars['ID']['input'];
+  testUserBindingId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -3310,6 +3546,12 @@ export type MutationUpdateBotArgs = {
 };
 
 
+export type MutationUpdateBotImChannelBindingArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateBotImChannelBindingInput;
+};
+
+
 export type MutationUpdateCloudHostIssuesLinkageArgs = {
   id: Scalars['ID']['input'];
   input: CloudHostIssuesLinkageInput;
@@ -3341,6 +3583,12 @@ export type MutationUpdateCustomToolArgs = {
 
 export type MutationUpdateGlobalPermissionTimeoutArgs = {
   timeoutAction: GlobalPermissionTimeoutAction;
+};
+
+
+export type MutationUpdateImAppConnectionArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateImAppConnectionInput;
 };
 
 
@@ -3565,8 +3813,13 @@ export type NotificationCategorySettingInput = {
 };
 
 export type NotificationChannelKind =
+  | 'FEISHU'
+  | 'QQ'
+  | 'SLACK'
   | 'WEBHOOK'
-  | 'WEB_PUSH';
+  | 'WEB_PUSH'
+  | 'WECHAT'
+  | 'WECOM';
 
 export type NotificationPreferences = {
   __typename?: 'NotificationPreferences';
@@ -3804,6 +4057,8 @@ export type Query = {
   /** 内置外部系统 Webhook 模板预设列表（GitLab / Linear / Jira / 监控告警） */
   automationWebhookPresets: Array<AutomationWebhookPreset>;
   bot?: Maybe<Bot>;
+  /** 指定 Bot 的 IM 频道路由绑定（Bot 所属工作区可见） */
+  botImChannelBindings: Array<BotImChannelBinding>;
   botToolGroups: Array<BotToolGroupMeta>;
   bots: Array<Bot>;
   browseFolder: Array<FolderEntry>;
@@ -3843,6 +4098,14 @@ export type Query = {
   githubAppUrl: GitHubAppUrl;
   harnessLoginStatus: HarnessLoginStatus;
   homeOverview: HomeOverview;
+  /** 单条 IM 应用配置（仅租户管理员） */
+  imAppConnection?: Maybe<ImAppConnection>;
+  /** 租户级 IM 应用配置列表（仅租户管理员可见；凭据仅返回已配置键名） */
+  imAppConnections: Array<ImAppConnection>;
+  /** 当前用户可显式绑定的已启用 IM 平台接入（成员视图） */
+  imBindableApps: Array<ImBindableApp>;
+  /** 本人已绑定与被解绑的 IM 账号（仅本人可见；不返回他人绑定） */
+  imUserBindings: Array<ImUserBinding>;
   knowledgeBaseDocument?: Maybe<KnowledgeBaseDocument>;
   knowledgeBaseDocuments: Array<KnowledgeBaseDocumentMeta>;
   knowledgeBaseEvents: Array<KnowledgeBaseEvent>;
@@ -3910,6 +4173,8 @@ export type Query = {
   valutEntries: Array<ValutNamespaceGroup>;
   valutManualOptions: Array<ValutEntry>;
   visibleWorkingDirectories: Array<WorkingDirectory>;
+  /** 查询本人发起的个人微信扫码授权会话状态（轮询用） */
+  wechatQrAuthSession: WechatQrAuthPayload;
   workflowInstance?: Maybe<WorkflowInstance>;
   workflowInstances: WorkflowInstanceConnection;
   workflowTemplate?: Maybe<WorkflowTemplate>;
@@ -3964,6 +4229,11 @@ export type QueryAutomationTriggersArgs = {
 
 export type QueryBotArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type QueryBotImChannelBindingsArgs = {
+  botId: Scalars['ID']['input'];
 };
 
 
@@ -4075,6 +4345,16 @@ export type QueryGetHomeDirectoryArgs = {
 export type QueryHarnessLoginStatusArgs = {
   controllerId: Scalars['ID']['input'];
   serverType: Scalars['String']['input'];
+};
+
+
+export type QueryImAppConnectionArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryImUserBindingsArgs = {
+  platform?: InputMaybe<ImPlatform>;
 };
 
 
@@ -4354,6 +4634,11 @@ export type QuerySessionsArgs = {
 
 export type QueryTenantMembersArgs = {
   tenantId: Scalars['ID']['input'];
+};
+
+
+export type QueryWechatQrAuthSessionArgs = {
+  qrId: Scalars['ID']['input'];
 };
 
 
@@ -5343,6 +5628,12 @@ export type UpdateAutomationTriggerInput = {
   timezone?: InputMaybe<Scalars['String']['input']>;
 };
 
+export type UpdateBotImChannelBindingInput = {
+  channelName?: InputMaybe<Scalars['String']['input']>;
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  redactSensitiveContent?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
 export type UpdateBotInput = {
   autoDistillMemory?: InputMaybe<Scalars['Boolean']['input']>;
   autoWakeCloudHost?: InputMaybe<Scalars['Boolean']['input']>;
@@ -5375,6 +5666,14 @@ export type UpdateCustomToolInput = {
   name?: InputMaybe<Scalars['String']['input']>;
   prompt?: InputMaybe<Array<FragmentInput>>;
   type?: InputMaybe<CustomToolType>;
+};
+
+export type UpdateImAppConnectionInput = {
+  credentials?: InputMaybe<Array<ImCredentialInput>>;
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  mode?: InputMaybe<ImConnectionMode>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  publicConfig?: InputMaybe<Scalars['JSON']['input']>;
 };
 
 export type UpdateSessionTitleInput = {
@@ -5482,6 +5781,23 @@ export type WebhookTestResult = {
   statusCode?: Maybe<Scalars['Int']['output']>;
   success: Scalars['Boolean']['output'];
 };
+
+export type WechatQrAuthPayload = {
+  __typename?: 'WechatQrAuthPayload';
+  errorCode?: Maybe<Scalars['String']['output']>;
+  expiresAt: Scalars['String']['output'];
+  qrContent?: Maybe<Scalars['String']['output']>;
+  qrId: Scalars['ID']['output'];
+  qrImageDataUrl?: Maybe<Scalars['String']['output']>;
+  status: WechatQrAuthStatus;
+};
+
+export type WechatQrAuthStatus =
+  | 'CONFIRMED'
+  | 'EXPIRED'
+  | 'FAILED'
+  | 'PENDING'
+  | 'SCANNED';
 
 export type WorkflowAdditionalPrompt = {
   __typename?: 'WorkflowAdditionalPrompt';
