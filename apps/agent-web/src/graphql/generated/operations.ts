@@ -335,6 +335,15 @@ export type CreateAutomationTriggerInput = {
   timezone?: string | null | undefined;
 };
 
+export type CreateBotImChannelBindingInput = {
+  appConnectionId: string | number;
+  channelId: string;
+  channelName?: string | null | undefined;
+  enabled?: boolean | null | undefined;
+  redactSensitiveContent?: boolean | null | undefined;
+  routeType: ImChannelRouteType;
+};
+
 export type CreateBotInput = {
   autoDistillMemory?: boolean | null | undefined;
   autoWakeCloudHost?: boolean | null | undefined;
@@ -386,6 +395,15 @@ export type CreateCustomToolInput = {
   name: string;
   prompt?: Array<FragmentInput> | null | undefined;
   type: CustomToolType;
+};
+
+export type CreateImAppConnectionInput = {
+  credentials: Array<ImCredentialInput>;
+  enabled?: boolean | null | undefined;
+  mode: ImConnectionMode;
+  name: string;
+  platform: ImPlatform;
+  publicConfig?: unknown;
 };
 
 export type CreateKeyInput = {
@@ -666,6 +684,48 @@ export type HarnessType =
   | 'DEEPSEEK_HARNESS'
   | 'KIMI_CODE'
   | 'OPENCODE';
+
+export type ImBindingMethod =
+  | 'LINK_CODE'
+  | 'OAUTH'
+  | 'QR';
+
+export type ImChannelRouteType =
+  | 'CHANNEL'
+  | 'DM'
+  | 'GROUP';
+
+export type ImConnectionMode =
+  | 'EVENTS_API'
+  | 'ILINK_POLLING'
+  | 'LONG_CONNECTION'
+  | 'SOCKET_MODE'
+  | 'WEBHOOK'
+  | 'WEBSOCKET'
+  | 'WECOM_WS';
+
+export type ImConnectionStatus =
+  | 'CONNECTED'
+  | 'CONNECTING'
+  | 'DISABLED'
+  | 'DISCONNECTED'
+  | 'ERROR';
+
+export type ImCredentialInput = {
+  key: string;
+  secret: string;
+};
+
+export type ImPlatform =
+  | 'FEISHU'
+  | 'QQ'
+  | 'SLACK'
+  | 'WECHAT'
+  | 'WECOM';
+
+export type ImUserBindingStatus =
+  | 'ACTIVE'
+  | 'REVOKED';
 
 export type InstallCloudHostWorkloadInput = {
   controllerId: string | number;
@@ -1091,6 +1151,12 @@ export type UpdateAutomationTriggerInput = {
   timezone?: string | null | undefined;
 };
 
+export type UpdateBotImChannelBindingInput = {
+  channelName?: string | null | undefined;
+  enabled?: boolean | null | undefined;
+  redactSensitiveContent?: boolean | null | undefined;
+};
+
 export type UpdateBotInput = {
   autoDistillMemory?: boolean | null | undefined;
   autoWakeCloudHost?: boolean | null | undefined;
@@ -1125,6 +1191,14 @@ export type UpdateCustomToolInput = {
   type?: CustomToolType | null | undefined;
 };
 
+export type UpdateImAppConnectionInput = {
+  credentials?: Array<ImCredentialInput> | null | undefined;
+  enabled?: boolean | null | undefined;
+  mode?: ImConnectionMode | null | undefined;
+  name?: string | null | undefined;
+  publicConfig?: unknown;
+};
+
 export type UpdateSessionTitleInput = {
   sessionId: string | number;
   title: string;
@@ -1153,6 +1227,13 @@ export type WebhookDeliveryStatus =
 export type WebhookScope =
   | 'USER'
   | 'WORKSPACE';
+
+export type WechatQrAuthStatus =
+  | 'CONFIRMED'
+  | 'EXPIRED'
+  | 'FAILED'
+  | 'PENDING'
+  | 'SCANNED';
 
 export type WorkflowInstanceUnavailableReason =
   | 'CONTROLLER_DELETED'
@@ -1685,6 +1766,152 @@ export type NeedsYouInboxQueryVariables = Exact<{
 
 
 export type NeedsYouInboxQuery = { needsYouInbox: { totalCount: number, truncated: boolean, partial: boolean, items: Array<{ key: string, kind: NeedsYouKind, sourceId: string, title: string, subtitle: string | null, route: string, createdAt: string, expiresAt: string | null, sessionId: string | null, permission: { requestId: string, toolCall: { toolCallId: string, title: string | null, kind: string | null, rawInput: unknown, locations: unknown } | null, options: Array<{ optionId: string, name: string, kind: PermissionOptionKind }> } | null, elicitation: { requestId: string, mode: string | null, message: string | null, requestedSchema: unknown, url: string | null } | null, review: { reviewId: string, files: Array<string>, summary: string | null } | null, workflowHumanNode: { instanceId: string, nodeId: string, instanceName: string, nodeName: string, nodeDescription: string | null, nodeStatus: WorkflowNodeStatus, canReject: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null } | null, workgroupStalled: { workgroupId: string, workgroupName: string, memberId: string, memberSlug: string, memberSubject: string | null, statusSubject: string | null, statusDescription: string | null, lastSessionActivityAt: string | null, idleActionAt: string | null } | null }> } };
+
+export type ImCallbackEndpointFieldsFragment = { purpose: string, url: string };
+
+export type ImAppConnectionFieldsFragment = { id: string, platform: ImPlatform, name: string, mode: ImConnectionMode, enabled: boolean, publicConfig: unknown, configuredCredentials: Array<string>, status: ImConnectionStatus, lastEventAt: string | null, lastErrorCode: string | null, healthUpdatedAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, callbackEndpoints: Array<{ purpose: string, url: string }> };
+
+export type ImBindableAppFieldsFragment = { appConnectionId: string, platform: ImPlatform, name: string, mode: ImConnectionMode, bindMethods: Array<ImBindingMethod> };
+
+export type ImUserBindingFieldsFragment = { id: string, platform: ImPlatform, appConnectionId: string, appName: string, externalUserId: string, displayName: string | null, bindMethod: ImBindingMethod, status: ImUserBindingStatus, credentialSet: boolean, boundAt: string, lastUsedAt: string | null, revokedAt: string | null };
+
+export type ImLinkCodePayloadFieldsFragment = { code: string, expiresAt: string, instruction: string, platform: ImPlatform, appConnectionId: string };
+
+export type WechatQrAuthPayloadFieldsFragment = { qrId: string, status: WechatQrAuthStatus, qrContent: string | null, qrImageDataUrl: string | null, expiresAt: string, errorCode: string | null };
+
+export type ImOAuthStartPayloadFieldsFragment = { authorizeUrl: string, expiresAt: string };
+
+export type ImConnectivityTestResultFieldsFragment = { success: boolean, errorCode: string | null, errorMessage: string | null, durationMs: number };
+
+export type ImChannelTestResultFieldsFragment = { success: boolean, errorCode: string | null, errorMessage: string | null, durationMs: number };
+
+export type BotImChannelBindingFieldsFragment = { id: string, botId: string, workspaceId: string, appConnectionId: string, platform: ImPlatform, appName: string, routeType: ImChannelRouteType, channelId: string, channelName: string | null, enabled: boolean, redactSensitiveContent: boolean, lastMessageAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string };
+
+export type GetImAppConnectionsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GetImAppConnectionsQuery = { imAppConnections: Array<{ id: string, platform: ImPlatform, name: string, mode: ImConnectionMode, enabled: boolean, publicConfig: unknown, configuredCredentials: Array<string>, status: ImConnectionStatus, lastEventAt: string | null, lastErrorCode: string | null, healthUpdatedAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, callbackEndpoints: Array<{ purpose: string, url: string }> }> };
+
+export type GetImAppConnectionQueryVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type GetImAppConnectionQuery = { imAppConnection: { id: string, platform: ImPlatform, name: string, mode: ImConnectionMode, enabled: boolean, publicConfig: unknown, configuredCredentials: Array<string>, status: ImConnectionStatus, lastEventAt: string | null, lastErrorCode: string | null, healthUpdatedAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, callbackEndpoints: Array<{ purpose: string, url: string }> } | null };
+
+export type GetImBindableAppsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GetImBindableAppsQuery = { imBindableApps: Array<{ appConnectionId: string, platform: ImPlatform, name: string, mode: ImConnectionMode, bindMethods: Array<ImBindingMethod> }> };
+
+export type GetImUserBindingsQueryVariables = Exact<{
+  platform?: ImPlatform | null | undefined;
+}>;
+
+
+export type GetImUserBindingsQuery = { imUserBindings: Array<{ id: string, platform: ImPlatform, appConnectionId: string, appName: string, externalUserId: string, displayName: string | null, bindMethod: ImBindingMethod, status: ImUserBindingStatus, credentialSet: boolean, boundAt: string, lastUsedAt: string | null, revokedAt: string | null }> };
+
+export type GetBotImChannelBindingsQueryVariables = Exact<{
+  botId: string | number;
+}>;
+
+
+export type GetBotImChannelBindingsQuery = { botImChannelBindings: Array<{ id: string, botId: string, workspaceId: string, appConnectionId: string, platform: ImPlatform, appName: string, routeType: ImChannelRouteType, channelId: string, channelName: string | null, enabled: boolean, redactSensitiveContent: boolean, lastMessageAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string }> };
+
+export type GetWechatQrAuthSessionQueryVariables = Exact<{
+  qrId: string | number;
+}>;
+
+
+export type GetWechatQrAuthSessionQuery = { wechatQrAuthSession: { qrId: string, status: WechatQrAuthStatus, qrContent: string | null, qrImageDataUrl: string | null, expiresAt: string, errorCode: string | null } };
+
+export type CreateImAppConnectionMutationVariables = Exact<{
+  input: CreateImAppConnectionInput;
+}>;
+
+
+export type CreateImAppConnectionMutation = { createImAppConnection: { id: string, platform: ImPlatform, name: string, mode: ImConnectionMode, enabled: boolean, publicConfig: unknown, configuredCredentials: Array<string>, status: ImConnectionStatus, lastEventAt: string | null, lastErrorCode: string | null, healthUpdatedAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, callbackEndpoints: Array<{ purpose: string, url: string }> } };
+
+export type UpdateImAppConnectionMutationVariables = Exact<{
+  id: string | number;
+  input: UpdateImAppConnectionInput;
+}>;
+
+
+export type UpdateImAppConnectionMutation = { updateImAppConnection: { id: string, platform: ImPlatform, name: string, mode: ImConnectionMode, enabled: boolean, publicConfig: unknown, configuredCredentials: Array<string>, status: ImConnectionStatus, lastEventAt: string | null, lastErrorCode: string | null, healthUpdatedAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string, callbackEndpoints: Array<{ purpose: string, url: string }> } };
+
+export type DeleteImAppConnectionMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type DeleteImAppConnectionMutation = { deleteImAppConnection: boolean };
+
+export type TestImAppConnectionMutationVariables = Exact<{
+  id: string | number;
+  testUserBindingId?: string | number | null | undefined;
+}>;
+
+
+export type TestImAppConnectionMutation = { testImAppConnection: { success: boolean, errorCode: string | null, errorMessage: string | null, durationMs: number } };
+
+export type GenerateImUserLinkCodeMutationVariables = Exact<{
+  appConnectionId: string | number;
+}>;
+
+
+export type GenerateImUserLinkCodeMutation = { generateImUserLinkCode: { code: string, expiresAt: string, instruction: string, platform: ImPlatform, appConnectionId: string } };
+
+export type RevokeImUserBindingMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RevokeImUserBindingMutation = { revokeImUserBinding: boolean };
+
+export type StartWechatQrAuthMutationVariables = Exact<{
+  appConnectionId: string | number;
+}>;
+
+
+export type StartWechatQrAuthMutation = { startWechatQrAuth: { qrId: string, status: WechatQrAuthStatus, qrContent: string | null, qrImageDataUrl: string | null, expiresAt: string, errorCode: string | null } };
+
+export type StartImOAuthBindingMutationVariables = Exact<{
+  appConnectionId: string | number;
+}>;
+
+
+export type StartImOAuthBindingMutation = { startImOAuthBinding: { authorizeUrl: string, expiresAt: string } };
+
+export type CreateBotImChannelBindingMutationVariables = Exact<{
+  botId: string | number;
+  input: CreateBotImChannelBindingInput;
+}>;
+
+
+export type CreateBotImChannelBindingMutation = { createBotImChannelBinding: { id: string, botId: string, workspaceId: string, appConnectionId: string, platform: ImPlatform, appName: string, routeType: ImChannelRouteType, channelId: string, channelName: string | null, enabled: boolean, redactSensitiveContent: boolean, lastMessageAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string } };
+
+export type UpdateBotImChannelBindingMutationVariables = Exact<{
+  id: string | number;
+  input: UpdateBotImChannelBindingInput;
+}>;
+
+
+export type UpdateBotImChannelBindingMutation = { updateBotImChannelBinding: { id: string, botId: string, workspaceId: string, appConnectionId: string, platform: ImPlatform, appName: string, routeType: ImChannelRouteType, channelId: string, channelName: string | null, enabled: boolean, redactSensitiveContent: boolean, lastMessageAt: string | null, createdByUserId: string, createdAt: string, updatedAt: string } };
+
+export type DeleteBotImChannelBindingMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type DeleteBotImChannelBindingMutation = { deleteBotImChannelBinding: boolean };
+
+export type TestBotImChannelBindingMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type TestBotImChannelBindingMutation = { testBotImChannelBinding: { success: boolean, errorCode: string | null, errorMessage: string | null, durationMs: number } };
 
 export type KnowledgeBaseAccessFieldsFragment = { canRead: boolean, canCreate: boolean, canUpdate: boolean, canDelete: boolean, canManage: boolean };
 

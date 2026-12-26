@@ -8,6 +8,8 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import BotDetailHeader from '@/components/bot/BotDetailHeader';
 import WorkspaceBotMemoryPanel from '@/components/bot/WorkspaceBotMemoryPanel';
 import ProjectBotMemoryPanel from '@/components/bot/ProjectBotMemoryPanel';
+import BotImChannelBindingsPanel from '@/components/bot/BotImChannelBindingsPanel';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DELETE_BOT, GET_BOT, GET_BOT_TOOL_GROUPS, GET_BOTS } from '@/graphql/bot';
 import { GET_MODELS } from '@/graphql/queries';
 import type {
@@ -28,6 +30,7 @@ export default function BotDetailPage() {
   const navigate = useNavigate();
   const { readOnly } = useWorkspaceAccess();
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'memory' | 'im'>('memory');
 
   const { data, loading, error, refetch } = useQuery<GetBotQuery>(GET_BOT, {
     variables: { id: id ?? '' },
@@ -116,13 +119,39 @@ export default function BotDetailPage() {
         defaultModelName={defaultModelName}
       />
 
-      <div className="min-w-0 rounded-lg border border-border bg-card">
-        {bot.scope === 'WORKSPACE' ? (
-          <WorkspaceBotMemoryPanel bot={bot} readOnly={readOnly} />
-        ) : (
-          <ProjectBotMemoryPanel bot={bot} readOnly={readOnly} />
-        )}
-      </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as 'memory' | 'im')}
+        variant="underline"
+        className="min-w-0"
+      >
+        <TabsList className="max-w-full overflow-x-auto" aria-label="Bot 详情分区">
+          <TabsTrigger value="memory" data-testid="bot-detail-tab-memory">
+            Bot 记忆
+          </TabsTrigger>
+          <TabsTrigger value="im" data-testid="bot-detail-tab-im">
+            绑定 IM 频道
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="memory" className="min-w-0">
+          <div className="min-w-0 rounded-lg border border-border bg-card">
+            {activeTab === 'memory' ? (
+              bot.scope === 'WORKSPACE' ? (
+                <WorkspaceBotMemoryPanel bot={bot} readOnly={readOnly} />
+              ) : (
+                <ProjectBotMemoryPanel bot={bot} readOnly={readOnly} />
+              )
+            ) : null}
+          </div>
+        </TabsContent>
+        <TabsContent value="im" className="min-w-0">
+          <div className="min-w-0 rounded-lg border border-border bg-card p-4">
+            {activeTab === 'im' ? (
+              <BotImChannelBindingsPanel bot={bot} readOnly={readOnly} />
+            ) : null}
+          </div>
+        </TabsContent>
+      </Tabs>
 
       <ConfirmDialog
         open={deleteOpen}

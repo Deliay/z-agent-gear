@@ -64,6 +64,8 @@ const TABULAR_CHECKLIST: Array<{ file: string; marker: string; note: string }> =
   { file: '/components/needs-you/ReviewDiffSummary.tsx', marker: 'font-mono tabular-nums text-success-text', note: 'Review Diff 增行计数' },
   { file: '/pages/MainLayout.tsx', marker: 'font-medium tabular-nums text-warning-foreground', note: '移动端概览待处理徽标' },
   { file: '/pages/NeedsYouPage.tsx', marker: 'font-medium text-warning-text tabular-nums', note: 'Needs You 页面总数' },
+  { file: '/components/settings/ImLinkCodeDialog.tsx', marker: 'formatRemaining(remainingMs)', note: 'IM 一次性绑定码倒计时' },
+  { file: '/components/settings/ImWechatQrDialog.tsx', marker: '有效期至 {formatDateTime(session.expiresAt)}', note: '个人微信扫码有效期' },
 ];
 
 /** T-UIUX-FOCUS：原子组件焦点呈现抽样清单（规范 §4 / §7） */

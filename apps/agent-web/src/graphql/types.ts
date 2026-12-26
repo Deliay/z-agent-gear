@@ -2693,3 +2693,240 @@ export interface NeedsYouInboxQuery {
 export interface NeedsYouInboxQueryVariables {
   limit?: number | null
 }
+
+// ---------- IM 双向交互闭环（contracts/im-integration.graphql） ----------
+
+export type ImPlatform = 'SLACK' | 'FEISHU' | 'QQ' | 'WECHAT' | 'WECOM';
+
+export type ImConnectionMode =
+  | 'EVENTS_API'
+  | 'SOCKET_MODE'
+  | 'WEBHOOK'
+  | 'LONG_CONNECTION'
+  | 'WEBSOCKET'
+  | 'WECOM_WS'
+  | 'ILINK_POLLING';
+
+export type ImConnectionStatus =
+  | 'DISABLED'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'DISCONNECTED'
+  | 'ERROR';
+
+export type ImChannelRouteType = 'DM' | 'GROUP' | 'CHANNEL';
+
+export type ImBindingMethod = 'LINK_CODE' | 'OAUTH' | 'QR';
+
+export type ImUserBindingStatus = 'ACTIVE' | 'REVOKED';
+
+export type WechatQrAuthStatus = 'PENDING' | 'SCANNED' | 'CONFIRMED' | 'EXPIRED' | 'FAILED';
+
+export interface ImCallbackEndpointData {
+  purpose: string;
+  url: string;
+}
+
+export interface ImAppConnectionData {
+  id: string;
+  platform: ImPlatform;
+  name: string;
+  mode: ImConnectionMode;
+  enabled: boolean;
+  publicConfig: unknown;
+  configuredCredentials: string[];
+  callbackEndpoints: ImCallbackEndpointData[];
+  status: ImConnectionStatus;
+  lastEventAt: string | null;
+  lastErrorCode: string | null;
+  healthUpdatedAt: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImBindableAppData {
+  appConnectionId: string;
+  platform: ImPlatform;
+  name: string;
+  mode: ImConnectionMode;
+  bindMethods: ImBindingMethod[];
+}
+
+export interface ImUserBindingData {
+  id: string;
+  platform: ImPlatform;
+  appConnectionId: string;
+  appName: string;
+  externalUserId: string;
+  displayName: string | null;
+  bindMethod: ImBindingMethod;
+  status: ImUserBindingStatus;
+  credentialSet: boolean;
+  boundAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface ImLinkCodePayloadData {
+  code: string;
+  expiresAt: string;
+  instruction: string;
+  platform: ImPlatform;
+  appConnectionId: string;
+}
+
+export interface WechatQrAuthPayloadData {
+  qrId: string;
+  status: WechatQrAuthStatus;
+  qrContent: string | null;
+  qrImageDataUrl: string | null;
+  expiresAt: string;
+  errorCode: string | null;
+}
+
+export interface ImOAuthStartPayloadData {
+  authorizeUrl: string;
+  expiresAt: string;
+}
+
+export interface ImConnectivityTestResultData {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  durationMs: number;
+}
+
+export interface ImChannelTestResultData {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  durationMs: number;
+}
+
+export interface BotImChannelBindingData {
+  id: string;
+  botId: string;
+  workspaceId: string;
+  appConnectionId: string;
+  platform: ImPlatform;
+  appName: string;
+  routeType: ImChannelRouteType;
+  channelId: string;
+  channelName: string | null;
+  enabled: boolean;
+  redactSensitiveContent: boolean;
+  lastMessageAt: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImCredentialInputData {
+  key: string;
+  secret: string;
+}
+
+export interface CreateImAppConnectionInputData {
+  platform: ImPlatform;
+  name: string;
+  mode: ImConnectionMode;
+  enabled?: boolean;
+  publicConfig?: unknown;
+  credentials: ImCredentialInputData[];
+}
+
+export interface UpdateImAppConnectionInputData {
+  name?: string | null;
+  mode?: ImConnectionMode | null;
+  enabled?: boolean | null;
+  publicConfig?: unknown;
+  credentials?: ImCredentialInputData[] | null;
+}
+
+export interface CreateBotImChannelBindingInputData {
+  appConnectionId: string;
+  routeType: ImChannelRouteType;
+  channelId: string;
+  channelName?: string | null;
+  enabled?: boolean;
+  redactSensitiveContent?: boolean;
+}
+
+export interface UpdateBotImChannelBindingInputData {
+  channelName?: string | null;
+  enabled?: boolean;
+  redactSensitiveContent?: boolean;
+}
+
+export interface GetImAppConnectionsQuery {
+  imAppConnections: ImAppConnectionData[];
+}
+
+export interface GetImAppConnectionQuery {
+  imAppConnection: ImAppConnectionData | null;
+}
+
+export interface GetImBindableAppsQuery {
+  imBindableApps: ImBindableAppData[];
+}
+
+export interface GetImUserBindingsQuery {
+  imUserBindings: ImUserBindingData[];
+}
+
+export interface GetBotImChannelBindingsQuery {
+  botImChannelBindings: BotImChannelBindingData[];
+}
+
+export interface GetWechatQrAuthSessionQuery {
+  wechatQrAuthSession: WechatQrAuthPayloadData;
+}
+
+export interface CreateImAppConnectionMutation {
+  createImAppConnection: ImAppConnectionData;
+}
+
+export interface UpdateImAppConnectionMutation {
+  updateImAppConnection: ImAppConnectionData;
+}
+
+export interface DeleteImAppConnectionMutation {
+  deleteImAppConnection: boolean;
+}
+
+export interface TestImAppConnectionMutation {
+  testImAppConnection: ImConnectivityTestResultData;
+}
+
+export interface GenerateImUserLinkCodeMutation {
+  generateImUserLinkCode: ImLinkCodePayloadData;
+}
+
+export interface RevokeImUserBindingMutation {
+  revokeImUserBinding: boolean;
+}
+
+export interface StartWechatQrAuthMutation {
+  startWechatQrAuth: WechatQrAuthPayloadData;
+}
+
+export interface StartImOAuthBindingMutation {
+  startImOAuthBinding: ImOAuthStartPayloadData;
+}
+
+export interface CreateBotImChannelBindingMutation {
+  createBotImChannelBinding: BotImChannelBindingData;
+}
+
+export interface UpdateBotImChannelBindingMutation {
+  updateBotImChannelBinding: BotImChannelBindingData;
+}
+
+export interface DeleteBotImChannelBindingMutation {
+  deleteBotImChannelBinding: boolean;
+}
+
+export interface TestBotImChannelBindingMutation {
+  testBotImChannelBinding: ImChannelTestResultData;
+}
