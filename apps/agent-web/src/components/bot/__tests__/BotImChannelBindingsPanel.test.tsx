@@ -232,6 +232,23 @@ describe('BotImChannelBindingsPanel 绑定 IM 频道标签页', () => {
     expect(hoisted.queryState.GetBotImChannelBindings.refetch).toHaveBeenCalled();
   });
 
+  it('接入停用/删除后（imBindableApps 不含对应 appConnectionId）展示接入不可用并禁用测试消息', () => {
+    hoisted.queryState.GetImBindableApps = {
+      data: { imBindableApps: [] },
+      loading: false,
+      refetch: vi.fn(),
+    };
+    render(<BotImChannelBindingsPanel bot={bot} />);
+    expect(screen.getByTestId('bot-im-binding-unavailable-b-1')).toHaveTextContent('接入不可用');
+    expect(screen.getByTestId('bot-im-binding-b-1')).toHaveTextContent(
+      '对应 IM 平台接入已停用或删除，此绑定不可用',
+    );
+    expect(screen.getByTestId('bot-im-binding-test-b-1')).toBeDisabled();
+    // 编辑/删除仍可用于清理或调整绑定
+    expect(screen.getByTestId('bot-im-binding-edit-b-1')).not.toBeDisabled();
+    expect(screen.getByTestId('bot-im-binding-delete-b-1')).not.toBeDisabled();
+  });
+
   it('只读工作区禁用全部写操作并展示只读胶囊/提示，仍可浏览列表', () => {
     render(<BotImChannelBindingsPanel bot={bot} readOnly />);
     expect(screen.getByTestId('bot-im-bindings-readonly-note')).toBeInTheDocument();

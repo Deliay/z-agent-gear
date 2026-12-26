@@ -94,6 +94,8 @@ export default function BotImChannelBindingsPanel({
 
   const bindings = bindingsData?.botImChannelBindings ?? EMPTY_BINDINGS;
   const apps = appsData?.imBindableApps ?? EMPTY_APPS;
+  const appsLoaded = Boolean(appsData) && !appsError;
+  const availableAppIds = new Set(apps.map((app) => app.appConnectionId));
 
   const refresh = async () => {
     await refetchBindings();
@@ -292,6 +294,7 @@ export default function BotImChannelBindingsPanel({
             const testResult = testResults[binding.id];
             const forced = isImRedactionForced(binding.routeType);
             const isDefaultDm = binding.routeType === 'DM' && binding.channelId === '*';
+            const unavailable = appsLoaded && !availableAppIds.has(binding.appConnectionId);
             const displayName = binding.channelName || binding.channelId;
             return (
               <li
@@ -315,7 +318,20 @@ export default function BotImChannelBindingsPanel({
                       ) : (
                         <Badge variant="secondary">未脱敏</Badge>
                       )}
+                      {unavailable ? (
+                        <Badge
+                          variant="warning"
+                          data-testid={`bot-im-binding-unavailable-${binding.id}`}
+                        >
+                          接入不可用
+                        </Badge>
+                      ) : null}
                     </div>
+                    {unavailable ? (
+                      <p className="break-words text-xs text-warning-text">
+                        对应 IM 平台接入已停用或删除，此绑定不可用；请启用或重建接入后重试，或删除此绑定。
+                      </p>
+                    ) : null}
                     {binding.channelName ? (
                       <p className="min-w-0 break-all text-sm text-foreground">
                         {binding.channelName}
@@ -358,7 +374,7 @@ export default function BotImChannelBindingsPanel({
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={readOnly || busy}
+                        disabled={readOnly || busy || unavailable}
                         onClick={() => void handleTest(binding)}
                         data-testid={`bot-im-binding-test-${binding.id}`}
                       >

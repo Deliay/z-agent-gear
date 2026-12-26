@@ -86,6 +86,20 @@ describe('ImLinkCodeDialog 一次性绑定码弹窗', () => {
     }
   });
 
+  it('接收 error 时在弹窗内展示错误并保留当前绑定码内容', () => {
+    render(
+      <ImLinkCodeDialog
+        open
+        onOpenChange={vi.fn()}
+        payload={payload({ expiresAt: new Date(Date.now() + 120_000).toISOString() })}
+        onRegenerate={vi.fn()}
+        error="生成绑定码失败，请重试"
+      />,
+    );
+    expect(screen.getByTestId('im-link-code-error')).toHaveTextContent('生成绑定码失败，请重试');
+    expect(screen.getByTestId('im-link-code-value')).toHaveTextContent('ZAG-ABC123');
+  });
+
   it('无 payload 时展示骨架且保留弹窗', () => {
     render(
       <ImLinkCodeDialog

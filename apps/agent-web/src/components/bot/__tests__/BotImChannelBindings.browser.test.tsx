@@ -124,6 +124,27 @@ describe('Bot 详情绑定 IM 频道真实浏览器布局（L2 browser）', () =
     expect(Number.parseFloat(getComputedStyle(channelNode.element()).fontSize)).toBeGreaterThanOrEqual(12);
   });
 
+  it('320px 窄视口下停用/删除接入后的「接入不可用」提示无横向溢出且测试按钮禁用', async () => {
+    await setViewport('MOBILE_NARROW');
+    hoisted.queryState.GetImBindableApps = {
+      data: { imBindableApps: [] },
+      loading: false,
+    };
+    await renderWithProviders(
+      <div className="min-h-dvh w-full min-w-0 bg-background p-3">
+        <BotImChannelBindingsPanel bot={bot} />
+      </div>,
+      { theme: 'dark' },
+    );
+    await expect.element(page.getByTestId('bot-im-binding-unavailable-b-long')).toBeVisible();
+    await expect.element(page.getByText(/对应 IM 平台接入已停用或删除/)).toBeVisible();
+    expect((page.getByTestId('bot-im-binding-test-b-long').element() as HTMLButtonElement).disabled).toBe(true);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(
+      page.getByTestId('bot-im-binding-b-long').element() as HTMLElement,
+    );
+  });
+
   it('320px 窄视口下频道绑定弹窗（公开频道强制脱敏）无横向溢出', async () => {
     await setViewport('MOBILE_NARROW');
     await renderWithProviders(

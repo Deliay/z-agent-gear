@@ -51,6 +51,8 @@ import NotificationSection from '@/components/settings/NotificationSection';
 import ImIntegrationSection from '@/components/settings/ImIntegrationSection';
 import SettingsCloudHostEntry from '@/components/settings/SettingsCloudHostEntry';
 import { hasHarnessLoginCandidate } from '@/lib/harness-login';
+import { imErrorMessage } from '@/lib/im-errors';
+import { notifyImBindingRefresh } from '@/lib/im-events';
 import { useHomeOverview } from '@/stores/homeOverview';
 import { useWorkspaceAccess } from '@/stores/workspace';
 import ControllerConfigPage from './ControllerConfigPage';
@@ -82,17 +84,27 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const bind = searchParams.get('bind');
-    if (!bind) return;
+    const imBind = searchParams.get('imBind');
+    if (!bind && !imBind) return;
     if (bind === 'success') {
       setBindNotice({ type: 'success', message: '第三方登录绑定成功' });
     } else if (bind === 'error') {
       const mapped = mapOauthError(searchParams.get('error')) || '绑定失败';
       setBindNotice({ type: 'error', message: `绑定失败：${mapped}` });
     }
-    // 清理回跳参数（保留 controllerId 等其它参数）
+    if (imBind === 'success') {
+      setBindNotice({ type: 'success', message: 'IM 账号绑定成功' });
+      notifyImBindingRefresh();
+    } else if (imBind === 'error') {
+      const mapped = imErrorMessage(searchParams.get('imError'), '绑定 IM 账号失败');
+      setBindNotice({ type: 'error', message: `IM 账号绑定失败：${mapped}` });
+    }
+    // 清理回跳参数（保留 category / controllerId 等其它参数）
     const next = new URLSearchParams(searchParams);
     next.delete('bind');
     next.delete('error');
+    next.delete('imBind');
+    next.delete('imError');
     setSearchParams(next, { replace: true });
     // 仅在挂载时处理一次，避免清理参数触发循环
     // eslint-disable-next-line react-hooks/exhaustive-deps

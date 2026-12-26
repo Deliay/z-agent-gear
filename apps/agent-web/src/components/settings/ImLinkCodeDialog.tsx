@@ -21,6 +21,8 @@ export interface ImLinkCodeDialogProps {
   payload: ImLinkCodePayloadData | null;
   onRegenerate: () => void;
   regenerating?: boolean;
+  /** 重新生成/接口错误提示（展示在弹窗内，避免被遮罩遮挡） */
+  error?: string | null;
 }
 
 function pad2(value: number): string {
@@ -48,6 +50,7 @@ export default function ImLinkCodeDialog({
   payload,
   onRegenerate,
   regenerating = false,
+  error = null,
 }: ImLinkCodeDialogProps) {
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
@@ -94,6 +97,16 @@ export default function ImLinkCodeDialog({
               : '正在生成绑定码…'}
           </DialogDescription>
         </DialogHeader>
+
+        {error ? (
+          <div
+            role="alert"
+            className="break-words rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text"
+            data-testid="im-link-code-error"
+          >
+            {error}
+          </div>
+        ) : null}
 
         {!payload ? (
           <div className="space-y-3" data-testid="im-link-code-skeleton">

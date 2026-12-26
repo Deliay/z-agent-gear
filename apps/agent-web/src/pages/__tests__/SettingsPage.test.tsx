@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import SettingsPage from '../SettingsPage';
 import { resolveSettingsCategory } from '@/lib/settings-categories';
+import { IM_BINDING_REFRESH_EVENT } from '@/lib/im-events';
 
 const mocks = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
@@ -258,6 +259,39 @@ describe('SettingsPage 9 分类主从工作室', () => {
     }
     expect(resolveSettingsCategory(new URLSearchParams('category=git&section=valut'))).toBe('git');
     expect(resolveSettingsCategory(new URLSearchParams('category=bogus'))).toBe('account');
+  });
+
+  it('IM OAuth 回调成功：展示 IM 绑定成功提示、清理 imBind 参数并通知成员绑定刷新', () => {
+    mocks.searchParams = new URLSearchParams('category=im&imBind=success');
+    const refreshListener = vi.fn();
+    window.addEventListener(IM_BINDING_REFRESH_EVENT, refreshListener);
+    try {
+      render(<SettingsPage />);
+      expect(screen.getByRole('status')).toHaveTextContent('IM 账号绑定成功');
+      const updated = mocks.setSearchParams.mock.calls[0]?.[0] as URLSearchParams;
+      expect(updated).toBeInstanceOf(URLSearchParams);
+      expect(updated.get('category')).toBe('im');
+      expect(updated.has('imBind')).toBe(false);
+      expect(updated.has('imError')).toBe(false);
+      expect(mocks.setSearchParams).toHaveBeenCalledWith(updated, { replace: true });
+      expect(refreshListener).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(IM_BINDING_REFRESH_EVENT, refreshListener);
+    }
+  });
+
+  it('IM OAuth 回调失败：imError 映射中文提示并清理 imBind/imError 参数', () => {
+    mocks.searchParams = new URLSearchParams(
+      'category=im&imBind=error&imError=IM_BINDING_CONFLICT',
+    );
+    render(<SettingsPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'IM 账号绑定失败：该 IM 账号已绑定其他用户',
+    );
+    const updated = mocks.setSearchParams.mock.calls[0]?.[0] as URLSearchParams;
+    expect(updated.get('category')).toBe('im');
+    expect(updated.has('imBind')).toBe(false);
+    expect(updated.has('imError')).toBe(false);
   });
 
   it('?section=valut 自动落到 MCP 分类', () => {

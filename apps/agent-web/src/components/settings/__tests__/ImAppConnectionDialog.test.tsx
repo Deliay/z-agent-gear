@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ImAppConnectionData } from '@/graphql/types';
 
 const hoisted = vi.hoisted(() => ({
@@ -149,6 +149,11 @@ describe('ImAppConnectionDialog 新建/编辑 IM 接入', () => {
     });
     expect(await screen.findByText(/旧凭据立即失效/)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('im-connection-submit'));
+    // 轮换凭据必须先二次确认，确认前不调用 mutation
+    const confirmDialog = await screen.findByText('确认轮换凭据？');
+    expect(confirmDialog.closest('[role="dialog"]')).toHaveTextContent('旧凭据立即失效且无法恢复');
+    expect(hoisted.mutationState.UpdateImAppConnection.fn).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认轮换并保存' }));
     await waitFor(() =>
       expect(hoisted.mutationState.UpdateImAppConnection.fn).toHaveBeenCalledWith({
         variables: {
@@ -164,6 +169,26 @@ describe('ImAppConnectionDialog 新建/编辑 IM 接入', () => {
       }),
     );
     expect(hoisted.toast.success).toHaveBeenCalledWith('IM 接入已更新');
+  });
+
+  it('轮换凭据二次确认取消时不调用 mutation 并保留表单草稿', async () => {
+    render(
+      <ImAppConnectionDialog
+        open
+        onOpenChange={vi.fn()}
+        connection={connection()}
+        onSaved={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Signing Secret'), {
+      target: { value: 'rotated-secret' },
+    });
+    fireEvent.click(screen.getByTestId('im-connection-submit'));
+    const confirmTitle = await screen.findByText('确认轮换凭据？');
+    const confirmDialog = confirmTitle.closest('[role="dialog"]') as HTMLElement;
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '取消' }));
+    expect(hoisted.mutationState.UpdateImAppConnection.fn).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Signing Secret')).toHaveValue('rotated-secret');
   });
 
   it('本地校验拦截缺失必填凭据与必填公开配置，不调用 mutation', async () => {

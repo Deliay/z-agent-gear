@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { QrCode, RefreshCw, Unlink } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -25,6 +25,7 @@ import type {
 } from '@/graphql/types';
 import { formatDateTime } from '@/lib/format';
 import { imErrorMessage } from '@/lib/im-errors';
+import { IM_BINDING_REFRESH_EVENT } from '@/lib/im-events';
 import {
   IM_BINDING_METHOD_LABELS,
   IM_PLATFORM_LABELS,
@@ -84,6 +85,7 @@ export default function ImMemberBindingSection() {
 
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkPayload, setLinkPayload] = useState<ImLinkCodePayloadData | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [linkTarget, setLinkTarget] = useState<{ appConnectionId: string; platform: ImPlatform } | null>(
     null,
   );
@@ -98,6 +100,14 @@ export default function ImMemberBindingSection() {
     await refetchBindings({ platform: filter === 'ALL' ? undefined : filter });
   };
 
+  useEffect(() => {
+    const handleRefresh = () => {
+      void refetchBindings({ platform: filter === 'ALL' ? undefined : filter });
+    };
+    window.addEventListener(IM_BINDING_REFRESH_EVENT, handleRefresh);
+    return () => window.removeEventListener(IM_BINDING_REFRESH_EVENT, handleRefresh);
+  }, [filter, refetchBindings]);
+
   const handleRefreshAll = () => {
     setActionError(null);
     void refetchApps();
@@ -107,6 +117,7 @@ export default function ImMemberBindingSection() {
   const handleGenerateLinkCode = async (app: ImBindableAppData) => {
     setActionError(null);
     setActionNotice(null);
+    setLinkError(null);
     setBusyId(app.appConnectionId);
     try {
       const result = await generateLinkCode({
@@ -119,6 +130,7 @@ export default function ImMemberBindingSection() {
       }
       setLinkTarget({ appConnectionId: app.appConnectionId, platform: app.platform });
       setLinkPayload(payload);
+      setLinkError(null);
       setLinkOpen(true);
     } catch (error) {
       setActionError(imErrorMessage(error, '生成绑定码失败，请重试'));
@@ -129,6 +141,7 @@ export default function ImMemberBindingSection() {
 
   const handleRegenerateLinkCode = async () => {
     if (!linkTarget) return;
+    setLinkError(null);
     setActionError(null);
     try {
       const result = await generateLinkCode({
@@ -136,12 +149,13 @@ export default function ImMemberBindingSection() {
       });
       const payload = result.data?.generateImUserLinkCode ?? null;
       if (!payload) {
-        setActionError('生成绑定码失败，请稍后重试');
+        setLinkError('生成绑定码失败，请稍后重试');
         return;
       }
       setLinkPayload(payload);
+      setLinkError(null);
     } catch (error) {
-      setActionError(imErrorMessage(error, '生成绑定码失败，请重试'));
+      setLinkError(imErrorMessage(error, '生成绑定码失败，请重试'));
     }
   };
 
@@ -197,11 +211,7 @@ export default function ImMemberBindingSection() {
     );
   }
 
-  if (
-    ((appsError && !appsData) || (bindingsError && !bindingsData)) &&
-    !appsData &&
-    !bindingsData
-  ) {
+  if (appsError && !appsData && bindingsError && !bindingsData) {
     return (
       <div className="rounded-lg border border-border bg-card p-6" data-testid="im-member-error">
         <div className="flex items-start gap-3">
@@ -264,7 +274,27 @@ export default function ImMemberBindingSection() {
 
       <section className="min-w-0 space-y-3" aria-label="可绑定平台">
         <h3 className="text-sm font-semibold text-foreground">可绑定平台</h3>
-        {apps.length === 0 ? (
+        {appsError && !appsData ? (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/30 bg-destructive/10 p-4"
+            data-testid="im-bindable-apps-error"
+          >
+            <p className="text-sm text-destructive-text">可绑定平台加载失败，请稍后重试</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => {
+                setActionError(null);
+                void refetchApps();
+              }}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              重试
+            </Button>
+          </div>
+        ) : apps.length === 0 ? (
           <div
             className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
             data-testid="im-bindable-apps-empty"
@@ -376,7 +406,27 @@ export default function ImMemberBindingSection() {
           </div>
         </div>
 
-        {bindings.length === 0 ? (
+        {bindingsError && !bindingsData ? (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/30 bg-destructive/10 p-4"
+            data-testid="im-user-bindings-error"
+          >
+            <p className="text-sm text-destructive-text">已绑定账号加载失败，请稍后重试</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => {
+                setActionError(null);
+                void refreshBindings();
+              }}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              重试
+            </Button>
+          </div>
+        ) : bindings.length === 0 ? (
           <div
             className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
             data-testid="im-user-bindings-empty"
@@ -451,11 +501,15 @@ export default function ImMemberBindingSection() {
         open={linkOpen}
         onOpenChange={(next) => {
           setLinkOpen(next);
-          if (!next) setLinkPayload(null);
+          if (!next) {
+            setLinkPayload(null);
+            setLinkError(null);
+          }
         }}
         payload={linkPayload}
         onRegenerate={() => void handleRegenerateLinkCode()}
         regenerating={generateState.loading}
+        error={linkError}
       />
 
       <ImWechatQrDialog

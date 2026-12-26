@@ -40,14 +40,17 @@ vi.mock('../ImLinkCodeDialog', () => ({
     open,
     payload,
     onRegenerate,
+    error,
   }: {
     open: boolean;
     payload: { code: string } | null;
     onRegenerate: () => void;
+    error?: string | null;
   }) =>
     open ? (
       <div data-testid="link-code-dialog-stub">
         <span>{payload?.code}</span>
+        <span data-testid="link-code-dialog-error">{error ?? ''}</span>
         <button type="button" onClick={onRegenerate}>
           重新生成
         </button>
@@ -76,6 +79,7 @@ vi.mock('../ImWechatQrDialog', () => ({
 }));
 
 import ImMemberBindingSection from '../ImMemberBindingSection';
+import { IM_BINDING_REFRESH_EVENT } from '@/lib/im-events';
 
 const slackApp: ImBindableAppData = {
   appConnectionId: 'conn-slack',
@@ -290,6 +294,90 @@ describe('ImMemberBindingSection 成员绑定视图', () => {
     expect(screen.getByTestId('im-member-readonly-note')).toHaveTextContent('你仍可绑定/解绑本人 IM 账号');
     expect(screen.getByTestId('im-bindable-apps-empty')).toBeInTheDocument();
     expect(screen.getByTestId('im-user-bindings-empty')).toBeInTheDocument();
+  });
+
+  it('重新生成绑定码失败在弹窗内展示错误，成功后清理；关闭弹窗清理错误', async () => {
+    render(<ImMemberBindingSection />);
+    fireEvent.click(screen.getByTestId('im-bind-link-conn-slack'));
+    expect(await screen.findByTestId('link-code-dialog-stub')).toHaveTextContent('ZAG-001');
+
+    hoisted.mutationState.GenerateImUserLinkCode.fn.mockRejectedValueOnce(
+      new Error('IM_NOT_SUPPORTED'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('link-code-dialog-error')).toHaveTextContent('当前操作不受支持'),
+    );
+    // 错误展示在弹窗内，不在父级重复提示
+    expect(screen.queryByText('IM 账号信息加载失败，请稍后重试')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('link-code-dialog-error')).toHaveTextContent(''),
+    );
+    expect(screen.getByTestId('link-code-dialog-stub')).toHaveTextContent('ZAG-001');
+  });
+
+  it('OAuth 后收到 IM 绑定刷新事件时刷新 imUserBindings', async () => {
+    render(<ImMemberBindingSection />);
+    window.dispatchEvent(new Event(IM_BINDING_REFRESH_EVENT));
+    await waitFor(() =>
+      expect(hoisted.queryState.GetImUserBindings.refetch).toHaveBeenCalledWith({
+        platform: undefined,
+      }),
+    );
+  });
+
+  it('仅 imBindableApps 查询失败时展示区块级错误与重试，保留已绑定列表且不渲染空态', async () => {
+    const appsRefetch = vi.fn();
+    const bindingsRefetch = vi.fn();
+    hoisted.queryState.GetImBindableApps = {
+      data: undefined,
+      loading: false,
+      error: new Error('apps down'),
+      refetch: appsRefetch,
+    };
+    hoisted.queryState.GetImUserBindings = {
+      data: { imUserBindings: [binding()] },
+      loading: false,
+      refetch: bindingsRefetch,
+    };
+    render(<ImMemberBindingSection />);
+    expect(screen.getByTestId('im-bindable-apps-error')).toHaveTextContent(
+      '可绑定平台加载失败，请稍后重试',
+    );
+    expect(screen.queryByTestId('im-bindable-apps-empty')).toBeNull();
+    expect(screen.getByTestId('im-user-binding-bind-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('im-user-bindings-error')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(appsRefetch).toHaveBeenCalledTimes(1);
+    expect(bindingsRefetch).not.toHaveBeenCalled();
+  });
+
+  it('仅 imUserBindings 查询失败时展示区块级错误与重试，保留可绑定平台且不渲染绑定空态', async () => {
+    const appsRefetch = vi.fn();
+    const bindingsRefetch = vi.fn();
+    hoisted.queryState.GetImBindableApps = {
+      data: { imBindableApps: [slackApp] },
+      loading: false,
+      refetch: appsRefetch,
+    };
+    hoisted.queryState.GetImUserBindings = {
+      data: undefined,
+      loading: false,
+      error: new Error('bindings down'),
+      refetch: bindingsRefetch,
+    };
+    render(<ImMemberBindingSection />);
+    expect(screen.getByTestId('im-user-bindings-error')).toHaveTextContent(
+      '已绑定账号加载失败，请稍后重试',
+    );
+    expect(screen.queryByTestId('im-user-bindings-empty')).toBeNull();
+    expect(screen.getByTestId('im-bindable-app-conn-slack')).toBeInTheDocument();
+    expect(screen.queryByTestId('im-bindable-apps-error')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(bindingsRefetch).toHaveBeenCalledTimes(1);
+    expect(appsRefetch).not.toHaveBeenCalled();
   });
 
   it('首次加载闲置数据展示骨架，整查询失败内联重试', () => {

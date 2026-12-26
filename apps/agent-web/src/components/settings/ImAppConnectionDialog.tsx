@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   Dialog,
   DialogContent,
@@ -71,12 +72,14 @@ export default function ImAppConnectionDialog({
   const [form, setForm] = useState<ImAppConnectionFormValues>(() => emptyImAppConnectionForm());
   const [formError, setFormError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setForm(connection ? imAppConnectionFormFromConnection(connection) : emptyImAppConnectionForm());
     setFormError(null);
     setServerError(null);
+    setConfirmRotateOpen(false);
   }, [open, connection]);
 
   const isEdit = Boolean(connection);
@@ -108,16 +111,7 @@ export default function ImAppConnectionDialog({
     updateForm({ mode });
   };
 
-  const handleSubmit = async () => {
-    if (submitting) return;
-    const validationError = validateImAppConnectionForm(form, {
-      isEdit,
-      configuredCredentials: connection?.configuredCredentials ?? [],
-    });
-    if (validationError) {
-      setFormError(validationError);
-      return;
-    }
+  const performSubmit = async () => {
     setFormError(null);
     setServerError(null);
     try {
@@ -143,15 +137,37 @@ export default function ImAppConnectionDialog({
         }
         toast.success('IM 接入已创建');
       }
+      setConfirmRotateOpen(false);
       onSaved();
       onOpenChange(false);
     } catch (error) {
-      setServerError(imErrorMessage(error, isEdit ? '更新 IM 接入失败，请重试' : '创建 IM 接入失败，请重试'));
+      setServerError(
+        imErrorMessage(error, isEdit ? '更新 IM 接入失败，请重试' : '创建 IM 接入失败，请重试'),
+      );
+      setConfirmRotateOpen(false);
     }
   };
 
+  const handleSubmit = () => {
+    if (submitting) return;
+    const validationError = validateImAppConnectionForm(form, {
+      isEdit,
+      configuredCredentials: connection?.configuredCredentials ?? [],
+    });
+    if (validationError) {
+      setFormError(validationError);
+      return;
+    }
+    if (connection && hasEnteredCredentials) {
+      setConfirmRotateOpen(true);
+      return;
+    }
+    void performSubmit();
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="min-w-0 sm:max-w-lg"
         data-testid="im-app-connection-dialog"
@@ -367,7 +383,7 @@ export default function ImAppConnectionDialog({
             取消
           </Button>
           <Button
-            onClick={() => void handleSubmit()}
+            onClick={handleSubmit}
             disabled={submitting}
             data-testid="im-connection-submit"
           >
@@ -376,5 +392,15 @@ export default function ImAppConnectionDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+      <ConfirmDialog
+        open={confirmRotateOpen}
+        onOpenChange={setConfirmRotateOpen}
+        title="确认轮换凭据？"
+        description="已填写的凭据提交后将立即替换旧值，旧凭据立即失效且无法恢复。确认继续保存吗？"
+        confirmLabel="确认轮换并保存"
+        loading={submitting}
+        onConfirm={performSubmit}
+      />
+    </>
   );
 }
