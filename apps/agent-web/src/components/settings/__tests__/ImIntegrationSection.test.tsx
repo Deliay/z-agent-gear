@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ImAppConnectionData } from '@/graphql/types';
+import type { ImAppConnectionData, ImBindableAppData, ImUserBindingData } from '@/graphql/types';
 
 const hoisted = vi.hoisted(() => ({
   access: { isAdmin: true, readOnly: false },
@@ -43,10 +43,6 @@ vi.mock('@/stores/workspace', () => ({
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-vi.mock('../ImMemberBindingSection', () => ({
-  default: () => <div data-testid="member-binding-stub" />,
-}));
-
 import ImIntegrationSection from '../ImIntegrationSection';
 
 function connection(overrides: Partial<ImAppConnectionData> = {}): ImAppConnectionData {
@@ -72,6 +68,37 @@ function connection(overrides: Partial<ImAppConnectionData> = {}): ImAppConnecti
     ...overrides,
   };
 }
+
+const slackApp: ImBindableAppData = {
+  appConnectionId: 'conn-slack',
+  platform: 'SLACK',
+  name: '研发机器人',
+  mode: 'EVENTS_API',
+  bindMethods: ['LINK_CODE', 'OAUTH'],
+};
+
+const wechatApp: ImBindableAppData = {
+  appConnectionId: 'conn-wx',
+  platform: 'WECHAT',
+  name: '个人微信通道',
+  mode: 'ILINK_POLLING',
+  bindMethods: ['QR'],
+};
+
+const userBinding: ImUserBindingData = {
+  id: 'bind-1',
+  platform: 'WECHAT',
+  appConnectionId: 'conn-wx',
+  appName: '个人微信通道',
+  externalUserId: 'wx_user_1',
+  displayName: '个人开发者',
+  bindMethod: 'QR',
+  status: 'ACTIVE',
+  credentialSet: true,
+  boundAt: '2026-12-25T00:00:00Z',
+  lastUsedAt: '2026-12-25T01:00:00Z',
+  revokedAt: null,
+};
 
 const writeText = vi.fn();
 
@@ -108,6 +135,65 @@ beforeEach(() => {
     loading: false,
   };
   hoisted.mutationState.CreateImAppConnection = { fn: vi.fn(), loading: false };
+  hoisted.queryState.GetImBindableApps = {
+    data: { imBindableApps: [slackApp, wechatApp] },
+    loading: false,
+    refetch: vi.fn(),
+  };
+  hoisted.queryState.GetImUserBindings = {
+    data: { imUserBindings: [userBinding] },
+    loading: false,
+    refetch: vi.fn(),
+  };
+  hoisted.mutationState.GenerateImUserLinkCode = {
+    fn: vi.fn().mockResolvedValue({
+      data: {
+        generateImUserLinkCode: {
+          code: 'ZAG-001',
+          expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          instruction: '在对应 IM 机器人私聊中发送 /zag link ZAG-001',
+          platform: 'SLACK',
+          appConnectionId: 'conn-slack',
+        },
+      },
+    }),
+    loading: false,
+  };
+  hoisted.mutationState.RevokeImUserBinding = {
+    fn: vi.fn().mockResolvedValue({ data: { revokeImUserBinding: true } }),
+    loading: false,
+  };
+  hoisted.mutationState.StartImOAuthBinding = {
+    fn: vi.fn().mockResolvedValue({
+      data: {
+        startImOAuthBinding: {
+          authorizeUrl: 'https://slack.com/oauth/v2/authorize?state=xyz',
+          expiresAt: '2026-12-25T01:00:00Z',
+        },
+      },
+    }),
+    loading: false,
+  };
+  hoisted.mutationState.StartWechatQrAuth = {
+    fn: vi.fn().mockResolvedValue({
+      data: {
+        startWechatQrAuth: {
+          qrId: 'qr-1',
+          status: 'EXPIRED',
+          qrContent: null,
+          qrImageDataUrl: null,
+          expiresAt: '2026-12-25T01:00:00Z',
+          errorCode: 'IM_QR_AUTH_EXPIRED',
+        },
+      },
+    }),
+    loading: false,
+  };
+  hoisted.queryState.GetWechatQrAuthSession = {
+    data: { wechatQrAuthSession: null },
+    loading: false,
+    refetch: vi.fn(),
+  };
   writeText.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
@@ -116,9 +202,14 @@ beforeEach(() => {
 });
 
 describe('ImIntegrationSection 管理员/成员视图', () => {
-  it('管理员查询 imAppConnections 并按平台分组展示状态/凭据键名/回调地址', () => {
+  it('管理员默认进入接入配置页签，同时提供「我的 IM 账号」入口且按页签渲染', () => {
     render(<ImIntegrationSection />);
     expect(screen.getByTestId('im-integration-section')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '接入配置' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: '我的 IM 账号' })).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
     expect(screen.getByTestId('im-connection-card-conn-1')).toBeInTheDocument();
     expect(screen.getByTestId('im-connection-status-conn-1')).toHaveTextContent('已连接');
     expect(screen.getByTestId('im-configured-credentials-conn-1')).toHaveTextContent('botToken 已配置');
@@ -127,16 +218,58 @@ describe('ImIntegrationSection 管理员/成员视图', () => {
     const card = screen.getByTestId('im-connection-card-conn-1');
     expect(within(card).getByText('Slack')).toBeInTheDocument();
     expect(within(card).getByText('Events API')).toBeInTheDocument();
-    // 管理员视图不查询成员列表
     expect(hoisted.queryDocs).toContain('GetImAppConnections');
-    expect(hoisted.queryDocs).not.toContain('GetImBindableApps');
-    expect(hoisted.queryDocs).not.toContain('GetImUserBindings');
+
+    fireEvent.click(screen.getByRole('tab', { name: '我的 IM 账号' }));
+    expect(screen.getByRole('tab', { name: '我的 IM 账号' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByTestId('im-member-binding-section')).toBeInTheDocument();
+    expect(hoisted.queryDocs).toContain('GetImBindableApps');
+    expect(hoisted.queryDocs).toContain('GetImUserBindings');
+    expect(screen.queryByTestId('im-connection-card-conn-1')).toBeNull();
   });
 
-  it('成员视图切换为成员绑定区块且不查询管理员配置列表', () => {
+  it('管理员/个人租户 admin 可在「我的 IM 账号」页签完成绑定码、扫码与解绑操作', async () => {
+    render(<ImIntegrationSection />);
+    fireEvent.click(screen.getByRole('tab', { name: '我的 IM 账号' }));
+
+    expect(screen.getByTestId('im-bindable-app-conn-slack')).toBeInTheDocument();
+    expect(screen.getByTestId('im-bindable-app-conn-wx')).toBeInTheDocument();
+    expect(screen.getByTestId('im-user-binding-bind-1')).toHaveTextContent('个人微信通道');
+
+    fireEvent.click(screen.getByTestId('im-bind-link-conn-slack'));
+    expect(await screen.findByTestId('im-link-code-dialog')).toHaveTextContent('ZAG-001');
+    expect(hoisted.mutationState.GenerateImUserLinkCode.fn).toHaveBeenCalledWith({
+      variables: { appConnectionId: 'conn-slack' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: '关闭' })[0]);
+    await waitFor(() => expect(screen.queryByTestId('im-link-code-dialog')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('im-bind-qr-conn-wx'));
+    expect(await screen.findByTestId('im-wechat-qr-dialog')).toBeInTheDocument();
+    expect(hoisted.mutationState.StartWechatQrAuth.fn).toHaveBeenCalledWith({
+      variables: { appConnectionId: 'conn-wx' },
+    });
+    fireEvent.click(screen.getAllByRole('button', { name: '关闭' })[0]);
+    await waitFor(() => expect(screen.queryByTestId('im-wechat-qr-dialog')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('im-unbind-bind-1'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认解绑' }));
+    await waitFor(() =>
+      expect(hoisted.mutationState.RevokeImUserBinding.fn).toHaveBeenCalledWith({
+        variables: { id: 'bind-1' },
+      }),
+    );
+    expect(await screen.findByText('已解绑 IM 账号')).toBeInTheDocument();
+  });
+
+  it('普通成员仅展示成员绑定区块，不出现管理员页签且不查询管理员配置列表', () => {
     hoisted.access = { isAdmin: false, readOnly: false };
     render(<ImIntegrationSection />);
-    expect(screen.getByTestId('member-binding-stub')).toBeInTheDocument();
+    expect(screen.getByTestId('im-member-binding-section')).toBeInTheDocument();
+    expect(screen.queryByRole('tab')).toBeNull();
     expect(hoisted.queryDocs).not.toContain('GetImAppConnections');
   });
 

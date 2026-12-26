@@ -8,7 +8,7 @@ type: Permanent
 **功能名称**: Bot 绑定 IM 双向交互闭环
 **关联 PRD**: [[../../product/draft/20261225-bot-im-bidirectional-interaction.md]]
 **关联 Issue**: [Deliay/z-agent-gear#895](https://github.com/Deliay/z-agent-gear/issues/895)（父方案 #888 Phase 2 / P1-7；前置依赖 #889；参考调研 #867 §4.1）
-**技术提案版本**: v1.1
+**技术提案版本**: v1.2（澄清：设置中心「IM 集成」管理员接入配置与成员「我的 IM 账号」不是按角色互斥，租户管理员同样可绑定本人 IM 账号）
 **创建日期**: 2026-12-25
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261225-bot-im-bidirectional-interaction`
@@ -61,7 +61,7 @@ type: Permanent
   - 工作流 HUMAN 节点待审批通知：`WorkflowEngine` 状态落库后的旁路钩子触发 `workflow.human.pending`（category `WORKFLOW_INTERVENTION`，确定性 `eventId=workflow-human:<instanceId>:<nodeId>:<reworkCount>:<rejectInfo.at ms|0>`），扩展 `NotificationEventEnvelope.data` 增加 `workflowInstanceId` / `nodeId` / `workflowNodeType`，与既有 AI 节点失败 `workflow_intervention`（仅摘要 + 深链，不渲染批准/打回按钮）区分；扩展 `resolveReferenceState` 对 HUMAN 节点待审批状态消解与独立时效窗口；IM 动作调用 `workflowInstanceService.completeHumanNode` / `rejectNode`。
   - OAuth/扫码绑定：平台 OAuth 回调路由（`/api/im/oauth/:connectionId/callback`）、个人微信扫码授权会话、一次性绑定码。
   - Redis 协调与缓存：单活租约、事件去重、入站 Stream 唤醒、短码/扫码/绑定码短时状态、个人微信加密 `context_token`、QQ 被动窗口与配额计数、健康状态。
-- `apps/agent-web`：设置中心「IM 集成」（管理员/成员视图），Bot 详情页「绑定 IM 频道」标签页。
+- `apps/agent-web`：设置中心「IM 集成」（租户管理员「接入配置 / 我的 IM 账号」双页签；普通成员仅「我的 IM 账号」），Bot 详情页「绑定 IM 频道」标签页。
 - 领域模型同步：`docs/knowledges/domain/F0-常驻Bot/**`、`D0-渠道集成/**`、索引/术语表/上下文地图。
 
 **不在范围**
@@ -233,7 +233,7 @@ flowchart LR
 | `ImConversationProjector` | 监听映射内 `botSessionId` 的会话事件，归并为阶段进度（开始 / 关键工具执行 / 等待人工 / 完成或失败），驱动回复与最终链接回传 | 复用既有 Redis `session:message` / `session:status` 与 SSE 事件源，不新增会话事实源；仅按映射内会话过滤；低基数节流 |
 | `ImActionService` / `ImActionTokenService` | 解析并校验卡片按钮 Action Token 与文本短码；按 `targetKind`（`PERMISSION` / `ELICITATION` / `WORKFLOW_HUMAN`）调用共享 `SessionInteractionResponseService`（CAS → publish → TodoItem 消解 → SSE）或工作流人工节点服务；更新原卡片或发文本回执；过期/重复操作给出明确结果 | Token 短时效签名（不晚于交互 `expiresAt` / 节点当前待审批状态）；短码原子一次性消费；再次校验 `ImUserBinding` 身份、`tenantId`/`workspaceId` 上下文（`SessionInteraction` 经 `Session.findById(interaction.sessionId)` 取 `workspaceId`，工作流取实例 `resourceWorkspaceId`）；工作流人工节点并发幂等由实例锁与节点状态机保证；不新增第二套交互状态机 |
 | `ImNotificationAdapters`（D0 扩展） | 5 个 `NotificationChannelAdapter`：将 D0 事件信封按类别渲染为平台卡片/文本 + 深链，处理平台投递约束，返回 `DELIVERED` / `FAILED` / `SKIPPED(reason)` | 复用既有 Outbox 重试/死信/偏好门控；扩展 `DELIVERY_REASONS` 常量并修正 `findTarget` 重试缺目标时按 `im-binding-gone` / `im-connection-disabled` 区分（不误记 `endpoint-gone`）；IM 属人对渠道（受免打扰/在线抑制）；Webhook 恒投递口径不变 |
-| 前端 IM 集成模块（`agent-web`） | 设置中心 IM 集成（管理员/成员）与 Bot 详情页「绑定 IM 频道」标签页 | Apollo 按需查询；扫码轮询零卸载；表单草稿保留；只读角色禁用写操作；默认私聊路由入口；UI/UX 规范与溢出防御 |
+| 前端 IM 集成模块（`agent-web`） | 设置中心 IM 集成（租户管理员「接入配置 / 我的 IM 账号」双页签；普通成员仅「我的 IM 账号」）与 Bot 详情页「绑定 IM 频道」标签页 | Apollo 按需查询；扫码轮询零卸载；表单草稿保留；只读角色禁用写操作；默认私聊路由入口；UI/UX 规范与溢出防御 |
 
 ---
 
@@ -1075,7 +1075,7 @@ sequenceDiagram
 
 ### 5.7 前端设计（`apps/agent-web`）
 
-- **设置中心「IM 集成」**：新增 IM 集成分类/分区（管理员视图）与「我的 IM 账号」区块（成员视图）；管理员接入配置按平台选择模式并在表单内提示平台模式与凭据键要求；凭据输入采用密码型控件、提交后只显示「已配置」与最近更新；回调地址由服务端返回并支持一键复制；健康状态用语义状态徽标；`testImAppConnection` 结果内联展示脱敏错误与耗时；删除/轮换需二次确认（尤其更新凭据）。**个人微信（WECHAT / ILINK_POLLING）管理员表单不要求凭据或扫码，仅展示「通道已启用，成员可在设置中心扫码绑定个人微信」说明**。
+- **设置中心「IM 集成」**：新增 IM 集成分类/分区，**租户管理员以「接入配置 / 我的 IM 账号」两个页签并列承载接入管理与本人账号绑定，不按角色互斥（personal 租户唯一成员恒为 admin，同样可在「我的 IM 账号」绑定本人账号）；普通成员仅渲染「我的 IM 账号」**。接入配置页签按平台选择模式并在表单内提示平台模式与凭据键要求；凭据输入采用密码型控件、提交后只显示「已配置」与最近更新；回调地址由服务端返回并支持一键复制；健康状态用语义状态徽标；`testImAppConnection` 结果内联展示脱敏错误与耗时；删除/轮换需二次确认（尤其更新凭据）。**个人微信（WECHAT / ILINK_POLLING）管理员表单不要求凭据或扫码，仅展示「通道已启用，成员可在设置中心扫码绑定个人微信」说明**。
 - **成员绑定**：生成绑定码弹窗展示倒计时与 `/zag link <code>` 引导（可一键复制）；个人微信扫码弹窗轮询状态（遵循 Apollo `loading && !data`、`notifyOnNetworkStatusChange:false`，不卸载弹窗、不丢焦点），绑定成功后展示「凭据已配置」状态；已绑定列表展示平台/应用/标识/绑定时间/最近使用/解绑按钮；解绑二次确认（并提示将停止个人微信轮询）。
 - **Bot 详情页「绑定 IM 频道」标签页**：复用 Bot 详情页布局新增 tab；列表展示绑定、启用开关、脱敏徽标、最近活动；新增表单选择已启用接入（仅当前租户管理员启用的平台接入）、路由类型、频道/群组标识与名称、默认私聊选项（`routeType=DM` 时可勾选「默认私聊（所有未单独绑定的私聊）」→ `channelId="*"`；`GROUP`/`CHANNEL` 禁用且服务端拒绝 `*`；`WECHAT` 仅 `DM` 且默认提示勾选默认私聊）、脱敏开关（`GROUP`/`CHANNEL` 固定开启且置灰并提示强制脱敏；`DM` 可配置）；连通测试结果内联；全局只读工作区禁用全部写操作并展示只读胶囊。
 - **数据流与 UI/UX 规范**：按需查询，不向 `HOME_OVERVIEW` / `SETTINGS_OVERVIEW` 增加 IM 轮询负担；复用既有组件与语义状态色矩阵；最小字号 12px、时间/耗时 `tabular-nums`、长文本 `min-w-0` + `grid-cols-1` + `whitespace-pre-wrap break-all` 防溢出；暗色模式遵循表面 Token，禁止硬编码白底/散乱色值/原生 Emoji 图标。
@@ -1183,7 +1183,7 @@ z-agent-gear/
 │   ├── services/workflow/              # WorkflowEngine onNodesTransitioned 旁路触发 workflow.human.pending（不改状态机）
 │   └── services/notification/          # 5 个 IM NotificationAdapter、DELIVERY_REASONS 扩展、findTarget 原因区分、Worker 扇出、
 │                                       # resolveReferenceState HUMAN 节点消解与 workflow.human.pending 窗口
-├── apps/agent-web/                     # 设置中心 IM 集成（管理员/成员）、Bot 详情页「绑定 IM 频道」标签页、GraphQL 查询与类型
+├── apps/agent-web/                     # 设置中心 IM 集成（管理员双页签/普通成员仅我的 IM 账号）、Bot 详情页「绑定 IM 频道」标签页、GraphQL 查询与类型
 ├── docs/product/draft/                 # 本功能 PRD
 ├── docs/engineering/proposals/         # 本技术提案
 └── docs/knowledges/domain/             # F0-常驻Bot、D0-渠道集成、索引、术语表、上下文地图同步
@@ -1214,7 +1214,7 @@ z-agent-gear/
 - [ ] 权限审批、Elicitation 与工作流 HUMAN 节点功能通过原生卡片/按钮与短码快捷指令完成；`workflow.human.pending` 由 HUMAN 节点待审批旁路触发（确定性 eventId、`data.workflowInstanceId/nodeId/workflowNodeType`、24h 消解窗口），AI 失败介入仅摘要 + 深链；HUMAN 批准/打回经 `completeHumanNode`/`rejectNode`（首节点不打回、打回原因必填、并发由实例锁与节点状态机幂等）；交互类经共享 `SessionInteractionResponseService`（CAS → publish 唤醒 → TodoItem 消解 → SSE）完成；过期/重复/篡改/非本人/跨工作区/无访问权均有明确脱敏结果，原卡片状态正确更新；
 - [ ] QQ 被动窗口/主动配额与个人微信 `context_token` 缺失/过期的投递明确收敛为 `SKIPPED` 并记录脱敏原因（`findTarget` 区分 `im-binding-gone` / `im-connection-disabled`），不触发重试风暴，站内待办/Web Push 兜底正常；
 - [ ] 多副本长连接/轮询单活无重复消费；入站事件幂等；跨租户/跨工作区隔离与全局工作区只读拦截验证通过；`BotService.delete` 级联清理频道绑定并将会话映射置 `CLOSED`；
-- [ ] 前端设置中心 IM 集成（管理员/成员）与 Bot 详情页「绑定 IM 频道」标签页通过 L1/L2 测试与 UI/UX 静态守卫。
+- [ ] 前端设置中心 IM 集成（租户管理员双页签/普通成员仅「我的 IM 账号」）与 Bot 详情页「绑定 IM 频道」标签页通过 L1/L2 测试与 UI/UX 静态守卫；L4 E2E 黄金路径 `tests/e2e/src/im-integration.spec.ts` 串行通过。
 
 ---
 
