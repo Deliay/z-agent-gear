@@ -23,7 +23,7 @@ import type {
   WechatQrAuthStatus,
 } from '@/graphql/types';
 import { formatDateTime } from '@/lib/format';
-import { imErrorMessage } from '@/lib/im-errors';
+import { extractImErrorRaw, imErrorMessage } from '@/lib/im-errors';
 import {
   isWechatQrTerminal,
   wechatQrStatusLabel,
@@ -63,9 +63,15 @@ export default function ImWechatQrDialog({
   const [payload, setPayload] = useState<WechatQrAuthPayloadData | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [observedStatus, setObservedStatus] = useState<WechatQrAuthStatus | null>(null);
+  const [pollErrorFor, setPollErrorFor] = useState<{
+    qrId: string;
+    terminalCode: string | null;
+    message: string | null;
+  } | null>(null);
   const notifiedQrRef = useRef<string | null>(null);
   const activeQrIdRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
+  const lastPollErrorRef = useRef<unknown>(null);
 
   const start = useCallback(async () => {
     const requestId = requestSeqRef.current + 1;
@@ -75,6 +81,7 @@ export default function ImWechatQrDialog({
     setStartError(null);
     setPayload(null);
     setObservedStatus(null);
+    setPollErrorFor(null);
     try {
       const result = await startAuth({ variables: { appConnectionId } });
       if (requestSeqRef.current !== requestId) return;
@@ -100,6 +107,7 @@ export default function ImWechatQrDialog({
       setStartError(null);
       setPayload(null);
       setObservedStatus(null);
+      setPollErrorFor(null);
       return;
     }
     notifiedQrRef.current = null;
@@ -112,12 +120,19 @@ export default function ImWechatQrDialog({
   }, [open, appConnectionId, start]);
 
   const effectivePollingStatus = observedStatus ?? payload?.status ?? null;
+  const terminalPollErrorActive = Boolean(
+    pollErrorFor &&
+      payload &&
+      pollErrorFor.qrId === payload.qrId &&
+      pollErrorFor.terminalCode,
+  );
   const shouldPoll = Boolean(
     open &&
       !startError &&
       payload?.qrId &&
       effectivePollingStatus &&
-      !isWechatQrTerminal(effectivePollingStatus),
+      !isWechatQrTerminal(effectivePollingStatus) &&
+      !terminalPollErrorActive,
   );
 
   const {
@@ -138,13 +153,55 @@ export default function ImWechatQrDialog({
     setObservedStatus(polled.status);
   }, [pollData, payload]);
 
+  useEffect(() => {
+    if (!pollError) {
+      lastPollErrorRef.current = null;
+      setPollErrorFor((prev) =>
+        prev && payload && prev.qrId === payload.qrId && !prev.terminalCode ? null : prev,
+      );
+      return;
+    }
+    if (pollError === lastPollErrorRef.current) return;
+    lastPollErrorRef.current = pollError;
+    if (!payload?.qrId) return;
+    const raw = extractImErrorRaw(pollError);
+    const terminalCode = raw.includes('IM_QR_AUTH_EXPIRED')
+      ? 'IM_QR_AUTH_EXPIRED'
+      : raw.includes('IM_QR_AUTH_NOT_FOUND')
+        ? 'IM_QR_AUTH_NOT_FOUND'
+        : null;
+    setPollErrorFor({
+      qrId: payload.qrId,
+      terminalCode,
+      message: terminalCode
+        ? imErrorMessage(terminalCode, '扫码授权会话已失效，请重新生成二维码')
+        : null,
+    });
+  }, [pollError, payload]);
+
   const polledSession = pollData?.wechatQrAuthSession ?? null;
+  const polledMatches = Boolean(
+    polledSession && payload && polledSession.qrId === payload.qrId,
+  );
   const session =
-    polledSession && payload && polledSession.qrId === payload.qrId
-      ? polledSession
+    polledSession && payload && polledMatches
+      ? {
+          ...polledSession,
+          // 契约：qrContent/qrImageDataUrl 仅 PENDING 返回；SCANNED 等非终态沿用初始二维码，避免节点卸载
+          qrContent: polledSession.qrContent ?? payload.qrContent ?? null,
+          qrImageDataUrl: polledSession.qrImageDataUrl ?? payload.qrImageDataUrl ?? null,
+        }
       : payload;
   const status = session?.status ?? null;
-  const terminal = Boolean(status && isWechatQrTerminal(status));
+  const activePollError =
+    pollErrorFor && payload && pollErrorFor.qrId === payload.qrId ? pollErrorFor : null;
+  const terminalPollError = Boolean(activePollError?.terminalCode);
+  const terminalPollErrorMessage = terminalPollError
+    ? activePollError?.message ?? '扫码授权会话已失效，请重新生成二维码'
+    : null;
+  const genericPollError = Boolean(activePollError && !terminalPollError);
+  const terminal =
+    Boolean(status && isWechatQrTerminal(status)) || terminalPollError;
 
   useEffect(() => {
     if (!open || starting || status !== 'CONFIRMED' || !payload?.qrId) return;
@@ -155,9 +212,10 @@ export default function ImWechatQrDialog({
   }, [open, starting, status, payload?.qrId, onBound]);
 
   const showSkeleton = !session && !startError && (starting || pollLoading);
-  const failed = status === 'EXPIRED' || status === 'FAILED';
-  const statusErrorText =
-    status === 'EXPIRED'
+  const failed = status === 'EXPIRED' || status === 'FAILED' || terminalPollError;
+  const statusErrorText = terminalPollError
+    ? terminalPollErrorMessage
+    : status === 'EXPIRED'
       ? '二维码已过期，请重新生成'
       : status === 'FAILED'
         ? imErrorMessage(session?.errorCode, '授权失败，请重新生成二维码')
@@ -193,9 +251,15 @@ export default function ImWechatQrDialog({
           {session ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={wechatQrStatusTone(session.status)} data-testid="im-wechat-qr-status">
-                  {wechatQrStatusLabel(session.status)}
-                </Badge>
+                {terminalPollError ? (
+                  <Badge variant="warning" data-testid="im-wechat-qr-status">
+                    授权会话失效
+                  </Badge>
+                ) : (
+                  <Badge variant={wechatQrStatusTone(session.status)} data-testid="im-wechat-qr-status">
+                    {wechatQrStatusLabel(session.status)}
+                  </Badge>
+                )}
                 <span className="text-xs tabular-nums text-muted-foreground">有效期至 {formatDateTime(session.expiresAt)}</span>
               </div>
 
@@ -248,7 +312,7 @@ export default function ImWechatQrDialog({
                 </p>
               ) : null}
 
-              {pollError ? (
+              {genericPollError ? (
                 <p className="text-xs text-destructive-text" role="status">
                   状态刷新失败，正在重试…
                 </p>

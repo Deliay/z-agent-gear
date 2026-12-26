@@ -238,15 +238,20 @@ describe('IM 集成设置区块真实浏览器布局（L2 browser）', () => {
     await expect.element(page.getByTestId('im-wechat-qr-image')).toBeVisible();
     const dialogEl = page.getByTestId('im-wechat-qr-dialog').element() as HTMLElement;
     const imageEl = page.getByTestId('im-wechat-qr-image').element() as HTMLElement;
+    const contentEl = page.getByTestId('im-wechat-qr-content').element() as HTMLElement;
 
     hoisted.queryState.GetWechatQrAuthSession = {
-      data: { wechatQrAuthSession: { ...pending, status: 'SCANNED' } },
+      data: {
+        // 契约：SCANNED 轮询响应不再返回 qrContent/qrImageDataUrl
+        wechatQrAuthSession: { ...pending, status: 'SCANNED', qrContent: null, qrImageDataUrl: null },
+      },
       loading: false,
     };
     await view.rerender(<ImWechatQrDialog {...props} />);
     await expect.element(page.getByTestId('im-wechat-qr-status')).toHaveTextContent('已扫码，等待确认');
     expect(page.getByTestId('im-wechat-qr-dialog').element()).toBe(dialogEl);
     expect(page.getByTestId('im-wechat-qr-image').element()).toBe(imageEl);
+    expect(page.getByTestId('im-wechat-qr-content').element()).toBe(contentEl);
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(dialogEl);
   });

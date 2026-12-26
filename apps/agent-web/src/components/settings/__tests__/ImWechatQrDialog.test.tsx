@@ -73,9 +73,15 @@ describe('ImWechatQrDialog 个人微信扫码弹窗', () => {
     });
 
     const imageRef = screen.getByTestId('im-wechat-qr-image');
+    const contentRef = screen.getByTestId('im-wechat-qr-content');
     hoisted.pollState = {
       data: {
-        wechatQrAuthSession: payload({ status: 'SCANNED' }),
+        // 契约：qrContent/qrImageDataUrl 仅在 PENDING 返回，SCANNED 返回 null
+        wechatQrAuthSession: payload({
+          status: 'SCANNED',
+          qrContent: null,
+          qrImageDataUrl: null,
+        }),
       },
       loading: false,
       error: undefined,
@@ -93,8 +99,9 @@ describe('ImWechatQrDialog 个人微信扫码弹窗', () => {
     await waitFor(() =>
       expect(screen.getByTestId('im-wechat-qr-status')).toHaveTextContent('已扫码，等待确认'),
     );
-    // 后台轮询刷新不卸载二维码（节点引用保持）
+    // 后台轮询刷新不卸载二维码（节点引用保持，即使轮询响应不返回二维码字段）
     expect(screen.getByTestId('im-wechat-qr-image')).toBe(imageRef);
+    expect(screen.getByTestId('im-wechat-qr-content')).toBe(contentRef);
 
     hoisted.pollState = {
       data: {
@@ -263,6 +270,105 @@ describe('ImWechatQrDialog 个人微信扫码弹窗', () => {
     expect(screen.queryByTestId('im-wechat-qr-error')).toBeNull();
     expect(screen.queryByTestId('im-wechat-qr-status')).toBeNull();
     expect(screen.getByTestId('im-wechat-qr-regenerate')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['IM_QR_AUTH_NOT_FOUND', '扫码授权会话不存在或无权访问'],
+    ['IM_QR_AUTH_EXPIRED', '二维码已过期，请重新生成'],
+  ])(
+    '轮询返回终态错误 %s：停止轮询、展示中文错误与重新生成，重生成后清除旧错误并展示新码',
+    async (code, expectedMessage) => {
+      const props = {
+        open: true,
+        onOpenChange: vi.fn(),
+        appConnectionId: 'conn-wx',
+        pollIntervalMs: 50,
+      };
+      const view = renders(<ImWechatQrDialog {...props} />);
+      await screen.findByTestId('im-wechat-qr-image');
+      hoisted.pollState = {
+        data: undefined,
+        loading: false,
+        error: new Error(code),
+      };
+      view.rerender(<ImWechatQrDialog {...props} />);
+      const errorBlock = await screen.findByTestId('im-wechat-qr-error');
+      expect(errorBlock).toHaveTextContent(expectedMessage);
+      expect(screen.queryByTestId('im-wechat-qr-image')).toBeNull();
+      expect(screen.getByTestId('im-wechat-qr-regenerate')).toBeInTheDocument();
+      await waitFor(() => {
+        const last = hoisted.queryOptions[hoisted.queryOptions.length - 1];
+        expect(last.skip).toBe(true);
+      });
+
+      const newSession = payload({
+        qrId: 'qr-2',
+        qrContent: 'https://weixin.example.com/qr/2',
+        qrImageDataUrl: 'data:image/png;base64,BBBB',
+      });
+      hoisted.pollState = {
+        data: { wechatQrAuthSession: newSession },
+        loading: false,
+        error: undefined,
+      };
+      hoisted.start.mockResolvedValueOnce({ data: { startWechatQrAuth: newSession } });
+      fireEvent.click(screen.getByTestId('im-wechat-qr-regenerate'));
+      await waitFor(() => expect(hoisted.start).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(screen.getByTestId('im-wechat-qr-status')).toHaveTextContent('等待扫码'),
+      );
+      expect(screen.getByTestId('im-wechat-qr-image')).toHaveAttribute(
+        'src',
+        'data:image/png;base64,BBBB',
+      );
+      expect(screen.getByTestId('im-wechat-qr-content')).toHaveTextContent(
+        'https://weixin.example.com/qr/2',
+      );
+      expect(screen.queryByTestId('im-wechat-qr-error')).toBeNull();
+    },
+  );
+
+  it('普通网络错误仍保留轮询重试提示，不误判过期且恢复后不卸载二维码', async () => {
+    const props = {
+      open: true,
+      onOpenChange: vi.fn(),
+      appConnectionId: 'conn-wx',
+      pollIntervalMs: 50,
+    };
+    const view = renders(<ImWechatQrDialog {...props} />);
+    await screen.findByTestId('im-wechat-qr-image');
+    const imageRef = screen.getByTestId('im-wechat-qr-image');
+    hoisted.pollState = {
+      data: undefined,
+      loading: false,
+      error: new Error('network down'),
+    };
+    view.rerender(<ImWechatQrDialog {...props} />);
+    expect(await screen.findByText('状态刷新失败，正在重试…')).toBeInTheDocument();
+    expect(screen.queryByTestId('im-wechat-qr-error')).toBeNull();
+    expect(screen.queryByTestId('im-wechat-qr-regenerate')).toBeNull();
+    expect(screen.getByTestId('im-wechat-qr-status')).toHaveTextContent('等待扫码');
+    expect(screen.getByTestId('im-wechat-qr-image')).toBe(imageRef);
+    const last = hoisted.queryOptions[hoisted.queryOptions.length - 1];
+    expect(last.skip).toBe(false);
+
+    hoisted.pollState = {
+      data: {
+        wechatQrAuthSession: payload({
+          status: 'SCANNED',
+          qrContent: null,
+          qrImageDataUrl: null,
+        }),
+      },
+      loading: false,
+      error: undefined,
+    };
+    view.rerender(<ImWechatQrDialog {...props} />);
+    await waitFor(() =>
+      expect(screen.getByTestId('im-wechat-qr-status')).toHaveTextContent('已扫码，等待确认'),
+    );
+    expect(screen.queryByText('状态刷新失败，正在重试…')).toBeNull();
+    expect(screen.getByTestId('im-wechat-qr-image')).toBe(imageRef);
   });
 
   it('start 请求在弹窗关闭后才返回时被取消，不写入旧会话', async () => {
