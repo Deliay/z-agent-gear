@@ -63,17 +63,18 @@ function workspaceForAdmin(): WorkspaceData {
   };
 }
 
-function setupWorkspace(admin: boolean): void {
+function setupWorkspace(admin: boolean, tenantType: 'team' | 'personal' = 'team'): void {
   resetWorkspaceStore();
   const workspace: WorkspaceData = {
     ...workspaceForAdmin(),
+    tenant: { id: 'tenant-1', name: '测试租户', type: tenantType, memberCount: 2 },
     myRole: admin ? 'admin' : 'developer',
     readOnly: !admin,
     type: admin ? 'normal' : 'global',
   };
   const tenants: TenantMembershipData[] = [
     {
-      tenant: { id: 'tenant-1', name: '测试租户', type: 'team', memberCount: 2 },
+      tenant: { id: 'tenant-1', name: '测试租户', type: tenantType, memberCount: 2 },
       role: admin ? 'admin' : 'developer',
     },
   ];
@@ -161,6 +162,45 @@ describe('IM 集成设置区块真实浏览器布局（L2 browser）', () => {
     await expect.element(urlNode).toBeVisible();
     const fontSize = Number.parseFloat(getComputedStyle(urlNode.element()).fontSize);
     expect(fontSize).toBeGreaterThanOrEqual(12);
+  });
+
+  it('320px 窄视口下个人租户 admin 可切换「我的 IM 账号」并触发生成本人绑定码', async () => {
+    await setViewport('MOBILE_NARROW');
+    setupWorkspace(true, 'personal');
+    hoisted.mutationState.GenerateImUserLinkCode = {
+      fn: vi.fn().mockResolvedValue({
+        data: {
+          generateImUserLinkCode: {
+            code: 'ZAG-ADMIN01',
+            expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            instruction: '在对应 IM 机器人私聊中发送 /zag link ZAG-ADMIN01',
+            platform: 'SLACK',
+            appConnectionId: 'conn-long',
+          },
+        },
+      }),
+      loading: false,
+    };
+    await renderWithProviders(
+      <div className="min-h-dvh w-full min-w-0 bg-background p-3">
+        <ImIntegrationSection />
+      </div>,
+      { theme: 'light' },
+    );
+    await expect.element(page.getByTestId('im-tab-connections')).toBeVisible();
+    await expect.element(page.getByTestId('im-tab-account')).toBeVisible();
+    await page.getByTestId('im-tab-account').click();
+    await expect.element(page.getByTestId('im-member-binding-section')).toBeVisible();
+    await expect.element(page.getByTestId('im-bindable-app-conn-long')).toBeVisible();
+    await expect.element(page.getByTestId('im-user-binding-bind-long')).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+
+    await page.getByTestId('im-bind-link-conn-long').click();
+    await expect.element(page.getByTestId('im-link-code-dialog')).toHaveTextContent('ZAG-ADMIN01');
+    expect(hoisted.mutationState.GenerateImUserLinkCode.fn).toHaveBeenCalledWith({
+      variables: { appConnectionId: 'conn-long' },
+    });
+    expectNoHorizontalOverflow(page.getByTestId('im-link-code-dialog').element() as HTMLElement);
   });
 
   it('320px 窄视口下成员视图长平台名/平台标识/绑定名无横向溢出，只读说明可见', async () => {

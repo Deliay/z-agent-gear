@@ -44,16 +44,92 @@ import ImMemberBindingSection from './ImMemberBindingSection';
 /**
  * 设置中心「IM 集成」容器（PRD 3.4 / 提案 §5.7）。
  *
- * 按 `useWorkspaceAccess().isAdmin` 切换管理员视图与成员视图；
- * 独立查询不插入 `SETTINGS_OVERVIEW`，`loading && !data` 才展示骨架，
- * 错误内联重试，凭据只显示已配置键名。
+ * 租户管理员同时承担两类职责：租户级接入配置与本人 IM 账号绑定，二者通过页签并列展示，
+ * 不再按 `isAdmin` 互斥（personal 租户唯一成员恒为 admin，若互斥将无法绑定本人账号）。
+ * 普通成员仅展示「我的 IM 账号」。独立查询不插入 `SETTINGS_OVERVIEW`，
+ * `loading && !data` 才展示骨架，错误内联重试，凭据只显示已配置键名。
  */
+type ImIntegrationTab = 'connections' | 'account';
+
 export default function ImIntegrationSection() {
   const { isAdmin } = useWorkspaceAccess();
+  const [activeTab, setActiveTab] = useState<ImIntegrationTab>('connections');
+
   if (!isAdmin) {
-    return <ImMemberBindingSection />;
+    return (
+      <div className="min-w-0" data-testid="im-integration-section">
+        <ImMemberBindingSection />
+      </div>
+    );
   }
-  return <ImAdminConnectionSection />;
+
+  return (
+    <div className="min-w-0 space-y-5" data-testid="im-integration-section">
+      <header className="min-w-0 space-y-1">
+        <h2 className="text-lg font-semibold text-foreground">IM 集成</h2>
+        <p className="text-sm text-muted-foreground">
+          管理租户级 IM 平台应用接入、凭据与连通性；你也可在「我的 IM 账号」中绑定本人 IM 账号。凭据仅显示已配置键名，永不回显明文。
+        </p>
+      </header>
+
+      <div
+        role="tablist"
+        aria-label="IM 集成视图"
+        className="flex shrink-0 items-center gap-1 border-b border-border"
+      >
+        <button
+          type="button"
+          role="tab"
+          id="im-tab-connections"
+          aria-selected={activeTab === 'connections'}
+          aria-controls="im-panel-connections"
+          data-testid="im-tab-connections"
+          onClick={() => setActiveTab('connections')}
+          className={
+            activeTab === 'connections'
+              ? '-mb-px inline-flex h-10 items-center border-b-2 border-primary px-3 text-sm font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+              : '-mb-px inline-flex h-10 items-center border-b-2 border-transparent px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+          }
+        >
+          接入配置
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="im-tab-account"
+          aria-selected={activeTab === 'account'}
+          aria-controls="im-panel-account"
+          data-testid="im-tab-account"
+          onClick={() => setActiveTab('account')}
+          className={
+            activeTab === 'account'
+              ? '-mb-px inline-flex h-10 items-center border-b-2 border-primary px-3 text-sm font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+              : '-mb-px inline-flex h-10 items-center border-b-2 border-transparent px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+          }
+        >
+          我的 IM 账号
+        </button>
+      </div>
+
+      {activeTab === 'connections' ? (
+        <div
+          role="tabpanel"
+          id="im-panel-connections"
+          aria-labelledby="im-tab-connections"
+        >
+          <ImAdminConnectionSection />
+        </div>
+      ) : (
+        <div
+          role="tabpanel"
+          id="im-panel-account"
+          aria-labelledby="im-tab-account"
+        >
+          <ImMemberBindingSection />
+        </div>
+      )}
+    </div>
+  );
 }
 
 function groupByPlatform(
@@ -209,14 +285,11 @@ function ImAdminConnectionSection() {
   }
 
   return (
-    <div className="min-w-0 space-y-6" data-testid="im-integration-section">
-      <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1">
-          <h2 className="text-lg font-semibold text-foreground">IM 集成</h2>
-          <p className="text-sm text-muted-foreground">
-            管理租户级 IM 平台应用接入、凭据与连通性；凭据仅显示已配置键名，永不回显明文。
-          </p>
-        </div>
+    <div className="min-w-0 space-y-6" data-testid="im-admin-connection-section">
+      <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <p className="min-w-0 text-sm text-muted-foreground">
+          租户级 IM 平台应用接入、凭据、回调地址与健康状态；新接入创建后默认启用。
+        </p>
         <Button size="sm" variant="outline" onClick={openCreate} data-testid="im-create-connection">
           <Plus className="size-4" aria-hidden="true" />
           新建接入
