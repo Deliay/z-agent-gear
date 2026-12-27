@@ -461,7 +461,7 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     expect(nodeFill).not.toBe(maskFill)
   })
 
-  it('T-GC-B06 实例资源栏不遮挡首卡，且缩放控件与版权标识不重叠', async () => {
+  it('T-GC-B06 画布顶部无实例资源行，首卡不被工具条遮挡，且缩放控件与版权标识不重叠', async () => {
     await setViewport('DESKTOP')
     const instanceWithResource: WorkflowInstanceData = {
       ...worstInstance(),
@@ -470,16 +470,20 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     await renderWithProviders(<Harness instance={instanceWithResource} />, { mocks: graphMocks() })
     await waitForCards(8)
 
-    const row = document.querySelector<HTMLElement>('[data-testid="instance-resource-row"]')
-    expect(row).not.toBeNull()
-    expect(row!.className).not.toContain('absolute')
+    expect(document.querySelector<HTMLElement>('[data-testid="instance-resource-row"]')).toBeNull()
 
-    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="graph-fit-view"]')!)
+    const fitButton = document.querySelector<HTMLElement>('[data-testid="graph-fit-view"]')
+    expect(fitButton).not.toBeNull()
+    const chrome = fitButton!.parentElement!.parentElement!
+    expect(chrome.querySelector('[data-testid="instance-resource-row"]')).toBeNull()
+    expect(chrome.querySelector('[data-testid="resource-row"]')).toBeNull()
+
+    fireEvent.click(fitButton!)
     await new Promise((resolve) => setTimeout(resolve, 500))
 
-    const rowRect = row!.getBoundingClientRect()
+    const chromeRect = chrome.getBoundingClientRect()
     const minTop = Math.min(...cardElements().map((element) => element.getBoundingClientRect().top))
-    expect(minTop).toBeGreaterThanOrEqual(rowRect.bottom - 1)
+    expect(minTop).toBeGreaterThanOrEqual(chromeRect.bottom - 1)
 
     const controls = document.querySelector<HTMLElement>('.react-flow__controls')
     const attribution = document.querySelector<HTMLElement>('.react-flow__attribution')

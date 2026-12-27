@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import WorkflowInstancePage from '../WorkflowInstancePage';
 import { toast } from 'sonner';
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow';
@@ -898,7 +898,7 @@ describe('WorkflowInstancePage · 用户级 SSE 收口（T-RXP-WEB18）', () => 
   });
 });
 
-describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB5/7/8/9）', () => {
+describe('WorkflowInstancePage 实例资源抽屉与归档提醒（T-WFNR-WEB6）', () => {
   function makeScope(overrides: Record<string, unknown> = {}) {
     return {
       id: 'scope-1',
@@ -936,6 +936,17 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     };
   }
 
+  function makeOwnedInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowInstanceData {
+    return {
+      ...makeInstance(),
+      resourceScopeRelation: 'OWNED',
+      isolationMode: 'SUB_WORKER',
+      resourceUnreleased: true,
+      resourceScope: makeScope() as never,
+      ...overrides,
+    };
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.setItem('workflow-view-mode', 'list');
@@ -967,31 +978,72 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     }
   }
 
-  it('根 OWNED 实例展示资源面板、顶栏未释放标识与释放入口', () => {
-    const scope = makeScope();
+  it('根 OWNED 实例首屏顶部无资源区/锚点；顶栏未释放入口打开抽屉并展示 drawer 面板', () => {
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy as unknown as typeof Element.prototype.scrollIntoView;
+    try {
+      mockUseQuery.mockReturnValue({
+        data: { workflowInstance: makeOwnedInstance() },
+        loading: false,
+        refetch: vi.fn(),
+      });
+      render(<WorkflowInstancePage />);
+
+      expect(screen.queryByTestId('workflow-resource-scope-section')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('workflow-resource-scope-anchor')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('inherited-scope-badge')).not.toBeInTheDocument();
+      expect(document.getElementById('workflow-resource-scope-anchor')).toBeNull();
+
+      const entry = screen.getByTestId('workflow-topbar-resource-unreleased');
+      expect(entry).toHaveTextContent('资源未释放');
+      expect(entry).toHaveAttribute('title', '查看实例资源');
+      fireEvent.click(entry);
+      expect(scrollSpy).not.toHaveBeenCalled();
+
+      const drawer = screen.getByTestId('workflow-inspector-drawer');
+      expect(drawer).toHaveTextContent('进程资源域');
+      const panel = within(drawer).getByTestId('resource-scope-panel');
+      expect(within(panel).getByTestId('resource-scope-status-badge')).toHaveTextContent('生效中');
+      expect(within(panel).getByTestId('resource-scope-active-sessions')).toHaveTextContent('2');
+      expect(within(panel).getByTestId('resource-scope-children-count')).toHaveTextContent('1');
+      expect(within(panel).getByTestId('resource-scope-gateways-count')).toHaveTextContent('1');
+      expect(within(panel).getByTestId('resource-scope-unreleased-badge')).toHaveTextContent(
+        '资源未释放',
+      );
+      expect(within(panel).getByTestId('resource-scope-details-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+      expect(within(panel).queryByTestId('resource-scope-details')).not.toBeInTheDocument();
+      expect(within(panel).getByTestId('resource-scope-release-button')).toBeInTheDocument();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('顶栏「实例资源」按钮与未释放入口打开同一抽屉，重复点击幂等', () => {
     mockUseQuery.mockReturnValue({
-      data: {
-        workflowInstance: {
-          ...makeInstance(),
-          resourceScopeRelation: 'OWNED',
-          isolationMode: 'SUB_WORKER',
-          resourceUnreleased: true,
-          resourceScope: scope,
-        },
-      },
+      data: { workflowInstance: makeOwnedInstance() },
       loading: false,
       refetch: vi.fn(),
     });
     render(<WorkflowInstancePage />);
 
-    expect(screen.getByTestId('workflow-resource-scope-section')).toBeInTheDocument();
-    expect(screen.getByTestId('resource-scope-status-badge')).toHaveTextContent('生效中');
-    expect(screen.getByTestId('resource-scope-active-sessions')).toHaveTextContent('2');
-    expect(screen.getByTestId('workflow-topbar-resource-unreleased')).toHaveTextContent('资源未释放');
-    expect(screen.getByTestId('resource-scope-release-button')).toBeInTheDocument();
+    const toggle = screen.getByTestId('workflow-inspector-toggle');
+    fireEvent.click(toggle);
+    expect(screen.getAllByTestId('workflow-inspector-drawer')).toHaveLength(1);
+    expect(screen.getByTestId('workflow-inspector-drawer')).toHaveTextContent('资源进程域');
+
+    fireEvent.click(toggle);
+    expect(screen.getAllByTestId('workflow-inspector-drawer')).toHaveLength(1);
+    expect(
+      within(screen.getByTestId('workflow-inspector-drawer')).getByTestId('resource-scope-panel'),
+    ).toBeInTheDocument();
   });
 
-  it('子流程 INHERITED 展示继承标识且无独立释放/销毁按钮', () => {
+  it('子流程 INHERITED 首屏无继承横幅，抽屉内展示继承提示与根链接且无释放按钮', () => {
     mockUseQuery.mockReturnValue({
       data: {
         workflowInstance: {
@@ -1007,14 +1059,25 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     });
     render(<WorkflowInstancePage />);
 
-    expect(screen.getByTestId('inherited-scope-badge')).toHaveTextContent('继承自根流程进程域');
-    expect(screen.getByTestId('inherited-scope-badge')).toHaveTextContent('根流程');
-    expect(screen.queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('resource-scope-release-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('inherited-scope-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workflow-resource-scope-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('workflow-topbar-resource-unreleased')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
+    const drawer = screen.getByTestId('workflow-inspector-drawer');
+    expect(within(drawer).getByTestId('inherited-scope-badge')).toHaveTextContent(
+      '继承自根流程进程域',
+    );
+    expect(within(drawer).getByTestId('inherited-scope-badge')).toHaveTextContent('根流程');
+    expect(within(drawer).getByTestId('inherited-scope-root-link')).toHaveAttribute(
+      'href',
+      '/workflows/root-1',
+    );
+    expect(within(drawer).queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
+    expect(within(drawer).queryByTestId('resource-scope-release-button')).not.toBeInTheDocument();
   });
 
-  it('普通共享模式无 scope 不渲染资源面板也不展示降级误报', () => {
+  it('普通共享模式无 scope 首屏与抽屉均不渲染资源区也不展示降级误报', () => {
     mockUseQuery.mockReturnValue({
       data: {
         workflowInstance: {
@@ -1032,7 +1095,14 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
 
     expect(screen.queryByTestId('workflow-resource-scope-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('inherited-scope-badge')).not.toBeInTheDocument();
-    expect(screen.queryByText(/已降级/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已降级|仅回收平台侧资源/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
+    const drawer = screen.getByTestId('workflow-inspector-drawer');
+    expect(within(drawer).queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
+    expect(within(drawer).queryByTestId('inherited-scope-badge')).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/已降级|仅回收平台侧资源/)).not.toBeInTheDocument();
+    expect(within(drawer).getByTestId('blackboard-panel')).toBeInTheDocument();
   });
 
   it('归档仍有未释放资源的实例：弹出提醒、快捷释放不归档，仍要归档提交', async () => {
@@ -1046,12 +1116,7 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     const refetch = vi.fn().mockResolvedValue({});
     mockUseQuery.mockReturnValue({
       data: {
-        workflowInstance: {
-          ...makeInstance(),
-          resourceScopeRelation: 'OWNED',
-          resourceUnreleased: true,
-          resourceScope: makeScope(),
-        },
+        workflowInstance: makeOwnedInstance(),
       },
       loading: false,
       refetch,
@@ -1087,28 +1152,34 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workflows'));
   });
 
-  it('已归档实例仍展示资源面板、未释放标识与释放入口', () => {
+  it('已归档实例首屏无资源面板，抽屉内可查看失败原因并重试', () => {
     mockUseQuery.mockReturnValue({
       data: {
-        workflowInstance: {
-          ...makeInstance(),
+        workflowInstance: makeOwnedInstance({
           archived: true,
-          resourceScopeRelation: 'OWNED',
-          resourceUnreleased: true,
-          resourceScope: makeScope({ status: 'RELEASE_FAILED', releaseError: 'offline', canRelease: false, canRetryRelease: true }),
-        },
+          resourceScope: makeScope({
+            status: 'RELEASE_FAILED',
+            releaseError: 'offline',
+            canRelease: false,
+            canRetryRelease: true,
+          }) as never,
+        }),
       },
       loading: false,
       refetch: vi.fn(),
     });
     render(<WorkflowInstancePage />);
 
+    expect(screen.queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
     expect(screen.getByTestId('workflow-topbar-resource-unreleased')).toHaveTextContent('资源未释放');
-    expect(screen.getByTestId('resource-scope-release-error')).toHaveTextContent('offline');
-    expect(screen.getByTestId('resource-scope-retry-button')).toHaveTextContent('重试释放');
+
+    fireEvent.click(screen.getByTestId('workflow-topbar-resource-unreleased'));
+    const drawer = screen.getByTestId('workflow-inspector-drawer');
+    expect(within(drawer).getByTestId('resource-scope-release-error')).toHaveTextContent('offline');
+    expect(within(drawer).getByTestId('resource-scope-retry-button')).toHaveTextContent('重试释放');
   });
 
-  it('资源面板释放/重试成功后刷新详情、HOME_OVERVIEW 与工作流列表查询', async () => {
+  it('抽屉内释放成功后刷新详情与首页/列表查询、面板即时收敛且抽屉保持打开', async () => {
     const updatedScope = makeScope({
       status: 'RELEASED',
       canRelease: false,
@@ -1120,23 +1191,19 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     });
     mockRelease.mockResolvedValueOnce({ data: { releaseResourceScope: updatedScope } });
     const refetch = vi.fn().mockResolvedValue({});
-    mockUseQuery.mockReturnValue({
-      data: {
-        workflowInstance: {
-          ...makeInstance(),
-          resourceScopeRelation: 'OWNED',
-          resourceUnreleased: true,
-          resourceScope: makeScope(),
-        },
-      },
+    const queryResult = {
+      data: { workflowInstance: makeOwnedInstance() },
       loading: false,
       refetch,
-    });
-    render(<WorkflowInstancePage />);
+    };
+    mockUseQuery.mockReturnValue(queryResult);
+    const view = render(<WorkflowInstancePage />);
 
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
+    const drawer = screen.getByTestId('workflow-inspector-drawer');
     expectReleaseCachesConfigured();
 
-    fireEvent.click(screen.getByTestId('resource-scope-release-button'));
+    fireEvent.click(within(drawer).getByTestId('resource-scope-release-button'));
     await waitFor(() =>
       expect(mockRelease).toHaveBeenCalledWith({
         variables: { rootKind: 'WORKFLOW', rootId: 'inst-1' },
@@ -1144,17 +1211,37 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
     );
     await waitFor(() => expect(refetch).toHaveBeenCalled());
     await waitFor(() => expect(mockHomeRefetch).toHaveBeenCalled());
+    expect(screen.getByTestId('workflow-inspector-drawer')).toBeInTheDocument();
+    expect(within(drawer).getByTestId('resource-scope-status-badge')).toHaveTextContent('已释放');
+    expect(within(drawer).queryByTestId('resource-scope-release-button')).not.toBeInTheDocument();
+    expect(within(drawer).queryByTestId('resource-scope-unreleased-badge')).not.toBeInTheDocument();
+
+    // 模拟 refetch 返回最新实例：顶栏警示收敛且抽屉保持打开
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: makeOwnedInstance({
+          resourceUnreleased: false,
+          resourceScope: updatedScope as never,
+        }),
+      },
+      loading: false,
+      refetch,
+    });
+    view.rerender(<WorkflowInstancePage />);
+    expect(screen.queryByTestId('workflow-topbar-resource-unreleased')).not.toBeInTheDocument();
+    const rerenderedDrawer = screen.getByTestId('workflow-inspector-drawer');
+    expect(within(rerenderedDrawer).getByTestId('resource-scope-status-badge')).toHaveTextContent(
+      '已释放',
+    );
+    expect(within(rerenderedDrawer).queryByTestId('resource-scope-unreleased-badge')).not.toBeInTheDocument();
   });
 
   it('RELEASING 状态短间隔轮询（2000ms），回到终态恢复 5000ms', async () => {
     mockUseQuery.mockReturnValue({
       data: {
-        workflowInstance: {
-          ...makeInstance(),
-          resourceScopeRelation: 'OWNED',
-          resourceUnreleased: true,
-          resourceScope: makeScope({ status: 'RELEASING', canRelease: false }),
-        },
+        workflowInstance: makeOwnedInstance({
+          resourceScope: makeScope({ status: 'RELEASING', canRelease: false }) as never,
+        }),
       },
       loading: false,
       refetch: vi.fn(),
@@ -1173,18 +1260,59 @@ describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB
 
     mockUseQuery.mockReturnValue({
       data: {
-        workflowInstance: {
-          ...makeInstance(),
-          resourceScopeRelation: 'OWNED',
+        workflowInstance: makeOwnedInstance({
           resourceUnreleased: false,
-          resourceScope: makeScope({ status: 'RELEASED', canRelease: false, resourceUnreleased: false }),
-        },
+          resourceScope: makeScope({
+            status: 'RELEASED',
+            canRelease: false,
+            resourceUnreleased: false,
+          }) as never,
+        }),
       },
       loading: false,
       refetch: vi.fn(),
     });
     view.rerender(<WorkflowInstancePage />);
     await waitFor(() => expect(getInstancePollIntervals().at(-1)).toBe(5000));
+  });
+
+  it('轮询刷新（loading=true 且已有数据）期间实例资源抽屉与资源面板保持渲染', () => {
+    mockUseQuery.mockReturnValue({
+      data: { workflowInstance: makeOwnedInstance() },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    const view = render(<WorkflowInstancePage />);
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
+    expect(
+      within(screen.getByTestId('workflow-inspector-drawer')).getByTestId('resource-scope-panel'),
+    ).toBeInTheDocument();
+
+    mockUseQuery.mockReturnValue({
+      data: { workflowInstance: makeOwnedInstance() },
+      loading: true,
+      refetch: vi.fn(),
+    });
+    view.rerender(<WorkflowInstancePage />);
+    expect(screen.getByTestId('workflow-inspector-drawer')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('workflow-inspector-drawer')).getByTestId('resource-scope-panel'),
+    ).toBeInTheDocument();
+  });
+
+  it('路由实例 id 变化关闭实例资源抽屉并重置状态', () => {
+    mockUseQuery.mockReturnValue({
+      data: { workflowInstance: makeOwnedInstance() },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    const view = render(<WorkflowInstancePage />);
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
+    expect(screen.getByTestId('workflow-inspector-drawer')).toBeInTheDocument();
+
+    paramsRef.current = { id: 'inst-2' };
+    view.rerender(<WorkflowInstancePage />);
+    expect(screen.queryByTestId('workflow-inspector-drawer')).not.toBeInTheDocument();
   });
 });
 

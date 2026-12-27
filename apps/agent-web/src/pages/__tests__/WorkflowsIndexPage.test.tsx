@@ -349,8 +349,8 @@ describe('WorkflowsIndexPage 实例列表分页（T-WCLP-LIST1~4）', () => {
   })
 })
 
-describe('WorkflowsIndexPage 资源未释放标识（T-WFRS-WEB8）', () => {
-  it('列表卡片展示 resourceUnreleased 标识且不新增请求', () => {
+describe('WorkflowsIndexPage 不再展示资源未释放角标（T-WFNR-WEB8）', () => {
+  it('resourceUnreleased=true/false 均不渲染角标且不新增请求', () => {
     setupHome({
       controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
       workflowInstances: [
@@ -361,8 +361,10 @@ describe('WorkflowsIndexPage 资源未释放标识（T-WFRS-WEB8）', () => {
     h.useQuery.mockClear();
     render(<WorkflowsIndexPage />);
 
-    expect(screen.getAllByTestId('workflow-index-resource-unreleased')).toHaveLength(1);
-    expect(screen.getByTestId('workflow-index-resource-unreleased')).toHaveTextContent('资源未释放');
+    expect(screen.queryByTestId('workflow-index-resource-unreleased')).not.toBeInTheDocument();
+    expect(screen.queryByText('资源未释放')).not.toBeInTheDocument();
+    expect(screen.getByText('仍有资源实例')).toBeInTheDocument();
+    expect(screen.getByText('已释放实例')).toBeInTheDocument();
     // 列表只依赖既有 list 查询，不新增首屏请求
     expect(h.useQuery).toHaveBeenCalledTimes(1);
   });

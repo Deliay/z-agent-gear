@@ -122,15 +122,20 @@ describe('WorkflowInstanceCard 不可用与接续入口（T-WEB1）', () => {
   })
 })
 
-describe('WorkflowInstanceCard 资源未释放标识（T-WFRS-WEB8）', () => {
-  it('resourceUnreleased=true 展示标识（两行卡片内）', () => {
-    render(<ul><WorkflowInstanceCard instance={makeInstance({ resourceUnreleased: true })} /></ul>);
-    expect(screen.getByTestId('workflow-instance-resource-unreleased')).toHaveTextContent('资源未释放');
-  });
+describe('WorkflowInstanceCard 不再展示资源未释放角标（T-WFNR-WEB8）', () => {
+  it('resourceUnreleased=true 与 false/缺失均不渲染角标或文案', () => {
+    const { unmount } = render(
+      <ul><WorkflowInstanceCard instance={makeInstance({ resourceUnreleased: true })} /></ul>,
+    );
+    expect(screen.queryByTestId('workflow-instance-resource-unreleased')).not.toBeInTheDocument();
+    expect(screen.queryByText('资源未释放')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workflow-instance-workspace')).toHaveTextContent('z-agent-gear');
+    expect(screen.getByTestId('workflow-instance-status')).toBeInTheDocument();
+    unmount();
 
-  it('resourceUnreleased=false/缺失不展示', () => {
     render(<ul><WorkflowInstanceCard instance={makeInstance({ resourceUnreleased: false })} /></ul>);
     expect(screen.queryByTestId('workflow-instance-resource-unreleased')).not.toBeInTheDocument();
+    expect(screen.queryByText('资源未释放')).not.toBeInTheDocument();
   });
 });
 
