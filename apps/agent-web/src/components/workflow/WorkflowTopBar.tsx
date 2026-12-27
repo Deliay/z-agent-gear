@@ -37,7 +37,7 @@ export interface WorkflowTopBarProps {
   onOpenPendingApproval?: () => void;
   onArchive: () => void;
   onOpenDelete: () => void;
-  /** 点击「资源未释放」标识跳转到详情资源面板 */
+  /** 点击「资源未释放」标识打开「实例资源」抽屉 */
   onOpenResourceScope?: () => void;
 }
 
@@ -45,7 +45,8 @@ export interface WorkflowTopBarProps {
  * 工作流实例详情页单行顶部上下文栏（对齐 UI 规范 §4.2 / §6-D）：
  * - 左侧：返回按钮、实例名 + 内联重命名、当前执行状态、节点完成进度（tabular-nums）、
  *   待人工审批琥珀胶囊（人类节点待办 / 会话待处理交互）、环境信息胶囊、关联 PR 快捷徽标
- * - 右侧：分段视图切换器（画布/列表）、实例资源抽屉入口、更多操作菜单（归档/删除）
+ * - 右侧：分段视图切换器（画布/列表）、实例资源抽屉入口、更多操作菜单（归档/删除）；
+ *   「资源未释放」警示入口与「实例资源」按钮共享同一实例资源抽屉打开动作。
  */
 export default function WorkflowTopBar({
   instance,
@@ -137,7 +138,8 @@ export default function WorkflowTopBar({
           type="button"
           data-testid="workflow-topbar-resource-unreleased"
           onClick={onOpenResourceScope}
-          title="查看资源进程域"
+          title="查看实例资源"
+          aria-label="查看实例资源（资源未释放）"
           className="hidden shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning-text transition-colors hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
         >
           <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />

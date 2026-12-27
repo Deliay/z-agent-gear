@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import WorkflowTopBar from '../WorkflowTopBar';
-import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow';
+import type {
+  ResourceScopeData,
+  WorkflowInstanceData,
+  WorkflowNodeData,
+} from '@/graphql/workflow';
 
 vi.mock('@/components/MobileBackButton', () => ({
   default: () => null,
@@ -66,8 +70,39 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
   };
 }
 
-function renderTopBar(instance: WorkflowInstanceData, viewMode: 'list' | 'graph' = 'graph') {
+function makeScope(overrides: Partial<ResourceScopeData> = {}): ResourceScopeData {
+  return {
+    id: 'scope-1',
+    rootKind: 'WORKFLOW',
+    rootId: 'inst-1',
+    rootName: '前端视觉重构 Phase A',
+    controllerId: 'ctrl-1',
+    isolationMode: 'SUB_WORKER',
+    status: 'ACTIVE',
+    degradeReason: null,
+    releaseError: null,
+    activeSessionCount: 1,
+    children: [],
+    gateways: [],
+    staleBindings: [],
+    canRelease: true,
+    canRetryRelease: false,
+    resourceUnreleased: true,
+    runtime: { cgroupV2: true, dockerProxy: false },
+    releasedAt: null,
+    createdAt: '',
+    updatedAt: '',
+    ...overrides,
+  };
+}
+
+function renderTopBar(
+  instance: WorkflowInstanceData,
+  viewMode: 'list' | 'graph' = 'graph',
+  overrides: Partial<React.ComponentProps<typeof WorkflowTopBar>> = {},
+) {
   const onViewModeChange = vi.fn();
+  const onOpenResourceScope = vi.fn();
   const view = render(
     <WorkflowTopBar
       instance={instance}
@@ -77,9 +112,11 @@ function renderTopBar(instance: WorkflowInstanceData, viewMode: 'list' | 'graph'
       onOpenInspector={vi.fn()}
       onArchive={vi.fn()}
       onOpenDelete={vi.fn()}
+      onOpenResourceScope={onOpenResourceScope}
+      {...overrides}
     />,
   );
-  return { ...view, onViewModeChange };
+  return { ...view, onViewModeChange, onOpenResourceScope };
 }
 
 describe('WorkflowTopBar 待人工审批胶囊（D-06）', () => {
@@ -148,13 +185,56 @@ describe('WorkflowTopBar 视图切换（D-07）', () => {
   });
 });
 
-describe('WorkflowTopBar 资源未释放标识（T-WFRS-WEB8）', () => {
-  it('resourceUnreleased=true 顶栏展示标识，false 不展示', () => {
-    const { unmount } = renderTopBar(makeInstance({ resourceUnreleased: true }));
-    expect(screen.getByTestId('workflow-topbar-resource-unreleased')).toHaveTextContent('资源未释放');
+describe('WorkflowTopBar 资源未释放入口与计数口径（T-WFNR-WEB5）', () => {
+  it('resourceUnreleased=true 渲染警示入口、提示为查看实例资源，点击触发打开抽屉回调', () => {
+    const { unmount, onOpenResourceScope } = renderTopBar(
+      makeInstance({ resourceUnreleased: true }),
+    );
+    const entry = screen.getByTestId('workflow-topbar-resource-unreleased');
+    expect(entry).toHaveTextContent('资源未释放');
+    expect(entry).toHaveAttribute('title', '查看实例资源');
+    expect(entry).not.toHaveAttribute('title', '查看资源进程域');
+    expect(entry.getAttribute('aria-label')).toContain('查看实例资源');
+    expect(entry.getAttribute('aria-label')).toContain('资源未释放');
+    expect(entry.className).toContain('hidden');
+    expect(entry.className).toContain('sm:inline-flex');
+
+    fireEvent.click(entry);
+    expect(onOpenResourceScope).toHaveBeenCalledTimes(1);
     unmount();
 
     renderTopBar(makeInstance({ resourceUnreleased: false }));
     expect(screen.queryByTestId('workflow-topbar-resource-unreleased')).not.toBeInTheDocument();
+  });
+
+  it('resourceUnreleased 缺失时不渲染警示入口', () => {
+    renderTopBar(makeInstance());
+    expect(screen.queryByTestId('workflow-topbar-resource-unreleased')).not.toBeInTheDocument();
+  });
+
+  it('实例资源计数徽标只统计黑板+关联PR+追加提示词，不计入 resourceScope', () => {
+    const instance = makeInstance({
+      resourceScope: makeScope(),
+      blackboard: [{ key: 'k', value: 'v', updatedAt: '' }],
+      pullRequestLinks: [
+        {
+          nodeId: 'n1',
+          nodeName: '设计方案人工评审',
+          pullRequestId: 'Deliay/z-agent-gear#1',
+          prUrl: 'https://github.com/Deliay/z-agent-gear/pull/1',
+          registeredAt: '',
+          checkRunUrl: null,
+          lastSyncAt: null,
+          lastSyncedCommitSha: null,
+          lastSyncError: null,
+        },
+      ],
+      additionalPrompts: [{ key: 'p1', value: '提示' }],
+    });
+    renderTopBar(instance);
+    const toggle = screen.getByTestId('workflow-inspector-toggle');
+    expect(toggle).toHaveTextContent('实例资源');
+    expect(toggle).toHaveTextContent('3');
+    expect(toggle).not.toHaveTextContent('4');
   });
 });
