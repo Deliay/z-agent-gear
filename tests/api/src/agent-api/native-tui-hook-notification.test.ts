@@ -69,7 +69,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       const outbox2 = await waitFor(async () => await db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String((todo2 as any)._id) }), 8000, 'attention seq2 outbox');
       expect(outbox2).toBeTruthy();
       expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
-      // 同态重复（新 seq3 同 status/同关注态/同 message，duplicate_noop）：不写库、不推进 statusSeq、SSE 零发布
+      // 同态重复（新 seq3 同 status/同关注态/同 message，duplicate_noop）：仅推进 cliAttentionSeq，不推进 statusSeq、SSE 零发布
       fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 3 });
       await sleep(220);
       await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
@@ -241,6 +241,33 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(endedAfter?.status).toBe('ended');
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(2);
     expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(2);
+
+    // resume 全流程：真实 resumeSession -> 新 pty/activePtyId 清空旧值 -> 旧 pty Hook 拒绝 -> 新 pty seq1 端到端
+    const resume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: sessionId }, user.token);
+    expect(resume.errors).toBeUndefined();
+    expect(resume.data.resumeSession).toMatchObject({ success: true, status: 'idling' });
+    const resumedDoc = await waitFor(async () => {
+      const row = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+      return row?.status === 'idling' && typeof row?.activePtyId === 'string' && row.activePtyId !== ptyId ? row : null;
+    }, 10000, 'resume new activePtyId');
+    expect(resumedDoc.cliAttentionSeq).toBe(0);
+    expect(resumedDoc.cliAttentionActive).toBe(false);
+    await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'idling', 5000);
+    const resumedPty = String(resumedDoc.activePtyId);
+    const beforeOldPty = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
+    await sleep(220);
+    await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
+    const afterOldPty = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+    expect(afterOldPty?.statusSeq).toBe(beforeOldPty?.statusSeq);
+    expect(afterOldPty?.status).toBe('idling');
+    expect(afterOldPty?.cliAttentionSeq).toBe(0);
+    fx.emitHookStatus({ sessionId, ptyId: resumedPty, status: 'running', seq: 1 });
+    const resumedHookEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'running', 5000);
+    expect(resumedHookEvent.data).toMatchObject({ sessionId, status: 'running' });
+    const afterNewPty = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+    expect(afterNewPty?.status).toBe('running');
+    expect(afterNewPty?.cliAttentionSeq).toBe(1);
     } finally { statusStream.close(); }
   });
 
