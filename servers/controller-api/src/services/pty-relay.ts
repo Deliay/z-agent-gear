@@ -318,26 +318,38 @@ export class PtyRelay {
         }
       }
     }
-    if (claims.launchMode === 'TUI_ATTACH') {
+    if (claims.launchMode === 'TUI_ATTACH' || claims.launchMode === 'PTY_CLI') {
       if (mongoose.connection.readyState !== 1) {
-        socket.data.ptyBindRejected = 'TAKEOVER_NOT_ACTIVE';
+        socket.data.ptyBindRejected = claims.launchMode === 'TUI_ATTACH' ? 'TAKEOVER_NOT_ACTIVE' : 'CLI_SESSION_NOT_RUNNING';
         return false;
       }
       const session = (await Session.findById(claims.sessionId).lean().catch(() => null)) as
         | Record<string, unknown>
         | null;
-      if (
-        !session ||
-        session.terminalTakeoverActive !== true ||
-        String(session.terminalTakeoverPtyId ?? '') !== claims.ptyId ||
-        String(session.controllerId ?? '') !== claims.controllerId
-      ) {
-        socket.data.ptyBindRejected = 'TAKEOVER_NOT_ACTIVE';
-        this.log.warn(
-          { component: 'pty', event: 'token_rejected', reason: 'takeover_not_active' },
-          'pty token rejected',
-        );
-        return false;
+      const controllerOk = String(session?.controllerId ?? '') === claims.controllerId;
+      if (claims.launchMode === 'TUI_ATTACH') {
+        const valid =
+          session &&
+          controllerOk &&
+          session.terminalTakeoverActive === true &&
+          String(session.terminalTakeoverPtyId ?? '') === claims.ptyId;
+        if (!valid) {
+          socket.data.ptyBindRejected = 'TAKEOVER_NOT_ACTIVE';
+          this.log.warn({ component: 'pty', event: 'token_rejected', reason: 'takeover_not_active' }, 'pty token rejected');
+          return false;
+        }
+      } else {
+        const valid =
+          session &&
+          controllerOk &&
+          session.protocolMode === 'PTY_CLI' &&
+          session.status !== 'ended' &&
+          String(session.activePtyId ?? '') === claims.ptyId;
+        if (!valid) {
+          socket.data.ptyBindRejected = 'CLI_SESSION_NOT_RUNNING';
+          this.log.warn({ component: 'pty', event: 'token_rejected', reason: 'cli_session_not_running' }, 'pty token rejected');
+          return false;
+        }
       }
     }
     socket.data.pty = claims;
@@ -424,7 +436,7 @@ export class PtyRelay {
     }
     const controller = this.controllerSocketFor(binding.claims);
     if (!controller) {
-      this.emitError(binding, 'SPAWN_FAILED', 'controller unavailable');
+      this.rejectOpen(binding, 'SPAWN_FAILED');
       return;
     }
     const { cols, rows } = clampResize(payload?.cols, payload?.rows);
@@ -442,10 +454,28 @@ export class PtyRelay {
     controller.emit('pty:open', openPayload);
   }
 
+  private rejectOpen(binding: PtyBinding, code: string): void {
+    this.emitError(binding, code, code);
+    binding.active = false;
+    const current = this.bindingsByPtyId.get(binding.claims.ptyId);
+    if (current?.socket.id === binding.socket.id) {
+      this.bindingsByPtyId.delete(binding.claims.ptyId);
+    }
+    this.bindingsBySocket.delete(binding.socket.id);
+    void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
+    binding.socket.disconnect(true);
+  }
+
   private async handleOpenV2(binding: PtyBinding, payload: PtyOpenPayload): Promise<void> {
     const ptyId = asNonEmptyString(payload?.ptyId);
     if (!ptyId || ptyId !== binding.claims.ptyId) {
       this.emitError(binding, 'SESSION_MISMATCH', 'SESSION_MISMATCH');
+      binding.active = false;
+      this.bindingsBySocket.delete(binding.socket.id);
+      if (this.bindingsByPtyId.get(binding.claims.ptyId)?.socket.id === binding.socket.id) {
+        this.bindingsByPtyId.delete(binding.claims.ptyId);
+      }
+      void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
       binding.socket.disconnect(true);
       return;
     }
@@ -456,11 +486,11 @@ export class PtyRelay {
     const mode = binding.launchMode;
     if (mode === 'TUI_ATTACH') {
       if (!binding.claims.takeoverPtyId || binding.claims.takeoverPtyId !== ptyId) {
-        this.emitError(binding, 'LAUNCH_MODE_MISMATCH', 'LAUNCH_MODE_MISMATCH');
+        this.rejectOpen(binding, 'LAUNCH_MODE_MISMATCH');
         return;
       }
       if (mongoose.connection.readyState !== 1) {
-        this.emitError(binding, 'TAKEOVER_NOT_ACTIVE', 'TAKEOVER_NOT_ACTIVE');
+        this.rejectOpen(binding, 'TAKEOVER_NOT_ACTIVE');
         return;
       }
       const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
@@ -471,23 +501,23 @@ export class PtyRelay {
         session.terminalTakeoverActive !== true ||
         String(session.terminalTakeoverPtyId ?? '') !== ptyId
       ) {
-        this.emitError(binding, 'TAKEOVER_NOT_ACTIVE', 'TAKEOVER_NOT_ACTIVE');
+        this.rejectOpen(binding, 'TAKEOVER_NOT_ACTIVE');
         return;
       }
     } else if (mode === 'PTY_CLI') {
       if (mongoose.connection.readyState !== 1) {
-        this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
+        this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
         return;
       }
       const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
         | Record<string, unknown>
         | null;
       if (!session || session.protocolMode !== 'PTY_CLI' || session.status === 'ended') {
-        this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
+        this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
         return;
       }
       if (String(session.activePtyId ?? '') !== ptyId) {
-        this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
+        this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
         return;
       }
     }

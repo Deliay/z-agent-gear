@@ -1,10 +1,31 @@
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
 import mongoose from 'mongoose';
-import { gql, CONTROLLER_API_URL, waitFor, mongoDb, redis } from '../support/control-plane.js';
+import { gql as controlPlaneGql, CONTROLLER_API_URL, waitFor, mongoDb, redis } from '../support/control-plane.js';
 import { createFrontUser, agentApiBaseUrl } from '../support/front-users.js';
 import { adminGql, ensureAdminLogin } from '../admin-api/helpers.js';
 
-export { gql, createFrontUser, waitFor, mongoDb, redis, adminGql, ensureAdminLogin, agentApiBaseUrl };
+export { createFrontUser, waitFor, mongoDb, redis, adminGql, ensureAdminLogin, agentApiBaseUrl };
+
+function trackTokens(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) { for (const item of value) trackTokens(item); return; }
+  const record = value as Record<string, unknown>;
+  if (typeof record.token === 'string' && record.token && ('ptyId' in record || 'launchMode' in record || 'endpoint' in record)) {
+    createdTracker.redisKeys.add(`pty:token:${record.token}`);
+  }
+  for (const nested of Object.values(record)) trackTokens(nested);
+}
+
+export async function gql<T = any>(
+  query: string,
+  variables?: Record<string, unknown>,
+  token?: string,
+  extraHeaders?: Record<string, string>,
+): Promise<{ data?: T; errors?: Array<{ message: string; extensions?: { code?: string } }> }> {
+  const res = await controlPlaneGql<T>(query, variables, token, extraHeaders);
+  try { trackTokens(res); } catch { /* tracking must not affect request */ }
+  return res;
+}
 
 export interface NativeTuiFakeControllerOptions {
   hostname?: string;
@@ -123,7 +144,8 @@ export async function createNativeTuiFakeController(
     if (stoppedPtyId) activePty.delete(stoppedPtyId);
     client.emit('cli:stopped', {
       sessionId: p.sessionId,
-      ...(stoppedPtyId ? { ptyId: stoppedPtyId } : {}),
+      ...(typeof p.requestId === 'string' ? { requestId: p.requestId } : {}),
+      ptyId: stoppedPtyId,
       killed: true,
       exitCode: null,
       signal: 'SIGTERM',

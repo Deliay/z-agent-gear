@@ -37,9 +37,11 @@
     }
   },
   "cliStop": {
-    "command": { "sessionId": "session_1", "ackRequired": true },
+    "command": { "requestId": "req_stop_1", "sessionId": "session_1", "ptyId": "session_1:1111", "ackRequired": true },
     "result": {
+      "requestId": "req_stop_1",
       "sessionId": "session_1",
+      "ptyId": "session_1:1111",
       "killed": true,
       "exitCode": null,
       "signal": "SIGTERM",

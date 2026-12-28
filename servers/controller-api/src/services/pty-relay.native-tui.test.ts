@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import mongoose from 'mongoose';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const h = vi.hoisted(() => ({
   session: { findById: vi.fn() },
@@ -60,6 +62,28 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(err?.message).toBe('TAKEOVER_NOT_ACTIVE');
     expect(h.redis.set).not.toHaveBeenCalled();
   });
+  it('DB readyState=0 时 TUI_ATTACH/PTY_CLI 握手 fail-closed 且不写 bind', async () => {
+    Object.defineProperty(mongoose.connection, 'readyState', { value: 0, configurable: true });
+    const tui = { userId: 'u', tenantId: 't', workspaceId: 'w', sessionId: 'sess1', controllerId: 'ctrl-1', cwd: '/repo', ptyId: 'sess1:p1', launchMode: 'TUI_ATTACH', takeoverPtyId: 'sess1:p1' };
+    h.redis.getdel.mockResolvedValue(JSON.stringify(tui));
+    const { middleware } = makeRelay();
+    const s1 = fakeSocket('b1', 'tok');
+    const err1 = await new Promise<Error | undefined>((resolve) => middleware[0](s1, (e?: Error) => resolve(e)));
+    expect(err1?.message).toBe('TAKEOVER_NOT_ACTIVE');
+    h.redis.getdel.mockResolvedValue(JSON.stringify({ ...tui, launchMode: 'PTY_CLI', takeoverPtyId: undefined }));
+    const s2 = fakeSocket('b2', 'tok');
+    const err2 = await new Promise<Error | undefined>((resolve) => middleware[0](s2, (e?: Error) => resolve(e)));
+    expect(err2?.message).toBe('CLI_SESSION_NOT_RUNNING');
+    expect(h.redis.set).not.toHaveBeenCalled();
+  });
+
+  it('controller-api 共享 fixture 可解析且含 cliStop requestId/ptyId', () => {
+    const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
+    expect(fixture.acpSuspend.result).toMatchObject({ success: true });
+    expect(fixture.cliStop.command.requestId).toBeTruthy();
+    expect(fixture.cliStop.result.requestId).toBe(fixture.cliStop.command.requestId);
+  });
+
   it('TUI_ATTACH 浏览器断开登记 serverCloseRequest，后续无 binding pty:exit 发布 session:takeover', async () => {
     const { relay, middleware, connect } = makeRelay();
     const publishMock = vi.mocked((await import('../middleware/publish.js')).publish);

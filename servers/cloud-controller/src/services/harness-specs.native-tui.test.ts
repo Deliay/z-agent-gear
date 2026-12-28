@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createTestLogger } from '../observability/testing.js';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { assembleHarnessSpecs, buildHarnessSpec, validateHarnessSpecs } from './harness-specs.js';
 import { InMemoryWorkloadRepository, type CloudWorkloadEntity } from '../repositories/workload-repository.js';
 import { InMemoryHarnessConfigRepository } from '../repositories/harness-config-repository.js';
@@ -28,6 +30,13 @@ describe('cloud-controller harness-specs 原生 TUI', () => {
       probeCommand: null, tuiAttachCommand: [], ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'], hookEnvName: 'MY_HOOK',
     });
     expect(specs.find((s) => s.key === 'qa_acp')?.tuiAttachCommand).toEqual(['tui-cli', '--resume={{acpSessionId}}']);
+  });
+
+  it('共享 fixture PTY_CLI spec 可通过 validateHarnessSpecs', () => {
+    const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
+    const spec = fixture.harnessSpecs.ptyCliSpec;
+    expect(validateHarnessSpecs([spec.key], [spec])).toMatchObject({ ok: true });
+    expect(fixture.harnessSpecs.result.applied).toBe(true);
   });
 
   it('validateHarnessSpecs 拒绝非法 PTC/模板元素', () => {

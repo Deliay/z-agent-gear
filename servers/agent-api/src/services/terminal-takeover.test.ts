@@ -16,6 +16,7 @@ vi.mock('./harness-runtime.js', () => ({ getTuiAttachCommand: h.getTui, getHarne
 vi.mock('./session.js', () => ({ sessionService: { assertSessionWritable: vi.fn(async () => undefined), resumeForTakeover: vi.fn(async () => ({ success: true, status: 'connecting' })), mapSession: vi.fn((s: Record<string, unknown>) => ({ id: 'sess-1', ...s })) } }));
 
 import { terminalTakeoverService, TAKEOVER_CLEANUP_TIMEOUT_ERROR, TAKEOVER_ACTIVE_ERROR } from './terminal-takeover.js';
+import { config } from '../config/index.js';
 
 const SESSION = {
   _id: 'sess-1',
@@ -98,6 +99,21 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
     await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'wrong', event: 'pty_exit' });
     expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('end 超时保持 active 并返回 TAKEOVER_CLEANUP_TIMEOUT、不触发 resume', async () => {
+    const original = config.takeoverCleanupTimeoutMs;
+    config.takeoverCleanupTimeoutMs = 25;
+    try {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+      h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
+      h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+      const res = await terminalTakeoverService.end('sess-1', 'u1');
+      expect(res).toMatchObject({ success: false, resumed: false, error: TAKEOVER_CLEANUP_TIMEOUT_ERROR });
+      expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+    } finally {
+      config.takeoverCleanupTimeoutMs = original;
+    }
   });
 
   it('controller offline 事件只清理不恢复、不写 Notice', async () => {

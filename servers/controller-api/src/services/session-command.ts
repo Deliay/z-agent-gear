@@ -174,7 +174,7 @@ export class SessionCommandService {
   private pendingAcpSuspend = new Map<string, { sessionId: string; controllerId: string; at: number }>();
   private pendingCliStart = new Map<string, { sessionId: string; controllerId: string; at: number }>();
   private pendingHarnessSpecs = new Map<string, { controllerId: string; at: number }>();
-  private pendingCliStop = new Map<string, { controllerId: string; ptyId: string | null; at: number }>();
+  private pendingCliStop = new Map<string, { controllerId: string; ptyId: string | null; requestId: string; at: number }>();
 
   private prunePending(): void {
     const cutoff = Date.now() - 90_000;
@@ -926,17 +926,22 @@ export class SessionCommandService {
     const active = (await Session.findById(command.sessionId).select('activePtyId').lean()) as
       | { activePtyId?: unknown }
       | null;
+    const requestId =
+      nonEmptyString((command as { requestId?: unknown }).requestId) ??
+      `cli_stop_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     this.prunePending();
     this.pendingCliStop.set(command.sessionId, {
       controllerId,
       ptyId: active?.activePtyId ? String(active.activePtyId) : null,
+      requestId,
       at: Date.now(),
     });
     resolved.socket.emit(
       'cli:stop',
       withTraceMeta({
+        requestId,
         sessionId: command.sessionId,
-        ...(active?.activePtyId ? { ptyId: String(active.activePtyId) } : {}),
+        ptyId: active?.activePtyId ? String(active.activePtyId) : null,
         ...(command.ackRequired === true ? { ackRequired: true } : {}),
         ...(command.reason ? { reason: command.reason } : {}),
       }),
@@ -1079,8 +1084,13 @@ export class SessionCommandService {
       this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pending/controller mismatch');
       return;
     }
+    const payloadRequestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+    if (!payloadRequestId || payloadRequestId !== pendingStop.requestId) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: requestId mismatch');
+      return;
+    }
     const payloadPtyId = typeof payload.ptyId === 'string' && payload.ptyId ? payload.ptyId : null;
-    if (pendingStop.ptyId && payloadPtyId !== pendingStop.ptyId) {
+    if (pendingStop.ptyId ? payloadPtyId !== pendingStop.ptyId : payloadPtyId !== null) {
       this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pty mismatch/missing');
       return;
     }

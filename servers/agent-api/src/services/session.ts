@@ -2251,7 +2251,6 @@ export class SessionService {
       resourceScopeId: scopeId,
       tenantId: opts.tenantId,
       workspaceId: opts.workspaceId ?? null,
-      status: { $ne: 'ended' },
     };
     // 先登记受控关闭抑制：覆盖后续 controller-api 两次 `session:status ended`
     this.markControlledStop(id);

@@ -2006,13 +2006,15 @@ export function connectToServer(
     }
   });
 
-  socket.on('cli:stop', async (data: { sessionId?: unknown; reason?: unknown; ackRequired?: unknown }) => {
+  socket.on('cli:stop', async (data: { sessionId?: unknown; reason?: unknown; ackRequired?: unknown; requestId?: unknown; ptyId?: unknown }) => {
     const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
     if (!sessionId) return;
-    const ptyId = ptyManager.hasSessionCli?.(sessionId) ?? null;
+    const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+    const ptyId = ptyManager.hasSessionCli?.(sessionId) ?? (typeof data?.ptyId === 'string' && data.ptyId ? data.ptyId : null);
     const result = await ptyManager.stopCliSession(sessionId);
     socket.emit('cli:stopped', {
       sessionId,
+      ...(requestId ? { requestId } : {}),
       ...(ptyId ? { ptyId } : {}),
       killed: result.killed,
       exitCode: result.exitCode ?? null,

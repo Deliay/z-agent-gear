@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
   adminGql, ensureAdminLogin, gql, createFreshUser, createNativeTuiFakeControllerWithWorkspace,
   createPtyCliHarnessWorkload, configureHarnessTuiAttachCommand, trackNativeTuiFakeController,
-  trackCleanup, cleanupNativeTui,
+  trackCleanup, cleanupNativeTui, mongoDb, waitFor,
 } from '../agent-api/native-tui-support.js';
 
 let adminToken = '';
@@ -42,6 +42,9 @@ describe('API-NTUI1~4 管理端 Harness/Workload 配置与目录', () => {
     expect(rejectFlip.errors?.[0]?.message).toBe('acp command is required');
     const afterReject = await adminGql<any>(CONFIGS, undefined, adminToken);
     expect(afterReject.data.adminHarnessConfigs.find((c: any) => c.harnessKey === noAcp.harnessKey)).toMatchObject({ protocolMode: 'PTY_CLI', tuiAttachCommand: [] });
+    const db = await mongoDb();
+    const rejectRow = await db!.collection('cloudworkloads').findOne({ harnessKey: noAcp.harnessKey });
+    expect(rejectRow).toMatchObject({ protocolMode: 'PTY_CLI', acpCommand: null, ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'], hookEnvName: 'MY_CLI_HOOK' });
     const wl = await createPtyCliHarnessWorkload(adminToken, { acpCommand: 'qa-acp' });
     cleanupWorkloads.push(wl.cleanup);
     await configureHarnessTuiAttachCommand(adminToken, 'claude_code', ['claude-agent-acp', '--resume={{acpSessionId}}', '--cwd={{cwd}}']);
@@ -56,11 +59,21 @@ describe('API-NTUI1~4 管理端 Harness/Workload 配置与目录', () => {
     expect(reserved.errors?.[0]?.message).toBe('harness protocol config is only allowed for harness workload');
     const badVec = await adminGql(`mutation { upsertHarnessConfig(harnessKey: "claude_code", compactCommand: "/compact", runtime: { tuiAttachCommand: ["bash", "-c", "echo hi"] }) { harnessKey } }`, undefined, adminToken);
     expect(badVec.errors?.[0]?.message).toBe('shell interpreter invocation is not allowed');
+    const user = await createFreshUser();
+    const fake = await createNativeTuiFakeControllerWithWorkspace(user.token);
+    trackNativeTuiFakeController(fake);
+    await waitFor(async () => (fake.received['harness:specs']?.length ?? 0) > 0, 10000, 'initial harness:specs');
     const flip = await adminGql<any>(`mutation { upsertHarnessConfig(harnessKey: "${wl.harnessKey}", compactCommand: "/compact", runtime: { protocolMode: ACP, ptyCliCommand: [], hookEnvName: null, tuiAttachCommand: ["x"] }) { harnessKey protocolMode tuiAttachCommand } }`, undefined, adminToken);
     expect(flip.errors).toBeUndefined();
     expect(flip.data.upsertHarnessConfig).toMatchObject({ protocolMode: 'ACP', tuiAttachCommand: ['x'] });
     const afterFlip = await adminGql<any>(CONFIGS, undefined, adminToken);
     expect(afterFlip.data.adminHarnessConfigs.find((c: any) => c.harnessKey === wl.harnessKey)).toMatchObject({ protocolMode: 'ACP', tuiAttachCommand: ['x'], ptyCliCommand: [], hookEnvName: null });
+    const flippedRow = await db!.collection('cloudworkloads').findOne({ harnessKey: wl.harnessKey });
+    expect(flippedRow).toMatchObject({ protocolMode: 'ACP', ptyCliCommand: [], hookEnvName: null, acpCommand: 'qa-acp' });
+    await waitFor(async () => {
+      const specs = fake.received['harness:specs']?.at(-1)?.specs ?? [];
+      return specs.some((sp: any) => sp.key === wl.harnessKey && sp.protocolMode === 'ACP' && Array.isArray(sp.tuiAttachCommand) && sp.tuiAttachCommand[0] === 'x') ? true : null;
+    }, 12000, 'harness:specs after ACP flip');
   });
 
   it('API-NTUI3 工作负载形态校验矩阵、跨表 tuiAttach 互斥与删除清理', async () => {
