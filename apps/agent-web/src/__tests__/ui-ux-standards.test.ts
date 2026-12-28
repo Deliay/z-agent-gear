@@ -243,6 +243,8 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
     expect(source).toContain('w-80');
     expect(source).toContain('max-w-full');
     expect(source).toContain('data-testid="command-suggest"');
+    expect(source).toContain('data-testid="command-suggest-item"');
+    expect(source).toContain('min-h-11');
   });
 
   it('T-CSC-L1-4 InputBox 折叠隐藏工具区使用 inert/aria-hidden 且无 dangerouslySetInnerHTML', () => {

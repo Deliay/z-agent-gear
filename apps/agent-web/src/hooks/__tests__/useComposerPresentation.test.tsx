@@ -255,6 +255,28 @@ describe('useComposerPresentation', () => {
     expect(result.current.mode).toBe('collapsed');
   });
 
+  it('T-CSC-HOOK11b notifySubmitSettled 忽略同步关闭的命令建议锁但保留最新模态弹窗锁', () => {
+    const { result } = renderComposer({ commandSuggestOpen: true });
+    act(() => result.current.expand());
+    act(() => result.current.setOverlayOpen('mode', true));
+    act(() =>
+      result.current.notifySubmitSettled(
+        { clearedSubmittedContent: true, hasNewDraft: false },
+        { commandSuggestClosedBySubmit: true },
+      ),
+    );
+    expect(result.current.mode).toBe('expanded');
+
+    act(() => result.current.setOverlayOpen('mode', false));
+    act(() =>
+      result.current.notifySubmitSettled(
+        { clearedSubmittedContent: true, hasNewDraft: false },
+        { commandSuggestClosedBySubmit: true },
+      ),
+    );
+    expect(result.current.mode).toBe('collapsed');
+  });
+
   it('T-CSC-HOOK12 显式收起时焦点已移到按钮仍保存 textarea 选区，摘要展开恢复焦点与选区；Esc 优先关闭浮层', () => {
     const onDismissOverlay = vi.fn();
     const { result, rerender, props } = renderComposer({

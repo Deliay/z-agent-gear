@@ -54,7 +54,10 @@ export interface UseComposerPresentationResult {
   setComposing: (active: boolean) => void;
   notifySubmitSettled: (
     payload: { clearedSubmittedContent: boolean; hasNewDraft: boolean },
-    lockOverrides?: Partial<ComposerInteractionLocks>,
+    options?: {
+      commandSuggestClosedBySubmit?: boolean;
+      dictationResetBySubmit?: boolean;
+    },
   ) => void;
   notifyRefillOrPartInjected: () => void;
   handlePointerEnter: () => void;
@@ -188,11 +191,11 @@ export function useComposerPresentation(
   const runEvent = useCallback(
     (
       event: ComposerPresentationEvent,
-      lockOverrides?: Partial<ComposerInteractionLocks>,
+      lockOverrides?: (locks: ComposerInteractionLocks) => Partial<ComposerInteractionLocks>,
     ) => {
       const input = buildInput();
       if (lockOverrides) {
-        input.locks = { ...input.locks, ...lockOverrides };
+        input.locks = { ...input.locks, ...lockOverrides(input.locks) };
       }
       const currentMode = modeRef.current;
       const next = reduceComposerPresentation({ mode: currentMode }, input, event);
@@ -247,7 +250,10 @@ export function useComposerPresentation(
   const notifySubmitSettled = useCallback(
     (
       payload: { clearedSubmittedContent: boolean; hasNewDraft: boolean },
-      lockOverrides?: Partial<ComposerInteractionLocks>,
+      options?: {
+        commandSuggestClosedBySubmit?: boolean;
+        dictationResetBySubmit?: boolean;
+      },
     ) => {
       runEvent(
         {
@@ -255,7 +261,19 @@ export function useComposerPresentation(
           clearedSubmittedContent: payload.clearedSubmittedContent,
           hasNewDraft: payload.hasNewDraft,
         },
-        lockOverrides,
+        () => {
+          const overrides: Partial<ComposerInteractionLocks> = {};
+          if (options?.commandSuggestClosedBySubmit) {
+            // 忽略提交时同步 setShowSuggest(false) 关闭的命令建议锁，
+            // 但保留最新 overlayKeysRef（如 pending 期间打开的模式/模型弹窗）
+            overrides.registeredOverlayOpenCount =
+              overlayKeysRef.current.size;
+          }
+          if (options?.dictationResetBySubmit) {
+            overrides.dictationActive = false;
+          }
+          return Object.keys(overrides).length > 0 ? overrides : {};
+        },
       );
     },
     [runEvent],

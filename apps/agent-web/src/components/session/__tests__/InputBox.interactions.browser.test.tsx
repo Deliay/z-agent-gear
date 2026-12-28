@@ -227,6 +227,44 @@ describe('InputBox 内部交互守卫（browser）', () => {
     expect(await presentationMode()).toBe('expanded');
   });
 
+  it('T-CSC-B29 提交 pending 期间打开模式弹窗，成功回包不收起；关闭弹窗后外部点击才收起', async () => {
+    await setViewport('DESKTOP');
+    let resolveSend: (value: void) => void = () => {};
+    const onSend = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    await renderWithProviders(
+      <InputBox
+        onSend={onSend}
+        disabled={false}
+        status="idling"
+        modes={[{ id: 'code', name: 'Code' }]}
+        currentModeId="code"
+        onSetMode={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    await expandInput();
+    const textarea = page.getByRole('textbox');
+    await textarea.fill('pending send');
+    await page.getByTestId('input-send').click();
+    expect((textarea.element() as HTMLTextAreaElement).value).toBe('');
+
+    await page.getByRole('button', { name: /Code/ }).click();
+    await expect.element(page.getByRole('heading', { name: '切换模式' })).toBeVisible();
+    resolveSend();
+    await expect.poll(() => presentationMode()).toBe('expanded');
+    await expect.element(page.getByRole('heading', { name: '切换模式' })).toBeVisible();
+
+    await page.getByRole('button', { name: '取消' }).click();
+    await expect.element(page.getByRole('heading', { name: '切换模式' })).not.toBeInTheDocument();
+    expect(await presentationMode()).toBe('expanded');
+    await clickOutside();
+    await expect.poll(() => presentationMode()).toBe('collapsed');
+  });
+
   it('T-CSC-B28 提交 pending 期间点击外部折叠后返回失败，回填文本并恢复展开', async () => {
     await setViewport('DESKTOP');
     let resolveSend: (value: boolean) => void = () => {};

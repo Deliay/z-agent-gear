@@ -451,6 +451,50 @@ describe('InputBox 折叠/展开增强语义', () => {
     expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
   });
 
+  it('提交 pending 期间打开模式弹窗，成功回包不因陈旧浮层计数收起；关闭弹窗后外部点击才收起', async () => {
+    let resolveSend: (value: void) => void = () => {};
+    const onSend = vi.fn().mockImplementation(
+      () => new Promise<void>((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+    render(
+      <InputBox
+        onSend={onSend}
+        disabled={false}
+        status="idling"
+        modes={[{ id: 'code', name: 'Code' }]}
+        currentModeId="code"
+        onSetMode={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const textarea = focusAndExpand() as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'pending send' } });
+    fireEvent.click(screen.getByTestId('input-send'));
+    expect(textarea.value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: /Code/ }));
+    expect(screen.getByText('切换模式')).toBeDefined();
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
+
+    await act(async () => {
+      resolveSend();
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded'),
+    );
+    expect(screen.getByText('切换模式')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByText('切换模式')).toBeNull();
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
+
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
+  });
+
   it('提交 pending 期间点击外部折叠、随后失败回填时恢复展开并保留文本', async () => {
     let resolveSend: (value: boolean) => void = () => {};
     const onSend = vi.fn().mockImplementation(

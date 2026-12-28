@@ -79,7 +79,8 @@ export default function CommandSuggest({
         {filteredCommands.map((cmd, index) => (
           <div
             key={cmd.name}
-            className={`cursor-pointer px-3 py-2 text-sm ${
+            data-testid="command-suggest-item"
+            className={`flex min-h-11 cursor-pointer flex-col justify-center px-3 py-2 text-sm md:min-h-0 ${
               index === selectedIndex ? 'bg-accent' : 'hover:bg-accent/50'
             }`}
             onClick={() => onSelect(cmd)}

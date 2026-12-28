@@ -327,6 +327,27 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
     expectNoHorizontalOverflow(document.documentElement);
   });
 
+  it('T-CSC-B30 360px 无描述命令建议项触控高度 ≥44px 且无横向溢出', async () => {
+    await setViewport({ width: 360, height: 800 });
+    await renderWithProviders(
+      <InputBox
+        onSend={vi.fn()}
+        disabled={false}
+        availableCommands={[{ name: 'help' }]}
+      />,
+    );
+    const textarea = page.getByRole('textbox');
+    await textarea.click();
+    await textarea.fill('/');
+    await expect.element(page.getByTestId('command-suggest')).toBeVisible();
+    const item = page.getByTestId('command-suggest-item');
+    await expect.element(item).toBeVisible();
+    const rect = item.element().getBoundingClientRect();
+    expect(rect.height).toBeGreaterThanOrEqual(43.5);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(islandElement());
+  });
+
   it('T-CSC-B25 prefers-reduced-motion 下真实计算样式无过渡且展开/收起即时完成', async () => {
     await setViewport('MOBILE');
     await renderWithProviders(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
