@@ -10,6 +10,7 @@ vi.mock('./session.js', () => ({
 import {
   armSessionIdleWaiter,
   clearAllSessionIdleWaiters,
+  cancelSessionIdleWaiters,
   SESSION_IDLE_HEARTBEAT_MS,
 } from './session-idle-waiter.js';
 import { sessionService } from './session.js';
@@ -31,6 +32,10 @@ async function flush(): Promise<void> {
   await Promise.resolve();
 }
 
+function arm(sessionId: string, timeoutMs: number, executionEpoch = 0) {
+  return armSessionIdleWaiter({ sessionId, executionEpoch, timeoutMs });
+}
+
 describe('armSessionIdleWaiter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -48,17 +53,17 @@ describe('armSessionIdleWaiter', () => {
     vi.useRealTimers();
   });
 
-  it('T-IDLE1: 裸 idling（无 promptCompleted）→ true，且以 DB 状态复核', async () => {
-    const waiter = armSessionIdleWaiter('sess-1', 60_000);
+  it('T-IDLE1: 裸 idling（无 promptCompleted）→ idle，且以 DB 状态复核', async () => {
+    const waiter = arm('sess-1', 60_000);
     emit({ sessionId: 'sess-1', status: 'idling' });
     await flush();
 
-    await expect(waiter.promise).resolves.toBe(true);
+    await expect(waiter.promise).resolves.toBe('idle');
     expect(sessionService.getSessionStatusRaw).toHaveBeenCalledWith('sess-1');
   });
 
   it('T-IDLE2: close 引起的 ended（无 error、未见过 connecting）→ 忽略，继续等待', async () => {
-    const waiter = armSessionIdleWaiter('sess-1', 60_000);
+    const waiter = arm('sess-1', 60_000);
     let settled = false;
     void waiter.promise.then(() => {
       settled = true;
@@ -70,42 +75,41 @@ describe('armSessionIdleWaiter', () => {
 
     emit({ sessionId: 'sess-1', status: 'idling' });
     await flush();
-    expect(settled).toBe(true);
+    await expect(waiter.promise).resolves.toBe('idle');
   });
 
-  it('T-IDLE3: ended + error（CONTROLLER_OFFLINE）→ 立即 false', async () => {
-    const waiter = armSessionIdleWaiter('sess-1', 60_000);
+  it('T-IDLE3: ended + error（CONTROLLER_OFFLINE）→ failed', async () => {
+    const waiter = arm('sess-1', 60_000);
     emit({ sessionId: 'sess-1', status: 'ended', error: 'CONTROLLER_OFFLINE' });
-    await expect(waiter.promise).resolves.toBe(false);
+    await expect(waiter.promise).resolves.toBe('failed');
   });
 
-  it('T-IDLE4: 见过 connecting 后 ended（无 error）→ false', async () => {
-    const waiter = armSessionIdleWaiter('sess-1', 60_000);
+  it('T-IDLE4: 见过 connecting 后 ended（无 error）→ failed', async () => {
+    const waiter = arm('sess-1', 60_000);
     emit({ sessionId: 'sess-1', status: 'connecting' });
     emit({ sessionId: 'sess-1', status: 'ended' });
-    await expect(waiter.promise).resolves.toBe(false);
+    await expect(waiter.promise).resolves.toBe('failed');
   });
 
-  it('T-IDLE5: removed → false；超时 → false', async () => {
-    const removed = armSessionIdleWaiter('sess-1', 60_000);
+  it('T-IDLE5: removed → failed；超时 → timeout', async () => {
+    const removed = arm('sess-1', 60_000);
     emit({ sessionId: 'sess-1', status: 'removed' });
-    await expect(removed.promise).resolves.toBe(false);
+    await expect(removed.promise).resolves.toBe('failed');
 
     vi.useFakeTimers();
-    const timedOut = armSessionIdleWaiter('sess-2', 5_000);
+    const timedOut = arm('sess-2', 5_000);
     await vi.advanceTimersByTimeAsync(5_001);
-    await expect(timedOut.promise).resolves.toBe(false);
+    await expect(timedOut.promise).resolves.toBe('timeout');
   });
 
-  it('T-IDLE6: 事件丢失时 15s DB 心跳兜底（idling→true；ended 仅在见 connecting 或临近 deadline 时判失败）', async () => {
+  it('T-IDLE6: 事件丢失时 15s DB 心跳兜底（idling→idle；ended 仅在见 connecting 或临近 deadline 时判 failed）', async () => {
     vi.useFakeTimers();
-    const ok = armSessionIdleWaiter('sess-1', 120_000);
+    const ok = arm('sess-1', 120_000);
     vi.mocked(sessionService.getSessionStatusRaw).mockResolvedValue('idling');
     await vi.advanceTimersByTimeAsync(SESSION_IDLE_HEARTBEAT_MS);
-    await expect(ok.promise).resolves.toBe(true);
+    await expect(ok.promise).resolves.toBe('idle');
 
-    // close→resume 间隙 DB 仍为 ended：未见 connecting 且远未到 deadline → 不误判
-    const pending = armSessionIdleWaiter('sess-2', 120_000);
+    const pending = arm('sess-2', 120_000);
     let pendingSettled = false;
     void pending.promise.then(() => {
       pendingSettled = true;
@@ -114,38 +118,57 @@ describe('armSessionIdleWaiter', () => {
     await vi.advanceTimersByTimeAsync(SESSION_IDLE_HEARTBEAT_MS);
     expect(pendingSettled).toBe(false);
 
-    // 临近 deadline（<=30s）仍为 ended → 兜底判失败，避免空等满 5 分钟
     await vi.advanceTimersByTimeAsync(90_000);
-    await expect(pending.promise).resolves.toBe(false);
+    await expect(pending.promise).resolves.toBe('failed');
   });
 
-  it('T-IDLE7: cancel() 后不再 settle，监听器与定时器全部清理', async () => {
+  it('T-IDLE7: cancel() 立即以 cancelled settle 并清理监听器与定时器', async () => {
     vi.useFakeTimers();
-    const waiter = armSessionIdleWaiter('sess-1', 60_000);
-    let settled = false;
-    void waiter.promise.then(() => {
-      settled = true;
-    });
+    const waiter = arm('sess-1', 60_000);
+    const resolved = waiter.promise;
 
     waiter.cancel();
+    await expect(resolved).resolves.toBe('cancelled');
     expect(unsubscribe).toHaveBeenCalled();
     expect(listener).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
 
     await vi.advanceTimersByTimeAsync(120_000);
-    await flush();
-    expect(settled).toBe(false);
   });
 
-  it('T-IDLE8: 同会话重复布防：旧 waiter 被 settle(false)，不永久挂起', async () => {
-    const first = armSessionIdleWaiter('sess-1', 60_000);
-    const second = armSessionIdleWaiter('sess-1', 60_000);
+  it('T-IDLE8: 同作用域重复布防：旧 waiter 以 cancelled settle，不永久挂起', async () => {
+    const first = arm('sess-1', 60_000, 1);
+    const second = arm('sess-1', 60_000, 1);
 
-    await expect(first.promise).resolves.toBe(false);
+    await expect(first.promise).resolves.toBe('cancelled');
 
-    // 新 waiter 仍可正常判定成功
     emit({ sessionId: 'sess-1', status: 'idling' });
     await flush();
-    await expect(second.promise).resolves.toBe(true);
+    await expect(second.promise).resolves.toBe('idle');
+  });
+
+  it('T-IDLE9: 按 (sessionId, executionEpoch) 作用域取消，不误伤同会话新代次', async () => {
+    const oldEpoch = arm('sess-1', 60_000, 1);
+    const newEpoch = arm('sess-1', 60_000, 2);
+
+    cancelSessionIdleWaiters({ sessionId: 'sess-1', executionEpoch: 1 });
+    await expect(oldEpoch.promise).resolves.toBe('cancelled');
+
+    emit({ sessionId: 'sess-1', status: 'idling' });
+    await flush();
+    await expect(newEpoch.promise).resolves.toBe('idle');
+
+    const all = arm('sess-1', 60_000, 3);
+    cancelSessionIdleWaiters({ sessionId: 'sess-1' });
+    await expect(all.promise).resolves.toBe('cancelled');
+  });
+
+  it('T-IDLE10: clearAll 将所有未决 waiter 以 cancelled settle 并清理 Map/listener', async () => {
+    const a = arm('sess-a', 60_000);
+    const b = arm('sess-b', 60_000);
+    clearAllSessionIdleWaiters();
+    await expect(a.promise).resolves.toBe('cancelled');
+    await expect(b.promise).resolves.toBe('cancelled');
+    expect(listener).toBeNull();
   });
 });

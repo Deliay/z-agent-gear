@@ -17,7 +17,6 @@ export interface BlackboardInstance {
   blackboard: Map<string, string>;
   blackboardTrash: Map<string, string>;
   blackboardUpdatedAt: Map<string, Date>;
-  save?: () => Promise<unknown>;
 }
 
 const ARTIFACT_MARKER = '-产物';
@@ -84,14 +83,13 @@ export function putValue(instance: BlackboardInstance, key: string, value: strin
 
 export async function setValue(instance: BlackboardInstance, key: string, value: string): Promise<void> {
   putValue(instance, key, value);
-  await instance.save?.();
 }
 
-/** 移除 key：entry 从黑板挪入垃圾桶，并更新时间（`save: false` 时由调用方统一落库） */
+/** 移除 key：entry 从黑板挪入垃圾桶，并更新时间（纯内存变更，由调用方字段级围栏统一落库） */
 export async function removeKey(
   instance: BlackboardInstance,
   key: string,
-  options: { save?: boolean } = {},
+  _options: { save?: boolean } = {},
 ): Promise<void> {
   const storedKey = resolveStoredKey(instance.blackboard, key);
   if (!instance.blackboard.has(storedKey)) {
@@ -101,7 +99,6 @@ export async function removeKey(
   instance.blackboard.delete(storedKey);
   instance.blackboardTrash.set(storedKey, value);
   instance.blackboardUpdatedAt.set(storedKey, new Date());
-  if (options.save !== false) await instance.save?.();
 }
 
 /** 当前黑板 keys（不含垃圾桶；返回可读逻辑 key） */
@@ -150,7 +147,7 @@ export async function addRejectRecord(
   nodeId: string,
   reason: string,
   fromNodeId?: string | null,
-  options: { save?: boolean } = {},
+  _options: { save?: boolean } = {},
 ): Promise<string> {
   const prefix = `${REJECT_KEY_PREFIX}${nodeId}-`;
   const storedPrefix = encodeBlackboardKey(prefix);
@@ -169,6 +166,5 @@ export async function addRejectRecord(
     at: new Date().toISOString(),
   });
   putValue(instance, key, value);
-  if (options.save !== false) await instance.save?.();
   return key;
 }

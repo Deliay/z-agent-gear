@@ -11,6 +11,7 @@ import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.j
 import { drainSiblingQueued, activateClaimedInstance } from './workflow-concurrency-runtime.js';
 import { getWorkspaceContext } from '../workspace-context.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
+import { Controller } from '../../models/controller.js';
 import { WorkflowConcurrencyState } from '../../models/workflow-concurrency-state.js';
 
 let server: MongoMemoryServer;
@@ -331,4 +332,65 @@ describe('workflow concurrency runtime + engine integration', () => {
     expect(String(sessionDoc?.userId)).toBe(String(personalUserId));
     expect(String(sessionDoc?.workspaceId)).toBe(String(globalWs));
   });
+  it('drainSiblingQueued 清理残留队列标记仅 top-level 字段级条件写，不覆盖读取后并发自动重试推进的 nodes epoch/retry 字段', async () => {
+    const controllerId = oid();
+    const workspaceId = oid();
+    const { w1 } = await seed(controllerId, workspaceId);
+    await WorkflowInstance.updateOne(
+      { _id: w1._id },
+      {
+        $set: {
+          concurrencySlotHeld: true,
+          concurrencySlotAcquiredAt: new Date(),
+          queueControllerId: controllerId,
+          queueSeq: 5,
+          queueQueuedAt: new Date(),
+          queueClaimedAt: null,
+          queueClaimExpiresAt: null,
+          queueClaimToken: null,
+        },
+      },
+    );
+    const originalFindById = Controller.findById.bind(Controller);
+    const findSpy = vi.spyOn(Controller, 'findById').mockImplementation(((...args: any[]) => {
+      const query = originalFindById(...args) as any;
+      return {
+        select: () => ({
+          lean: async () => {
+            // 模拟 drain 读取实例后、落库前，自动重试 CAS 推进 nodes 字段
+            await mongoose.connection.db!.collection('workflowinstances').updateOne(
+              { _id: w1._id },
+              {
+                $set: {
+                  'nodes.1.executionEpoch': 9,
+                  'nodes.1.retryCount': 4,
+                  'nodes.1.retryPhase': 'RECONNECTING',
+                  'nodes.1.nextRetryAt': new Date(Date.now() + 60_000),
+                },
+              },
+            );
+            return { status: 'online' };
+          },
+        }),
+      };
+    }) as never);
+    try {
+      await drainSiblingQueued(String(w1._id));
+    } finally {
+      findSpy.mockRestore();
+    }
+    const raw = await WorkflowInstance.collection.findOne({ _id: w1._id });
+    // 并发自动重试写入的新字段全部保留
+    expect(raw!.nodes[1].executionEpoch).toBe(9);
+    expect(raw!.nodes[1].retryCount).toBe(4);
+    expect(raw!.nodes[1].retryPhase).toBe('RECONNECTING');
+    expect(raw!.nodes[1].nextRetryAt).toBeInstanceOf(Date);
+    // 残留 top-level 队列标记被条件清理；nodes 旧快照未回写
+    expect(raw!.queueSeq).toBeNull();
+    expect(raw!.queueControllerId).toBeNull();
+    expect(raw!.queueQueuedAt).toBeNull();
+    expect(raw!.queueClaimedAt).toBeNull();
+    expect(raw!.nodes[1].status).toBe('INITIALIZING');
+  });
+
 });

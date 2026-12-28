@@ -995,6 +995,8 @@ class WorkflowInstanceService {
     nodeId: string,
     agentConfig?: { acpServerType: string; modeId?: string | null; modelId?: string | null; initNewWorktree: boolean } | null,
   ) {
+    // 全局工作区只读角色（developer）写操作在读取/能力探测/引擎闸门之前拒绝且零副作用
+    assertWorkspaceWritable(getWorkspaceContextForWrite());
     const instance = await WorkflowInstance.findOne({ _id: instanceId, ...actorFilter(userId), deletedAt: null }).lean();
     if (!instance) {
       throw new Error('工作流实例不存在或无权限');

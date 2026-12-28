@@ -606,6 +606,9 @@ type Mutation {
   rejectNode(instanceId: ID!, nodeId: ID!, reason: String!): WorkflowNode!
   # 重启节点（RUNNING/REWORK/FAILED/RETRY_FAILED 会话失败或卡住时人工触发，关闭旧会话拉起全新会话；
   # RETRY_FAILED 来源用于自动重试用尽后的人工恢复）
+  # 并发语义（Issue #923）：手动重启优先于该节点的中断自动重试；无论自动重试处于待触发或执行中，
+  # 重启生效后自动重试立即作废安全退出、旧会话退场且不再被恢复/发送提示词/重新绑定，
+  # 节点稳定运行在本次重启创建的新会话上；retryCount 复位、重试计划清空，不补写 RETRY_FAILED 或人工介入待办。
   restartNode(instanceId: ID!, nodeId: ID!, agentConfig: AgentNodeConfigInput): WorkflowNode!
 
   # 立即失败（人工止损）：仅 AI 节点且当前状态为 RUNNING/REWORK 时允许，转移为 FAILED；

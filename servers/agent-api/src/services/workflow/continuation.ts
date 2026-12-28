@@ -11,6 +11,9 @@ import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-workt
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine, type LockedTransitionContext } from './engine.js';
 import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
+import { nodeSessionGate } from './node-session-gate.js';
+import { epochMatchFilter, normalizeExecutionEpoch } from './execution-fence.js';
+import { cancelSessionIdleWaiters } from '../session-idle-waiter.js';
 import { resolveInstanceUnavailableReason, loadControllerStatus } from './unavailable.js';
 import type { ResolvedWorktreeCommitter } from '../commit-settings-service.js';
 
@@ -301,6 +304,8 @@ async function continueWorkflowInstanceLocked(
   // 8. 字段级 CAS 换绑（controllerId 旧值防并发重复接续）
   const oldControllerId = instance.controllerId ? String(instance.controllerId) : null;
   const oldQueueControllerId = instance.queueControllerId ? String(instance.queueControllerId) : null;
+  const unfinishedNodes = (instance.nodes ?? []).filter((node) => node.status !== 'DONE');
+  const unfinishedNodeIds = unfinishedNodes.map((node) => node.nodeId).sort();
   const set: Record<string, unknown> = {
     controllerId: input.controllerId,
     workingDirectoryId,
@@ -316,44 +321,69 @@ async function continueWorkflowInstanceLocked(
     queueClaimedAt: null,
     queueClaimExpiresAt: null,
     queueClaimToken: null,
-    // 未完成节点会话随原控制器不可达：清空 sessionId（DONE 节点保留供只读回看）
-    'nodes.$[u].sessionId': null,
-    // 同时清空中断重试调度字段：换绑后旧排期不再成立，避免接续后残留 RECONNECTING 悬挂
-    'nodes.$[u].retryPhase': null,
-    'nodes.$[u].nextRetryAt': null,
-    'nodes.$[u].retryDeadlineAt': null,
-    'nodes.$[u].retryTrigger': null,
   };
-  const arrayFilters: Record<string, unknown>[] = [{ 'u.status': { $ne: 'DONE' } }];
-  mappings.forEach((mapping, index) => {
-    // 整组物化：避免 legacy agentConfig:null 的子路径写入冲突，同时保留 initNewWorktree
-    set[`nodes.$[h${index}].agentConfig`] = resolvedConfigs.get(mapping.nodeId);
-    arrayFilters.push({ [`h${index}.nodeId`]: mapping.nodeId });
+  const arrayFilters: Record<string, unknown>[] = [];
+  unfinishedNodes.forEach((node, index) => {
+    const ident = `u${index}`;
+    arrayFilters.push({ [`${ident}.nodeId`]: node.nodeId });
+    set[`nodes.$[${ident}].sessionId`] = null;
+    set[`nodes.$[${ident}].retryPhase`] = null;
+    set[`nodes.$[${ident}].nextRetryAt`] = null;
+    set[`nodes.$[${ident}].retryDeadlineAt`] = null;
+    set[`nodes.$[${ident}].retryTrigger`] = null;
+    set[`nodes.$[${ident}].executionEpoch`] = normalizeExecutionEpoch(node) + 1;
+    if (isUnfinishedAiNode(node) && resolvedConfigs.has(node.nodeId)) {
+      set[`nodes.$[${ident}].agentConfig`] = resolvedConfigs.get(node.nodeId);
+    }
   });
+  const nodeConditions = unfinishedNodes.map((node) => ({
+    nodes: {
+      $elemMatch: {
+        nodeId: node.nodeId,
+        executionEpoch: epochMatchFilter(normalizeExecutionEpoch(node)),
+      },
+    },
+  }));
+  const oldSessionIds = unfinishedNodes
+    .map((node) => (node.sessionId ? String(node.sessionId) : null))
+    .filter((id): id is string => Boolean(id));
 
-  const result = await WorkflowInstance.updateOne(
-    {
+  const applyContinuationUpdate = async () => {
+    const filter: Record<string, unknown> = {
       _id: instanceId,
       deletedAt: null,
       finishedAt: null,
       controllerId: instance.controllerId,
-    },
-    {
-      $set: set,
-      $push: {
-        continuationHistory: {
-          fromControllerId: instance.controllerId,
-          fromWorkingDirectoryId: instance.workingDirectoryId ?? instance.workspaceId,
-          fromWorkspaceId: instance.workingDirectoryId ?? instance.workspaceId,
-          toControllerId: input.controllerId,
-          toWorkingDirectoryId: workingDirectoryId,
-          toWorkspaceId: workingDirectoryId,
-          at: new Date(),
+    };
+    if (nodeConditions.length > 0) filter.$and = nodeConditions;
+    return WorkflowInstance.updateOne(
+      filter,
+      {
+        $set: set,
+        $push: {
+          continuationHistory: {
+            fromControllerId: instance.controllerId,
+            fromWorkingDirectoryId: instance.workingDirectoryId ?? instance.workspaceId,
+            fromWorkspaceId: instance.workingDirectoryId ?? instance.workspaceId,
+            toControllerId: input.controllerId,
+            toWorkingDirectoryId: workingDirectoryId,
+            toWorkspaceId: workingDirectoryId,
+            at: new Date(),
+          },
         },
       },
-    },
-    { arrayFilters },
-  );
+      { arrayFilters },
+    );
+  };
+
+  const withNodeGates = async <T>(index: number, task: () => Promise<T>): Promise<T> => {
+    if (index >= unfinishedNodeIds.length) return task();
+    return nodeSessionGate.runExclusive(instanceId, unfinishedNodeIds[index], () =>
+      withNodeGates(index + 1, task),
+    );
+  };
+
+  const result = await withNodeGates(0, applyContinuationUpdate);
 
   if (result.modifiedCount === 0) {
     // 回滚本次新建的 Worktree（失败仅告警，不改变拒绝结果）
@@ -368,6 +398,11 @@ async function continueWorkflowInstanceLocked(
       }
     }
     throw new Error(CONTINUATION_MESSAGES.concurrent);
+  }
+
+  // 持久化成功后取消旧会话等待器（旧等待器立即 cancelled 释放 scheduler 节点锁）
+  for (const oldSessionId of oldSessionIds) {
+    cancelSessionIdleWaiters({ sessionId: oldSessionId });
   }
 
   logger.debug(
