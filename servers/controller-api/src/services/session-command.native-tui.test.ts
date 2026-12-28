@@ -45,6 +45,7 @@ describe('session-command 原生 TUI pending 校验', () => {
     h.hook.onCliStopped.mockResolvedValue(undefined);
     h.hook.onPtyTerminated.mockResolvedValue(undefined);
     h.hook.onControllerOffline.mockResolvedValue(0);
+    h.detector.invalidateCache.mockResolvedValue(undefined);
     (svc as any).pendingAcpSuspend.clear();
     (svc as any).pendingCliStart.clear();
     (svc as any).pendingCliStop.clear();
@@ -62,6 +63,26 @@ describe('session-command 原生 TUI pending 校验', () => {
     await svc.handleAcpSuspendResult('c1', { requestId: 'r2', sessionId: 's1', success: true });
     expect(h.redis.set).toHaveBeenCalledTimes(1);
   });
+  it('cli:start:result 跨控制器与 TTL 过期拒绝；harness:specs:result 跨控制器/TTL 拒绝', async () => {
+    (svc as any).pendingCliStart.set('r1', { sessionId: 's1', controllerId: 'c1', at: Date.now() });
+    await svc.handleCliStartResult('c2', { requestId: 'r1', sessionId: 's1', success: true, ptyId: 's1:11111111-1111-4111-8111-111111111111' });
+    expect(h.redis.set).not.toHaveBeenCalled();
+    (svc as any).pendingCliStart.set('r2', { sessionId: 's1', controllerId: 'c1', at: Date.now() - 100_000 });
+    await svc.handleCliStartResult('c1', { requestId: 'r2', sessionId: 's1', success: true, ptyId: 's1:11111111-1111-4111-8111-111111111111' });
+    expect(h.redis.set).not.toHaveBeenCalled();
+
+    (svc as any).pendingHarnessSpecs.set('h1', { controllerId: 'c1', at: Date.now() });
+    await svc.handleHarnessSpecsResult('c2', { requestId: 'h1', applied: true, count: 1 });
+    expect(h.redis.set).not.toHaveBeenCalled();
+    (svc as any).pendingHarnessSpecs.set('h2', { controllerId: 'c1', at: Date.now() - 100_000 });
+    await svc.handleHarnessSpecsResult('c1', { requestId: 'h2', applied: true, count: 1 });
+    expect(h.redis.set).not.toHaveBeenCalled();
+    (svc as any).pendingHarnessSpecs.set('h3', { controllerId: 'c1', at: Date.now() });
+    await svc.handleHarnessSpecsResult('c1', { requestId: 'h3', applied: true, count: 2 });
+    expect(h.redis.set).toHaveBeenCalledWith('harness:specs:h3', expect.stringContaining('"success":true'), 'EX', 60);
+    expect(h.detector.invalidateCache).toHaveBeenCalledWith('c1');
+  });
+
   it('cli:start:result 严格校验 {sessionId}:{uuid}，畸形按失败收敛且不伪造 ptyId', async () => {
     (svc as any).pendingCliStart.set('r1', { sessionId: 's1', controllerId: 'c1', at: Date.now() });
     await svc.handleCliStartResult('c1', { requestId: 'r1', sessionId: 's1', success: true, ptyId: 's1:' });

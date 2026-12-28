@@ -32,10 +32,13 @@ describe('cloud-controller harness-specs 原生 TUI', () => {
     expect(specs.find((s) => s.key === 'qa_acp')?.tuiAttachCommand).toEqual(['tui-cli', '--resume={{acpSessionId}}']);
   });
 
-  it('共享 fixture PTY_CLI spec 可通过 validateHarnessSpecs', () => {
+  it('共享 fixture ACP/PTY_CLI 合法向量与非法向量实际消费', () => {
     const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
-    const spec = fixture.harnessSpecs.ptyCliSpec;
-    expect(validateHarnessSpecs([spec.key], [spec])).toMatchObject({ ok: true });
+    for (const spec of [fixture.harnessSpecs.acpSpec, fixture.harnessSpecs.ptyCliSpec]) {
+      expect(validateHarnessSpecs([spec.key], [spec])).toMatchObject({ ok: true });
+    }
+    expect(validateHarnessSpecs(['bad'], [{ ...fixture.harnessSpecs.ptyCliSpec, key: 'bad', ptyCliCommand: fixture.validation.ptyCli.metacharacter }])).toMatchObject({ ok: false });
+    expect(validateHarnessSpecs(['bad'], [{ ...fixture.harnessSpecs.tuiAttachBad ? fixture.harnessSpecs.tuiAttachBad : { ...fixture.harnessSpecs.acpSpec, key: 'bad', tuiAttachCommand: fixture.validation.tuiAttach.interpreter } }])).toMatchObject({ ok: false });
     expect(fixture.harnessSpecs.result.applied).toBe(true);
   });
 

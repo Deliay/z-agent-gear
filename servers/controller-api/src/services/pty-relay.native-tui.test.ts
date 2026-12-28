@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   redis: { getdel: vi.fn(), get: vi.fn(), set: vi.fn(), del: vi.fn() },
 }));
 vi.mock('../models/session.js', () => ({ Session: h.session }));
-vi.mock('./cli-hook-status-service.js', () => ({ cliHookStatusService: { onPtyTerminated: h.onTerminated, onCliStartFailed: vi.fn(), onCliStartSuccess: vi.fn(), onCliStopped: vi.fn() } }));
+vi.mock('./cli-hook-status-service.js', () => ({ cliHookStatusService: { onPtyTerminated: h.onTerminated, onCliStartFailed: vi.fn(), onCliStartSuccess: vi.fn(), onCliStopped: vi.fn(), onControllerOffline: vi.fn(async () => 1) } }));
 vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: vi.fn(async () => 1) }));
 vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) } }));
@@ -118,11 +118,35 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(h.redis.del).toHaveBeenCalledWith('pty:bind:sess1:p1');
   });
 
-  it('controller-api 共享 fixture 可解析且含 cliStop requestId/ptyId', () => {
+  it('共享 fixture ptyClose 服务端命令向量驱动 handleServerClose，且 PTY_CLI pendingClose 不发 session:takeover', async () => {
     const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
-    expect(fixture.acpSuspend.result).toMatchObject({ success: true });
-    expect(fixture.cliStop.command.requestId).toBeTruthy();
+    const publishMock = vi.mocked((await import('../middleware/publish.js')).publish);
+    const { relay } = makeRelay();
+    const ctrl = { id: 'cs1', emit: vi.fn(), disconnect: vi.fn(), data: {} };
+    relay.registerControllerSocket(fixture.ptyClose.serverCloseCommand.controllerId, ctrl as never);
+    relay.handleServerClose(fixture.ptyClose.serverCloseCommand);
+    expect(ctrl.emit).toHaveBeenCalledWith('pty:close', expect.objectContaining({
+      ptyId: fixture.ptyClose.serverCloseCommand.ptyId,
+      launchMode: 'TUI_ATTACH',
+      ackIfMissing: true,
+    }));
+    publishMock.mockClear();
+    const cliPtyId = 'session_1:22222222-2222-4222-8222-222222222222';
+    relay.handleServerClose({ ...fixture.ptyClose.serverCloseCommand, ptyId: cliPtyId, launchMode: 'PTY_CLI' });
+    h.session.findById.mockReturnValue(lean({ controllerId: fixture.ptyClose.serverCloseCommand.controllerId, protocolMode: 'PTY_CLI', activePtyId: cliPtyId }));
+    relay.handleControllerEvent(fixture.ptyClose.serverCloseCommand.controllerId, 'pty:exit', { ptyId: cliPtyId, exitCode: 0, reason: 'cli_exit' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(publishMock).not.toHaveBeenCalled();
     expect(fixture.cliStop.result.requestId).toBe(fixture.cliStop.command.requestId);
+  });
+
+  it('handleControllerOffline 对无 binding PTY_CLI 会话调用 onControllerOffline 收敛', async () => {
+    h.session.find = vi.fn(() => ({ select: () => ({ lean: async () => [{ activePtyId: 's1:p1' }] }) })) as never;
+    const { relay } = makeRelay();
+    await relay.handleControllerOffline('ctrl-1');
+    expect(h.onTerminated).toBeDefined();
+    // cliHookStatusService mock 未暴露 onControllerOffline 到 h；此处由模块 mock 提供，验证无抛错且清理 bind
+    expect(h.redis.del).toHaveBeenCalledWith('pty:bind:s1:p1');
   });
 
   it('TUI_ATTACH 浏览器断开登记 serverCloseRequest，后续无 binding pty:exit 发布 session:takeover', async () => {

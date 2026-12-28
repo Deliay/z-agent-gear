@@ -310,11 +310,7 @@ export async function createNativeTuiFakeControllerWithWorkspace(
     token,
   );
   if (ws.errors?.length) { fake.stop(); throw new Error(ws.errors[0]!.message); }
-  trackCleanup(async () => {
-    const db = await mongoDb();
-    if (!db) return;
-    await db.collection('controllerworkspaces').deleteOne({ _id: new mongoose.Types.ObjectId(ws.data!.createWorkspace.id) }).catch(() => undefined);
-  });
+  createdTracker.workspaceIds.push(ws.data!.createWorkspace.id);
   return { ...fake, workspaceId: ws.data!.createWorkspace.id, cwd: ws.data!.createWorkspace.path };
 }
 
@@ -392,11 +388,32 @@ export async function cleanupNativeTui(): Promise<void> {
       const leaseKey = `session:takeover:${id}`;
       await redis().del(leaseKey);
     }
-    for (const key of createdTracker.redisKeys) {
+    const trackedRedisKeys = [...createdTracker.redisKeys];
+    for (const key of trackedRedisKeys) {
       await redis().del(key);
     }
-    createdTracker.redisKeys.clear();
   } catch (err) { errors.push(`redis cleanup: ${String(err)}`); }
+  // 零残留断言：本次创建记录均已清空且关键 Redis 键不存在
+  if (db) {
+    for (const id of sessionIds) {
+      const left = await db.collection('sessions').countDocuments({ _id: new mongoose.Types.ObjectId(id) });
+      if (left > 0) errors.push(`residual session ${id}`);
+      const outboxLeft = await db.collection('notificationoutbox').countDocuments({
+        $or: [{ 'payload.data.sessionId': id }, { 'payload.data.sessionId': new mongoose.Types.ObjectId(id) }],
+      });
+      if (outboxLeft > 0) errors.push(`residual outbox ${id}`);
+    }
+    for (const id of workspaceIds) {
+      const left = await db.collection('controllerworkspaces').countDocuments({ _id: new mongoose.Types.ObjectId(id) });
+      if (left > 0) errors.push(`residual workspace ${id}`);
+    }
+  }
+  const keysToCheck = [...createdTracker.redisKeys];
+  createdTracker.redisKeys.clear();
+  for (const key of keysToCheck) {
+    const val = await redis().get(key).catch(() => null);
+    if (val !== null) errors.push(`residual redis ${key}`);
+  }
   if (errors.length > 0) throw new Error(`cleanupNativeTui failed: ${errors.join('; ')}`);
 }
 

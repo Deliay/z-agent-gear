@@ -13,7 +13,8 @@ vi.mock('../models/controller.js', async (importOriginal) => ({ ...(await import
 vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
 vi.mock('./harness-runtime.js', () => ({ getTuiAttachCommand: h.getTui, getHarnessRuntimeDefinition: vi.fn(async () => null) }));
-vi.mock('./session.js', () => ({ sessionService: { assertSessionWritable: vi.fn(async () => undefined), resumeForTakeover: vi.fn(async () => ({ success: true, status: 'connecting' })), mapSession: vi.fn((s: Record<string, unknown>) => ({ id: 'sess-1', ...s })) } }));
+vi.mock('./resource-scope/session-gate.js', () => ({ resolveSessionScopeForPty: vi.fn(async () => ({})) }));
+vi.mock('./session.js', () => ({ sessionService: { assertSessionWritable: vi.fn(async () => undefined), resumeForTakeover: vi.fn(async () => ({ success: true, status: 'connecting' })), addMessage: vi.fn(async () => ({})), mapSession: vi.fn((s: Record<string, unknown>) => ({ id: 'sess-1', ...s })) } }));
 
 import { terminalTakeoverService, TAKEOVER_CLEANUP_TIMEOUT_ERROR, TAKEOVER_ACTIVE_ERROR } from './terminal-takeover.js';
 import { config } from '../config/index.js';
@@ -100,6 +101,47 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
     await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'wrong', event: 'pty_exit' });
     expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('并发 begin 仅一个赢家（SET NX），失败者 session takeover is active', async () => {
+    let leaseAcquired = false;
+    h.redis.set.mockImplementation(async (_key: string, _val: string, ...args: unknown[]) => {
+      if (args.includes('NX')) {
+        if (leaseAcquired) return null;
+        leaseAcquired = true;
+      }
+      return 'OK';
+    });
+    const originalEndpoint = config.controllerApiPublicEndpoint;
+    config.controllerApiPublicEndpoint = 'http://pty.local';
+    h.redis.get.mockImplementation(async () => JSON.stringify({ success: true }));
+    h.session.findOneAndUpdate.mockReturnValue({ lean: async () => ({ ...SESSION, terminalTakeoverActive: true }) });
+    h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true }));
+    const results = await Promise.allSettled([
+      terminalTakeoverService.begin('sess-1', 'u1'),
+      terminalTakeoverService.begin('sess-1', 'u1'),
+    ]);
+    const ok = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    expect(ok).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0]!.reason?.message)).toBe(TAKEOVER_ACTIVE_ERROR);
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    config.controllerApiPublicEndpoint = originalEndpoint;
+  });
+
+  it('release CAS 单赢家与 Notice 至多一条', async () => {
+    const { sessionService } = await import('./session.js');
+    const doc = { ...SESSION, terminalTakeoverActive: false, toObject: () => ({ ...SESSION, terminalTakeoverActive: false }) };
+    h.session.findOneAndUpdate.mockResolvedValueOnce(doc).mockResolvedValueOnce(null);
+    h.redis.get.mockResolvedValue(null);
+    const first = await terminalTakeoverService.release('sess-1', { ptyId: 'sess-1:p', exitReason: 'cli_exit', resume: true, writeNotice: true });
+    const second = await terminalTakeoverService.release('sess-1', { ptyId: 'sess-1:p', exitReason: 'cli_exit', resume: true, writeNotice: true });
+    expect(first.released).toBe(true);
+    expect(second.released).toBe(false);
+    expect(sessionService.resumeForTakeover).toHaveBeenCalledTimes(1);
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(2);
   });
 
   it('end 超时保持 active 并返回 TAKEOVER_CLEANUP_TIMEOUT、不触发 resume', async () => {
