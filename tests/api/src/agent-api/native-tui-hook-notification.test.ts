@@ -140,8 +140,12 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const outbox = await waitFor(async () => db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String(todoRow._id) }), 8000, 'outbox');
     const ob = outbox as any;
     expect(ob).toBeTruthy();
-    expect(Object.keys(ob.payload?.data ?? {}).sort()).toEqual(['sessionId', 'todoId']);
-    expect(ob.payload?.data).toEqual({ sessionId, todoId: String(todoRow._id) });
+    const outboxData = ob.payload?.data ?? {};
+    expect(outboxData).toMatchObject({ sessionId, todoId: String(todoRow._id) });
+    expect(Object.entries(outboxData).filter(([, v]) => v !== null && v !== undefined).map(([k]) => k).sort()).toEqual(['sessionId', 'todoId']);
+    for (const unusedKey of ['interactionId', 'reviewId', 'workgroupId', 'memberSlug', 'automationTriggerId', 'automationRunId']) {
+      expect(outboxData[unusedKey] ?? null).toBeNull();
+    }
     expect(ob.payload?.title).toBe('终端 CLI 需要关注');
     expect(String(ob.payload?.summary ?? '').length).toBeLessThanOrEqual(200);
     expect(JSON.stringify(ob)).not.toContain('pty');

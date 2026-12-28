@@ -55,16 +55,16 @@ function setupSession(overrides: Record<string, unknown> = {}) {
   h.session.findById.mockReturnValue(lean({ controllerId: 'c1', protocolMode: 'PTY_CLI', activePtyId: 's1:p1', status: 'idling', ...overrides }));
 }
 async function seedCliStart(requestId: string, sessionId = 's1', controllerId = 'c1') {
-  await (svc as any).handleCliStart({
-    requestId, sessionId, controllerId, cwd: '/repo', command: fixture.cliStart.command.command,
+  await svc.handleCommand({
+    type: 'cli:start', requestId, sessionId, controllerId, cwd: '/repo', command: fixture.cliStart.command.command,
     hookEnvName: fixture.cliStart.command.hookEnvName, cols: 120, rows: 30,
   });
 }
 async function seedAcpSuspend(requestId: string, sessionId = 's1') {
-  await (svc as any).handleAcpSuspend(requestId, sessionId);
+  await svc.handleCommand({ type: 'acp:suspend', requestId, sessionId });
 }
 async function seedHarnessSpecs(requestId: string, controllerId = 'c1') {
-  await (svc as any).handleHarnessSpecsSync(requestId, controllerId, [fixture.harnessSpecs.acpSpec, fixture.harnessSpecs.ptyCliSpec]);
+  await svc.handleCommand({ type: 'harness:specs:sync', requestId, controllerId, specs: [fixture.harnessSpecs.acpSpec, fixture.harnessSpecs.ptyCliSpec] });
 }
 
 describe('session-command 原生 TUI pending 生命周期（公开入口与可观察结果）', () => {
@@ -179,7 +179,7 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
 
   it('handleCliStop 真实入口：下发 requestId/ptyId，ackRequired=true/false 载荷差异，成功消费后二次结果被拒', async () => {
     const socket = setupIoSocket(); setupController(); setupSession({ activePtyId: fixture.cliStop.command.ptyId });
-    await (svc as any).handleCliStop({ ...fixture.cliStop.command, controllerId: 'c1', reason: 'session_ended' });
+    await svc.handleCommand({ type: 'cli:stop', ...fixture.cliStop.command, controllerId: 'c1', reason: 'session_ended' });
     expect(socket.emit).toHaveBeenCalledWith('cli:stop', expect.objectContaining({
       sessionId: fixture.cliStop.command.sessionId, requestId: fixture.cliStop.command.requestId,
       ptyId: fixture.cliStop.command.ptyId, ackRequired: true, reason: 'session_ended',
@@ -194,7 +194,7 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
     expect(h.hook.onCliStopped).toHaveBeenCalledTimes(1);
 
     socket.emit.mockClear();
-    await (svc as any).handleCliStop({ sessionId: fixture.cliStop.command.sessionId, controllerId: 'c1', ackRequired: false });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: fixture.cliStop.command.sessionId, controllerId: 'c1', ackRequired: false });
     const noAck = socket.emit.mock.calls[0]![1] as any;
     expect(noAck).not.toHaveProperty('ackRequired');
     expect(noAck).toMatchObject({ sessionId: fixture.cliStop.command.sessionId, ptyId: fixture.cliStop.command.ptyId });
@@ -203,8 +203,8 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
   it('Promise.all 真实并发 cli:stop：后完成 requestId 覆盖 pending，迟到旧 requestId 被拒，新 requestId 成功', async () => {
     const socket = setupIoSocket(); setupController(); setupSession();
     setupSession({ activePtyId: 's1:p1' });
-    const p1 = (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
-    const p2 = (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    const p1 = svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
+    const p2 = svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
     await Promise.all([p1, p2]);
     expect(socket.emit).toHaveBeenCalledTimes(2);
     const reqOld = (socket.emit.mock.calls[0]![1] as any).requestId;
@@ -222,21 +222,21 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
     h.controller.findById.mockReturnValue(lean({ keyId: 'key-1', type: 'local' }));
     h.sessionService.getSocketId.mockResolvedValue(null);
     const socket = setupIoSocket();
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1', requestId: 'req-offline' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1', requestId: 'req-offline' });
     expect(socket.emit).not.toHaveBeenCalled();
     await svc.handleCliStopped('c1', { sessionId: 's1', requestId: 'req-offline', ptyId: 's1:p1' });
     expect(h.hook.onCliStopped).not.toHaveBeenCalled();
 
     h.controller.findById.mockReturnValue(lean(null));
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
     expect(socket.emit).not.toHaveBeenCalled();
   });
 
   it('handleCliStopped 跨控制器覆盖旧 pending：旧控制器/旧 requestId 被清理拒绝，新控制器结果被接受', async () => {
     const socket = setupIoSocket(); setupController(); setupSession();
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
     const oldSent = socket.emit.mock.calls[0]![1] as any;
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c2' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c2' });
     const newSent = socket.emit.mock.calls[1]![1] as any;
     expect(newSent.requestId).not.toBe(oldSent.requestId);
     setupSession({ controllerId: 'c1' });
@@ -251,7 +251,7 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
 
   it('cli:stopped requestId/ptyId 强制匹配；activePtyId=null 时 ptyId 必须为 null；过期 pending 被拒', async () => {
     const socket = setupIoSocket(); setupController(); setupSession();
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
     const sent = socket.emit.mock.calls[0]![1] as any;
     await svc.handleCliStopped('c1', { sessionId: 's1', requestId: 'wrong', ptyId: 's1:p1' });
     await svc.handleCliStopped('c1', { sessionId: 's1', requestId: sent.requestId, ptyId: 'p2' });
@@ -262,7 +262,7 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
     h.hook.onCliStopped.mockClear();
     socket.emit.mockClear();
     setupSession({ activePtyId: null });
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
     const sentNull = socket.emit.mock.calls[0]![1] as any;
     expect(sentNull.ptyId).toBeNull();
     await svc.handleCliStopped('c1', { sessionId: 's1', requestId: sentNull.requestId, ptyId: 's1:p1' });
@@ -273,7 +273,7 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
     h.hook.onCliStopped.mockClear(); socket.emit.mockClear();
     const now = vi.spyOn(Date, 'now');
     now.mockReturnValue(4_000_000);
-    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    await svc.handleCommand({ type: 'cli:stop', sessionId: 's1', controllerId: 'c1' });
     const sentExp = socket.emit.mock.calls[0]![1] as any;
     now.mockReturnValue(4_100_000);
     await svc.handleCliStopped('c1', { sessionId: 's1', requestId: sentExp.requestId, ptyId: null });

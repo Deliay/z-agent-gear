@@ -204,6 +204,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const db = await mongoDb();
     const beforeMsgs = await db!.collection('acpmessages').countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId) });
     const beforeQueue = await db!.collection('sessionqueuedprompts').countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId) });
+    const beforeSessions = await db!.collection('sessions').countDocuments({ userId: new mongoose.Types.ObjectId(user.userId) });
     const mutations: Array<[string, string, Record<string, unknown>]> = [
       ['sendSessionMessage', `mutation($id: ID!,$c: String!){ sendSessionMessage(sessionId:$id, content:$c) { id } }`, { id: sessionId, c: 'hi' }],
       ['enqueueSessionPrompt', `mutation($id: ID!,$c: String!){ enqueueSessionPrompt(sessionId:$id, content:$c) { id } }`, { id: sessionId, c: 'hi' }],
@@ -215,15 +216,18 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
       ['handoffSession', `mutation($id: ID!){ handoffSession(input:{sourceSessionId:$id, targetAcpServerType:"opencode"}) { session { id } } }`, { id: sessionId }],
       ['cancelGeneration', `mutation($id: ID!){ cancelGeneration(sessionId:$id) }`, { id: sessionId }],
       ['createSessionPtyToken', `mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token } }`, { id: sessionId }],
+      ['updateQueuedPrompt', `mutation($id: ID!){ updateQueuedPrompt(sessionId:$id, queuedPromptId:"000000000000000000000000", content:"x") { id } }`, { id: sessionId }],
+      ['removeQueuedPrompt', `mutation($id: ID!){ removeQueuedPrompt(sessionId:$id, queuedPromptId:"000000000000000000000000") }`, { id: sessionId }],
+      ['dispatchQueuedPrompt', `mutation($id: ID!){ dispatchQueuedPrompt(sessionId:$id) { id } }`, { id: sessionId }],
+      ['revertSessionToCheckpoint', `mutation($id: ID!){ revertSessionToCheckpoint(sessionId:$id, checkpointId:"000000000000000000000000", mode:CODE_ONLY) { preRevertCheckpointId } }`, { id: sessionId }],
+      ['undoCheckpointRevert', `mutation($id: ID!){ undoCheckpointRevert(sessionId:$id, preRevertCheckpointId:"000000000000000000000000") }`, { id: sessionId }],
     ];
     for (const [name, query, variables] of mutations) {
       const res = await gql<any>(query, variables, user.token);
       expect(res.errors?.[0]?.message, `${name} should be locked`).toBe('session takeover is active');
       expect(res.errors?.[0]?.extensions?.code ?? 'BAD_USER_INPUT', `${name} not internal`).not.toBe('INTERNAL_SERVER_ERROR');
     }
-    // 队列不存在项/回滚检查同样锁定或零副作用
-    const updateQ = await gql<any>(`mutation($id: ID!){ updateQueuedPrompt(sessionId:$id, queuedPromptId:"000000000000000000000000", content:"x") { id } }`, { id: sessionId }, user.token);
-    expect(updateQ.errors?.length).toBeGreaterThan(0);
+    expect(await db!.collection('sessions').countDocuments({ userId: new mongoose.Types.ObjectId(user.userId) })).toBe(beforeSessions);
     expect(await db!.collection('acpmessages').countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId) })).toBe(beforeMsgs);
     expect(await db!.collection('sessionqueuedprompts').countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId) })).toBe(beforeQueue);
     expect(fx.events.filter((e) => ['acp:start', 'acp:resume', 'acp:set-mode', 'acp:set-model', 'acp:prompt'].includes(e.name)).length).toBe(1); // only initial acp:start
@@ -263,10 +267,10 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const meta = typeof notices[0]!.metadata === 'string' ? JSON.parse(notices[0]!.metadata) : notices[0]!.metadata;
     expect(notices[0]).toMatchObject({ direction: 'output', type: 'notice', subagentId: null });
     expect(content.description).toContain('终端接管已结束');
-    expect(content.description).toContain('cli_exit');
+    expect(content.description).toContain('user_close');
     expect(content.description).toContain('对话已恢复');
     expect(content.body ?? '').not.toContain('pty');
-    expect(meta).toMatchObject({ source: 'terminal_takeover', ptyId: ptyToken.ptyId, exitReason: 'cli_exit', resumed: true });
+    expect(meta).toMatchObject({ source: 'terminal_takeover', ptyId: ptyToken.ptyId, exitReason: 'user_close', resumed: true });
     const end2 = await gql<any>(`mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success resumed error } }`, { id: sessionId }, user.token);
     expect(end2.data.endSessionTerminalTakeover).toMatchObject({ success: false, resumed: false, error: null });
     expect(fx.events.filter((e) => e.name === 'acp:resume')).toHaveLength(1);
@@ -282,9 +286,12 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const ptyToken = begun.data.beginSessionTerminalTakeover.ptyToken;
     const pty = await openPtySocket(ptyToken.token); trackPtySocket(pty);
     pty.open(ptyToken.ptyId); await pty.waitEvent('pty:started');
+    const expectedTimeoutMs = Number(process.env.TAKEOVER_CLEANUP_TIMEOUT_MS || 8000);
     const startedAt = Date.now();
     const res = await gql<any>(`mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success resumed error } }`, { id: sessionId }, user.token);
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1000);
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(Math.max(500, expectedTimeoutMs - 1500));
+    expect(elapsed).toBeLessThan(expectedTimeoutMs + 5000);
     expect(res.data.endSessionTerminalTakeover).toMatchObject({ success: false, resumed: false, error: 'TAKEOVER_CLEANUP_TIMEOUT' });
     const lease = await readRedisJson(`session:takeover:${sessionId}`);
     expect(lease).not.toBeNull();

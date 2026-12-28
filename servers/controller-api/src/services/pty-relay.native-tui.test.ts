@@ -149,7 +149,6 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     relay.handleControllerEvent(fixture.ptyClose.serverCloseCommand.controllerId, 'pty:exit', { ptyId: cliPtyId, exitCode: 0, reason: 'cli_exit' });
     await new Promise((r) => setTimeout(r, 0));
     expect(publishMock).not.toHaveBeenCalled();
-    expect(fixture.cliStop.result.requestId).toBe(fixture.cliStop.command.requestId);
   });
 
   it('handleControllerOffline 对无 binding PTY_CLI 会话调用 onControllerOffline 收敛并清 bind', async () => {

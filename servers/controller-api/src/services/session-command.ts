@@ -200,6 +200,11 @@ export class SessionCommandService {
     this.subscribe();
   }
 
+  /** 公共命令入口（与 Redis 订阅回调共用 dispatchCommand；供上游/合约测试按公开签名下发命令）。 */
+  async handleCommand(command: Record<string, unknown>): Promise<void> {
+    await this.dispatchCommand(command as unknown as SessionCommandPayload);
+  }
+
   private enqueueSessionLifecycle(sessionId: string, task: () => Promise<void>): Promise<void> {
     const prev = this.sessionLifecycleChains.get(sessionId) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(task);

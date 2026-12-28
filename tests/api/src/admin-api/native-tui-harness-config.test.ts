@@ -118,5 +118,12 @@ describe('API-NTUI1~4 管理端 Harness/Workload 配置与目录', () => {
     expect(hiddenRes.data.acpCapabilities.some((c: any) => c.type === hidden.harnessKey)).toBe(false);
     const createHidden = await gql<any>(`mutation($input: CreateSessionInput!) { createSession(input: $input) { session { id } } }`, { input: { controllerId: fx.controllerId, acpServerType: hidden.harnessKey, workingDirectoryId: fx.workspaceId } }, user.token);
     expect(createHidden.errors?.[0]?.message).toMatch(/unsupported harness type|harness is not available/);
+    // ctrlNoTui：旧版/关闭能力控制器 tuiAttachAvailable=false
+    const noTui = await createNativeTuiFakeControllerWithWorkspace(user.token, { omitPtyFeatures: true });
+    trackNativeTuiFakeController(noTui);
+    const noTuiCaps = await gql<any>(`query($id: ID!) { acpCapabilities(controllerId: $id) { type tuiAttachAvailable } }`, { id: noTui.controllerId }, user.token);
+    expect(noTuiCaps.data.acpCapabilities.every((c: any) => c.tuiAttachAvailable === false)).toBe(true);
+    const ctrls = await gql<any>(`query { controllers { id ptyAvailable ptyFeatures { tuiAttach ptyCliHook } } }`, undefined, user.token);
+    expect(ctrls.data.controllers.find((c: any) => c.id === noTui.controllerId)?.ptyFeatures).toEqual({ tuiAttach: false, ptyCliHook: false });
   });
 });

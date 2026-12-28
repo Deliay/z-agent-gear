@@ -4,7 +4,7 @@ import {
   adminGql, ensureAdminLogin, gql, createFreshUser, createNativeTuiFakeControllerWithWorkspace,
   createPtyCliHarnessWorkload, createPtyCliSession, createIdleAcpSession, trackNativeTuiFakeController,
   cleanupNativeTui, openPtySocket, trackPtySocket, mongoDb, waitFor, readRedisJson,
-  assertRedisKeyMissing, agentApiBaseUrl, trackSession,
+  assertRedisKeyMissing, agentApiBaseUrl, trackSession, trackCleanup,
 } from './native-tui-support.js';
 import { openUserStream } from '../support/user-stream.js';
 
@@ -65,6 +65,16 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     trackNativeTuiFakeController(noPtyFx);
     const noPty = await gql<any>(`mutation($input: CreateSessionInput!){ createSession(input:$input) { session { id } } }`, { input: { controllerId: noPtyFx.controllerId, acpServerType: harnessKey, workingDirectoryId: noPtyFx.workspaceId } }, user.token);
     expect(noPty.errors?.[0]?.message).toBe('pty is not available on controller');
+    const legacyFx = await createNativeTuiFakeControllerWithWorkspace(user.token, { omitPtyFeatures: true });
+    trackNativeTuiFakeController(legacyFx);
+    const legacyCreate = await gql<any>(`mutation($input: CreateSessionInput!){ createSession(input:$input) { session { id } } }`, { input: { controllerId: legacyFx.controllerId, acpServerType: harnessKey, workingDirectoryId: legacyFx.workspaceId } }, user.token);
+    expect(legacyCreate.errors?.[0]?.message).toBe('pty cli hook is not supported by controller');
+    expect(legacyFx.received['cli:start']?.length ?? 0).toBe(0);
+    const hidden = await createPtyCliHarnessWorkload(adminToken, { visibility: 'HIDDEN', visibleTenantIds: [] });
+    trackCleanup(hidden.cleanup);
+    const hiddenCreate = await gql<any>(`mutation($input: CreateSessionInput!){ createSession(input:$input) { session { id } } }`, { input: { controllerId: fx.controllerId, acpServerType: hidden.harnessKey, workingDirectoryId: fx.workspaceId } }, user.token);
+    expect(hiddenCreate.errors?.[0]?.message).toMatch(/unsupported harness type|harness is not available/);
+    expect(await before.countDocuments({ userId: new mongoose.Types.ObjectId(user.userId) })).toBe(countBefore);
   });
 
   it('API-NTUI19 cli:start:result 成功原子收敛、statusSeq/SSE/GraphQL 投影、令牌 claims 全字段且无 acpmessages', async () => {
@@ -307,13 +317,18 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     const oldTok = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token } }`, { id: s1.sessionId }, user.token);
     expect(oldTok.errors?.[0]?.message).toBe('cli session is not running');
 
-    // 异常退出带 error
+    // 异常退出：error 的观察面为 session:status SSE 事件（Session 无 error 持久字段）
     const s2 = await createPtyCliSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });
     const p2 = await activePty(s2.sessionId);
-    fx.emitPtyExit(p2, { exitCode: 1, reason: 'cli_exit' });
-    await waitFor(async () => (await sessionDoc(s2.sessionId))?.status === 'ended', 8000, 'abnormal exit ended');
-    expect((await sessionDoc(s2.sessionId))?.error).toMatch(/exit code 1/);
+    const errorStream = await openUserStream(agentApiBaseUrl(), user.token);
+    try {
+      fx.emitPtyExit(p2, { exitCode: 1, reason: 'cli_exit' });
+      const errorEvent = await errorStream.next((e) => JSON.stringify(e).includes(s2.sessionId) && JSON.stringify(e).includes('exit code 1'), 8000);
+      expect(JSON.stringify(errorEvent)).toContain('exit code 1');
+      await waitFor(async () => (await sessionDoc(s2.sessionId))?.status === 'ended', 8000, 'abnormal exit ended');
+    } finally { errorStream.close(); }
     expect((await sessionDoc(s2.sessionId))?.activePtyId).toBeNull();
+    expect((await sessionDoc(s2.sessionId))?.error ?? null).toBeNull();
 
     // close/delete 触发 cli:stop 并清理
     const s3 = await createPtyCliSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });

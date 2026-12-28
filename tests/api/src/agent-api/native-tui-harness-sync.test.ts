@@ -20,8 +20,8 @@ describe('API-NTUI5~6 Harness 目录同步与能力缓存双层失效', () => {
     await waitFor(async () => (fx.received['harness:specs'] ?? []).some((p) => p.specs?.some((s: any) => s.key === wl.harnessKey)), 12000, 'harness:specs after save');
     const last = fx.received['harness:specs']!.at(-1);
     expect(last.harnessTypes).toEqual(last.specs.map((s: any) => s.key));
-    expect(last.harnessTypes).not.toContain('claude_code');
-    expect(last.harnessTypes).not.toContain('kimi_code');
+    for (const key of ['opencode', 'kimi_code', 'deepseek_harness']) expect(last.harnessTypes).toContain(key);
+    for (const key of ['claude_code', 'codex', 'github_copilot', 'gemini_cli', 'mimo_code']) expect(last.harnessTypes).not.toContain(key);
     const customSpec = last.specs.find((s: any) => s.key === wl.harnessKey);
     expect(customSpec).toMatchObject({ key: wl.harnessKey, protocolMode: 'PTY_CLI', ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'], hookEnvName: 'MY_CLI_HOOK', tuiAttachCommand: [], command: '', args: [] });
     expect(last.specs.some((s: any) => s.key === 'opencode')).toBe(true);
