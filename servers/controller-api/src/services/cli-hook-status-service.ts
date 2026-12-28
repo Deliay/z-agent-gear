@@ -120,12 +120,21 @@ export class CliHookStatusService {
       targetStatus !== currentStatus ||
       nextAttention !== currentAttention ||
       nextMessage !== currentMessage;
+    const sequenceGuard = {
+      $or: [
+        { cliAttentionSeq: { $exists: false } },
+        { cliAttentionSeq: null },
+        { cliAttentionSeq: { $lt: payload.seq } },
+      ],
+    };
     if (!stateChanged) {
-      // 同态重复：仅同步最大已接受 seq（不发布事件、不写状态/待办）
-      await Session.updateOne(
-        { _id: sessionId, cliAttentionSeq: { $lt: payload.seq } },
+      // 同态重复：仅同步最大已接受 seq（不发布事件、不写状态/待办）；CAS 未命中按冲突拒绝
+      const result = (await Session.updateOne(
+        { _id: sessionId, ...sequenceGuard },
         { $set: { cliAttentionSeq: payload.seq } },
-      );
+      )) as { matchedCount?: number; modifiedCount?: number } | null | undefined;
+      const matched = typeof result?.matchedCount === 'number' ? result.matchedCount : result?.modifiedCount;
+      if (!matched) return this.reject('cas_conflict', sessionId);
       return { accepted: true, reason: 'duplicate_noop' };
     }
 
@@ -139,6 +148,7 @@ export class CliHookStatusService {
       activePtyId: ptyId,
       status: currentStatus,
       cliAttentionActive: currentAttention,
+      ...sequenceGuard,
     };
     const updated = await Session.findOneAndUpdate(
       filter,
@@ -190,6 +200,7 @@ export class CliHookStatusService {
           activePtyId: input.ptyId,
           cliAttentionActive: false,
           cliAttentionMessage: null,
+          cliAttentionSeq: 0,
         },
         $inc: { statusSeq: 1 },
       },

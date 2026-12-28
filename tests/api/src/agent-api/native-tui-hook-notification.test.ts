@@ -56,11 +56,14 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(attn).toMatchObject({ status: 'running', cliAttentionActive: true, cliAttentionMessage: '请确认是否继续', cliAttentionSeq: 2, protocolMode: 'PTY_CLI' });
     expect(attn.statusSeq).toBeGreaterThan(seqRunning);
     const seqAttn = attn.statusSeq;
-    const todoCount = await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) });
-    expect(todoCount).toBe(1);
+    const todo2 = await waitFor(async () => await db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId), 'cliAttentionData.attentionSeq': 2 }), 8000, 'attention seq2 todo');
+    expect(todo2).toBeTruthy();
+    const outbox2 = await waitFor(async () => await db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String((todo2 as any)._id) }), 8000, 'attention seq2 outbox');
+    expect(outbox2).toBeTruthy();
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 3 });
-    await sleep(200);
+    await sleep(250);
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
     expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqAttn);
     fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
@@ -70,6 +73,12 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     }, 5000, 'left attention');
     expect(left).toMatchObject({ status: 'idling', cliAttentionActive: false, cliAttentionMessage: null });
     expect(left.statusSeq).toBeGreaterThan(seqAttn);
+    const resolved2 = await waitFor(async () => {
+      const row = await db!.collection('todoitems').findOne({ _id: (todo2 as any)._id });
+      return row?.resolution === 'accepted' ? row : null;
+    }, 8000, 'attention seq2 resolved');
+    expect((resolved2 as any)?.resolvedAt).toBeTruthy();
+    expect(await db!.collection('notificationoutbox').countDocuments({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.sessionId': sessionId })).toBe(1);
   });
 
   it('API-NTUI27 非法/乱序/重复/旧 ptyId/缺能力位/非字符串 message/控制字符/ended 矩阵拒绝且零副作用', async () => {

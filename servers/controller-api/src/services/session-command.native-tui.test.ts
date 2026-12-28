@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   sessionService: { getSocketId: vi.fn() },
   hook: { onCliStartSuccess: vi.fn(), onCliStartFailed: vi.fn(), onCliStopped: vi.fn(), onPtyTerminated: vi.fn(), onControllerOffline: vi.fn() },
   detector: { invalidateCache: vi.fn() },
+  warn: vi.fn(),
 }));
 vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
@@ -34,7 +35,7 @@ vi.mock('./workflow-templates-service.js', () => ({ workflowTemplatesService: {}
 vi.mock('./knowledge-bases-service.js', () => ({ knowledgeBasesService: {} }));
 vi.mock('./acp-auth-service.js', () => ({ acpAuthService: {} }));
 vi.mock('./terminal-payload.js', () => ({ isValidTerminalCancelCommand: () => false }));
-vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) } }));
+vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ info: vi.fn(), warn: h.warn, error: vi.fn() }) } }));
 import { SessionCommandService } from './session-command.js';
 
 const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
@@ -86,13 +87,27 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
 
   it('handleCommand 拒绝 malformed/null 与空 type，不产生任何 Redis/emit/收敛副作用', async () => {
     const socket = setupIoSocket(); setupController(); setupSession();
-    for (const bad of [null, undefined, {}, { type: '' }, { type: '   ' }, 'cli:stop', 42] as unknown[]) {
+    for (const bad of [
+      null, undefined, {}, { type: '' }, { type: '   ' }, 'cli:stop', 42,
+      { type: 'cli:stop', sessionId: {} }, { type: 'cli:start', requestId: 123, secret: 'TOPSECRET' },
+      { type: 'pty:close', ackIfMissing: 'true' }, { type: 'cli:start', command: ['ok', 1] },
+      { type: 'cli:start', hookEnvName: 42 }, { type: 'cli:start', cols: 1.5 }, { type: 'cli:start', rows: -1 },
+      { type: 'harness:specs:sync', specs: 'bad' }, { type: 'cli:start', resourceScopeId: {} },
+      { type: 'cli:start', hookEnvName: 123, secret: 'TOPSECRET' },
+    ] as unknown[]) {
+      h.warn.mockClear();
       await expect(svc.handleCommand(bad as never)).resolves.toBeUndefined();
+      expect(h.warn).toHaveBeenCalled();
+      expect(JSON.stringify(h.warn.mock.calls)).not.toContain('TOPSECRET');
+      expect(h.warn.mock.calls[0]![0]).toMatchObject({ reason: expect.any(String) });
     }
     expect(socket.emit).not.toHaveBeenCalled();
     expect(h.redis.set).not.toHaveBeenCalled();
     expect(h.hook.onCliStopped).not.toHaveBeenCalled();
     expect(h.hook.onCliStartSuccess).not.toHaveBeenCalled();
+    // 合法载荷不被校验误拒
+    await svc.handleCommand({ type: 'cli:start', requestId: 'r1', sessionId: 's1', controllerId: 'c1', hookEnvName: null, cols: 120, rows: 30, resourceScopeId: 'scope', command: ['fake-cli'] });
+    expect(socket.emit).toHaveBeenCalledWith('cli:start', expect.objectContaining({ requestId: 'r1', hookEnvName: null, cols: 120, rows: 30, resourceScopeId: 'scope' }));
   });
 
   it('acp:suspend 结果经公开入口：跨控制器/TTL 过期拒绝，匹配后写结果键并清理 pending', async () => {

@@ -58,4 +58,64 @@ describe('cli-hook-status-service', () => {
     expect(h.publish).not.toHaveBeenCalled();
     expect(sanitizeCliAttentionMessage('a\u0007b'.repeat(300))!.length).toBeLessThanOrEqual(500);
   });
+
+  it('并发 needs_attention(seq4/seq5)：CAS filter 含 cliAttentionSeq 单调守卫，旧 seq 后写被拒、不回退/不多发事件', async () => {
+    const stored: Record<string, any> = {
+      ...baseSession, status: 'running', cliAttentionActive: true,
+      cliAttentionMessage: 'old', cliAttentionSeq: 3, statusSeq: 10,
+    };
+    h.session.findById.mockImplementation(() => lean({ ...stored }));
+    let statusSeq = 10;
+    h.session.findOneAndUpdate.mockImplementation((filter: Record<string, any>, update: Record<string, any>) => ({
+      lean: async () => {
+        const seq = update.$set.cliAttentionSeq as number;
+        const guard = (filter.$or ?? []).find((entry: any) => entry?.cliAttentionSeq?.$lt !== undefined)?.cliAttentionSeq?.$lt;
+        await new Promise((resolve) => setTimeout(resolve, seq === 4 ? 30 : 5));
+        // 真实 Mongo CAS：旧代码若无 cliAttentionSeq 守卫，seq4 会覆盖 seq5
+        if (guard !== undefined && !(stored.cliAttentionSeq < guard)) return null;
+        stored.cliAttentionMessage = update.$set.cliAttentionMessage;
+        stored.cliAttentionSeq = update.$set.cliAttentionSeq;
+        statusSeq += 1;
+        return { ...stored, statusSeq };
+      },
+    }));
+    const results = await Promise.all([
+      cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'needs_attention', message: 'm4', seq: 4 }),
+      cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'needs_attention', message: 'm5', seq: 5 }),
+    ]);
+    expect(results.filter((r) => r.accepted)).toHaveLength(1);
+    expect(results.find((r) => r.accepted)?.statusSeq).toBe(11);
+    expect(stored.cliAttentionSeq).toBe(5);
+    expect(stored.cliAttentionMessage).toBe('m5');
+    expect(h.publish).toHaveBeenCalledTimes(1);
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({
+      cliAttention: { seq: 5, message: 'm5' },
+    }));
+    const calledFilter = h.session.findOneAndUpdate.mock.calls.find((c: any[]) => c[1].$set.cliAttentionSeq === 5)?.[0] as Record<string, any>;
+    expect(calledFilter.$or).toEqual(expect.arrayContaining([
+      { cliAttentionSeq: { $exists: false } },
+      { cliAttentionSeq: null },
+      { cliAttentionSeq: { $lt: 5 } },
+    ]));
+  });
+
+  it('duplicate_noop CAS 未命中（matchedCount=0）返回 cas_conflict 且不发布', async () => {
+    h.session.findById.mockReturnValue(lean({ ...baseSession, status: 'running', cliAttentionActive: false, cliAttentionMessage: null, cliAttentionSeq: 1 }));
+    h.session.updateOne.mockResolvedValue({ matchedCount: 0, modifiedCount: 0 });
+    const r = await cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'running', seq: 2 });
+    expect(r).toEqual({ accepted: false, reason: 'cas_conflict' });
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
+  it('onCliStartSuccess（resume/新绑定）原子重置 cliAttentionSeq=0，随后 seq1 可被接受', async () => {
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'idling', activePtyId: 's1:p2', cliAttentionSeq: 0, statusSeq: 20 }));
+    await cliHookStatusService.onCliStartSuccess({ sessionId: 's1', ptyId: 's1:p2' });
+    const update = h.session.findOneAndUpdate.mock.calls[0]![1] as Record<string, any>;
+    expect(update.$set).toMatchObject({ status: 'idling', activePtyId: 's1:p2', cliAttentionActive: false, cliAttentionMessage: null, cliAttentionSeq: 0 });
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ status: 'idling', protocolMode: 'PTY_CLI' }));
+    h.session.findById.mockReturnValue(lean({ ...baseSession, status: 'idling', activePtyId: 's1:p2', cliAttentionSeq: 0 }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'running', activePtyId: 's1:p2', cliAttentionSeq: 1, statusSeq: 21 }));
+    const accepted = await cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p2', status: 'running', seq: 1 });
+    expect(accepted.accepted).toBe(true);
+  });
 });

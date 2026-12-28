@@ -200,10 +200,45 @@ export class SessionCommandService {
     this.subscribe();
   }
 
-  /** 公共命令入口（与 Redis 订阅回调共用 dispatchCommand；类型约束 + 最小运行时校验）。 */
+  /** 公共命令入口（Redis 订阅与内部测试共用；类型约束 + 可选字段运行时校验）。 */
   async handleCommand(command: SessionCommandPayload): Promise<void> {
     if (!command || typeof command !== 'object' || typeof command.type !== 'string' || command.type.trim() === '') {
-      this.logger.warn({ op: 'handleCommand' }, 'invalid session command ignored');
+      this.logger.warn({ op: 'handleCommand', reason: 'invalid_command' }, 'invalid session command ignored');
+      return;
+    }
+    const record: Record<string, unknown> = { ...command };
+    const stringKeys = ['requestId', 'sessionId', 'controllerId', 'ptyId', 'reason', 'launchMode', 'cwd', 'externalSessionId', 'resourceScopeId'] as const;
+    for (const key of stringKeys) {
+      const value = record[key];
+      if (value !== undefined && typeof value !== 'string') {
+        this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'invalid_field_type' }, 'invalid session command field ignored');
+        return;
+      }
+    }
+    if (record.hookEnvName !== undefined && record.hookEnvName !== null && typeof record.hookEnvName !== 'string') {
+      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'hookEnvName', reason: 'invalid_field_type' }, 'invalid session command field ignored');
+      return;
+    }
+    for (const key of ['ackRequired', 'ackIfMissing'] as const) {
+      const value = record[key];
+      if (value !== undefined && typeof value !== 'boolean') {
+        this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'invalid_field_type' }, 'invalid session command field ignored');
+        return;
+      }
+    }
+    for (const key of ['cols', 'rows'] as const) {
+      const value = record[key];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value <= 0)) {
+        this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'invalid_dimension' }, 'invalid session command field ignored');
+        return;
+      }
+    }
+    if (record.specs !== undefined && !Array.isArray(record.specs)) {
+      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'invalid_field_type' }, 'invalid session command field ignored');
+      return;
+    }
+    if (command.command !== undefined && (!Array.isArray(command.command) || !command.command.every((item) => typeof item === 'string'))) {
+      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'command', reason: 'invalid_field_type' }, 'invalid session command field ignored');
       return;
     }
     await this.dispatchCommand(command);
@@ -259,7 +294,7 @@ export class SessionCommandService {
             async () => {
               await runWithLogContext(
                 { sessionId: command.sessionId, controllerId: command.controllerId },
-                () => this.dispatchCommand(command),
+                () => this.handleCommand(command),
               );
             },
             { parent },
