@@ -2071,7 +2071,15 @@ export class SessionService {
       fence?: SessionCommandFence;
     },
   ): Promise<boolean> {
-    return this.sessionCommandMutex.runExclusive(id, () => this.closeLocked(id, userId, opts));
+    const outcome = await this.sessionCommandMutex.runExclusive(id, () =>
+      this.closeLocked(id, userId, opts),
+    );
+    // 会话结束回调会进入工作流编排器并等待 nodeSessionGate；必须在释放 sessionCommandMutex 后执行，
+    // 否则与自动重试管线（nodeSessionGate → sessionCommandMutex）形成锁序环死锁。
+    if (outcome.closed && outcome.shouldInvokeEndedCallback) {
+      await this.sessionEndedCallback?.(id);
+    }
+    return outcome.closed;
   }
 
   private async closeLocked(
@@ -2084,9 +2092,11 @@ export class SessionService {
       markControlledStop?: boolean;
       fence?: SessionCommandFence;
     },
-  ): Promise<boolean> {
+  ): Promise<{ closed: boolean; shouldInvokeEndedCallback: boolean }> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
+      return { closed: false, shouldInvokeEndedCallback: false };
+    }
     const admission = await this.admitSessionCommand({
       fence: opts?.fence,
       action: 'close',
@@ -2123,7 +2133,7 @@ export class SessionService {
         });
         await publish('session:status', { sessionId: id, status: 'ended' }).catch(() => undefined);
       }
-      return Boolean(updated);
+      return { closed: Boolean(updated), shouldInvokeEndedCallback: false };
     }
 
     const wasActive =
@@ -2174,13 +2184,11 @@ export class SessionService {
           );
         }
       }
-      // 工作流兜底检查：受控关闭（节点完成/重启/复工）不触发
-      if (!opts?.suppressFallback) {
-        await this.sessionEndedCallback?.(id);
-      }
-      return true;
+      // 工作流兜底检查标记：受控关闭（节点完成/重启/复工）不触发；
+      // 实际回调在 close() 释放 sessionCommandMutex 后执行（保持 nodeSessionGate → sessionCommandMutex 锁序）
+      return { closed: true, shouldInvokeEndedCallback: !opts?.suppressFallback };
     }
-    return false;
+    return { closed: false, shouldInvokeEndedCallback: false };
   }
 
   /**

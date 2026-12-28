@@ -2802,6 +2802,97 @@ describe('SessionService', () => {
 
       expect(callback).toHaveBeenCalledWith('sess-1');
     });
+
+    it('close 回调在 sessionCommandMutex 释放后执行：nodeSessionGate 持有时并发 close/retry 可收敛，回调内同会话命令不重入', async () => {
+      const { nodeSessionGate } = await import('./workflow/node-session-gate.js');
+      const INSTANCE_ID = 'deadlock-instance';
+      const NODE_ID = 'deadlock-node';
+      const withTimeout = async <T,>(promise: Promise<T>, label: string, ms = 2000): Promise<T> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error(`timeout: ${label}`)), ms);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(
+          mockSessionDoc({ status: 'running', workflowInstanceId: oid('inst-deadlock') }),
+        ),
+      } as never);
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+        mockSessionDoc({ status: 'ended', workflowInstanceId: oid('inst-deadlock') }) as never,
+      );
+
+      let holderEnteredResolve!: () => void;
+      const holderEntered = new Promise<void>((resolve) => {
+        holderEnteredResolve = resolve;
+      });
+      let callbackReachedNodeGateResolve!: () => void;
+      const callbackReachedNodeGate = new Promise<void>((resolve) => {
+        callbackReachedNodeGateResolve = resolve;
+      });
+      let innerCloseResolve!: () => void;
+      const innerCloseDone = new Promise<void>((resolve) => {
+        innerCloseResolve = resolve;
+      });
+      let retryCloseResolve!: () => void;
+      const retryCloseDone = new Promise<void>((resolve) => {
+        retryCloseResolve = resolve;
+      });
+      let callbackStarted = false;
+      let callbackDone = false;
+      let nodeGateAcquiredInCallback = false;
+      let innerCloseResult: boolean | undefined;
+      let retryCloseResult: boolean | undefined;
+
+      const callback = async (id: string): Promise<void> => {
+        callbackStarted = true;
+        // 同会话命令：若回调仍在 sessionCommandMutex 内会触发 KeyedMutex re-entrant/自锁
+        innerCloseResult = await sessionService.close(id, 'user-1', { suppressFallback: true });
+        innerCloseResolve();
+        callbackReachedNodeGateResolve();
+        await nodeSessionGate.runExclusive(INSTANCE_ID, NODE_ID, async () => {
+          nodeGateAcquiredInCallback = true;
+        });
+        callbackDone = true;
+      };
+      sessionService.onSessionEnded(callback);
+
+      // 可控任务持有目标节点 nodeSessionGate（模拟自动重试 pre-resume/addMessage 临界区）
+      const holderPromise = nodeSessionGate.runExclusive(INSTANCE_ID, NODE_ID, async () => {
+        holderEnteredResolve();
+        // 等回调真正抵达 nodeSessionGate 等待后再发起同会话 close（旧锁序会在此形成环）
+        await withTimeout(callbackReachedNodeGate, 'callback reached node gate');
+        retryCloseResult = await sessionService.close('sess-1', 'user-1', { suppressFallback: true });
+        retryCloseResolve();
+      });
+
+      try {
+        await withTimeout(holderEntered, 'holder entered node gate');
+        expect(nodeSessionGate.isHeld(INSTANCE_ID, NODE_ID)).toBe(true);
+        const outerClosePromise = sessionService.close('sess-1', 'user-1');
+        await withTimeout(innerCloseDone, 'same-session Command inside callback');
+        expect(callbackStarted).toBe(true);
+        expect(innerCloseResult).toBe(true);
+        // 回调虽阻塞等待 nodeSessionGate，但 sessionCommandMutex 已释放，持闸门的重试 close 可完成
+        await withTimeout(retryCloseDone, 'retry close while holding node gate');
+        expect(retryCloseResult).toBe(true);
+        await withTimeout(holderPromise, 'holder released node gate');
+        await expect(withTimeout(outerClosePromise, 'outer close converged')).resolves.toBe(true);
+        expect(nodeGateAcquiredInCallback).toBe(true);
+        expect(callbackDone).toBe(true);
+        expect(nodeSessionGate.isHeld(INSTANCE_ID, NODE_ID)).toBe(false);
+      } finally {
+        callbackReachedNodeGateResolve();
+        sessionService.onSessionEnded(vi.fn());
+      }
+    });
   });
 
   describe('onSessionRemoved callback', () => {
