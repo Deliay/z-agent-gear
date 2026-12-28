@@ -831,13 +831,19 @@ export class TerminalTakeoverService {
       const sessionId = String(session._id);
       const workspace = await resolveSessionWorkspaceByDoc(session as unknown as Record<string, unknown>).catch(() => null);
       if (workspace === null) {
-        await this.release(sessionId, {
+        const result = await this.release(sessionId, {
           ptyId: String(session.terminalTakeoverPtyId ?? '') || null,
           exitReason: 'workspace_inaccessible',
           resume: false,
           writeNotice: false,
-        }).catch(() => undefined);
-        processed += 1;
+        }).catch((err) => {
+          logger.warn(
+            { component: 'terminal-takeover', sessionId, err },
+            'sweep workspace-inaccessible release failed',
+          );
+          return null;
+        });
+        if (result?.released) processed += 1;
         continue;
       }
       try {
