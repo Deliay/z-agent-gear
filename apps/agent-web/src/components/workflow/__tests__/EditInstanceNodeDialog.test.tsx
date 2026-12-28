@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import EditInstanceNodeDialog from '../EditInstanceNodeDialog'
 import type { WorkflowNodeData } from '@/graphql/workflow'
 
@@ -154,6 +155,50 @@ describe('EditInstanceNodeDialog 会话行为区（T-SB-WEB4）', () => {
     )
 
     expect(screen.queryByTestId('session-behavior-fields')).not.toBeInTheDocument()
+  })
+
+  it('重启成功时关闭弹窗并提示成功（既有成功路径）', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <EditInstanceNodeDialog
+        open
+        onOpenChange={onOpenChange}
+        instanceId="inst-1"
+        node={makeNode({ status: 'RUNNING' })}
+        controllerId="ctrl-1"
+        availableServerTypes={['opencode']}
+        restartMode
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '确认重启' }))
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(toast.success).toHaveBeenCalledWith('节点「AI执行」已重启')
+  })
+
+  it('重启失败（阶段二新会话启动失败抛错）时弹窗保持打开并展示错误，不提示成功', async () => {
+    mockRestartNode.mockRejectedValueOnce(new Error('节点会话启动失败'))
+    const onOpenChange = vi.fn()
+    render(
+      <EditInstanceNodeDialog
+        open
+        onOpenChange={onOpenChange}
+        instanceId="inst-1"
+        node={makeNode({ status: 'RETRY_FAILED' })}
+        controllerId="ctrl-1"
+        availableServerTypes={['opencode']}
+        restartMode
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '确认重启' }))
+
+    expect(await screen.findByText('节点会话启动失败')).toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    const submit = screen.getByRole('button', { name: '确认重启' })
+    expect(submit).toBeEnabled()
   })
 })
 
