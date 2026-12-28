@@ -245,7 +245,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     // resume 全流程：真实 resumeSession -> 新 pty/activePtyId 清空旧值 -> 旧 pty Hook 拒绝 -> 新 pty seq1 端到端
     const resume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: sessionId }, user.token);
     expect(resume.errors).toBeUndefined();
-    expect(resume.data.resumeSession).toMatchObject({ success: true, status: 'idling' });
+    expect(resume.data.resumeSession).toMatchObject({ success: true, status: 'connecting' });
     const resumedDoc = await waitFor(async () => {
       const row = await db!.collection('sessions').findOne({ _id: sessionObjectId });
       return row?.status === 'idling' && typeof row?.activePtyId === 'string' && row.activePtyId !== ptyId ? row : null;
