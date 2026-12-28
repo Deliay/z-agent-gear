@@ -20,6 +20,8 @@ afterAll(async () => {
   await cleanupNativeTui();
 });
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 describe('API-NTUI30~32 隔离、降级与配置兼容回归', () => {
   it('API-NTUI30 多租户/归属隔离、管理员守卫与内部端点鉴权', async () => {
     const userA = await createFreshUser();

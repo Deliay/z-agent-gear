@@ -41,6 +41,8 @@ async function sessionDoc(id: string) {
   return db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(id) });
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
   it('API-NTUI7 黄金路径：租约/CAS/suspend 顺序/令牌 claims/命令不外泄', async () => {
     const user = await createFreshUser();
@@ -331,7 +333,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
       await assertRedisKeyMissing(`pty:bind:${ptyToken.ptyId}`);
       if (scenario === 'disconnect') expect(fx.received['pty:close']?.length ?? 0).toBeGreaterThan(0);
       fx.emitPtyExit(ptyToken.ptyId, { reason: 'cli_exit' });
-      await waitFor(async () => true, 250, `${scenario} late settle`);
+      await sleep(250);
       expect(fx.events.filter((e) => e.name === 'acp:resume').length).toBe(beforeResume + 1);
       await assertNoticeMessages(sessionId, { count: 1 });
     }
@@ -365,7 +367,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const offlineResume = fx.events.filter((e) => e.name === 'acp:resume').length;
     fx.client.emit('pty:error', { ptyId: b3.data.beginSessionTerminalTakeover.ptyToken.ptyId, code: 'CONTROLLER_OFFLINE', message: 'CONTROLLER_OFFLINE' });
     await waitFor(async () => (await readRedisJson(`session:takeover:${s3.sessionId}`)) === null, 5000, 'offline cleanup');
-    await waitFor(async () => true, 200, 'offline settle');
+    await sleep(200);
     expect(fx.events.filter((e) => e.name === 'acp:resume').length).toBe(offlineResume);
     await assertNoticeMessages(s3.sessionId, { count: 0 });
   });
@@ -390,7 +392,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     await assertRedisKeyMissing(`pty:bind:${ptyToken.ptyId}`);
     const resumeCount = fx.events.filter((e) => e.name === 'acp:resume').length;
     fx.emitPtyExit(ptyToken.ptyId);
-    await waitFor(async () => true, 250, 'late event settle');
+    await sleep(250);
     expect(fx.events.filter((e) => e.name === 'acp:resume').length).toBe(resumeCount);
     await assertNoticeMessages(sessionId, { count: 1 });
   });

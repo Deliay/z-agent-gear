@@ -9,6 +9,8 @@ let adminToken = '';
 beforeAll(async () => { adminToken = await ensureAdminLogin(); });
 afterAll(async () => { await cleanupNativeTui(); });
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 describe('API-NTUI5~6 Harness 目录同步与能力缓存双层失效', () => {
   it('API-NTUI5 harness:specs 下发装配范围、applied 字段与 Redis 结果键映射', async () => {
     const user = await createFreshUser();

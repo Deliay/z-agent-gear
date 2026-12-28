@@ -30,6 +30,8 @@ async function activePty(sessionId: string): Promise<string> {
   return String((await sessionDoc(sessionId))!.activePtyId);
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () => {
   it('API-NTUI18 createSession PTY_CLI 准入/快照/cli:start 完整载荷与非法分支零副作用', async () => {
     const user = await createFreshUser();
@@ -239,7 +241,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     expect(fx.received['pty:close']?.length ?? 0).toBe(0);
     c2.socket.emit('pty:data', { ptyId, data: Buffer.from('winner').toString('base64') });
     await waitFor(async () => (fx.received['pty:data'] ?? []).some((p: any) => Buffer.from(p.data, 'base64').toString().includes('winner')), 5000, 'winner data forwarded');
-    await waitFor(async () => true, 150, 'old socket settle');
+    await sleep(150);
     expect((await readRedisJson(`pty:bind:${ptyId}`))?.socketId).toBe(c2.socket.id);
     expect((await sessionDoc(sessionId))?.status).toBe('idling');
     c2.close();
@@ -282,7 +284,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     await waitFor(async () => (await readRedisJson(`pty:bind:${ptyId}`)) === null, 5000, 'bind cleaned on pty:error');
     await waitFor(async () => (await sessionDoc(sessionId))?.status === 'ended', 8000, 'pty error ends session');
     fx.client.emit('pty:exit', { ptyId, launchMode: 'PTY_CLI', exitCode: 0, reason: 'cli_exit' });
-    await waitFor(async () => true, 200, 'late exit idempotent');
+    await sleep(200);
     // 已结束会话不能签发令牌
     const endedTok = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token } }`, { id: sessionId }, user.token);
     expect(endedTok.errors?.[0]?.message).toMatch(/cli session is not running|session is ended/);

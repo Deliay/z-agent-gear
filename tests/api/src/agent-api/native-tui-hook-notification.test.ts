@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import {
   adminGql, ensureAdminLogin, gql, createFreshUser, createNativeTuiFakeControllerWithWorkspace,
   createPtyCliHarnessWorkload, createPtyCliSession, trackNativeTuiFakeController,
-  cleanupNativeTui, mongoDb, waitFor,
+  cleanupNativeTui, mongoDb, waitFor, createIdleAcpSession,
 } from './native-tui-support.js';
 
 let adminToken = '';
@@ -25,6 +25,8 @@ async function activePty(sessionId: string): Promise<string> {
   return String((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))!.activePtyId);
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
   it('API-NTUI26 Hook running/idle/needs_attention 边沿与 GraphQL 投影', async () => {
     const user = await createFreshUser();
@@ -44,7 +46,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const seqRunning = running.statusSeq;
     // 重复同态同 seq 幂等：不写库/不推进 statusSeq
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
-    await waitFor(async () => true, 200, 'repeat settle');
+    await sleep(200);
     expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqRunning);
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
     const attn = await waitFor(async () => {
@@ -58,7 +60,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(todoCount).toBe(1);
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 3 });
-    await waitFor(async () => true, 200, 'repeat attention settle');
+    await sleep(200);
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
     expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqAttn);
     fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
@@ -70,7 +72,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(left.statusSeq).toBeGreaterThan(seqAttn);
   });
 
-  it('API-NTUI27 非法/乱序/重复/旧 ptyId/缺能力位/ended/控制字符截断矩阵拒绝且零副作用', async () => {
+  it('API-NTUI27 非法/乱序/重复/旧 ptyId/缺能力位/非字符串 message/控制字符/ended 矩阵拒绝且零副作用', async () => {
     const user = await createFreshUser();
     const fx = await createNativeTuiFakeControllerWithWorkspace(user.token);
     const fx2 = await createNativeTuiFakeControllerWithWorkspace(user.token);
@@ -78,13 +80,15 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     trackNativeTuiFakeController(fx); trackNativeTuiFakeController(fx2); trackNativeTuiFakeController(fxNoHook);
     const { sessionId } = await createPtyCliSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });
     const ptyId = await activePty(sessionId);
+    const acp = await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey: 'opencode' });
     const db = await mongoDb();
-    const before = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
-    const initialTodos = await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) });
-    const initialOutbox = await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, new mongoose.Types.ObjectId(sessionId)] } });
-    expect(initialTodos).toBe(0);
-    expect(initialOutbox).toBe(0);
-    // 非法/错误控制器/缺能力位/非法状态/非法 seq/旧 ptyId 全套：零状态、零待办、零 outbox
+    const sessionObjectId = new mongoose.Types.ObjectId(sessionId);
+    const before = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+    expect(before?.status).toBe('idling');
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(0);
+    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(0);
+
+    // 非法集合：错误控制器/缺能力/非法 status（含空/对象）/非法 seq（负/小数/0/NaN/Infinity）/旧 ptyId/ACP 会话
     fx2.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
     fxNoHook.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'busy', seq: 1 });
@@ -92,50 +96,67 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     fx.emitHookStatus({ sessionId, ptyId, status: { bad: true }, seq: 1 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: -1 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1.5 });
-    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
-    fx.emitHookStatus({ sessionId, ptyId: `${sessionId}:00000000-0000-4000-8000-000000000000`, status: 'running', seq: 2 });
-    fx.emitHookStatus({ sessionId, ptyId, status: 'running', message: { bad: true }, seq: 1 });
-    await waitFor(async () => true, 250, 'invalid matrix settle');
-    const afterInvalid = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 0 });
+    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: Number.NaN });
+    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: Number.POSITIVE_INFINITY });
+    fx.emitHookStatus({ sessionId, ptyId: `${sessionId}:00000000-0000-4000-8000-000000000000`, status: 'running', seq: 1 });
+    fx.emitHookStatus({ sessionId: acp.sessionId, ptyId: `${acp.sessionId}:00000000-0000-4000-8000-000000000000`, status: 'running', seq: 1 });
+    await sleep(300);
+    const afterInvalid = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     expect(afterInvalid?.statusSeq).toBe(before?.statusSeq);
-    expect(afterInvalid?.status).toBe(before?.status);
-    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(0);
-    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, new mongoose.Types.ObjectId(sessionId)] } })).toBe(0);
+    expect(afterInvalid?.status).toBe('idling');
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(0);
+    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(0);
 
     // 合法 seq2 running
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 2 });
-    await waitFor(async () => true, 250, 'valid seq2');
-    const afterSeq2 = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
-    expect(afterSeq2?.status).toBe('running');
+    await waitFor(async () => (await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.status === 'running', 5000, 'valid seq2 running');
+    const afterSeq2 = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     const seq2 = afterSeq2?.statusSeq;
-    // 乱序旧 seq 1 与重复同 seq 2 丢弃：statusSeq 不推进、不产生待办/outbox
+    expect(seq2).toBeGreaterThan(before?.statusSeq ?? 0);
+    // 乱序旧 seq 0/1 与重复同 seq 2 丢弃
     fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 1 });
+    fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 0 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 2 });
-    await waitFor(async () => true, 250, 'stale/repeat settle');
-    expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seq2);
-    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(0);
-    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, new mongoose.Types.ObjectId(sessionId)] } })).toBe(0);
+    await sleep(220);
+    expect((await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.statusSeq).toBe(seq2);
+    expect((await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.status).toBe('running');
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(0);
+    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(0);
 
-    // 合法 seq3 needs_attention：清洗控制字符/截断并仅产生 1 条待办+outbox
-    fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: 'x'.repeat(800) + '\u0007\u001b[31m', seq: 3 });
+    // 非字符串 message：新 seq3 状态被接受且 cliAttentionMessage 归一 null
+    fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: { bad: true }, seq: 3 });
+    const nonStringMsg = await waitFor(async () => {
+      const row = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+      return row?.cliAttentionActive === true && row?.cliAttentionSeq === 3 ? row : null;
+    }, 5000, 'non-string message accepted');
+    expect(nonStringMsg?.cliAttentionMessage ?? null).toBeNull();
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(1);
+
+    // 离开关注后新周期：控制字符清洗/超长截断（seq5）
+    fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
+    await waitFor(async () => (await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.cliAttentionActive === false, 5000, 'leave attention');
+    fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: 'x'.repeat(800) + '\u0007\u001b[31m', seq: 5 });
     const cleaned = await waitFor(async () => {
-      const row = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
-      return row?.cliAttentionActive === true ? row : null;
+      const row = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+      return row?.cliAttentionActive === true && row?.cliAttentionSeq === 5 ? row : null;
     }, 5000, 'cleaned attention');
     expect(cleaned?.cliAttentionMessage?.length ?? 0).toBeLessThanOrEqual(500);
     expect(cleaned?.cliAttentionMessage ?? '').not.toContain('\u0007');
     expect(cleaned?.cliAttentionMessage ?? '').not.toContain('\u001b');
-    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
-    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, new mongoose.Types.ObjectId(sessionId)] } })).toBe(1);
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(2);
+    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(2);
 
-    // ended 后拒绝：状态/seq 不再变化
-    await db!.collection('sessions').updateOne({ _id: new mongoose.Types.ObjectId(sessionId) }, { $set: { status: 'ended', cliAttentionActive: false } });
-    const endedBefore = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+    // ended 后拒绝：状态/seq/待办/outbox 不再变化
+    await db!.collection('sessions').updateOne({ _id: sessionObjectId }, { $set: { status: 'ended', cliAttentionActive: false } });
+    const endedBefore = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 9 });
-    await waitFor(async () => true, 250, 'ended settle');
-    const endedAfter = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+    await sleep(250);
+    const endedAfter = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     expect(endedAfter?.statusSeq).toBe(endedBefore?.statusSeq);
     expect(endedAfter?.status).toBe('ended');
+    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(2);
+    expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(2);
   });
 
   it('API-NTUI28 cli_attention_request 待办/不设 expiresAt/幂等/收敛/通知出站', async () => {
