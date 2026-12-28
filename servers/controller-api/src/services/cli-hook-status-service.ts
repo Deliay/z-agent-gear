@@ -44,6 +44,7 @@ export class CliHookStatusService {
   async handleStatus(
     controllerId: string,
     payload: CliHookStatusPayload,
+    retryCount = 0,
   ): Promise<CliHookAcceptResult> {
     if (!payload || typeof payload !== 'object') return this.reject('invalid_payload');
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
@@ -128,13 +129,23 @@ export class CliHookStatusService {
       ],
     };
     if (!stateChanged) {
-      // 同态重复：仅同步最大已接受 seq（不发布事件、不写状态/待办）；CAS 未命中按冲突拒绝
+      // 同态重复：状态前像纳入 CAS；若并发已改状态则重读重试，避免吞掉高 seq 状态迁移
       const result = (await Session.updateOne(
-        { _id: sessionId, ...sequenceGuard },
+        {
+          _id: sessionId,
+          activePtyId: ptyId,
+          status: currentStatus,
+          cliAttentionActive: currentAttention,
+          cliAttentionMessage: currentMessage,
+          ...sequenceGuard,
+        },
         { $set: { cliAttentionSeq: payload.seq } },
       )) as { matchedCount?: number; modifiedCount?: number } | null | undefined;
       const matched = typeof result?.matchedCount === 'number' ? result.matchedCount : result?.modifiedCount;
-      if (!matched) return this.reject('cas_conflict', sessionId);
+      if (!matched) {
+        if (retryCount < 2) return this.handleStatus(controllerId, payload, retryCount + 1);
+        return this.reject('cas_conflict', sessionId);
+      }
       return { accepted: true, reason: 'duplicate_noop' };
     }
 

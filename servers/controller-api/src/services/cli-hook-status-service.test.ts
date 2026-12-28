@@ -107,6 +107,49 @@ describe('cli-hook-status-service', () => {
     expect(h.publish).not.toHaveBeenCalled();
   });
 
+  it('duplicate_noop 高 seq 与低 seq 状态迁移并发：状态前像 CAS 冲突后重读重试，不吞迁移、最终状态对齐高 seq', async () => {
+    const stored: Record<string, any> = { ...baseSession, status: 'idling', cliAttentionActive: false, cliAttentionMessage: null, cliAttentionSeq: 3, statusSeq: 30 };
+    h.session.findById.mockImplementation(() => lean({ ...stored }));
+    h.session.updateOne.mockImplementation(async (filter: Record<string, any>, update: Record<string, any>) => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (filter.status !== stored.status || filter.cliAttentionActive !== stored.cliAttentionActive || filter.cliAttentionMessage !== stored.cliAttentionMessage) {
+        return { matchedCount: 0, modifiedCount: 0 };
+      }
+      const guard = (filter.$or ?? []).find((entry: any) => entry?.cliAttentionSeq?.$lt !== undefined)?.cliAttentionSeq?.$lt;
+      if (guard !== undefined && !(stored.cliAttentionSeq < guard)) return { matchedCount: 0, modifiedCount: 0 };
+      stored.cliAttentionSeq = update.$set.cliAttentionSeq;
+      return { matchedCount: 1, modifiedCount: 1 };
+    });
+    h.session.findOneAndUpdate.mockImplementation((filter: Record<string, any>, update: Record<string, any>) => ({
+      lean: async () => {
+        const seq = update.$set.cliAttentionSeq as number;
+        if (filter.status !== stored.status || filter.cliAttentionActive !== stored.cliAttentionActive) return null;
+        const guard = (filter.$or ?? []).find((entry: any) => entry?.cliAttentionSeq?.$lt !== undefined)?.cliAttentionSeq?.$lt;
+        if (guard !== undefined && !(stored.cliAttentionSeq < guard)) return null;
+        if (seq === 4) await new Promise((r) => setTimeout(r, 5));
+        stored.status = update.$set.status;
+        stored.cliAttentionActive = update.$set.cliAttentionActive;
+        stored.cliAttentionMessage = update.$set.cliAttentionMessage;
+        stored.cliAttentionSeq = seq;
+        stored.statusSeq += 1;
+        return { ...stored };
+      },
+    }));
+    // P seq5 idle 按旧快照是 duplicate_noop；先执行但让 seq4 needs_attention 先落库
+    const [p, q] = await Promise.all([
+      cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'idle', seq: 5 }),
+      cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'needs_attention', message: 'm4', seq: 4 }),
+    ]);
+    expect(q.accepted).toBe(true);
+    expect(p.accepted).toBe(true);
+    // seq5 idle 应最终获胜（重试后应用状态迁移，不被 seq4 覆盖）
+    expect(stored.cliAttentionSeq).toBe(5);
+    expect(stored.status).toBe('idling');
+    expect(stored.cliAttentionActive).toBe(false);
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ cliAttention: expect.objectContaining({ seq: 4 }) }));
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ cliAttention: null, cliAttentionEdge: 'left' }));
+  });
+
   it('onCliStartSuccess（resume/新绑定）原子重置 cliAttentionSeq=0，随后 seq1 可被接受', async () => {
     h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'idling', activePtyId: 's1:p2', cliAttentionSeq: 0, statusSeq: 20 }));
     await cliHookStatusService.onCliStartSuccess({ sessionId: 's1', ptyId: 's1:p2' });

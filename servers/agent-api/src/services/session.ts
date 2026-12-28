@@ -1979,6 +1979,7 @@ export class SessionService {
             activePtyId: null,
             cliAttentionActive: false,
             cliAttentionMessage: null,
+            cliAttentionSeq: 0,
             endedAt: null,
           },
         },

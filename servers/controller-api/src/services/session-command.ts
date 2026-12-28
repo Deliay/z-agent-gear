@@ -37,6 +37,27 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+
+const NATIVE_TUI_COMMAND_FIELDS: Record<string, { allowed: ReadonlySet<string>; required: readonly string[] }> = {
+  'cli:start': {
+    allowed: new Set(['_meta', 'type', 'requestId', 'sessionId', 'controllerId', 'cwd', 'command', 'hookEnvName', 'resourceScopeId', 'cols', 'rows']),
+    required: ['requestId', 'sessionId', 'controllerId'],
+  },
+  'cli:stop': {
+    allowed: new Set(['_meta', 'type', 'requestId', 'sessionId', 'controllerId', 'ackRequired', 'reason', 'ptyId']),
+    required: ['sessionId'],
+  },
+  'pty:close': {
+    allowed: new Set(['_meta', 'type', 'sessionId', 'controllerId', 'ptyId', 'reason', 'launchMode', 'ackIfMissing']),
+    required: ['sessionId', 'controllerId', 'ptyId'],
+  },
+  'harness:specs:sync': {
+    allowed: new Set(['_meta', 'type', 'requestId', 'controllerId', 'specs']),
+    required: ['requestId', 'controllerId'],
+  },
+};
+const NATIVE_LAUNCH_MODES = new Set(['SHELL', 'TUI_ATTACH', 'PTY_CLI']);
+
 export interface SessionCommandPayload {
   type: string;
   requestId?: string;
@@ -240,6 +261,40 @@ export class SessionCommandService {
     if (command.command !== undefined && (!Array.isArray(command.command) || !command.command.every((item) => typeof item === 'string'))) {
       this.logger.warn({ op: 'handleCommand', type: command.type, key: 'command', reason: 'invalid_field_type' }, 'invalid session command field ignored');
       return;
+    }
+    if (record.launchMode !== undefined && !NATIVE_LAUNCH_MODES.has(String(record.launchMode))) {
+      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'launchMode', reason: 'invalid_launch_mode' }, 'invalid session command field ignored');
+      return;
+    }
+    if (record.specs !== undefined) {
+      const specs = record.specs;
+      if (!Array.isArray(specs) || !specs.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))) {
+        this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'invalid_specs_item' }, 'invalid session command field ignored');
+        return;
+      }
+    }
+    const whitelist = NATIVE_TUI_COMMAND_FIELDS[command.type];
+    if (whitelist) {
+      for (const key of Object.keys(record)) {
+        if (!whitelist.allowed.has(key)) {
+          this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'unexpected_field' }, 'invalid session command field ignored');
+          return;
+        }
+      }
+      for (const key of whitelist.required) {
+        if (typeof record[key] !== 'string' || String(record[key]).trim() === '') {
+          this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'missing_required_field' }, 'invalid session command field ignored');
+          return;
+        }
+      }
+      if (command.type === 'cli:start' && (!Array.isArray(record.command) || record.command.length === 0)) {
+        this.logger.warn({ op: 'handleCommand', type: command.type, key: 'command', reason: 'missing_required_field' }, 'invalid session command field ignored');
+        return;
+      }
+      if (command.type === 'harness:specs:sync' && !Array.isArray(record.specs)) {
+        this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'missing_required_field' }, 'invalid session command field ignored');
+        return;
+      }
     }
     await this.dispatchCommand(command);
   }

@@ -358,6 +358,20 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     }, 10000, 'resume new ptyId');
     const newPty = await activePty(s1.sessionId);
     expect(newPty).not.toBe(p1);
+    // resume 后 seq 重置：旧会话留下 cliAttentionSeq=2；新 pty 的 seq1 Hook 必须被接受
+    expect((await sessionDoc(s1.sessionId))?.cliAttentionSeq ?? 0).toBe(0);
+    fx.emitHookStatus({ sessionId: s1.sessionId, ptyId: newPty, status: 'running', seq: 1 });
+    const resumedHook = await waitFor(async () => {
+      const doc = await sessionDoc(s1.sessionId);
+      return doc?.status === 'running' && doc?.cliAttentionSeq === 1 ? doc : null;
+    }, 8000, 'resume seq1 hook accepted');
+    expect(resumedHook?.status).toBe('running');
+    // 旧 ptyId 在 resume 后上报被拒（零状态/seq 变化）
+    const seqBeforeOld = (await sessionDoc(s1.sessionId))?.statusSeq;
+    fx.emitHookStatus({ sessionId: s1.sessionId, ptyId: p1, status: 'idle', seq: 2 });
+    await new Promise((r) => setTimeout(r, 250));
+    expect((await sessionDoc(s1.sessionId))?.statusSeq).toBe(seqBeforeOld);
+    expect((await sessionDoc(s1.sessionId))?.status).toBe('running');
     const oldAgain = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token ptyId launchMode attach } }`, { id: s1.sessionId }, user.token);
     expect(oldAgain.errors).toBeUndefined();
     expect(oldAgain.data.createSessionPtyToken).toMatchObject({ ptyId: newPty, launchMode: 'PTY_CLI', attach: true });
