@@ -989,6 +989,35 @@ describe('SessionCommandService', () => {
       );
       expect(worktreeService.handleCommit).not.toHaveBeenCalled();
     });
+
+    it('native-tui handleCommand validation does not swallow non-native commands with same-named extra fields', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:worktree:add',
+        requestId: 'req-extra-1',
+        controllerId: 'ctrl-1',
+        repoPath: '/repo',
+        worktreePath: '/wt',
+        branch: 'feat/extra',
+        command: 'rm -rf /',
+        specs: [null],
+        cols: 1.5,
+        rows: -1,
+        launchMode: 'BAD',
+        hookEnvName: 42,
+        ackRequired: 'true',
+        ackIfMissing: 'true',
+        resourceScopeId: { bad: true },
+      }));
+      await vi.waitFor(() => {
+        expect(worktreeService.handleAdd).toHaveBeenCalledWith(
+          'req-extra-1', 'ctrl-1', '/repo', '/wt', 'feat/extra', undefined,
+        );
+      });
+    });
   });
 
   describe('git:worktree:remove command', () => {

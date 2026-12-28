@@ -221,80 +221,82 @@ export class SessionCommandService {
     this.subscribe();
   }
 
-  /** 公共命令入口（Redis 订阅与内部测试共用；类型约束 + 可选字段运行时校验）。 */
+  /** 公共命令入口（Redis 订阅与内部测试共用；native-tui 四类命令做严格字段白名单校验，其余命令保持既有透传语义）。 */
   async handleCommand(command: SessionCommandPayload): Promise<void> {
     if (!command || typeof command !== 'object' || typeof command.type !== 'string' || command.type.trim() === '') {
       this.logger.warn({ op: 'handleCommand', reason: 'invalid_command' }, 'invalid session command ignored');
       return;
     }
+    const whitelist = NATIVE_TUI_COMMAND_FIELDS[command.type];
+    if (!whitelist) {
+      // 既有非 native 命令（acp:* / git:* / fs:* 等）对未知额外字段保持“忽略不转发”语义
+      await this.dispatchCommand(command);
+      return;
+    }
     const record: Record<string, unknown> = { ...command };
+    const reject = (key: string, reason: string): void => {
+      this.logger.warn({ op: 'handleCommand', type: command.type, key, reason }, 'invalid session command field ignored');
+    };
+    for (const key of Object.keys(record)) {
+      if (!whitelist.allowed.has(key)) {
+        reject(key, 'unexpected_field');
+        return;
+      }
+    }
     const stringKeys = ['requestId', 'sessionId', 'controllerId', 'ptyId', 'reason', 'launchMode', 'cwd', 'externalSessionId', 'resourceScopeId'] as const;
     for (const key of stringKeys) {
       const value = record[key];
       if (value !== undefined && typeof value !== 'string') {
-        this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'invalid_field_type' }, 'invalid session command field ignored');
+        reject(key, 'invalid_field_type');
+        return;
+      }
+    }
+    for (const key of whitelist.required) {
+      if (typeof record[key] !== 'string' || String(record[key]).trim() === '') {
+        reject(key, 'missing_required_field');
         return;
       }
     }
     if (record.hookEnvName !== undefined && record.hookEnvName !== null && typeof record.hookEnvName !== 'string') {
-      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'hookEnvName', reason: 'invalid_field_type' }, 'invalid session command field ignored');
+      reject('hookEnvName', 'invalid_field_type');
       return;
     }
     for (const key of ['ackRequired', 'ackIfMissing'] as const) {
       const value = record[key];
       if (value !== undefined && typeof value !== 'boolean') {
-        this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'invalid_field_type' }, 'invalid session command field ignored');
+        reject(key, 'invalid_field_type');
         return;
       }
     }
     for (const key of ['cols', 'rows'] as const) {
       const value = record[key];
       if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value <= 0)) {
-        this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'invalid_dimension' }, 'invalid session command field ignored');
+        reject(key, 'invalid_dimension');
         return;
       }
     }
-    if (record.specs !== undefined && !Array.isArray(record.specs)) {
-      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'invalid_field_type' }, 'invalid session command field ignored');
+    if (record.launchMode !== undefined && !NATIVE_LAUNCH_MODES.has(String(record.launchMode))) {
+      reject('launchMode', 'invalid_launch_mode');
       return;
     }
     if (command.command !== undefined && (!Array.isArray(command.command) || !command.command.every((item) => typeof item === 'string' && item.trim() !== ''))) {
-      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'command', reason: 'invalid_field_type' }, 'invalid session command field ignored');
-      return;
-    }
-    if (record.launchMode !== undefined && !NATIVE_LAUNCH_MODES.has(String(record.launchMode))) {
-      this.logger.warn({ op: 'handleCommand', type: command.type, key: 'launchMode', reason: 'invalid_launch_mode' }, 'invalid session command field ignored');
+      reject('command', 'invalid_field_type');
       return;
     }
     if (record.specs !== undefined) {
       const specs = record.specs;
       if (!Array.isArray(specs) || !specs.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))) {
-        this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'invalid_specs_item' }, 'invalid session command field ignored');
+        reject('specs', 'invalid_specs_item');
         return;
       }
     }
-    const whitelist = NATIVE_TUI_COMMAND_FIELDS[command.type];
-    if (whitelist) {
-      for (const key of Object.keys(record)) {
-        if (!whitelist.allowed.has(key)) {
-          this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'unexpected_field' }, 'invalid session command field ignored');
-          return;
-        }
-      }
-      for (const key of whitelist.required) {
-        if (typeof record[key] !== 'string' || String(record[key]).trim() === '') {
-          this.logger.warn({ op: 'handleCommand', type: command.type, key, reason: 'missing_required_field' }, 'invalid session command field ignored');
-          return;
-        }
-      }
-      if (command.type === 'cli:start' && (!Array.isArray(record.command) || record.command.length === 0)) {
-        this.logger.warn({ op: 'handleCommand', type: command.type, key: 'command', reason: 'missing_required_field' }, 'invalid session command field ignored');
-        return;
-      }
-      if (command.type === 'harness:specs:sync' && !Array.isArray(record.specs)) {
-        this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'missing_required_field' }, 'invalid session command field ignored');
-        return;
-      }
+    if (command.type === 'cli:start' && (!Array.isArray(record.command) || record.command.length === 0)) {
+      reject('command', 'missing_required_field');
+      return;
+    }
+    if (command.type === 'harness:specs:sync' && !Array.isArray(record.specs)) {
+      reject('specs', 'missing_required_field');
+      return;
     }
     await this.dispatchCommand(command);
   }
