@@ -39,6 +39,8 @@ import {
   REVERT_SESSION_TO_CHECKPOINT,
   UNDO_CHECKPOINT_REVERT,
   CREATE_SESSION_PTY_TOKEN,
+  BEGIN_SESSION_TERMINAL_TAKEOVER,
+  END_SESSION_TERMINAL_TAKEOVER,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -74,6 +76,9 @@ import type {
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
   SessionPtyTokenData,
+  BeginSessionTerminalTakeoverMutation,
+  EndSessionTerminalTakeoverMutation,
+  HarnessProtocolModeValue,
   GatewayData,
   GetGatewaysQuery,
   GetModelsQuery,
@@ -88,6 +93,10 @@ import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
+import { TerminalTakeoverView } from './TerminalTakeoverView';
+import { InteractiveTerminalPanel } from './InteractiveTerminalPanel';
+import { Button } from '../ui/button';
+import { QuickPromptBar } from './QuickPromptBar';
 import RevertConfirmDialog from './RevertConfirmDialog';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import HandoffSessionDialog from './HandoffSessionDialog';
@@ -109,7 +118,7 @@ import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { checkPartSizes, mergeText, nextPartId, type PromptPart } from '../../lib/preview/prompt-parts';
 import { useHomeOverview } from '../../stores/homeOverview';
 import { useWorkspaceAccess } from '../../stores/workspace';
-import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
+import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage, takeoverBeginErrorMessage, takeoverEndErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
 import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
@@ -421,6 +430,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [openingTerminal, setOpeningTerminal] = useState(false);
   const [terminalTabCount, setTerminalTabCount] = useState(0);
   const terminalTokensRef = useRef<Record<string, SessionPtyTokenData>>({});
+  // 轨道 A：终端接管上下文（仅由 begin 返回的一次性令牌驱动）
+  const [takeoverToken, setTakeoverToken] = useState<SessionPtyTokenData | null>(null);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
+  const [takeoverEnding, setTakeoverEnding] = useState(false);
+  const [takeoverEndError, setTakeoverEndError] = useState<string | null>(null);
+  // 轨道 B：PTY_CLI 会话级持久终端令牌与快捷输入连接句柄
+  const [cliToken, setCliToken] = useState<SessionPtyTokenData | null>(null);
+  const [cliTokenError, setCliTokenError] = useState<string | null>(null);
+  const [cliTerminalHandle, setCliTerminalHandle] = useState<{ sendInput: (text: string) => void; connected: boolean } | null>(null);
 
   // 批注回传 → 提示词片段区（来源徽标 origin）；应用预览来源的状态化回传见下方 capabilities 之后的 handleAnnotation
 
@@ -841,12 +859,31 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     checkpointPatchRef.current.clear();
     lastRevertErrorRef.current = null;
     setHandoffOpen(false);
+    setTakeoverToken(null);
+    setTakeoverBusy(false);
+    setTakeoverEnding(false);
+    setTakeoverEndError(null);
+    setCliToken(null);
+    setCliTokenError(null);
+    setCliTerminalHandle(null);
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
     // 断连场景：controller 重连后「继续」按钮依赖 controllerOnline 解锁，轮询保持新鲜
     pollInterval: 10000,
   });
+
+  // ---- 原生 TUI 双轨：运行形态派生（缺省 ACP，旧会话零回归） ----
+  const protocolMode: HarnessProtocolModeValue = sessionData?.session?.protocolMode ?? 'ACP';
+  const isPtyCli = protocolMode === 'PTY_CLI';
+  const sessionTerminalTakeoverActive = sessionData?.session?.terminalTakeoverActive === true;
+  const takeoverActive = sessionTerminalTakeoverActive || takeoverToken !== null;
+  const isPtyCliRef = useRef(isPtyCli);
+  useEffect(() => {
+    isPtyCliRef.current = isPtyCli;
+  }, [isPtyCli]);
+
+
 
   const { data: homeOverviewData, loading: homeOverviewLoading, refetch: refetchHomeOverview } = useHomeOverview();
   // Bot 会话在通用会话页同样展示 Bot 顶栏与记忆入口（/bots/:id/chat 已注入 props 时跳过查询）
@@ -975,9 +1012,50 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
   const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
   const [createSessionPtyToken] = useMutation<CreateSessionPtyTokenMutation>(CREATE_SESSION_PTY_TOKEN);
+  const [beginTakeoverMutation] = useMutation<BeginSessionTerminalTakeoverMutation>(BEGIN_SESSION_TERMINAL_TAKEOVER);
+  const [endTakeoverMutation] = useMutation<EndSessionTerminalTakeoverMutation>(END_SESSION_TERMINAL_TAKEOVER);
   const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
   const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
   const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
+
+  // 轨道 B：会话进入可运行态后申请 PTY_CLI 一次性令牌；未就绪（cli session is not running）退避重试
+  const requestCliPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
+    try {
+      const { data } = await createSessionPtyToken({ variables: { sessionId: id } });
+      const payload = data?.createSessionPtyToken;
+      if (!payload) return null;
+      setCliToken(payload);
+      setCliTokenError(null);
+      return payload;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('cli session is not running')) {
+        // 启动中：由调用方退避重试，不向用户抛错锁死
+        return null;
+      }
+      setCliTokenError(ptyTokenErrorMessage(error));
+      return null;
+    }
+  }, [createSessionPtyToken, id]);
+
+  useEffect(() => {
+    if (!isPtyCli || cliToken) return;
+    if (status === 'connecting' || status === 'creating' || status === 'ended' || status === 'error' || status === 'disconnected') return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const attempt = async (): Promise<void> => {
+      if (cancelled) return;
+      const next = await requestCliPtyToken();
+      if (!next && !cancelled) {
+        timer = window.setTimeout(() => { void attempt(); }, 1000);
+      }
+    };
+    void attempt();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [isPtyCli, cliToken, status, requestCliPtyToken, id]);
 
   // 申请一次性终端令牌（每个终端 Tab 一次；重开/令牌失效自动补签复用同一入口）
   const requestPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
@@ -1520,6 +1598,26 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
+        if (isPtyCliRef.current && (nextStatus === 'ended' || nextStatus === 'error')) {
+          setCliToken(null);
+        }
+        // 轨道 B：session:status 可选附带 cliAttention / protocolMode，写回 GET_SESSION 缓存驱动状态灯与摘要
+        if (data.data.cliAttention !== undefined || typeof data.data.protocolMode === 'string') {
+          client.cache.updateQuery<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => {
+              if (!previous?.session) return previous;
+              const next = { ...previous.session };
+              if (typeof data.data.protocolMode === 'string') next.protocolMode = data.data.protocolMode;
+              if (data.data.cliAttention !== undefined) {
+                const attention = data.data.cliAttention as { message?: string | null } | null;
+                next.cliAttentionActive = Boolean(attention);
+                next.cliAttentionMessage = attention?.message ?? null;
+              }
+              return { ...previous, session: next };
+            },
+          );
+        }
         // 订阅建立晚于 session_info_update 时，服务端 status 快照携带最新 title，补一次缓存更新
         if (typeof data.data.title === 'string' && data.data.title) {
           client.cache.updateQuery<GetSessionQuery>(
@@ -2119,7 +2217,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       : workspaceReadOnly
         ? '当前工作区只读'
         : null;
-  const previewWriteDisabled = sessionReadOnlyReason != null;
+  const previewWriteDisabled = sessionReadOnlyReason != null || takeoverActive;
   const previewWriteDisabledReason = sessionReadOnlyReason
     ? `${sessionReadOnlyReason}，无法插入对话框`
     : undefined;
@@ -2128,6 +2226,118 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     : undefined;
   // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
   const ptyAvailable = sessionData?.session?.ptyAvailable === true;
+
+  const cliAttentionActive = sessionData?.session?.cliAttentionActive === true;
+  const cliAttentionMessage = sessionData?.session?.cliAttentionMessage ?? null;
+  const takeoverUnavailableReason: string | null = takeoverActive
+    ? '会话正在终端接管中'
+    : readOnly
+      ? '会话无写权限'
+      : workspaceReadOnly
+        ? '当前工作区只读'
+        : status !== 'idling'
+          ? '仅空闲会话可终端接管'
+          : !ptyAvailable
+            ? '当前控制器不支持终端能力'
+            : sessionController?.ptyFeatures?.tuiAttach === false
+              ? '当前控制器不支持终端接管，请升级控制器'
+              : sessionData?.session?.tuiAttachAvailable === false
+                ? '当前会话暂不可终端接管'
+                : null;
+
+  const handleBeginTakeover = useCallback(async () => {
+    if (takeoverBusy || takeoverActive || takeoverUnavailableReason) return;
+    setTakeoverBusy(true);
+    setTakeoverEndError(null);
+    try {
+      const { data } = await beginTakeoverMutation({ variables: { sessionId: id } });
+      const payload = data?.beginSessionTerminalTakeover;
+      if (!payload?.ptyToken) {
+        toast.error('开启终端接管失败，请重试');
+        return;
+      }
+      setTakeoverToken(payload.ptyToken);
+      client.cache.updateQuery<GetSessionQuery>(
+        { query: GET_SESSION, variables: { id } },
+        (previous) => previous?.session
+          ? {
+              ...previous,
+              session: {
+                ...previous.session,
+                terminalTakeoverActive: true,
+                tuiAttachAvailable: false,
+                status: payload.session?.status ?? previous.session.status,
+              },
+            }
+          : previous,
+      );
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to begin terminal takeover');
+      toast.error(takeoverBeginErrorMessage(error));
+    } finally {
+      setTakeoverBusy(false);
+    }
+  }, [takeoverBusy, takeoverActive, takeoverUnavailableReason, beginTakeoverMutation, id, client.cache]);
+
+  const handleEndTakeover = useCallback(async () => {
+    if (takeoverEnding) return;
+    setTakeoverEnding(true);
+    setTakeoverEndError(null);
+    try {
+      const { data } = await endTakeoverMutation({ variables: { sessionId: id } });
+      const payload = data?.endSessionTerminalTakeover;
+      if (!payload) {
+        setTakeoverEndError('返回对话失败，请重试');
+        return;
+      }
+      if (payload.success) {
+        setTakeoverToken(null);
+        setTakeoverEndError(null);
+        if (payload.session?.status) setStatus(payload.session.status);
+        client.cache.updateQuery<GetSessionQuery>(
+          { query: GET_SESSION, variables: { id } },
+          (previous) => previous?.session
+            ? {
+                ...previous,
+                session: {
+                  ...previous.session,
+                  terminalTakeoverActive: false,
+                  tuiAttachAvailable: previous.session.tuiAttachAvailable ?? false,
+                  status: payload.session?.status ?? previous.session.status,
+                },
+              }
+            : previous,
+        );
+        void refetchSessionRef.current().catch(() => undefined);
+        toast.success(payload.resumed ? '已返回对话并恢复会话' : '已结束终端接管');
+      } else {
+        setTakeoverEndError(takeoverEndErrorMessage(new Error(payload.error ?? '')));
+      }
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to end terminal takeover');
+      setTakeoverEndError(takeoverEndErrorMessage(error));
+    } finally {
+      setTakeoverEnding(false);
+    }
+  }, [takeoverEnding, endTakeoverMutation, id, client.cache]);
+
+  const handleTakeoverTerminalExit = useCallback((event: { reason: string | null }) => {
+    // 接管取消/已结束由服务端收口；其余退出（用户退出/崩溃）自动触发结束并恢复
+    if (event.reason === 'takeover_cancelled') {
+      setTakeoverToken(null);
+      void refetchSessionRef.current().catch(() => undefined);
+      return;
+    }
+    void handleEndTakeover();
+  }, [handleEndTakeover]);
+
+  const handleTakeoverTerminalError = useCallback((code: string) => {
+    if (code === 'TAKEOVER_NOT_ACTIVE') {
+      setTakeoverToken(null);
+      setTakeoverEndError(null);
+      void refetchSessionRef.current().catch(() => undefined);
+    }
+  }, []);
 
   if (sessionLoading && !sessionData) {
     return (
@@ -2412,6 +2622,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         terminalOpening={isHosted ? false : openingTerminal}
         activeGatewayCount={isHosted ? 0 : activeGatewayCount}
         onOpenAppPreview={isHosted ? undefined : handleOpenAppPreview}
+        protocolMode={protocolMode}
+        terminalTakeoverActive={takeoverActive}
+        tuiAttachAvailable={sessionData?.session?.tuiAttachAvailable === true}
+        takeoverUnavailableReason={isHosted || isPtyCli ? undefined : takeoverUnavailableReason}
+        onBeginTakeover={isHosted || isPtyCli ? undefined : () => { void handleBeginTakeover(); }}
+        takeoverBusy={takeoverBusy}
+        cliAttentionActive={cliAttentionActive}
+        cliAttentionMessage={cliAttentionMessage}
+        checkpointUnsupported={isPtyCli}
       />
       <ReviewRecordsDialog
         open={reviewRecordsOpen}
@@ -2495,6 +2714,130 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         data-testid="session-split-body"
       >
         <div className="flex min-h-0 min-w-0 flex-col">
+          {takeoverActive ? (
+            <>
+              {takeoverToken ? (
+                <TerminalTakeoverView
+                  sessionId={id}
+                  ptyToken={takeoverToken}
+                  onEnd={handleEndTakeover}
+                  ending={takeoverEnding}
+                  endError={takeoverEndError}
+                  onRetryEnd={() => { void handleEndTakeover(); }}
+                  onTerminalExit={handleTakeoverTerminalExit}
+                  onTerminalError={handleTakeoverTerminalError}
+                  className="min-h-0 flex-1"
+                />
+              ) : (
+                <div
+                  role="status"
+                  data-testid="takeover-active-fallback"
+                  className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-4 text-center"
+                >
+                  <p className="text-sm text-warning-text">正在终端接管中</p>
+                  {takeoverEndError && (
+                    <p role="alert" className="max-w-md text-xs text-destructive-text wrap-anywhere">
+                      {takeoverEndError}
+                    </p>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleEndTakeover()}
+                    disabled={takeoverEnding}
+                    data-testid="takeover-fallback-return"
+                  >
+                    {takeoverEnding ? '正在返回…' : '返回 Chat'}
+                  </Button>
+                </div>
+              )}
+              <InputBox
+                sessionId={id}
+                onSend={() => undefined}
+                disabled={false}
+                locked
+                hideSend
+                lockedReason="终端接管中，返回 Chat 后可继续对话"
+                sending={false}
+                isWorking={false}
+                status={status}
+              />
+            </>
+          ) : isPtyCli ? (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="pty-cli-view">
+              <div className="min-h-0 min-w-0 flex-1">
+                {cliToken ? (
+                  <InteractiveTerminalPanel
+                    sessionId={id}
+                    ptyId={cliToken.ptyId}
+                    token={cliToken.token}
+                    endpoint={cliToken.endpoint}
+                    cwd={cliToken.cwd}
+                    launchMode="PTY_CLI"
+                    attach={cliToken.attach ?? true}
+                    onRequestToken={requestCliPtyToken}
+                    onExit={() => { /* 输出与退出态保留在当前面板，会话状态由 SSE 收敛 */ }}
+                    onErrorCode={(code) => {
+                      if (code === 'CLI_SESSION_NOT_RUNNING' || code === 'TAKEOVER_NOT_ACTIVE') {
+                        setCliToken(null);
+                      }
+                    }}
+                    onConnectionReady={setCliTerminalHandle}
+                  />
+                ) : (
+                  <div
+                    className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 p-4 text-center"
+                    data-testid="pty-cli-starting"
+                    role="status"
+                  >
+                    {cliTokenError ? (
+                      <>
+                        <p role="alert" className="max-w-md text-sm text-destructive-text wrap-anywhere">
+                          {cliTokenError}
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => { setCliTokenError(null); void requestCliPtyToken(); }}
+                          data-testid="pty-cli-retry"
+                        >
+                          重试连接
+                        </Button>
+                      </>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        {status === 'ended' ? '终端会话已结束' : '终端会话启动中…'}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+              {!readOnly && (
+                <QuickPromptBar
+                  sessionId={id}
+                  connected={Boolean(cliTerminalHandle?.connected)}
+                  disabledReason={
+                    status === 'ended'
+                      ? '终端会话已结束'
+                      : sessionData?.session?.ptyAvailable === false
+                        ? '当前控制器不支持终端能力'
+                        : sessionController?.ptyFeatures?.ptyCliHook === false
+                          ? '当前控制器不支持终端 CLI 托管，请升级控制器'
+                          : !cliToken
+                            ? '终端会话启动中，连接就绪后可发送'
+                            : null
+                  }
+                  onSend={(payload) => {
+                    if (!cliTerminalHandle?.connected) return false;
+                    cliTerminalHandle.sendInput(payload);
+                    return true;
+                  }}
+                />
+              )}
+            </div>
+          ) : (
+          <>
           <TerminalStreamContext.Provider
             value={{
               terminals: terminalStream.terminals,
@@ -2559,6 +2902,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               capabilities={capabilities}
             />
           )}
+          </>
+          )}
         </div>
         {/* 预览列常驻挂载（chat 态仅隐藏）：折叠分屏不得卸载终端/回收 PTY，展开即恢复 */}
         <div
@@ -2589,10 +2934,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             onRefreshGitStatus={isHosted ? undefined : () => {
               if (refetchGitStatus) void refetchGitStatus();
             }}
-            terminalAccess={isHosted ? undefined : getTerminalAccess}
-            onNewTerminal={isHosted ? undefined : handleNewTerminal}
+            terminalAccess={isHosted || isPtyCli ? undefined : getTerminalAccess}
+            onNewTerminal={isHosted || isPtyCli ? undefined : handleNewTerminal}
             terminalLimitReached={terminalTabCount >= 2}
-            onTerminalPtyIdChange={isHosted ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+            onTerminalPtyIdChange={isHosted || isPtyCli ? undefined : (tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
             controllerId={sessionControllerId}
             controllerOnline={controllerOnline}
             activeGateways={isHosted ? [] : activeGateways}

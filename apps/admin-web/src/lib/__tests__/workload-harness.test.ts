@@ -20,8 +20,11 @@ function harnessForm(overrides: Partial<HarnessFormValues> = {}): HarnessFormVal
     workloadKind: 'HARNESS',
     harnessKey: 'my_agent',
     displayName: 'My Agent',
+    protocolMode: 'ACP',
     acpCommand: 'my-agent',
     acpArgsText: '--acp\n--stdio',
+    ptyCliCommand: [],
+    hookEnvName: '',
     probeCommand: 'my-agent --version',
     compactCommand: '/compact',
     visibility: 'PUBLIC',
@@ -99,7 +102,7 @@ describe('workload-harness 纯函数', () => {
     ).toHaveProperty('harnessKey');
   });
 
-  it('T-WL-FORM-INPUT1: 新建 Harness 提交类型/key/命令/可见性，public 清空名单', () => {
+  it('T-WL-FORM-INPUT1: 新建 Harness 提交类型/key/命令/形态/可见性，public 清空名单', () => {
     expect(
       toWorkloadInput(base, harnessForm({ visibleTenantIds: ['t1'], visibility: 'PUBLIC' }), {
         mode: 'create',
@@ -113,8 +116,11 @@ describe('workload-harness 纯函数', () => {
       workloadKind: 'HARNESS',
       harnessKey: 'my_agent',
       displayName: 'My Agent',
+      protocolMode: 'ACP',
       acpCommand: 'my-agent',
       acpArgs: ['--acp', '--stdio'],
+      ptyCliCommand: [],
+      hookEnvName: null,
       probeCommand: 'my-agent --version',
       compactCommand: '/compact',
       visibility: 'PUBLIC',
@@ -149,11 +155,14 @@ describe('workload-harness 纯函数', () => {
     expect(input.visibleTenantIds).toEqual(['t1', 't2']);
   });
 
-  it('T-WL-FORM-INPUT4: 更新内置 Harness 不提交只读命令字段，但保留压缩指令', () => {
+  it('T-WL-FORM-INPUT4: 更新内置 Harness 不提交只读命令字段与形态字段，但保留压缩指令', () => {
     const input = toWorkloadInput(base, harnessForm(), { mode: 'update', isPreset: true });
     expect(input).not.toHaveProperty('acpCommand');
     expect(input).not.toHaveProperty('acpArgs');
     expect(input).not.toHaveProperty('probeCommand');
+    expect(input).not.toHaveProperty('protocolMode');
+    expect(input).not.toHaveProperty('ptyCliCommand');
+    expect(input).not.toHaveProperty('hookEnvName');
     expect(input).toMatchObject({ displayName: 'My Agent', compactCommand: '/compact' });
   });
 
@@ -186,8 +195,11 @@ describe('workload-harness 纯函数', () => {
       workloadKind: 'HARNESS',
       harnessKey: 'my_agent',
       displayName: 'My Agent',
+      protocolMode: 'ACP',
       acpCommand: 'my-agent',
       acpArgsText: '--acp\n--stdio',
+      ptyCliCommand: [],
+      hookEnvName: '',
       probeCommand: 'my-agent --version',
       compactCommand: '',
       visibility: 'HIDDEN',
@@ -195,8 +207,171 @@ describe('workload-harness 纯函数', () => {
     });
     expect(toHarnessFormValues(null)).toMatchObject({
       workloadKind: 'STANDARD',
+      protocolMode: 'ACP',
+      acpCommand: '',
+      ptyCliCommand: [],
+      hookEnvName: '',
       visibility: 'PUBLIC',
       compactCommand: '/compact',
     });
+  });
+
+  it('T-WL-FORM-VALID3: PTY_CLI 形态必填 ptyCliCommand，acpCommand 可空，Hook 环境变量名校验', () => {
+    const ptyCli = harnessForm({
+      protocolMode: 'PTY_CLI',
+      acpCommand: '',
+      ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+      hookEnvName: 'CLI_HOOK',
+    });
+    expect(validateHarnessFields(ptyCli)).toEqual({});
+
+    expect(validateHarnessFields(harnessForm({ protocolMode: 'PTY_CLI', ptyCliCommand: [] }))).toHaveProperty(
+      'ptyCliCommand',
+    );
+    expect(
+      validateHarnessFields(
+        harnessForm({ protocolMode: 'PTY_CLI', ptyCliCommand: ['fake-cli', 'a;b'] }),
+      ),
+    ).toHaveProperty('ptyCliCommand');
+    expect(
+      validateHarnessFields(
+        harnessForm({ protocolMode: 'PTY_CLI', ptyCliCommand: ['fake-cli', '{{acpSessionId}}'] }),
+      ),
+    ).toHaveProperty('ptyCliCommand');
+    expect(
+      validateHarnessFields(
+        harnessForm({
+          protocolMode: 'PTY_CLI',
+          ptyCliCommand: ['fake-cli'],
+          hookEnvName: 'bad-name',
+        }),
+      ),
+    ).toHaveProperty('hookEnvName');
+    expect(
+      validateHarnessFields(
+        harnessForm({
+          protocolMode: 'PTY_CLI',
+          ptyCliCommand: ['fake-cli'],
+          hookEnvName: 'ZAG_HOOK_TOKEN',
+        }),
+      ),
+    ).toHaveProperty('hookEnvName');
+    expect(
+      validateHarnessFields(
+        harnessForm({
+          protocolMode: 'PTY_CLI',
+          acpCommand: 'x'.repeat(257),
+          ptyCliCommand: ['fake-cli'],
+        }),
+      ),
+    ).toHaveProperty('acpCommand');
+  });
+
+  it('T-WL-FORM-VALID4: ACP 形态禁止 ptyCliCommand / hookEnvName；预设锁定 ACP', () => {
+    expect(
+      validateHarnessFields(
+        harnessForm({ protocolMode: 'ACP', ptyCliCommand: ['fake-cli'] }),
+      ),
+    ).toHaveProperty('ptyCliCommand');
+    expect(
+      validateHarnessFields(harnessForm({ protocolMode: 'ACP', hookEnvName: 'CLI_HOOK' })),
+    ).toHaveProperty('hookEnvName');
+    expect(
+      validateHarnessFields(
+        harnessForm({ protocolMode: 'PTY_CLI', ptyCliCommand: ['fake-cli'] }),
+        { isPreset: true, mode: 'update' },
+      ),
+    ).toHaveProperty('protocolMode');
+  });
+
+  it('T-WL-FORM-INPUT6: PTY_CLI 提交形态/清洗后的 ptyCliCommand/hookEnvName', () => {
+    const input = toWorkloadInput(
+      base,
+      harnessForm({
+        protocolMode: 'PTY_CLI',
+        acpCommand: '  ',
+        acpArgsText: '',
+        ptyCliCommand: ['  fake-cli  ', '  --cwd={{cwd}}  '],
+        hookEnvName: '  CLI_HOOK  ',
+        probeCommand: '',
+        compactCommand: '  ',
+      }),
+      { mode: 'update' },
+    );
+    expect(input).toMatchObject({
+      protocolMode: 'PTY_CLI',
+      acpCommand: '',
+      acpArgs: [],
+      ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+      hookEnvName: 'CLI_HOOK',
+      probeCommand: null,
+    });
+    expect(input).not.toHaveProperty('compactCommand');
+
+    const noHook = toWorkloadInput(
+      base,
+      harnessForm({
+        protocolMode: 'PTY_CLI',
+        acpCommand: '',
+        ptyCliCommand: ['fake-cli'],
+        hookEnvName: '   ',
+      }),
+      { mode: 'create' },
+    );
+    expect(noHook.hookEnvName).toBeNull();
+    expect(noHook.protocolMode).toBe('PTY_CLI');
+    expect(noHook.acpCommand).toBe('');
+    expect(noHook.ptyCliCommand).toEqual(['fake-cli']);
+  });
+
+  it('T-WL-FORM-INPUT7: ACP 序列化强制清空 ptyCliCommand 与 hookEnvName', () => {
+    const input = toWorkloadInput(
+      base,
+      harnessForm({
+        protocolMode: 'ACP',
+        ptyCliCommand: ['should-ignore'],
+        hookEnvName: 'IGNORED',
+      }),
+      { mode: 'create' },
+    );
+    expect(input.protocolMode).toBe('ACP');
+    expect(input.ptyCliCommand).toEqual([]);
+    expect(input.hookEnvName).toBeNull();
+  });
+
+  it('T-WL-FORM-INIT2: 回填 PTY_CLI 形态与命令/Hook，带空值归一', () => {
+    const workload: CloudWorkloadData = {
+      id: 'w2',
+      name: 'Fake CLI',
+      initScript: 'echo ok',
+      postScript: null,
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+      isPreset: false,
+      workloadKind: 'HARNESS',
+      harnessKey: 'fake_cli',
+      displayName: 'Fake CLI',
+      protocolMode: 'PTY_CLI',
+      acpCommand: '',
+      acpArgs: [],
+      ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+      hookEnvName: 'CLI_HOOK',
+      probeCommand: '',
+      visibility: 'PUBLIC',
+      visibleTenantIds: [],
+      createdAt: '',
+      updatedAt: '',
+    };
+    expect(toHarnessFormValues(workload)).toMatchObject({
+      protocolMode: 'PTY_CLI',
+      acpCommand: '',
+      ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+      hookEnvName: 'CLI_HOOK',
+    });
+
+    const preset = toHarnessFormValues({ ...workload, isPreset: true });
+    expect(preset.protocolMode).toBe('ACP');
+    expect(preset.ptyCliCommand).toEqual([]);
+    expect(preset.hookEnvName).toBe('');
   });
 });

@@ -304,4 +304,24 @@ describe('InputBox', () => {
     expect(textarea.value).toBe('换个说法重新发送');
     expect(composer.getSnapshot().refill).toBeNull();
   });
+
+  it('locked 锁定态：禁用输入/发送并展示接管提示，hideSend 隐藏发送按钮', () => {
+    const onSend = vi.fn();
+    render(
+      <InputBox
+        onSend={onSend}
+        disabled={false}
+        locked
+        hideSend
+        lockedReason="终端接管中，返回 Chat 后可继续对话"
+      />,
+    );
+    expect(screen.getByTestId('input-locked-notice')).toHaveTextContent('终端接管中，返回 Chat 后可继续对话');
+    expect(screen.getByPlaceholderText(/终端接管中/)).toBeDisabled();
+    const send = screen.getByTestId('input-send');
+    expect(send.className).toContain('hidden');
+    expect(send).toBeDisabled();
+    fireEvent.click(send);
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });

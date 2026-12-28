@@ -113,6 +113,11 @@ export const GET_SESSIONS = gql`
       acpServerType
       runtimeKind
       botId
+      protocolMode
+      terminalTakeoverActive
+      tuiAttachAvailable
+      cliAttentionActive
+      cliAttentionMessage
       status
       title
       externalSessionId
@@ -137,6 +142,11 @@ export const GET_ARCHIVED_SESSIONS = gql`
       acpServerType
       runtimeKind
       botId
+      protocolMode
+      terminalTakeoverActive
+      tuiAttachAvailable
+      cliAttentionActive
+      cliAttentionMessage
       status
       title
       externalSessionId
@@ -293,6 +303,11 @@ export const GET_SESSION = gql`
       archived
       readOnlyReason
       ptyAvailable
+      protocolMode
+      terminalTakeoverActive
+      tuiAttachAvailable
+      cliAttentionActive
+      cliAttentionMessage
       createdAt
       updatedAt
       endedAt
@@ -458,6 +473,9 @@ export const GET_ACP_CAPABILITIES = gql`
       available
       version
       checkedAt
+      protocolMode
+      displayName
+      tuiAttachAvailable
     }
   }
 `
@@ -530,6 +548,11 @@ export const GET_CONTROLLERS = gql`
       keyId
       version
       lastHeartbeatAt
+      ptyAvailable
+      ptyFeatures {
+        tuiAttach
+        ptyCliHook
+      }
       createdAt
       updatedAt
       resourceScopeCapabilities {
@@ -956,6 +979,11 @@ export const GET_TODO_LIST = gql`
         requestedSchema
         elicitationId
         url
+      }
+      cliAttentionData {
+        sessionId
+        attentionSeq
+        message
       }
       createdAt
     }

@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { toast } from 'sonner';
 import { ADMIN_CLOUD_WORKLOADS } from '@/graphql/queries';
-import { ADMIN_HARNESS_CONFIGS } from '@/graphql/harness-config';
+import {
+  ADMIN_HARNESS_CONFIGS,
+  type AdminHarnessConfigsData,
+} from '@/graphql/harness-config';
 import {
   CREATE_CLOUD_WORKLOAD,
   UPDATE_CLOUD_WORKLOAD,
@@ -13,6 +16,7 @@ import type {
   CloudWorkloadInputData,
   GetAdminCloudWorkloadsQuery,
 } from '@/graphql/types';
+import { mapHarnessConfigError } from '@/lib/harness-config';
 import { Button } from '@/components/ui/button';
 import { QueryError } from '@/components/ui/query-error';
 import { LoadingSkeleton } from '@/components/ui/skeleton';
@@ -22,6 +26,7 @@ import DeleteWorkloadDialog from '@/components/cloud-workloads/DeleteWorkloadDia
 
 export default function CloudWorkloadsPage() {
   const { data, loading, error, refetch } = useQuery<GetAdminCloudWorkloadsQuery>(ADMIN_CLOUD_WORKLOADS);
+  const { data: harnessConfigsData } = useQuery<AdminHarnessConfigsData>(ADMIN_HARNESS_CONFIGS);
   const [createWorkload] = useMutation(CREATE_CLOUD_WORKLOAD);
   const [updateWorkload] = useMutation(UPDATE_CLOUD_WORKLOAD);
   const [deleteWorkload] = useMutation(DELETE_CLOUD_WORKLOAD);
@@ -32,11 +37,12 @@ export default function CloudWorkloadsPage() {
   const [deletingBusy, setDeletingBusy] = useState(false);
 
   const workloads = data?.adminCloudWorkloads ?? [];
+  const harnessConfigs = harnessConfigsData?.adminHarnessConfigs ?? [];
 
   // 初始加载失败走整页错误态；已有数据后的刷新失败不替换内容，改用 toast 显式提示
   useEffect(() => {
     if (error && data) {
-      toast.error(error.message || '数据刷新失败');
+      toast.error(mapHarnessConfigError(error.message || '数据刷新失败'));
     }
   }, [error, data]);
 
@@ -75,7 +81,9 @@ export default function CloudWorkloadsPage() {
       });
       setDeleting(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '删除失败，请重试');
+      toast.error(
+        err instanceof Error ? mapHarnessConfigError(err.message) : '删除失败，请重试',
+      );
     } finally {
       setDeletingBusy(false);
     }
@@ -102,6 +110,7 @@ export default function CloudWorkloadsPage() {
       ) : (
         <WorkloadTable
           workloads={workloads}
+          harnessConfigs={harnessConfigs}
           onEdit={handleEdit}
           onDelete={(workload) => setDeleting(workload)}
         />

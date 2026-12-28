@@ -12,15 +12,18 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import ArgvListEditor from '@/components/common/ArgvListEditor';
 import type {
   CloudWorkloadData,
   CloudWorkloadInputData,
   CloudWorkloadKind,
   CloudWorkloadParamFieldInputData,
   CloudWorkloadVisibility,
+  HarnessProtocolModeValue,
 } from '@/graphql/types';
 import ParamSchemaEditor from './ParamSchemaEditor';
 import TenantWhitelistPicker from '@/components/tenant-whitelist/TenantWhitelistPicker';
+import { HARNESS_PROTOCOL_MODE_LABELS, mapHarnessConfigError } from '@/lib/harness-config';
 import { normalizeParamSchema, validateParamSchema } from '@/lib/workload-params';
 import {
   detectDependencyCycle,
@@ -91,6 +94,15 @@ export default function WorkloadFormDialog({
     value: HarnessFormValues[K],
   ): void => {
     setHarness((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const changeProtocolMode = (next: HarnessProtocolModeValue): void => {
+    if (isPreset) return;
+    setHarness((prev) =>
+      next === 'ACP'
+        ? { ...prev, protocolMode: 'ACP', ptyCliCommand: [], hookEnvName: '' }
+        : { ...prev, protocolMode: 'PTY_CLI' },
+    );
   };
 
   // 前端预校验（服务端仍强制）：名称 1~64 字符、至少一个脚本非空、单脚本 ≤16 KiB
@@ -166,7 +178,7 @@ export default function WorkloadFormDialog({
       );
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败，请重试');
+      setError(err instanceof Error ? mapHarnessConfigError(err.message) : '保存失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -174,6 +186,9 @@ export default function WorkloadFormDialog({
 
   const harnessKeyReadonly = isEditing;
   const harnessCommandReadonly = isPreset;
+  const protocolMode: HarnessProtocolModeValue =
+    harness.protocolMode === 'PTY_CLI' && !isPreset ? 'PTY_CLI' : 'ACP';
+  const isPtyCli = protocolMode === 'PTY_CLI';
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -270,56 +285,160 @@ export default function WorkloadFormDialog({
               </div>
 
               <div className="min-w-0 space-y-2">
+                <p className="text-sm font-medium text-foreground">运行形态</p>
+                <div role="radiogroup" aria-label="运行形态" className="flex flex-wrap gap-4">
+                  {(['ACP', 'PTY_CLI'] as HarnessProtocolModeValue[]).map((mode) => {
+                    const label =
+                      mode === 'ACP'
+                        ? '结构化会话（ACP）'
+                        : '终端 CLI（PTY_CLI）'
+                    return (
+                      <label
+                        key={mode}
+                        className={`flex items-center gap-2 ${
+                          isPreset ? 'cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="harness-protocol-mode"
+                          value={mode}
+                          aria-label={label}
+                          checked={protocolMode === mode}
+                          disabled={isPreset}
+                          onChange={() => changeProtocolMode(mode)}
+                          className="h-4 w-4"
+                        />
+                        <span className="text-sm text-foreground">
+                          {HARNESS_PROTOCOL_MODE_LABELS[mode]}（{mode}）
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {isPreset && (
+                  <p className="break-words text-xs text-muted-foreground">
+                    内置 Harness 的运行形态固定为结构化会话（ACP），不可修改。
+                  </p>
+                )}
+                {harnessErrors.protocolMode && (
+                  <p className="break-words text-xs text-destructive-text">
+                    {harnessErrors.protocolMode}
+                  </p>
+                )}
+              </div>
+
+              {isPtyCli && (
+                <>
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor="workload-pty-cli-command-0">终端 CLI 启动命令</Label>
+                    <ArgvListEditor
+                      label="终端 CLI 启动命令"
+                      idPrefix="workload-pty-cli-command"
+                      testId="pty-cli-command-editor"
+                      value={harness.ptyCliCommand}
+                      onChange={(next) => updateHarness('ptyCliCommand', next)}
+                      disabled={harnessCommandReadonly}
+                      addLabel="添加命令行"
+                      emptyHint="尚未配置终端 CLI 启动命令"
+                      placeholder={(index) =>
+                        index === 0
+                          ? '可执行文件，例如：fake-cli'
+                          : '参数，例如：--cwd={{cwd}}'
+                      }
+                      hint="第 1 项填写可执行文件；可用占位符：{{cwd}}"
+                      error={harnessErrors.ptyCliCommand}
+                    />
+                  </div>
+
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor="workload-hook-env-name">Hook 环境变量名</Label>
+                    <Input
+                      id="workload-hook-env-name"
+                      value={harness.hookEnvName}
+                      onChange={(e) => updateHarness('hookEnvName', e.target.value)}
+                      placeholder="ZAG_HOOK_ENDPOINT"
+                      disabled={harnessCommandReadonly}
+                      aria-invalid={Boolean(harnessErrors.hookEnvName)}
+                    />
+                    <p className="break-words text-xs text-muted-foreground">
+                      可选；留空表示不覆盖 CLI 的 Hook 环境变量名。需大写字母开头，仅含大写字母/数字/下划线，长度 1~64。
+                    </p>
+                    {harnessErrors.hookEnvName && (
+                      <p className="break-words text-xs text-destructive-text">
+                        {harnessErrors.hookEnvName}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div className="min-w-0 space-y-2">
                 <Label htmlFor="workload-acp-command">ACP 启动命令</Label>
                 <Input
                   id="workload-acp-command"
                   value={harness.acpCommand}
                   onChange={(e) => updateHarness('acpCommand', e.target.value)}
-                  placeholder="例如: my-agent"
+                  placeholder={isPtyCli ? '可留空（不参与终端 CLI 启动）' : '例如: my-agent'}
                   readOnly={harnessCommandReadonly}
                   aria-invalid={Boolean(harnessErrors.acpCommand)}
                   className={harnessCommandReadonly ? 'bg-muted/40' : undefined}
                 />
+                {isPtyCli && (
+                  <p className="break-words text-xs text-muted-foreground">
+                    终端 CLI 形态下结构化启动命令不参与启动，可留空。
+                  </p>
+                )}
                 {harnessErrors.acpCommand && (
-                  <p className="text-xs text-destructive-text">{harnessErrors.acpCommand}</p>
+                  <p className="break-words text-xs text-destructive-text">
+                    {harnessErrors.acpCommand}
+                  </p>
                 )}
               </div>
 
-              <div className="min-w-0 space-y-2">
-                <Label htmlFor="workload-acp-args">ACP 参数（每行一个）</Label>
-                <textarea
-                  id="workload-acp-args"
-                  value={harness.acpArgsText}
-                  onChange={(e) => updateHarness('acpArgsText', e.target.value)}
-                  rows={3}
-                  spellCheck={false}
-                  readOnly={harnessCommandReadonly}
-                  placeholder={'--acp\n--stdio'}
-                  aria-invalid={Boolean(harnessErrors.acpArgs)}
-                  className={`w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 ${
-                    harnessCommandReadonly ? 'bg-muted/40' : ''
-                  }`}
-                />
-                {harnessErrors.acpArgs && (
-                  <p className="text-xs text-destructive-text">{harnessErrors.acpArgs}</p>
-                )}
-              </div>
+              {!isPtyCli && (
+                <>
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor="workload-acp-args">ACP 参数（每行一个）</Label>
+                    <textarea
+                      id="workload-acp-args"
+                      value={harness.acpArgsText}
+                      onChange={(e) => updateHarness('acpArgsText', e.target.value)}
+                      rows={3}
+                      spellCheck={false}
+                      readOnly={harnessCommandReadonly}
+                      placeholder={'--acp\n--stdio'}
+                      aria-invalid={Boolean(harnessErrors.acpArgs)}
+                      className={`w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 ${
+                        harnessCommandReadonly ? 'bg-muted/40' : ''
+                      }`}
+                    />
+                    {harnessErrors.acpArgs && (
+                      <p className="break-words text-xs text-destructive-text">
+                        {harnessErrors.acpArgs}
+                      </p>
+                    )}
+                  </div>
 
-              <div className="min-w-0 space-y-2">
-                <Label htmlFor="workload-probe-command">探测命令</Label>
-                <Input
-                  id="workload-probe-command"
-                  value={harness.probeCommand}
-                  onChange={(e) => updateHarness('probeCommand', e.target.value)}
-                  placeholder="例如: my-agent --version"
-                  readOnly={harnessCommandReadonly}
-                  aria-invalid={Boolean(harnessErrors.probeCommand)}
-                  className={harnessCommandReadonly ? 'bg-muted/40' : undefined}
-                />
-                {harnessErrors.probeCommand && (
-                  <p className="text-xs text-destructive-text">{harnessErrors.probeCommand}</p>
-                )}
-              </div>
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor="workload-probe-command">探测命令</Label>
+                    <Input
+                      id="workload-probe-command"
+                      value={harness.probeCommand}
+                      onChange={(e) => updateHarness('probeCommand', e.target.value)}
+                      placeholder="例如: my-agent --version"
+                      readOnly={harnessCommandReadonly}
+                      aria-invalid={Boolean(harnessErrors.probeCommand)}
+                      className={harnessCommandReadonly ? 'bg-muted/40' : undefined}
+                    />
+                    {harnessErrors.probeCommand && (
+                      <p className="break-words text-xs text-destructive-text">
+                        {harnessErrors.probeCommand}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
 
               <div className="min-w-0 space-y-2">
                 <Label htmlFor="workload-compact-command">
@@ -336,6 +455,10 @@ export default function WorkloadFormDialog({
                   <p className="text-xs text-destructive-text">{harnessErrors.compactCommand}</p>
                 )}
               </div>
+
+              <p className="break-words text-xs text-muted-foreground">
+                原生终端接管命令请在「Harness 配置」页维护。
+              </p>
 
               {harnessCommandReadonly && (
                 <p className="text-xs text-muted-foreground">

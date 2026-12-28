@@ -830,3 +830,57 @@ describe('NewSessionDialog - 系统提示词能力切换（T-SXPW-SPT5）', () =
     expect(onCreate.mock.calls[0][10]).toBeUndefined();
   });
 });
+
+describe('NewSessionDialog 原生 TUI 双轨能力展示与门控', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('展示 Harness displayName 与形态徽标；控制器缺 ptyCliHook 时 PTY_CLI 项禁用并说明', async () => {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) {
+        return {
+          data: {
+            acpCapabilities: [
+              { type: 'opencode', available: true, version: '1.0', protocolMode: 'ACP', displayName: 'OpenCode 结构化', tuiAttachAvailable: true },
+              { type: 'aider_cli', available: true, protocolMode: 'PTY_CLI', displayName: 'Aider 终端 CLI', tuiAttachAvailable: false },
+            ],
+          },
+          loading: false,
+        };
+      }
+      if (query === GET_ENABLED_WORKING_DIRECTORIES) {
+        return { data: { workingDirectories: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
+      }
+      if (query === GET_MCP_SERVERS) return { data: { mcpServers: [] }, loading: false };
+      if (query === GET_CUSTOM_MCP_SERVERS) return { data: { customMcpServers: [] }, loading: false };
+      if (query === GET_ACP_SERVER_OPTIONS) {
+        return { data: { acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null } }, loading: false };
+      }
+      if (query === GET_SESSION_CAPABILITY_SNAPSHOTS) return { data: { sessions: [] }, loading: false };
+      return { data: undefined, loading: false };
+    });
+    render(
+      <NewSessionDialog
+        controllers={[{
+          id: 'ctrl-1',
+          name: '本机',
+          status: 'online',
+          ptyAvailable: true,
+          ptyFeatures: { tuiAttach: true, ptyCliHook: false },
+        }]}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
+    await waitFor(() => expect(screen.getByText(/OpenCode 结构化/)).toBeDefined());
+    const trigger = screen.getAllByRole('combobox').find((el) => el.textContent?.includes('OpenCode 结构化'));
+    expect(trigger).toBeTruthy();
+    fireEvent.click(trigger as HTMLElement);
+    await waitFor(() => expect(screen.getByText('Aider 终端 CLI')).toBeDefined());
+    expect(screen.getAllByText('终端 CLI').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/当前控制器不支持终端 CLI 托管/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/tuiAttachCommand/)).toBeNull();
+  });
+});

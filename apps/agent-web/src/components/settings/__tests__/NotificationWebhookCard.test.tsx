@@ -220,6 +220,7 @@ describe('T-NTF4 Webhook 管理', () => {
             'SESSION_DISCONNECTED',
             'SESSION_REVIEW_REQUESTED',
             'AUTOMATION_FAILED',
+            'CLI_ATTENTION_REQUEST',
           ],
         },
       },

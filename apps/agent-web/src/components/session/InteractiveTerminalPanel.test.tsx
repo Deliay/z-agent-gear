@@ -393,3 +393,140 @@ describe('InteractiveTerminalPanel（T-PTYW1/2/4 事件编排与断线恢复）'
     expect(Array.from(base64ToBytes(btoa(String.fromCharCode(...bytes))))).toEqual(Array.from(bytes));
   });
 });
+
+describe('InteractiveTerminalPanel 原生 TUI 双轨扩展（attach 回放 / 新错误码 / 退出与连接句柄）', () => {
+  beforeEach(() => {
+    cleanup();
+    harness.io.mockClear();
+    harness.ioInstances.length = 0;
+    harness.terminals.length = 0;
+    harness.fits.length = 0;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class ResizeObserverStub {
+        observe = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+  });
+
+  it('pty:started(attached=true) 清屏并提示已重新附着，回放数据经 pty:data 写入', () => {
+    const view = render(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+      />,
+    );
+    const socket = harness.ioInstances[0].socket;
+    const terminal = harness.terminals[0];
+    act(() => socket.fire('connect'));
+    act(() =>
+      socket.fire('pty:started', {
+        ptyId: 's1:p1',
+        shell: '/bin/zsh',
+        cwd: '/ws/project',
+        cols: 80,
+        rows: 24,
+        attached: true,
+        replayBytes: 16,
+        launchMode: 'PTY_CLI',
+      }),
+    );
+    expect(terminal.reset).toHaveBeenCalled();
+    expect(screen.getByTestId('terminal-status-label')).toHaveTextContent('已重新附着到运行中的 CLI 进程');
+    act(() => socket.fire('pty:data', { ptyId: 's1:p1', data: btoa('replay') }));
+    expect(terminal.write).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('onExit / onErrorCode 回调；ATTACH_REPLACED 展示错误且不显示重开按钮、不自动重连', () => {
+    const onExit = vi.fn();
+    const onErrorCode = vi.fn();
+    const onRequestToken = vi.fn().mockResolvedValue(TOKEN_2);
+    render(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+        onExit={onExit}
+        onErrorCode={onErrorCode}
+        onRequestToken={onRequestToken}
+      />,
+    );
+    const socket = harness.ioInstances[0].socket;
+    act(() => socket.fire('connect'));
+    act(() => socket.fire('pty:exit', { ptyId: 's1:p1', exitCode: 0, signal: null, reason: 'cli_exit' }));
+    expect(onExit).toHaveBeenCalledWith({ exitCode: 0, signal: null, reason: 'cli_exit' });
+    expect(screen.getByTestId('terminal-exit-notice')).toHaveTextContent('终端 CLI 已退出');
+
+    act(() => socket.fire('pty:error', { ptyId: 's1:p1', code: 'ATTACH_REPLACED' }));
+    expect(onErrorCode).toHaveBeenCalledWith('ATTACH_REPLACED');
+    expect(screen.getByTestId('terminal-error-notice')).toHaveTextContent('已在其他页面打开终端');
+    expect(screen.queryByTestId('terminal-reopen-error')).toBeNull();
+    expect(onRequestToken).not.toHaveBeenCalled();
+
+    act(() => socket.fire('pty:error', { ptyId: 's1:p1', code: 'TAKEOVER_NOT_ACTIVE' }));
+    expect(onErrorCode).toHaveBeenLastCalledWith('TAKEOVER_NOT_ACTIVE');
+    expect(screen.getByTestId('terminal-error-notice')).toHaveTextContent('接管已结束');
+  });
+
+  it('onConnectionReady 提供 sendInput 写入终端 base64 数据，断开后 connected=false', () => {
+    const onConnectionReady = vi.fn();
+    render(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+        onConnectionReady={onConnectionReady}
+      />,
+    );
+    const socket = harness.ioInstances[0].socket;
+    act(() => socket.fire('connect'));
+    act(() =>
+      socket.fire('pty:started', { ptyId: 's1:p1', shell: '/bin/zsh', cwd: '/ws/project', cols: 80, rows: 24, attached: true }),
+    );
+    const last = onConnectionReady.mock.calls.at(-1)?.[0] as { connected: boolean; sendInput: (text: string) => void };
+    expect(last.connected).toBe(true);
+    last.sendInput('hello\r');
+    const payload = socket.lastEmit('pty:data') as { ptyId: string; data: string };
+    expect(payload.ptyId).toBe('s1:p1');
+    expect(Array.from(base64ToBytes(payload.data))).toEqual(Array.from(new TextEncoder().encode('hello\r')));
+  });
+
+  it('PTY_CLI 令牌失效自动补签 attach=true 并保留 activePtyId', async () => {
+    const onPtyIdChange = vi.fn();
+    const onRequestToken = vi.fn().mockResolvedValue({ ...TOKEN_2, ptyId: 's1:p1', launchMode: 'PTY_CLI', attach: true });
+    render(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+        onRequestToken={onRequestToken}
+        onPtyIdChange={onPtyIdChange}
+      />,
+    );
+    const socket = harness.ioInstances[0].socket;
+    act(() => socket.fire('connect_error', new Error('TOKEN_INVALID')));
+    await waitFor(() => expect(onRequestToken).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(harness.io).toHaveBeenCalledTimes(2));
+    expect(harness.io.mock.calls[1][1]).toMatchObject({ auth: { token: 'tk-2' } });
+    expect(onPtyIdChange).toHaveBeenCalledWith('s1:p1');
+  });
+});

@@ -10,7 +10,7 @@ import { interactiveTerminalTheme, toXtermTheme } from '../../lib/terminal-theme
 import { ptyErrorMessage, ptyExitLabel, ptyExitReasonMessage } from '../../lib/pty-errors';
 import { base64ToBytes, textToBase64 } from '../../lib/pty-base64';
 import { Button } from '../ui/button';
-import type { SessionPtyTokenData } from '../../graphql/types';
+import type { SessionPtyLaunchModeValue, SessionPtyTokenData } from '../../graphql/types';
 
 /**
  * 会话内嵌交互式 PTY 终端面板（Issue #725）。
@@ -38,6 +38,16 @@ export interface InteractiveTerminalPanelProps {
   onRequestToken?: () => Promise<SessionPtyTokenData | null>;
   /** 令牌自动补签/重开后回写 Tab 的 ptyId（单一事实源） */
   onPtyIdChange?: (ptyId: string) => void;
+  /** 启动模式（SHELL 临时终端 / TUI_ATTACH 接管 / PTY_CLI 持久终端） */
+  launchMode?: SessionPtyLaunchModeValue;
+  /** 是否附着到既有持久进程（PTY_CLI 为 true） */
+  attach?: boolean;
+  /** 进程退出回调（父层可据此结束接管/刷新会话） */
+  onExit?: (event: { exitCode: number | null; signal: string | null; reason: string | null }) => void;
+  /** 错误码回调（父层处理 TAKEOVER_NOT_ACTIVE / CLI_SESSION_NOT_RUNNING 等） */
+  onErrorCode?: (code: string) => void;
+  /** 连接就绪句柄回调：供快捷提示词栏向终端写入文本 */
+  onConnectionReady?: (handle: { sendInput: (text: string) => void; connected: boolean }) => void;
 }
 
 type TerminalStatus = 'connecting' | 'ready' | 'disconnected' | 'exited' | 'error';
@@ -48,6 +58,9 @@ interface PtyStartedPayload {
   cwd: string;
   cols: number;
   rows: number;
+  launchMode?: string;
+  attached?: boolean;
+  replayBytes?: number;
 }
 
 interface PtyDataPayload {
@@ -76,6 +89,11 @@ export function InteractiveTerminalPanel({
   cwd,
   onRequestToken,
   onPtyIdChange,
+  launchMode = 'SHELL',
+  attach = false,
+  onExit,
+  onErrorCode,
+  onConnectionReady,
 }: InteractiveTerminalPanelProps) {
   const isDark = useIsDark();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -87,6 +105,11 @@ export function InteractiveTerminalPanel({
   const autoRefreshedTokenRef = useRef<string | null>(null);
   const readyRef = useRef(false);
   const onPtyIdChangeRef = useRef(onPtyIdChange);
+  const onExitRef = useRef(onExit);
+  const onErrorCodeRef = useRef(onErrorCode);
+  const onConnectionReadyRef = useRef(onConnectionReady);
+  const attachedRef = useRef(attach);
+  const launchModeRef = useRef(launchMode);
 
   const [status, setStatus] = useState<TerminalStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState<string | null>(null);
@@ -104,6 +127,39 @@ export function InteractiveTerminalPanel({
   useEffect(() => {
     onPtyIdChangeRef.current = onPtyIdChange;
   }, [onPtyIdChange]);
+
+  useEffect(() => {
+    onExitRef.current = onExit;
+  }, [onExit]);
+
+  useEffect(() => {
+    onErrorCodeRef.current = onErrorCode;
+  }, [onErrorCode]);
+
+  useEffect(() => {
+    onConnectionReadyRef.current = onConnectionReady;
+  }, [onConnectionReady]);
+
+  useEffect(() => {
+    attachedRef.current = attach;
+  }, [attach]);
+
+  useEffect(() => {
+    launchModeRef.current = launchMode;
+  }, [launchMode]);
+
+  const sendInput = useCallback((text: string) => {
+    const socket = socketRef.current;
+    if (!socket?.connected || !readyRef.current) return;
+    socket.emit('pty:data', { ptyId: socketPtyIdRef.current, data: textToBase64(text) });
+  }, []);
+
+  useEffect(() => {
+    onConnectionReadyRef.current?.({
+      sendInput,
+      connected: status === 'ready',
+    });
+  }, [sendInput, status]);
 
   useEffect(() => {
     setConnection((previous) =>
@@ -245,8 +301,16 @@ export function InteractiveTerminalPanel({
 
     socket.on('pty:started', (payload: PtyStartedPayload) => {
       if (disposed || payload.ptyId !== active.ptyId) return;
+      const isAttached = payload.attached === true || attachedRef.current;
+      if (isAttached) {
+        // 重新附着到持久进程：先清屏再接收回放流，避免与旧画面叠加
+        terminalRef.current?.reset();
+      }
       setStatus('ready');
-      setStatusDetail(payload.cwd);
+      setStatusDetail(isAttached ? '已重新附着到运行中的 CLI 进程' : payload.cwd);
+      if (isAttached && typeof payload.replayBytes === 'number' && payload.replayBytes > 0) {
+        setWarning(null);
+      }
       requestAnimationFrame(fit);
     });
 
@@ -266,6 +330,7 @@ export function InteractiveTerminalPanel({
       setStatus('exited');
       setStatusDetail(ptyExitLabel(payload.exitCode, payload.signal));
       setExitReason(payload.reason ?? null);
+      onExitRef.current?.({ exitCode: payload.exitCode, signal: payload.signal, reason: payload.reason ?? null });
     });
 
     socket.on('pty:error', (payload: PtyErrorPayload) => {
@@ -277,6 +342,7 @@ export function InteractiveTerminalPanel({
       }
       setErrorCode(payload.code);
       setStatus('error');
+      onErrorCodeRef.current?.(payload.code);
     });
 
     socket.on('connect_error', (error: Error) => {
@@ -327,7 +393,9 @@ export function InteractiveTerminalPanel({
   }, [onRequestToken, reopening]);
 
   const theme = interactiveTerminalTheme(isDark);
-  const showReopen = Boolean(onRequestToken) && status !== 'connecting';
+  const noReopenCodes = new Set(['ATTACH_REPLACED', 'TAKEOVER_NOT_ACTIVE', 'CLI_SESSION_NOT_RUNNING']);
+  const reopenBlocked = status === 'error' && errorCode ? noReopenCodes.has(errorCode) : false;
+  const showReopen = Boolean(onRequestToken) && status !== 'connecting' && !reopenBlocked;
   const disconnectMessage =
     errorCode && status === 'disconnected' ? ptyErrorMessage(errorCode) : '终端连接已断开，请重新开启';
   const reasonMessage = ptyExitReasonMessage(exitReason);
@@ -451,7 +519,7 @@ export function InteractiveTerminalPanel({
         </span>
         <span className="shrink-0" data-testid="terminal-status-label">
           {status === 'connecting' && '连接中…'}
-          {status === 'ready' && '已就绪'}
+          {status === 'ready' && (statusDetail && statusDetail !== cwd ? statusDetail : '已就绪')}
           {status === 'disconnected' && '已断开'}
           {status === 'exited' && (statusDetail ?? '已退出')}
           {status === 'error' && ptyErrorMessage(errorCode)}

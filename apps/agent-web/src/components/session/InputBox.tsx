@@ -56,6 +56,12 @@ interface InputBoxProps {
   configOptionError?: { configId: string; error: string } | null;
   /** 会话能力门控（缺省 = 未知能力，全部放行） */
   capabilities?: AgentCapabilitiesController;
+  /** 锁定态（轨道 A 终端接管中）：禁用全部写控件并展示提示 */
+  locked?: boolean;
+  /** 锁定提示文案 */
+  lockedReason?: string;
+  /** 隐藏发送按钮（PTY_CLI 等不参与 Chat 写路径场景） */
+  hideSend?: boolean;
 }
 
 const STORAGE_PREFIX = 'session_input_';
@@ -63,7 +69,9 @@ const PARTS_STORAGE_PREFIX = 'session_input_parts_';
 
 const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
-export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
+export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled: disabledProp, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities, locked = false, lockedReason, hideSend = false }: InputBoxProps) {
+  const disabled = disabledProp || locked;
+  const lockNotice = locked ? (lockedReason ?? '终端接管中，返回 Chat 后可继续对话') : null;
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const inputRef = useRef('');
@@ -362,6 +370,15 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
         data-testid="input-island"
         className="mx-auto flex w-full max-w-[780px] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-lg focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/20"
       >
+        {lockNotice && (
+          <div
+            role="status"
+            data-testid="input-locked-notice"
+            className="min-w-0 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-text wrap-anywhere"
+          >
+            {lockNotice}
+          </div>
+        )}
         {onSetConfigOption && (
           <ConfigOptionsPanel
             configOptions={configOptions}
@@ -443,7 +460,9 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
             }}
             disabled={disabled}
             placeholder={
-              disabled
+              locked
+                ? lockNotice ?? '终端接管中，返回 Chat 后可继续对话'
+                : disabled
                 ? '会话未激活，暂不可发送'
                 : isWorking
                   ? `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 加入队列`
@@ -570,7 +589,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="submit"
                     data-testid="input-enqueue"
                     disabled={disabled || submitting || !hasContent}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                    className={`inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground ${hideSend ? 'hidden' : ''}`}
                   >
                     <span>加入队列</span>
                     <ListPlus className="size-3.5" aria-hidden="true" />
@@ -580,7 +599,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="submit"
                     data-testid="input-send"
                     disabled={disabled || submitting || !hasContent}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                    className={`inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground ${hideSend ? 'hidden' : ''}`}
                   >
                     <span>发送</span>
                     <Send className="size-3.5" aria-hidden="true" />
@@ -604,7 +623,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   type="submit"
                   data-testid="input-send"
                   disabled={disabled || sending || submitting || !hasContent}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                  className={`inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground ${hideSend ? 'hidden' : ''}`}
                 >
                   <span>发送</span>
                   <Send className="size-3.5" aria-hidden="true" />

@@ -11,6 +11,7 @@ import DeleteWorktreeConfirmDialog from './DeleteWorktreeConfirmDialog'
 import NewSessionDialog from '@/components/session/NewSessionDialog'
 import InstantiateWorkflowDialog from '@/components/workflow/InstantiateWorkflowDialog'
 import { getStatusDotColor } from '@/components/session/status-colors'
+import { CLI_ATTENTION_VISUAL } from '@/lib/status-matrix'
 import {
   ChevronDown,
   ChevronRight,
@@ -188,12 +189,25 @@ export default function WorktreeSidebarGroup({
                           }`
                         }
                       >
-                        <span className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${session.cliAttentionActive ? 'bg-warning' : getStatusDotColor(session.status)}`} />
                         <div className="min-w-0 flex-1">
                           <div className="truncate">
                             {session.title || 'New Session'}
                           </div>
+                          {session.cliAttentionActive && session.cliAttentionMessage && (
+                            <div className="truncate text-xs text-warning-text" title={session.cliAttentionMessage}>
+                              {session.cliAttentionMessage}
+                            </div>
+                          )}
                         </div>
+                        {session.cliAttentionActive && (
+                          <span
+                            data-testid="worktree-session-attention"
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${CLI_ATTENTION_VISUAL.badge}`}
+                          >
+                            {CLI_ATTENTION_VISUAL.label}
+                          </span>
+                        )}
                       </NavLink>
                     </li>
                   ))}
@@ -285,12 +299,25 @@ export default function WorktreeSidebarGroup({
               }`
             }
           >
-            <span className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+            <span className={`h-2 w-2 shrink-0 rounded-full ${session.cliAttentionActive ? 'bg-warning' : getStatusDotColor(session.status)}`} />
             <div className="min-w-0 flex-1">
               <div className="truncate">
                 {session.title || 'New Session'}
               </div>
+              {session.cliAttentionActive && session.cliAttentionMessage && (
+                <div className="truncate text-xs text-warning-text" title={session.cliAttentionMessage}>
+                  {session.cliAttentionMessage}
+                </div>
+              )}
             </div>
+            {session.cliAttentionActive && (
+              <span
+                data-testid="worktree-session-attention"
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${CLI_ATTENTION_VISUAL.badge}`}
+              >
+                {CLI_ATTENTION_VISUAL.label}
+              </span>
+            )}
           </NavLink>
         </li>
       ))}

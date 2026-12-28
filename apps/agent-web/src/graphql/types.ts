@@ -534,6 +534,11 @@ export interface ControllerData {
   lastHeartbeatAt: string | null
   createdAt: string
   updatedAt: string
+  ptyAvailable?: boolean;
+  ptyFeatures?: {
+    tuiAttach: boolean;
+    ptyCliHook: boolean;
+  } | null;
   /** 新建会话默认注入的 MCP（历史控制器归一为 useAllEnabled=true） */
   defaultMcp?: ControllerDefaultMcpData | null
   /** cloud 类型主机返回其云容器；local/github 为 null */
@@ -759,6 +764,9 @@ export interface LogoutAcpSessionMutation {
   logoutAcpSession: boolean
 }
 
+export type HarnessProtocolModeValue = 'ACP' | 'PTY_CLI';
+export type SessionPtyLaunchModeValue = 'SHELL' | 'TUI_ATTACH' | 'PTY_CLI';
+
 /** 会话只读原因（服务端字段 resolver 实时计算；null/缺失 = 可写） */
 export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
@@ -853,6 +861,16 @@ export interface SessionData {
   readOnlyReason?: SessionReadOnlyReason | null
   /** 所属控制器是否支持交互式 PTY 终端（服务端派生：Controller.ptyAvailable 且已配置 endpoint） */
   ptyAvailable?: boolean
+  /** 运行形态（缺省归一 ACP） */
+  protocolMode?: HarnessProtocolModeValue
+  /** 轨道 A：当前是否处于终端接管中 */
+  terminalTakeoverActive?: boolean
+  /** 服务端派生：当前会话是否可发起原生终端接管 */
+  tuiAttachAvailable?: boolean
+  /** 轨道 B：终端 CLI 是否需要关注 */
+  cliAttentionActive?: boolean
+  /** 轨道 B：需要关注摘要（已由服务端清洗截断） */
+  cliAttentionMessage?: string | null
   /** 模型接入方式（controller-api 收敛写入；旧会话为 null） */
   modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
@@ -900,6 +918,28 @@ export interface SessionPtyTokenData {
   controllerId: string
   cwd: string
   expiresAt: string
+  launchMode?: SessionPtyLaunchModeValue
+  attach?: boolean
+}
+
+export interface BeginSessionTerminalTakeoverPayloadData {
+  session: SessionData
+  ptyToken: SessionPtyTokenData
+}
+
+export interface BeginSessionTerminalTakeoverMutation {
+  beginSessionTerminalTakeover: BeginSessionTerminalTakeoverPayloadData;
+}
+
+export interface EndSessionTerminalTakeoverPayloadData {
+  success: boolean
+  resumed: boolean
+  error: string | null
+  session: SessionData | null
+}
+
+export interface EndSessionTerminalTakeoverMutation {
+  endSessionTerminalTakeover: EndSessionTerminalTakeoverPayloadData;
 }
 
 /** 只读终端流（contracts/agent-session.graphql SessionTerminal；输出为 base64 字节） */
@@ -1020,6 +1060,9 @@ export interface AcpCapabilityData {
   available: boolean
   version: string | null
   checkedAt: string | null
+  protocolMode: HarnessProtocolModeValue;
+  displayName: string;
+  tuiAttachAvailable: boolean;
 }
 
 export interface RefreshAcpCapabilitiesMutation {
@@ -1495,6 +1538,12 @@ export interface TodoItemData {
   elicitationData?: ElicitationRequestDataFields | null
   /** type=harness_login_request 时存在 */
   harnessLoginData?: HarnessLoginRequestDataFields | null
+  /** type=cli_attention_request 时存在 */
+  cliAttentionData?: {
+    sessionId: string
+    attentionSeq: number
+    message: string
+  } | null
   resolution?: ElicitationResolution | null
   resolvedAt?: string | null
   expiresAt?: string | null
@@ -1635,6 +1684,9 @@ export interface WorkingDirectoryWorktreeSessionData {
   title: string | null
   status: string
   worktreePath: string | null
+  protocolMode?: HarnessProtocolModeValue
+  cliAttentionActive?: boolean
+  cliAttentionMessage?: string | null
 }
 
 export interface WorkingDirectoryWorktreeData {
@@ -2227,6 +2279,7 @@ export type NotificationCategoryValue =
   | 'SESSION_DISCONNECTED'
   | 'SESSION_REVIEW_REQUESTED'
   | 'AUTOMATION_FAILED'
+  | 'CLI_ATTENTION_REQUEST'
 
 export type SuppressionModeValue = 'OFF' | 'DELAY' | 'SUPPRESS'
 
