@@ -252,7 +252,7 @@ export class PtyRelay {
       }
 
       socket.on('pty:open', (payload: PtyOpenPayload) => {
-        if (launchMode === 'SHELL') this.handleOpen(binding, payload);
+        if (launchMode === 'SHELL') void this.handleOpen(binding, payload);
         else void this.handleOpenV2(binding, payload);
       });
       socket.on('pty:data', (payload: PtyEventPayload) => this.handleData(binding, payload));
@@ -339,12 +339,7 @@ export class PtyRelay {
           return false;
         }
       } else {
-        const valid =
-          session &&
-          controllerOk &&
-          session.protocolMode === 'PTY_CLI' &&
-          ['connecting', 'idling', 'running'].includes(String(session.status ?? '')) &&
-          String(session.activePtyId ?? '') === claims.ptyId;
+        const valid = controllerOk && this.isActiveCliSession(session, claims);
         if (!valid) {
           socket.data.ptyBindRejected = 'CLI_SESSION_NOT_RUNNING';
           this.log.warn({ component: 'pty', event: 'token_rejected', reason: 'cli_session_not_running' }, 'pty token rejected');
@@ -369,6 +364,19 @@ export class PtyRelay {
       'pty connection authenticated',
     );
     return true;
+  }
+
+  private isActiveCliSession(
+    session: Record<string, unknown> | null,
+    claims: PtyTokenClaims,
+  ): boolean {
+    return Boolean(
+      session &&
+      session.protocolMode === 'PTY_CLI' &&
+      ['connecting', 'idling', 'running'].includes(String(session.status ?? '')) &&
+      String(session.controllerId ?? '') === claims.controllerId &&
+      String(session.activePtyId ?? '') === claims.ptyId,
+    );
   }
 
   private async writeBind(claims: PtyTokenClaims, socketId: string): Promise<void> {
@@ -423,7 +431,7 @@ export class PtyRelay {
     return ptyId;
   }
 
-  private handleOpen(binding: PtyBinding, payload: PtyOpenPayload): void {
+  private async handleOpen(binding: PtyBinding, payload: PtyOpenPayload): Promise<void> {
     const ptyId = asNonEmptyString(payload?.ptyId);
     if (!ptyId || ptyId !== binding.claims.ptyId) {
       this.emitError(binding, 'SESSION_MISMATCH', 'SESSION_MISMATCH');
@@ -436,7 +444,7 @@ export class PtyRelay {
     }
     const controller = this.controllerSocketFor(binding.claims);
     if (!controller) {
-      this.rejectOpen(binding, 'SPAWN_FAILED');
+      await this.rejectOpen(binding, 'SPAWN_FAILED');
       return;
     }
     const { cols, rows } = clampResize(payload?.cols, payload?.rows);
@@ -454,14 +462,21 @@ export class PtyRelay {
     controller.emit('pty:open', openPayload);
   }
 
-  private rejectOpen(binding: PtyBinding, code: string): void {
+  private async rejectOpen(binding: PtyBinding, code: string): Promise<void> {
     this.emitError(binding, code, code);
     binding.active = false;
     const current = this.bindingsByPtyId.get(binding.claims.ptyId);
-    const owner = current?.socket.id === binding.socket.id;
+    const owner = !current || current.socket.id === binding.socket.id;
     if (owner) {
       this.bindingsByPtyId.delete(binding.claims.ptyId);
-      void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
+      try {
+        await this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
+      } catch (err) {
+        this.log.warn(
+          { component: 'pty', event: 'pty_bind_delete_failed', ptyId: binding.claims.ptyId, err },
+          'pty bind delete failed on open reject',
+        );
+      }
     }
     this.bindingsBySocket.delete(binding.socket.id);
     binding.socket.disconnect(true);
@@ -470,7 +485,7 @@ export class PtyRelay {
   private async handleOpenV2(binding: PtyBinding, payload: PtyOpenPayload): Promise<void> {
     const ptyId = asNonEmptyString(payload?.ptyId);
     if (!ptyId || ptyId !== binding.claims.ptyId) {
-      this.rejectOpen(binding, 'SESSION_MISMATCH');
+      await this.rejectOpen(binding, 'SESSION_MISMATCH');
       return;
     }
     if (!binding.active) {
@@ -480,11 +495,11 @@ export class PtyRelay {
     const mode = binding.launchMode;
     if (mode === 'TUI_ATTACH') {
       if (!binding.claims.takeoverPtyId || binding.claims.takeoverPtyId !== ptyId) {
-        this.rejectOpen(binding, 'LAUNCH_MODE_MISMATCH');
+        await this.rejectOpen(binding, 'LAUNCH_MODE_MISMATCH');
         return;
       }
       if (mongoose.connection.readyState !== 1) {
-        this.rejectOpen(binding, 'TAKEOVER_NOT_ACTIVE');
+        await this.rejectOpen(binding, 'TAKEOVER_NOT_ACTIVE');
         return;
       }
       const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
@@ -495,23 +510,19 @@ export class PtyRelay {
         session.terminalTakeoverActive !== true ||
         String(session.terminalTakeoverPtyId ?? '') !== ptyId
       ) {
-        this.rejectOpen(binding, 'TAKEOVER_NOT_ACTIVE');
+        await this.rejectOpen(binding, 'TAKEOVER_NOT_ACTIVE');
         return;
       }
     } else if (mode === 'PTY_CLI') {
       if (mongoose.connection.readyState !== 1) {
-        this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
+        await this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
         return;
       }
       const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
         | Record<string, unknown>
         | null;
-      if (!session || session.protocolMode !== 'PTY_CLI' || session.status === 'ended') {
-        this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
-        return;
-      }
-      if (String(session.activePtyId ?? '') !== ptyId) {
-        this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
+      if (!this.isActiveCliSession(session, binding.claims)) {
+        await this.rejectOpen(binding, 'CLI_SESSION_NOT_RUNNING');
         return;
       }
     }
@@ -531,7 +542,7 @@ export class PtyRelay {
     }
     const controller = this.controllerSocketFor(binding.claims);
     if (!controller) {
-      this.rejectOpen(binding, 'SPAWN_FAILED');
+      await this.rejectOpen(binding, 'SPAWN_FAILED');
       return;
     }
     const { cols, rows } = clampResize(payload?.cols, payload?.rows);

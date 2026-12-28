@@ -86,11 +86,36 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(err).toBeUndefined();
     connect(socket);
     socket.trigger('pty:open', { ptyId: 'sess1:p1', cols: 80, rows: 24 });
-    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 10));
     expect(socket.emit).toHaveBeenCalledWith('pty:error', expect.objectContaining({ code: 'SPAWN_FAILED' }));
     expect(socket.disconnect).toHaveBeenCalledWith(true);
     expect(h.redis.del).toHaveBeenCalledWith('pty:bind:sess1:p1');
     expect(h.redis.set).toHaveBeenCalled();
+  });
+
+  it('握手后会话转 disconnected / activePtyId 不匹配时 pty:open rejectOpen 且不写 bind/不转发', async () => {
+    const { relay, middleware, connect } = makeRelay();
+    const claims = { userId: 'u', tenantId: 't', workspaceId: 'w', sessionId: 'sess1', controllerId: 'ctrl-1', cwd: '/repo', ptyId: 'sess1:p1', launchMode: 'PTY_CLI' };
+    h.redis.getdel.mockResolvedValue(JSON.stringify(claims));
+    h.session.findById.mockReturnValue(lean({ controllerId: 'ctrl-1', protocolMode: 'PTY_CLI', status: 'idling', activePtyId: 'sess1:p1' }));
+    const socket = fakeSocket('b1', 'tok');
+    const err = await new Promise<Error | undefined>((resolve) => middleware[0](socket, (e?: Error) => resolve(e)));
+    expect(err).toBeUndefined();
+    connect(socket);
+    const ctrl = { id: 'cs1', emit: vi.fn(), disconnect: vi.fn(), data: {} };
+    relay.registerControllerSocket('ctrl-1', ctrl as never);
+    h.session.findById.mockReturnValue(lean({ controllerId: 'ctrl-1', protocolMode: 'PTY_CLI', status: 'disconnected', activePtyId: 'sess1:p1' }));
+    socket.trigger('pty:open', { ptyId: 'sess1:p1', cols: 80, rows: 24 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(socket.emit).toHaveBeenCalledWith('pty:error', expect.objectContaining({ code: 'CLI_SESSION_NOT_RUNNING' }));
+    expect(socket.disconnect).toHaveBeenCalledWith(true);
+    expect(h.redis.set).toHaveBeenCalledTimes(1); // only handshake writeBind, no second write after reject
+    expect(ctrl.emit).not.toHaveBeenCalledWith('pty:open', expect.anything());
+    socket.trigger('pty:data', { ptyId: 'sess1:p1', data: 'eA==' });
+    socket.trigger('pty:resize', { ptyId: 'sess1:p1', cols: 80, rows: 24 });
+    expect(ctrl.emit).not.toHaveBeenCalledWith('pty:data', expect.anything());
+    expect(ctrl.emit).not.toHaveBeenCalledWith('pty:resize', expect.anything());
+    expect(h.redis.del).toHaveBeenCalledWith('pty:bind:sess1:p1');
   });
 
   it('controller-api 共享 fixture 可解析且含 cliStop requestId/ptyId', () => {
