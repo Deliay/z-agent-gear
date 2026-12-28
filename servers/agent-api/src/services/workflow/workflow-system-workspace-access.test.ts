@@ -19,6 +19,7 @@ import { clearAllSessionIdleWaiters } from '../session-idle-waiter.js';
 import { nodeSessionGate } from './node-session-gate.js';
 import { callWorkflowTool } from './tool-handlers.js';
 import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
+import { McpServer } from '../../models/mcp-server.js';
 
 let server: MongoMemoryServer;
 const oid = () => new mongoose.Types.ObjectId();
@@ -689,6 +690,186 @@ describe('workflow-system-workspace-access 真实模型+插件全链路（团队
     expect(after!.node.nextRetryAt).toBeInstanceOf(Date);
     expect(after!.raw.blackboard?.['bb-key']).toBeUndefined();
     expect(after!.raw.blackboardTrash?.['bb-key'] ?? after!.raw.blackboardTrash?.get?.('bb-key')).toBe('bb-value');
+  });
+
+  it('T-WSW-ACCESS8 (A25/A31): completeRework 级联下游 REJECT AI resume NEW_SESSION 预保存 hook 期间受控 ended/cancel 零写不推进 epoch；saveMidway 一次成功且级联节点全程持闸门', async () => {
+    const oldSessionId = oid();
+    const newSessionId = oid();
+    const seeded = await WorkflowInstance.create({
+      userId: team.userId,
+      tenantId: team.tenantId,
+      controllerId: team.controllerId,
+      workingDirectoryId: oid(),
+      workspaceId: oid(),
+      resourceWorkspaceId: null,
+      name: `a25-a31-${Date.now().toString(36)}`,
+      nodes: [
+        {
+          nodeId: 'n1',
+          nodeKey: 'up',
+          type: 'HUMAN',
+          name: '上游',
+          stage: '阶段一',
+          status: 'REWORK',
+          dependsOn: [],
+          reworkCount: 1,
+          executionEpoch: 0,
+          retryCount: 0,
+          retryPhase: null,
+          nextRetryAt: null,
+          retryDeadlineAt: null,
+          retryTrigger: null,
+        },
+        {
+          nodeId: 'n2',
+          nodeKey: 'down',
+          type: 'AI',
+          name: '下游',
+          stage: '阶段二',
+          status: 'REJECT',
+          dependsOn: ['n1'],
+          reworkCount: 0,
+          sessionId: oldSessionId,
+          executionEpoch: 2,
+          retryCount: 0,
+          retryPhase: null,
+          nextRetryAt: null,
+          retryDeadlineAt: null,
+          retryTrigger: null,
+          prompts: ['继续执行'],
+          artifactTitles: ['结果'],
+          requiresWorktree: false,
+          agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+        },
+      ],
+    });
+    const instanceId = String(seeded._id);
+
+    vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation').mockResolvedValue({
+      outcome: 'INHERIT',
+    } as never);
+    vi.spyOn(McpServer, 'findOneAndUpdate').mockResolvedValue({ _id: oid() } as never);
+    const createSpy = vi.spyOn(sessionService, 'create').mockResolvedValue({ id: String(newSessionId) } as never);
+    const updateSpy = vi.spyOn(WorkflowInstance, 'updateOne');
+    controlledSpy.mockReturnValue(true);
+
+    let releaseResumeClose!: () => void;
+    const resumeCloseRelease = new Promise<void>((resolve) => {
+      releaseResumeClose = resolve;
+    });
+    let resumeClosePausedResolve!: () => void;
+    const resumeClosePaused = new Promise<void>((resolve) => {
+      resumeClosePausedResolve = resolve;
+    });
+    const closeCalls: Array<{ sessionId: string; options: any }> = [];
+    closeSpy.mockImplementation(async (...args: any[]) => {
+      observedContexts.push({ stage: 'close', ctx: getWorkspaceContext() });
+      const options = args[2] as any;
+      closeCalls.push({ sessionId: String(args[0]), options });
+      if (options?.fence) {
+        const decision = await evaluateSessionCommandFence({ fence: options.fence, action: 'close' });
+        expect(decision.allowed).toBe(true);
+      }
+      if (options?.reason === 'workflow_node_resume') {
+        resumeClosePausedResolve();
+        await resumeCloseRelease;
+      }
+      return true;
+    });
+    const addMessageCalls: unknown[][] = [];
+    addMessageSpy.mockImplementation(async (...args: any[]) => {
+      observedContexts.push({ stage: 'addMessage', ctx: getWorkspaceContext() });
+      addMessageCalls.push(args);
+      return { id: 'msg-1' } as never;
+    });
+
+    let onNodeResumeCalls = 0;
+    const orphanSpy = vi.fn();
+    workflowEngine.clearHooks();
+    workflowEngine.registerHooks({
+      onNodeResume: async (onInstance: any, node: any) => {
+        onNodeResumeCalls += 1;
+        await workflowOrchestrator.resumeNodeSession(onInstance, node);
+      },
+      onNodeSessionOrphaned: orphanSpy as never,
+      onNodeDone: async () => undefined,
+    });
+
+    const transitionPromise = workflowEngine.transition(instanceId, 'n1', 'completeRework', {
+      artifacts: [{ title: '结果', value: 'done' }],
+    });
+    await resumeClosePaused;
+
+    // 级联目标 n1 + 下游 n2 闸门均在整段转移期间持有
+    expect(nodeSessionGate.isHeld(instanceId, 'n1')).toBe(true);
+    expect(nodeSessionGate.isHeld(instanceId, 'n2')).toBe(true);
+    const dbDuringHook = await rawNode(instanceId, 'n2');
+    expect(dbDuringHook!.node.status).toBe('REJECT');
+    expect(Number(dbDuringHook!.node.executionEpoch)).toBe(2);
+
+    // 旧会话受控 ended（controller 事件）在预保存 hook 期间到达：节点非活动重试 → 零写、不推进 epoch
+    await workflowOrchestrator.handleSessionEnded(String(oldSessionId));
+    // 并发的自动重试排期 / 取消：必须等待级联节点闸门（引擎落库完成后才执行），期间零写
+    let scheduleSettled = false;
+    let cancelSettled = false;
+    const schedulePromise = scheduleInterruptionRetry({
+      instanceId,
+      nodeId: 'n2',
+      sessionId: String(oldSessionId),
+      trigger: 'ENDED',
+      executionEpoch: 2,
+    });
+    void schedulePromise.then(() => {
+      scheduleSettled = true;
+    });
+    const cancelPromise = cancelInterruptionRetry({
+      instanceId,
+      nodeId: 'n2',
+      sessionId: String(oldSessionId),
+      executionEpoch: 2,
+    });
+    void cancelPromise.then(() => {
+      cancelSettled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(scheduleSettled).toBe(false);
+    expect(cancelSettled).toBe(false);
+    const stillLocked = await rawNode(instanceId, 'n2');
+    expect(stillLocked!.node.status).toBe('REJECT');
+    expect(stillLocked!.node.retryPhase).toBeNull();
+    expect(Number(stillLocked!.node.executionEpoch)).toBe(2);
+
+    releaseResumeClose();
+    const [resultNode] = await Promise.all([transitionPromise, schedulePromise, cancelPromise]);
+    const scheduled = await schedulePromise;
+    expect(resultNode.status).toBe('DONE');
+    expect(scheduled).toEqual({ status: 'skipped' });
+    expect(scheduleSettled).toBe(true);
+    expect(cancelSettled).toBe(true);
+
+    expect(onNodeResumeCalls).toBe(1);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(addMessageCalls).toHaveLength(1);
+    expect(orphanSpy).not.toHaveBeenCalled();
+    expect(closeCalls.filter((call) => call.options?.reason === 'workflow_transition_rolled_back')).toHaveLength(0);
+    expect(closeCalls.filter((call) => call.options?.reason === 'workflow_node_resume')).toHaveLength(1);
+    // 中间条件保存一次成功（复用预保存 hook 创建的新会话，无整段重放/第二次 acp:start）；
+    // cancel 守卫的零写 CAS 不计入字段级保存（无 arrayFilters）
+    const fencedSaveCalls = updateSpy.mock.calls.filter(([, , options]) =>
+      Array.isArray((options as any)?.arrayFilters),
+    );
+    expect(fencedSaveCalls).toHaveLength(1);
+    const finalNode = await rawNode(instanceId, 'n2');
+    expect(finalNode!.node.status).toBe('RUNNING');
+    expect(String(finalNode!.node.sessionId)).toBe(String(newSessionId));
+    expect(Number(finalNode!.node.executionEpoch)).toBe(3);
+    expect(finalNode!.node.retryPhase).toBeNull();
+    expect(finalNode!.node.retryCount).toBe(0);
+    const finalUpstream = await rawNode(instanceId, 'n1');
+    expect(finalUpstream!.node.status).toBe('DONE');
+    expect(Number(finalUpstream!.node.executionEpoch)).toBe(1);
+    expect(nodeSessionGate.isHeld(instanceId, 'n1')).toBe(false);
+    expect(nodeSessionGate.isHeld(instanceId, 'n2')).toBe(false);
   });
 
 });

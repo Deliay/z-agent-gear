@@ -638,4 +638,120 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
     expect(nodeSessionGate.isHeld('inst-1', 'n1')).toBe(false);
   });
 
+  it('T-EF16: 级联节点全程持闸门：complete 下游 start 预保存 hook 期间 n1/n2 闸门均持有，竞争操作必须等待落库', async () => {
+    const n1 = makeNode({ nodeId: 'n1', status: 'RUNNING', executionEpoch: 0, sessionId: 's1' });
+    const n2 = makeNode({
+      nodeId: 'n2',
+      nodeKey: 'n2',
+      name: 'N2',
+      status: 'INITIALIZING',
+      dependsOn: ['n1'],
+      sessionId: undefined,
+      executionEpoch: 4,
+    });
+    const instance = makeInstance([n1, n2]);
+    stubInstance(instance);
+    let releaseHook!: () => void;
+    const hookGate = new Promise<void>((resolve) => {
+      releaseHook = resolve;
+    });
+    let hookSawBothHeld = false;
+    let saveSawBothHeld = false;
+    hooks.onNodeStart.mockImplementation((async (_inst: WorkflowInstanceDoc, node: WorkflowNodeDoc) => {
+      hookSawBothHeld = nodeSessionGate.isHeld('inst-1', 'n1') && nodeSessionGate.isHeld('inst-1', 'n2');
+      expect(node.executionEpoch).toBe(4);
+      await hookGate;
+    }) as never);
+    vi.mocked(WorkflowInstance.updateOne).mockImplementation((async () => {
+      saveSawBothHeld = nodeSessionGate.isHeld('inst-1', 'n1') && nodeSessionGate.isHeld('inst-1', 'n2');
+      return { modifiedCount: 1, matchedCount: 1 };
+    }) as never);
+
+    const transitionPromise = workflowEngine.transition('inst-1', 'n1', 'complete', {});
+    await vi.waitFor(() => expect(nodeSessionGate.isHeld('inst-1', 'n2')).toBe(true));
+    let competingRan = false;
+    const competing = nodeSessionGate.runExclusive('inst-1', 'n2', async () => {
+      competingRan = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(competingRan).toBe(false);
+    releaseHook();
+    await transitionPromise;
+    await competing;
+
+    expect(hookSawBothHeld).toBe(true);
+    expect(saveSawBothHeld).toBe(true);
+    expect(competingRan).toBe(true);
+    expect(nodeSessionGate.isHeld('inst-1', 'n1')).toBe(false);
+    expect(nodeSessionGate.isHeld('inst-1', 'n2')).toBe(false);
+    expect(n2.status).toBe('RUNNING');
+  });
+
+  it('T-EF17: 预保存 hook 已创建新会话后中间保存冲突：仅重试条件绑定一次并复用会话，不重放 hook/不清理 rolled_back 幽灵', async () => {
+    const n1 = makeNode({ nodeId: 'n1', status: 'RUNNING', executionEpoch: 0, sessionId: 's1' });
+    const n2 = makeNode({
+      nodeId: 'n2',
+      nodeKey: 'n2',
+      name: 'N2',
+      status: 'INITIALIZING',
+      dependsOn: ['n1'],
+      sessionId: undefined,
+      executionEpoch: 4,
+    });
+    const instance = makeInstance([n1, n2]);
+    stubInstance(instance);
+    let acpStartCount = 0;
+    hooks.onNodeStart.mockImplementation((async (_inst: WorkflowInstanceDoc, node: WorkflowNodeDoc) => {
+      acpStartCount += 1;
+      node.sessionId = 'sess-new-created';
+    }) as never);
+    // 第 1 次中间保存返回 0（并发冲突），复用会话仅重试条件绑定第 2 次成功
+    vi.mocked(WorkflowInstance.updateOne)
+      .mockResolvedValueOnce({ modifiedCount: 0, matchedCount: 0 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 1, matchedCount: 1 } as never);
+
+    await workflowEngine.transition('inst-1', 'n1', 'complete', {});
+
+    expect(acpStartCount).toBe(1);
+    expect(hooks.onNodeStart).toHaveBeenCalledTimes(1);
+    expect(hooks.onNodeSessionOrphaned).not.toHaveBeenCalled();
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(2);
+    expect(n2.sessionId).toBe('sess-new-created');
+    expect(n2.status).toBe('RUNNING');
+    expect(n2.executionEpoch).toBe(5);
+  });
+
+  it('T-EF18: 新会话已创建后条件保存持续冲突：不重放 apply/hook、不移交 orphan 关闭、抛可读冲突且仅一次 acp:start', async () => {
+    const n1 = makeNode({ nodeId: 'n1', status: 'RUNNING', executionEpoch: 0, sessionId: 's1' });
+    const n2 = makeNode({
+      nodeId: 'n2',
+      nodeKey: 'n2',
+      name: 'N2',
+      status: 'INITIALIZING',
+      dependsOn: ['n1'],
+      sessionId: undefined,
+      executionEpoch: 4,
+    });
+    const instance = makeInstance([n1, n2]);
+    stubInstance(instance);
+    let acpStartCount = 0;
+    hooks.onNodeStart.mockImplementation((async (_inst: WorkflowInstanceDoc, node: WorkflowNodeDoc) => {
+      acpStartCount += 1;
+      node.sessionId = 'sess-new-created';
+    }) as never);
+    vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({ modifiedCount: 0, matchedCount: 0 } as never);
+
+    await expect(workflowEngine.transition('inst-1', 'n1', 'complete', {})).rejects.toThrow(
+      /创建新会话后发生并发围栏冲突.*不会重复执行转移 hook/,
+    );
+
+    expect(acpStartCount).toBe(1);
+    expect(hooks.onNodeStart).toHaveBeenCalledTimes(1);
+    expect(hooks.onNodeSessionOrphaned).not.toHaveBeenCalled();
+    expect(hooks.onNodeDone).not.toHaveBeenCalled();
+    // 中间保存 + 一次同会话条件绑定重试，不重放 apply 整段（否则会 >2 次且第二次 acp:start）
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(2);
+    expect(n2.sessionId).toBe('sess-new-created');
+  });
+
 });

@@ -669,8 +669,8 @@ describe('cancelInterruptionRetry', () => {
     vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
   });
 
-  it('T-RETRY-CANCEL1: 仅匹配当前 sessionId/epoch，零写时保持新周期；带旧 epoch 不误清', async () => {
-    stubInstance(makeInstance({ sessionId: SESSION_ID, executionEpoch: 5 }));
+  it('T-RETRY-CANCEL1: 活动重试（SCHEDULED/RECONNECTING）仅匹配当前 sessionId/epoch/status/retryPhase，清零并推进 epoch', async () => {
+    stubInstance(makeInstance({ sessionId: SESSION_ID, executionEpoch: 5, retryPhase: 'SCHEDULED' }));
     stubClaim(0);
     await cancelInterruptionRetry({
       instanceId: INSTANCE_ID,
@@ -681,15 +681,73 @@ describe('cancelInterruptionRetry', () => {
     const filter = argAt(WorkflowInstance.updateOne, 0, 0) as {
       nodes: { $elemMatch: Record<string, unknown> };
     };
-    expect(filter.nodes.$elemMatch).toMatchObject({ executionEpoch: 1, sessionId: SESSION_ID });
+    expect(filter.nodes.$elemMatch).toMatchObject({
+      executionEpoch: 1,
+      sessionId: SESSION_ID,
+      status: { $in: ['RUNNING', 'REWORK'] },
+      retryPhase: { $in: ['SCHEDULED', 'RECONNECTING'] },
+    });
     const set = updateSet(0);
     expect(set['nodes.$.executionEpoch']).toBe(2);
 
     vi.clearAllMocks();
-    stubInstance(makeInstance({ sessionId: SESSION_ID, executionEpoch: 5 }));
+    stubInstance(makeInstance({ sessionId: SESSION_ID, executionEpoch: 5, retryPhase: 'RECONNECTING' }));
     stubClaim(1);
     await cancelInterruptionRetry({ instanceId: INSTANCE_ID, nodeId: NODE_ID, sessionId: SESSION_ID });
     expect(updateSet(0)['nodes.$.executionEpoch']).toBe(6);
+    expect(updateSet(0)['nodes.$.retryPhase']).toBeNull();
+    expect(updateSet(0)['nodes.$.retryCount']).toBe(0);
+  });
+
+  it('T-RETRY-CANCEL2: 非活动重试（status 非 RUNNING/REWORK 或 retryPhase 已清/为空）零写且不推进 epoch，不破坏迁移快照', async () => {
+    for (const nodeOverrides of [
+      { status: 'REJECT', retryPhase: 'SCHEDULED' },
+      { status: 'RUNNING', retryPhase: null },
+      { status: 'DONE', retryPhase: 'RECONNECTING' },
+    ]) {
+      vi.clearAllMocks();
+      const instance = makeInstance({ sessionId: SESSION_ID, executionEpoch: 2, ...nodeOverrides });
+      stubInstance(instance);
+      stubClaim(1);
+      await cancelInterruptionRetry({
+        instanceId: INSTANCE_ID,
+        nodeId: NODE_ID,
+        sessionId: SESSION_ID,
+      });
+      expect(WorkflowInstance.updateOne).not.toHaveBeenCalled();
+      const node = (instance.nodes as any[])[0];
+      expect(node.executionEpoch).toBe(2);
+      expect(node.retryPhase).toBe(nodeOverrides.retryPhase);
+    }
+  });
+
+  it('T-RETRY-CANCEL3: 带 executionEpoch 的快照取消在引擎转移窗口内若 phase/status 已清则 CAS 守卫零写（不推进 epoch）', async () => {
+    const instance = makeInstance({
+      status: 'REJECT',
+      retryPhase: null,
+      sessionId: SESSION_ID,
+      executionEpoch: 2,
+    });
+    stubInstance(instance);
+    stubClaim(0);
+    await cancelInterruptionRetry({
+      instanceId: INSTANCE_ID,
+      nodeId: NODE_ID,
+      sessionId: SESSION_ID,
+      executionEpoch: 2,
+    });
+    const filter = argAt(WorkflowInstance.updateOne, 0, 0) as {
+      nodes: { $elemMatch: Record<string, unknown> };
+    };
+    expect(filter.nodes.$elemMatch).toMatchObject({
+      sessionId: SESSION_ID,
+      executionEpoch: 2,
+      status: { $in: ['RUNNING', 'REWORK'] },
+      retryPhase: { $in: ['SCHEDULED', 'RECONNECTING'] },
+    });
+    const node = (instance.nodes as any[])[0];
+    expect(node.executionEpoch).toBe(2);
+    expect(node.retryPhase).toBeNull();
   });
   it('T-RETRY16: 等待期间受控停止 + cancelled 立即 abandon，按当前代次取消排期清零（不重排不建待办）', async () => {
     vi.useFakeTimers();

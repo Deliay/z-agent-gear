@@ -798,7 +798,39 @@ async function runRetryPipeline(
   });
 }
 
-/** 清除指定节点/会话的中断自动重试排期并复位 retryCount（受控关闭抑制专用）。 */
+function isActiveRetryNode(node: { status?: unknown; retryPhase?: unknown }): boolean {
+  const statusActive = node.status === 'RUNNING' || node.status === 'REWORK';
+  const phaseActive = node.retryPhase === 'SCHEDULED' || node.retryPhase === 'RECONNECTING';
+  return statusActive && phaseActive;
+}
+
+function logCancelInterruptionRetrySkipped(args: {
+  instanceId: string;
+  nodeId: string;
+  sessionId: string | null;
+  executionEpoch?: number;
+  reason: string;
+}): void {
+  logger.info(
+    {
+      event: 'retry-cancel-skipped',
+      workflowInstanceId: args.instanceId,
+      nodeId: args.nodeId,
+      sessionId: normalizeSessionId(args.sessionId),
+      ...(args.executionEpoch !== undefined ? { executionEpoch: args.executionEpoch } : {}),
+      reason: args.reason,
+    },
+    'interrupt retry cancel skipped by fence',
+  );
+}
+
+/**
+ * 清除指定节点/会话的中断自动重试排期并复位 retryCount（受控关闭抑制专用）。
+ *
+ * 条件写必须同时守卫 status∈[RUNNING,REWORK] 且 retryPhase∈[SCHEDULED,RECONNECTING]：
+ * 引擎转移预保存 hook 期间 DB 仍可能是旧状态/旧 sessionId，但节点并非活动重试，
+ * 此时取消必须零写、不推进 executionEpoch，避免破坏引擎转移快照产生间隙冲突。
+ */
 export async function cancelInterruptionRetry(args: {
   instanceId: string;
   nodeId: string;
@@ -810,9 +842,23 @@ export async function cancelInterruptionRetry(args: {
       let expectedEpoch = args.executionEpoch;
       if (expectedEpoch === undefined) {
         const instance = await loadInstance(args.instanceId);
-        const node = instance?.nodes?.find((item) => item.nodeId === args.nodeId);
-        if (!node) return;
-        if (normalizeSessionId(node.sessionId) !== normalizeSessionId(args.sessionId)) return;
+        if (!instance || instance.deletedAt) {
+          logCancelInterruptionRetrySkipped({ ...args, reason: 'instance_missing' });
+          return;
+        }
+        const node = instance.nodes?.find((item) => item.nodeId === args.nodeId);
+        if (!node) {
+          logCancelInterruptionRetrySkipped({ ...args, reason: 'node_missing' });
+          return;
+        }
+        if (normalizeSessionId(node.sessionId) !== normalizeSessionId(args.sessionId)) {
+          logCancelInterruptionRetrySkipped({ ...args, reason: 'session_changed' });
+          return;
+        }
+        if (!isActiveRetryNode(node)) {
+          logCancelInterruptionRetrySkipped({ ...args, reason: 'not_active_retry' });
+          return;
+        }
         expectedEpoch = normalizeEpochValue(node.executionEpoch);
       }
       const normalizedEpoch = normalizeEpochValue(expectedEpoch);
@@ -823,6 +869,8 @@ export async function cancelInterruptionRetry(args: {
           nodes: {
             $elemMatch: {
               nodeId: args.nodeId,
+              status: { $in: ['RUNNING', 'REWORK'] },
+              retryPhase: { $in: ['SCHEDULED', 'RECONNECTING'] },
               sessionId: normalizeSessionId(args.sessionId),
               executionEpoch: epochMatchFilter(normalizedEpoch),
             },
@@ -850,6 +898,12 @@ export async function cancelInterruptionRetry(args: {
           },
           'interrupt retry schedule cancelled',
         );
+      } else {
+        logCancelInterruptionRetrySkipped({
+          ...args,
+          executionEpoch: normalizedEpoch,
+          reason: 'cas_mismatch',
+        });
       }
     });
   });

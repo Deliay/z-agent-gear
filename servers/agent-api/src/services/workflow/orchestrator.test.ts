@@ -1159,7 +1159,7 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
 
   it('O15: 受控关闭抑制中连续两次 ended → 不排期且取消已有排期', async () => {
     const instance = makeInstance([
-      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', retryPhase: 'SCHEDULED' }),
     ]);
     vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
     vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
@@ -1179,7 +1179,7 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
 
   it('O16: ended 事件 reason=resource_scope_release → 双保险抑制排期', async () => {
     const instance = makeInstance([
-      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', retryPhase: 'RECONNECTING' }),
     ]);
     vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
 
@@ -1617,7 +1617,7 @@ describe('WorkflowOrchestrator 执行围栏、上下文与重启 hooks', () => {
 
   it('T-ORC-EF3: 受控 ended 取消排期带正确 executionEpoch 并取消旧会话等待器（系统工作区还原内）', async () => {
     const instance = makeInstance([
-      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4 }),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4, retryPhase: 'SCHEDULED' }),
     ]);
     vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
     vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
@@ -1630,6 +1630,23 @@ describe('WorkflowOrchestrator 执行围栏、上下文与重启 hooks', () => {
       sessionId: 'sess-2',
       executionEpoch: 4,
     });
+  });
+
+  it('T-ORC-EF4a: 受控 ended 到达时节点非活动重试（REJECT 或 retryPhase 已清）→ 仅清理等待器、不调用 cancelInterruptionRetry 零写推进 epoch', async () => {
+    for (const nodeOverrides of [
+      { status: 'REJECT', retryPhase: 'SCHEDULED' },
+      { status: 'RUNNING', retryPhase: null },
+    ]) {
+      vi.clearAllMocks();
+      const instance = makeInstance([
+        makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4, ...(nodeOverrides as any) }),
+      ]);
+      vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+      vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+      await workflowOrchestrator.handleSessionEnded('sess-2');
+      expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-2' });
+      expect(cancelInterruptionRetry).not.toHaveBeenCalled();
+    }
   });
 
   it('T-ORC-EF4: restartNodeSession 读取 payload.retiredSessionId/newExecutionEpoch 关闭旧会话（不依赖已清 node.sessionId），失败仅 warn 仍启动新会话', async () => {

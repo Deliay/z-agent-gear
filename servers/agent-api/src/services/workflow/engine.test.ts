@@ -1217,10 +1217,15 @@ describe('WorkflowEngine 落库原子性与孤儿会话', () => {
       node.sessionId = 'sess-new';
     });
     instance.save.mockRejectedValueOnce(new Error('mongo down'));
-    // 清理复核：DB 中只有既有会话（新建会话未落库）
-    vi.mocked(WorkflowInstance.findById).mockResolvedValueOnce(instance as never).mockResolvedValueOnce({
-      lean: async () => ({ nodes: [{ nodeId: 'n2', sessionId: 'sess-old' }] }),
-    } as never);
+    // 清理复核：DB 中只有既有会话（新建会话未落库）；前 2 次为级联预读 + 闸门内正式读取同一实例
+    let findCall = 0;
+    vi.mocked(WorkflowInstance.findById).mockImplementation((() => {
+      findCall += 1;
+      if (findCall <= 2) return Promise.resolve(instance);
+      return Promise.resolve({
+        lean: async () => ({ nodes: [{ nodeId: 'n2', sessionId: 'sess-old' }] }),
+      });
+    }) as never);
 
     await expect(workflowEngine.transition('inst-1', 'n2', 'start')).rejects.toThrow('mongo down');
 

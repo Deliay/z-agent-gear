@@ -786,14 +786,91 @@ class WorkflowEngine {
     nodeId: string,
     task: () => Promise<T>,
   ): Promise<T> {
-    const key = `${instanceId}:${nodeId}`;
+    return this.withNodeGates(instanceId, [nodeId], task);
+  }
+
+  /**
+   * 按稳定顺序（nodeId 字典序）获取多个节点会话闸门；同一转移的 hook/fence/保存整段持闸门，
+   * 避免级联节点在预保存 hook 与条件保存之间被自动重试/受控 ended 取消改写代次。
+   * 已由外层持有时（ALS held 集合）跳过重复获取，保证 hook 内复用不重入。
+   */
+  private async withNodeGates<T>(
+    instanceId: string,
+    nodeIds: string[],
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const sorted = [...new Set(nodeIds)].sort((a, b) => a.localeCompare(b));
     const held = nodeGateHeldStorage.getStore();
-    if (held?.has(key)) return task();
+    const allKeys = sorted.map((id) => `${instanceId}:${id}`);
+    const missing = sorted.filter((_, index) => !held?.has(allKeys[index]));
+    if (missing.length === 0) {
+      const next = new Set(held ?? []);
+      for (const key of allKeys) next.add(key);
+      return nodeGateHeldStorage.run(next, task);
+    }
     const next = new Set(held ?? []);
-    next.add(key);
-    return nodeSessionGate.runExclusive(instanceId, nodeId, () =>
-      nodeGateHeldStorage.run(next, task),
-    );
+    for (const key of allKeys) next.add(key);
+    const acquire = (index: number): Promise<T> => {
+      if (index >= missing.length) return nodeGateHeldStorage.run(next, task);
+      return nodeSessionGate.runExclusive(instanceId, missing[index], () =>
+        acquire(index + 1),
+      );
+    };
+    return acquire(0);
+  }
+
+  /**
+   * 计算本次转移可能实际修改/级联的节点集合（目标 + 下游级联/上游打回级联），
+   * 在读取/应用前稳定排序纳入 nodeSessionGate。
+   */
+  private collectTransitionGateNodeIds(
+    instance: WorkflowInstanceDoc,
+    nodeId: string,
+    event: WorkflowEvent,
+    _payload: TransitionPayload,
+  ): string[] {
+    const ids = new Set<string>([nodeId]);
+    const nodesById = new Map(instance.nodes.map((node) => [node.nodeId, node]));
+    const addDownstreamClosure = (startId: string): void => {
+      const stack = [startId];
+      const visited = new Set<string>([startId]);
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        for (const candidate of instance.nodes) {
+          if (!(candidate.dependsOn ?? []).includes(current)) continue;
+          if (visited.has(candidate.nodeId)) continue;
+          visited.add(candidate.nodeId);
+          ids.add(candidate.nodeId);
+          stack.push(candidate.nodeId);
+        }
+      }
+    };
+    const addUpstreamClosure = (startId: string): void => {
+      const stack = [startId];
+      const visited = new Set<string>([startId]);
+      while (stack.length > 0) {
+        const currentId = stack.pop()!;
+        const current = nodesById.get(currentId);
+        if (!current) continue;
+        for (const upstreamId of current.dependsOn ?? []) {
+          if (visited.has(upstreamId)) continue;
+          const upstream = nodesById.get(upstreamId);
+          if (!upstream) continue;
+          visited.add(upstreamId);
+          ids.add(upstream.nodeId);
+          stack.push(upstream.nodeId);
+        }
+      }
+    };
+    // complete / completeRework / start（含 FLAG 透传）会沿下游 advanceDownstreams 级联
+    if (event === 'complete' || event === 'completeRework' || event === 'start') {
+      addDownstreamClosure(nodeId);
+    }
+    // reject 会向上游真实节点级联 rework（穿透 FLAG）
+    if (event === 'reject') {
+      addUpstreamClosure(nodeId);
+    }
+    return [...ids].sort((a, b) => a.localeCompare(b));
   }
 
   private async runNodeHook<K extends keyof EngineHooks>(
@@ -955,9 +1032,21 @@ class WorkflowEngine {
     if (event === 'restart') {
       return this.transitionRestartUnlocked(instanceId, nodeId, payload);
     }
-    // 整个读-改-存（读最新实例→fence→apply/级联/hook→finalize→条件保存）在目标节点闸门内完成，
-    // 串行化自动重试 schedule/claim/cancel 与人工转移，避免 TOCTOU；锁序 transitionMutex → nodeSessionGate。
-    return this.withNodeGate(instanceId, nodeId, async () => {
+    // 仅级联事件需要预读拓扑以计算受影响节点集合（实例锁内拓扑稳定，自动重试不改拓扑/状态）；
+    // 随后按稳定顺序获取目标+级联节点闸门，再在闸门内重读最新实例执行完整读-改-存。
+    const mayCascade =
+      event === 'complete' || event === 'completeRework' || event === 'start' || event === 'reject';
+    let gateNodeIds = [nodeId];
+    if (mayCascade) {
+      const preInstance = await findWorkflowInstanceUnscoped(instanceId);
+      if (preInstance) {
+        gateNodeIds = this.collectTransitionGateNodeIds(preInstance, nodeId, event, payload);
+      }
+    }
+    // 整个读-改-存（读最新实例→fence→apply/级联/hook→finalize→条件保存）在受影响节点闸门内完成，
+    // 串行化自动重试 schedule/claim/cancel/受控 ended 取消与人工转移，避免 TOCTOU；
+    // 锁序 transitionMutex → nodeSessionGate（多节点按 nodeId 稳定排序）→ sessionCommandMutex。
+    return this.withNodeGates(instanceId, gateNodeIds, async () => {
     let lastError: unknown;
     for (let attempt = 0; attempt < ENGINE_FENCE_RETRY_MAX; attempt += 1) {
       const instance = await findWorkflowInstanceUnscoped(instanceId);
@@ -1046,17 +1135,42 @@ class WorkflowEngine {
       try {
         await this.apply(instance, node, event, payload, ctx);
       } catch (err) {
+        const retryableFenceConflict =
+          err instanceof FenceConflictError || isSessionCommandFencedError(err);
+        const newSessionIds = collectNewSessionIds(instance, sessionsBefore);
         if (!ctx.committed) {
           await this.rollbackActivationAttempts(instance, ctx.attempts);
-          await this.cleanupOrphanSessions(instance, sessionsBefore);
+          if (newSessionIds.length === 0 || !retryableFenceConflict) {
+            await this.cleanupOrphanSessions(instance, sessionsBefore);
+          } else {
+            // 非幂等 hook 已创建新会话：禁止 cleanupOrphanSessions 后整段重放导致重复 acp:start/幽灵会话
+            logger.warn(
+              {
+                component: 'workflow-engine',
+                event: 'non-idempotent-transition-conflict',
+                workflowInstanceId: instanceId,
+                nodeId,
+                attempt,
+                retainedSessionIds: newSessionIds,
+                stage: 'apply',
+              },
+              'fence conflict after new session creation: retain session and skip hook replay',
+            );
+          }
         }
         if (
-          (err instanceof FenceConflictError || isSessionCommandFencedError(err)) &&
+          retryableFenceConflict &&
           !ctx.committed &&
+          newSessionIds.length === 0 &&
           attempt < ENGINE_FENCE_RETRY_MAX - 1
         ) {
           lastError = err instanceof FenceConflictError ? err : new FenceConflictError((err as Error).message);
           continue;
+        }
+        if (retryableFenceConflict && !ctx.committed && newSessionIds.length > 0) {
+          throw new FenceConflictError(
+            '工作流转移在创建新会话后发生并发围栏冲突，已保留新会话且不会重复执行转移 hook，请刷新状态后重试',
+          );
         }
         throw err;
       }
@@ -1070,34 +1184,74 @@ class WorkflowEngine {
           !finishedBefore &&
           instance.nodes.length > 0 &&
           instance.nodes.every((n) => n.status === 'DONE');
-        if (finishedNow) {
+        if (finishedNow && !instance.finishedAt) {
           instance.finishedAt = new Date();
         }
         this.evaluateSlotRelease(instance);
         this.finalizeNodeEpochs(instance, ctx.snapshot, ctx.advanced);
-        const saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+        let saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
         if (saved.modifiedCount === 0) {
-          if (!ctx.committed) {
-            await this.rollbackActivationAttempts(instance, ctx.attempts);
-            await this.cleanupOrphanSessions(instance, sessionsBefore);
-            if (attempt < ENGINE_FENCE_RETRY_MAX - 1) {
-              lastError = new FenceConflictError();
-              continue;
+          const newSessionIds = collectNewSessionIds(instance, sessionsBefore);
+          if (newSessionIds.length > 0) {
+            // 复用已创建的新会话仅重试一次条件绑定（绝不重放 apply/hook，不产生第二次 acp:start）
+            saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+            if (saved.modifiedCount === 0) {
+              throw new FenceConflictError(
+                '工作流转移最终保存条件冲突：已创建新会话已保留，不重复执行转移 hook，请刷新状态后重试',
+              );
             }
+          } else {
+            if (!ctx.committed) {
+              await this.rollbackActivationAttempts(instance, ctx.attempts);
+              await this.cleanupOrphanSessions(instance, sessionsBefore);
+              if (attempt < ENGINE_FENCE_RETRY_MAX - 1) {
+                lastError = new FenceConflictError();
+                continue;
+              }
+            }
+            throw new FenceConflictError();
           }
-          throw new FenceConflictError();
         }
+        ctx.committed = true;
         changes = instance.nodes
           .filter((n) => statusBefore.get(n.nodeId) !== n.status)
           .map((n) => ({ node: n, event: ctx.eventByNode.get(n.nodeId) ?? event }));
       } catch (err) {
-        if (err instanceof FenceConflictError && !ctx.committed && attempt < ENGINE_FENCE_RETRY_MAX - 1) {
-          lastError = err;
+        const retryableFenceConflict =
+          err instanceof FenceConflictError || isSessionCommandFencedError(err);
+        const newSessionIds = collectNewSessionIds(instance, sessionsBefore);
+        if (
+          retryableFenceConflict &&
+          !ctx.committed &&
+          newSessionIds.length === 0 &&
+          attempt < ENGINE_FENCE_RETRY_MAX - 1
+        ) {
+          lastError = err instanceof FenceConflictError ? err : new FenceConflictError((err as Error).message);
           continue;
         }
         if (!ctx.committed) {
           await this.rollbackActivationAttempts(instance, ctx.attempts);
-          await this.cleanupOrphanSessions(instance, sessionsBefore);
+          if (newSessionIds.length === 0 || !retryableFenceConflict) {
+            await this.cleanupOrphanSessions(instance, sessionsBefore);
+          } else {
+            logger.warn(
+              {
+                component: 'workflow-engine',
+                event: 'non-idempotent-transition-conflict',
+                workflowInstanceId: instanceId,
+                nodeId,
+                attempt,
+                retainedSessionIds: newSessionIds,
+                stage: 'final-save',
+              },
+              'final save fence conflict after new session creation: retain session and skip hook replay',
+            );
+          }
+        }
+        if (retryableFenceConflict && !ctx.committed && newSessionIds.length > 0) {
+          throw new FenceConflictError(
+            '工作流转移最终保存条件冲突：已创建新会话已保留，不重复执行转移 hook，请刷新状态后重试',
+          );
         }
         throw err;
       }
@@ -2026,9 +2180,20 @@ class WorkflowEngine {
     ctx: TransitionRunContext,
   ): Promise<void> {
     this.finalizeNodeEpochs(instance, ctx.snapshot, ctx.advanced);
-    const saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+    let saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
     if (saved.modifiedCount === 0) {
-      throw new FenceConflictError('工作流实例在中间保存时代次已变化');
+      const newSessionIds = collectNewSessionIds(instance, ctx.sessionsBefore);
+      if (newSessionIds.length > 0) {
+        // 复用已创建会话仅重试一次条件绑定，不重放预保存 hook
+        saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+        if (saved.modifiedCount === 0) {
+          throw new FenceConflictError(
+            '工作流实例在中间保存时代次已变化：已创建新会话已保留，不重复执行转移 hook',
+          );
+        }
+      } else {
+        throw new FenceConflictError('工作流实例在中间保存时代次已变化');
+      }
     }
     // 刷新持久化基线：最终保存仅包含上次保存后真正再次变化的节点/顶层字段
     ctx.snapshot = captureExecutionEpochSnapshot(instance);
@@ -2183,6 +2348,13 @@ class WorkflowEngine {
 export const workflowEngine = new WorkflowEngine();
 
 /** 收集实例节点当前绑定的会话 id（用于识别一次转移期间新建的会话） */
+function collectNewSessionIds(
+  instance: WorkflowInstanceDoc | null,
+  sessionsBefore: Set<string>,
+): string[] {
+  return collectSessionIds(instance).filter((id) => !sessionsBefore.has(id));
+}
+
 function collectSessionIds(instance: WorkflowInstanceDoc | null): string[] {
   if (!instance) return [];
   const ids: string[] = [];

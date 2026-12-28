@@ -139,7 +139,25 @@ class WorkflowOrchestrator {
   private async cancelControlledSessionRetry(sessionId: string): Promise<void> {
     await this.withSessionInstance(sessionId, async (instance, node) => {
       const expectedEpoch = normalizeExecutionEpoch(node);
+      // 等待器取消不写库；仅清理旧等待器，避免引擎预保存 hook/转移窗口被外部 ended 事件推进 epoch
       cancelSessionIdleWaiters({ sessionId });
+      const statusActive = node.status === 'RUNNING' || node.status === 'REWORK';
+      const phaseActive = node.retryPhase === 'SCHEDULED' || node.retryPhase === 'RECONNECTING';
+      if (!statusActive || !phaseActive) {
+        logger.info(
+          {
+            event: 'retry-cancel-skipped',
+            workflowInstanceId: instance._id.toString(),
+            nodeId: node.nodeId,
+            sessionId,
+            executionEpoch: expectedEpoch,
+            reason: 'not_active_retry',
+            stage: 'controlled-session-ended',
+          },
+          'controlled session ended ignored: node not in active retry',
+        );
+        return;
+      }
       await cancelInterruptionRetry({
         instanceId: instance._id.toString(),
         nodeId: node.nodeId,
