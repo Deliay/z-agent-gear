@@ -211,6 +211,10 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     const collapseBtn = screen.getByTestId('composer-collapse') as HTMLButtonElement;
     expect(collapseBtn.disabled).toBe(true);
     expect(collapseBtn.getAttribute('title')).toContain('语音转写');
+    const reason = screen.getByTestId('composer-collapse-reason');
+    expect(reason.getAttribute('role')).toBe('status');
+    expect(reason.textContent).toContain('语音转写');
+    expect(collapseBtn.getAttribute('aria-describedby')).toBe('composer-collapse-reason');
     fireEvent.click(collapseBtn);
     expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
 

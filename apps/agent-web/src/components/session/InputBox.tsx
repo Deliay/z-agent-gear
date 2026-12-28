@@ -39,7 +39,7 @@ interface InputBoxProps {
   onEnqueue?: (parts: PromptPart[]) => void | Promise<boolean | void>;
   /** 运行中立即纠偏（PRD 功能点 3）；返回 false 表示失败（保留输入） */
   onSteer?: (parts: PromptPart[]) => void | Promise<boolean | void>;
-  onStop?: () => void;
+  onStop?: () => void | Promise<unknown>;
   disabled: boolean;
   sending?: boolean;
   isWorking?: boolean;
@@ -68,6 +68,8 @@ const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platfor
 export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const stopInFlightRef = useRef(false);
   const inputRef = useRef('');
   const [input, setInput] = useState(() => {
     if (sessionId) {
@@ -291,6 +293,13 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     }
   }, [presentationMode]);
 
+  // 离开运行中/发送中状态后复位停止防重复守卫
+  useEffect(() => {
+    if (isWorking || sending) return;
+    stopInFlightRef.current = false;
+    setStopping(false);
+  }, [isWorking, sending]);
+
   const working = Boolean(isWorking);
   const hasContent = composerParts.length > 0 || input.trim() !== '';
 
@@ -373,7 +382,22 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   };
 
   const handleStop = () => {
-    onStop?.();
+    if (!onStop || stopInFlightRef.current) return;
+    stopInFlightRef.current = true;
+    setStopping(true);
+    const releaseStop = () => {
+      stopInFlightRef.current = false;
+      setStopping(false);
+    };
+    try {
+      const result: unknown = onStop();
+      if (result instanceof Promise) {
+        void Promise.resolve(result).then(releaseStop, releaseStop);
+      }
+    } catch (error) {
+      releaseStop();
+      throw error;
+    }
   };
 
   const handleCommandSelect = (command: Command) => {
@@ -621,12 +645,14 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 <button
                   type="button"
                   data-testid="composer-collapsed-stop"
+                  disabled={stopping}
+                  aria-busy={stopping || undefined}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
                     handleStop();
                   }}
-                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-destructive px-3 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-destructive px-3 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Square className="size-3 fill-current" aria-hidden="true" />
                   <span>停止</span>
@@ -645,6 +671,17 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
         >
           <div className="min-h-0">
             <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
+              {presentation.collapseDisabledReason && (
+                <span
+                  id="composer-collapse-reason"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="composer-collapse-reason"
+                  className="w-full text-xs text-muted-foreground"
+                >
+                  {presentation.collapseDisabledReason}
+                </span>
+              )}
               {onSetMode && (
                 <ModeSwitcher
                   currentModeId={currentModeId}
@@ -699,7 +736,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     />
                     <button
                       type="button"
-                      className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:min-h-0 sm:min-w-0 sm:p-1.5"
                       title="添加图片"
                       aria-label="添加图片"
                       data-testid="prompt-image-add"
@@ -715,7 +752,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 {availableCommands.length > 0 && (
                   <button
                     type="button"
-                    className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:min-h-0 sm:min-w-0 sm:p-1.5"
                     title="斜杠命令"
                     aria-label="斜杠命令"
                     data-testid="prompt-slash-trigger"
@@ -733,6 +770,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   type="button"
                   data-testid="composer-collapse"
                   aria-label="收起输入框"
+                  aria-describedby={presentation.collapseDisabledReason ? 'composer-collapse-reason' : undefined}
                   title={presentation.collapseDisabledReason ?? '收起输入框'}
                   disabled={!presentation.canCollapse}
                   onClick={() => presentation.collapse()}
@@ -785,7 +823,9 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="button"
                         onClick={handleStop}
                         data-testid="input-stop"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                        disabled={stopping}
+                        aria-busy={stopping || undefined}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Square className="size-3 fill-current" aria-hidden="true" />
                         <span>停止</span>
@@ -808,7 +848,9 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="button"
                         onClick={handleStop}
                         data-testid="input-stop"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                        disabled={stopping}
+                        aria-busy={stopping || undefined}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Square className="size-3 fill-current" aria-hidden="true" />
                         <span>停止</span>

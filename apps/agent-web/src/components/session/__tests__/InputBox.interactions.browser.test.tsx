@@ -128,6 +128,11 @@ describe('InputBox 内部交互守卫（browser）', () => {
     // 原生选择器活动锁存续期间显式收起禁用
     const collapse = page.getByTestId('composer-collapse');
     await expect.element(collapse).toBeDisabled();
+    const reason = page.getByTestId('composer-collapse-reason');
+    await expect.element(reason).toBeVisible();
+    expect(reason.element().textContent).toContain('系统选择器');
+    expect(reason.element().getAttribute('role')).toBe('status');
+    expect(collapse.element().getAttribute('aria-describedby')).toBe('composer-collapse-reason');
     await clickOutside();
     expect(await presentationMode(), 'after-outside-with-native-picker').toBe('expanded');
 
@@ -203,8 +208,16 @@ describe('InputBox 内部交互守卫（browser）', () => {
     await clickOutside();
     expect(await presentationMode()).toBe('expanded');
     await expect.element(page.getByTestId('composer-collapse')).toBeDisabled();
+    const imeReason = page.getByTestId('composer-collapse-reason');
+    await expect.element(imeReason).toBeVisible();
+    expect(imeReason.element().textContent).toContain('输入法');
+    expect(imeReason.element().getAttribute('role')).toBe('status');
+    expect(document.querySelector('[data-testid="composer-collapse"]')?.getAttribute('aria-describedby')).toBe(
+      'composer-collapse-reason',
+    );
     el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
     await expect.element(page.getByTestId('composer-collapse')).not.toBeDisabled();
+    await expect.poll(() => page.getByTestId('composer-collapse-reason').query()).toBeNull();
 
     // 草稿存在：外部点击不收起；Esc 有草稿保持展开
     await textarea.fill('草稿内容');

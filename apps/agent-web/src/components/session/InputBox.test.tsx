@@ -525,7 +525,7 @@ describe('InputBox 折叠/展开增强语义', () => {
     expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
   });
 
-  it('IME 组合输入与语音转写期间拒绝收起，显式收起按钮禁用并展示原因', () => {
+  it('IME 组合输入与语音转写期间拒绝收起，显式收起按钮禁用并展示可读原因（对辅助技术可见）', () => {
     render(<InputBox onSend={vi.fn()} disabled={false} />);
     const textarea = focusAndExpand();
     fireEvent.compositionStart(textarea);
@@ -534,7 +534,58 @@ describe('InputBox 折叠/展开增强语义', () => {
     const collapseBtn = screen.getByTestId('composer-collapse') as HTMLButtonElement;
     expect(collapseBtn.disabled).toBe(true);
     expect(collapseBtn.getAttribute('title')).toContain('输入法');
+    const reason = screen.getByTestId('composer-collapse-reason');
+    expect(reason.getAttribute('role')).toBe('status');
+    expect(reason.textContent).toContain('输入法');
+    expect(collapseBtn.getAttribute('aria-describedby')).toBe('composer-collapse-reason');
     fireEvent.compositionEnd(textarea);
     expect(collapseBtn.disabled).toBe(false);
+    expect(screen.queryByTestId('composer-collapse-reason')).toBeNull();
+    expect(collapseBtn.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('折叠态停止按钮在途防重复点击，请求结束或离开运行态后可再次停止', async () => {
+    let resolveStop: (value: void) => void = () => {};
+    const onStop = vi.fn().mockImplementation(() => new Promise<void>((resolve) => {
+      resolveStop = resolve;
+    }));
+    render(<InputBox onSend={vi.fn()} onStop={onStop} disabled={false} isWorking={true} />);
+    const stop = screen.getByTestId('composer-collapsed-stop') as HTMLButtonElement;
+    fireEvent.pointerDown(stop);
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(stop.disabled).toBe(true);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
+
+    await act(async () => {
+      resolveStop();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(stop.disabled).toBe(false));
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
+  });
+
+  it('展开态停止按钮共用防重复守卫，离开运行态后复位', () => {
+    const onStop = vi.fn();
+    const { rerender } = render(
+      <InputBox onSend={vi.fn()} onStop={onStop} disabled={false} isWorking={true} />,
+    );
+    focusAndExpand(/加入队列/);
+    const stop = screen.getByTestId('input-stop') as HTMLButtonElement;
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(stop.disabled).toBe(true);
+
+    rerender(<InputBox onSend={vi.fn()} onStop={onStop} disabled={false} isWorking={false} />);
+    rerender(<InputBox onSend={vi.fn()} onStop={onStop} disabled={false} isWorking={true} />);
+    focusAndExpand(/加入队列/);
+    const nextStop = screen.getByTestId('input-stop') as HTMLButtonElement;
+    expect(nextStop.disabled).toBe(false);
+    fireEvent.click(nextStop);
+    expect(onStop).toHaveBeenCalledTimes(2);
   });
 });

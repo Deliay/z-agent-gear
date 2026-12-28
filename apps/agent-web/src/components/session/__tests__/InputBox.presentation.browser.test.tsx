@@ -1,11 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { page } from 'vitest/browser';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { cdp, page } from 'vitest/browser';
 import {
   renderWithProviders,
   setViewport,
   expectNoHorizontalOverflow,
 } from '@/test/browser';
 import InputBox from '../InputBox';
+
+type TestCdpClient = { send(method: string, params?: Record<string, unknown>): Promise<unknown> };
+function sendCdp(method: string, params?: Record<string, unknown>): Promise<unknown> {
+  return (cdp() as unknown as TestCdpClient).send(method, params);
+}
 
 function islandElement(): HTMLElement {
   const element = document.querySelector('[data-testid="input-island"]') as HTMLElement | null;
@@ -20,6 +25,10 @@ async function presentationMode(): Promise<string | null> {
 describe('InputBox 折叠/展开呈现（browser）', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  afterEach(async () => {
+    await sendCdp('Emulation.setEmulatedMedia', { features: [] });
   });
 
   it('T-CSC-B1 移动端默认折叠显著矮于展开态，点击聚焦展开且焦点/首字符不丢失，无横向溢出', async () => {
@@ -49,10 +58,23 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
 
   it('T-CSC-B2 360px 窄视口下折叠/展开/草稿摘要均无横向溢出，触控热区 ≥44px', async () => {
     await setViewport({ width: 360, height: 800 });
-    await renderWithProviders(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+    await renderWithProviders(
+      <InputBox
+        onSend={vi.fn()}
+        disabled={false}
+        sessionId="s1"
+        availableCommands={[{ name: 'clear', description: 'Clear session' }]}
+      />,
+    );
 
     const textarea = page.getByRole('textbox');
     await textarea.click();
+    // 展开态移动端关键控件热区 ≥44px（图片/斜杠/收起）
+    for (const testId of ['prompt-image-add', 'prompt-slash-trigger', 'composer-collapse']) {
+      const rect = document.querySelector(`[data-testid="${testId}"]`)?.getBoundingClientRect();
+      expect(rect?.height ?? 0, `${testId} height`).toBeGreaterThanOrEqual(43.5);
+      expect(rect?.width ?? 0, `${testId} width`).toBeGreaterThanOrEqual(43.5);
+    }
     const longDraft = 'https://example.com/' + 'a'.repeat(260);
     await textarea.fill(longDraft);
     expectNoHorizontalOverflow(document.documentElement);
@@ -109,7 +131,13 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
 
   it('T-CSC-B4 运行中/发送中折叠态状态与停止可见、≥44px、不展开且防重复触发', async () => {
     await setViewport('MOBILE');
-    const onStop = vi.fn();
+    let resolveStop: (value: void) => void = () => {};
+    const onStop = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStop = resolve;
+        }),
+    );
     await renderWithProviders(
       <InputBox onSend={vi.fn()} onStop={onStop} disabled={false} isWorking={true} />,
     );
@@ -119,9 +147,20 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
     expect(status.element().textContent).toContain('生成中');
     const stop = page.getByTestId('composer-collapsed-stop');
     await expect.element(stop).toBeVisible();
-    expect(stop.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
-    await stop.click();
+    const stopElement = stop.element() as HTMLButtonElement;
+    expect(stopElement.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+
+    // 双击仅触发一次 onStop，在途禁用且不展开
+    stopElement.click();
+    stopElement.click();
     expect(onStop).toHaveBeenCalledTimes(1);
+    await expect.poll(() => stopElement.disabled).toBe(true);
+    expect(await presentationMode()).toBe('collapsed');
+
+    resolveStop();
+    await expect.poll(() => stopElement.disabled).toBe(false);
+    stopElement.click();
+    await expect.poll(() => onStop).toHaveBeenCalledTimes(2);
     expect(await presentationMode()).toBe('collapsed');
   });
 
@@ -151,5 +190,28 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
     expect((restored.element() as HTMLTextAreaElement).value).toBe('第一行内容\n第二行内容');
     expect(document.activeElement).toBe(restored.element());
     expectNoHorizontalOverflow(document.documentElement);
+  });
+
+  it('T-CSC-B25 prefers-reduced-motion 下真实计算样式无过渡且展开/收起即时完成', async () => {
+    await setViewport('MOBILE');
+    await renderWithProviders(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+    const textarea = page.getByRole('textbox');
+    await textarea.click();
+    const footer = document.querySelector('[data-testid="input-island-footer"]') as HTMLElement;
+    const top = document.querySelector('[data-testid="input-island-top"]') as HTMLElement;
+    await expect.poll(() => Number.parseFloat(window.getComputedStyle(footer).transitionDuration)).toBeGreaterThan(0);
+
+    await sendCdp('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await expect
+      .poll(() => Number.parseFloat(window.getComputedStyle(footer).transitionDuration))
+      .toBeLessThan(0.001);
+    expect(Number.parseFloat(window.getComputedStyle(top).transitionDuration)).toBeLessThan(0.001);
+
+    // 减少动效下收起即时完成（无需等待 200ms 过渡）
+    await page.getByTestId('composer-collapse').click();
+    expect(await presentationMode()).toBe('collapsed');
+    expect(footer.getAttribute('aria-hidden')).toBe('true');
   });
 });

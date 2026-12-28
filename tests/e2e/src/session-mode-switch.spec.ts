@@ -66,9 +66,14 @@ test.describe('Session Mode Switch', () => {
     await textarea.click({ force: true }).catch(() => {});
     await expect(inputBox).toHaveAttribute('data-presentation', 'collapsed');
 
-    const modeBtn = page.locator('button[title="暂无可用模式"]');
-    await expect(modeBtn).not.toBeVisible();
-    await expect(page.getByRole('button', { name: /发送/ })).not.toBeVisible();
+    // 折叠底栏虽保留挂载（grid-rows-[0fr]/overflow-hidden），但 aria-hidden/inert 将其移出可访问树；
+    // 使用 role 查询（排除 aria-hidden 子树）而非 CSS 可见性判断，避免 Playwright 仍按布局盒判定 visible
+    const footer = page.getByTestId('input-island-footer');
+    await expect(footer).toHaveAttribute('aria-hidden', 'true');
+    await expect(footer).toHaveAttribute('inert', '');
+    await expect(page.getByRole('button', { name: /模式/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /发送/ })).toHaveCount(0);
+    await expect(page.locator('button[title="暂无可用模式"]')).toHaveCount(1);
 
     disconnect();
   });
