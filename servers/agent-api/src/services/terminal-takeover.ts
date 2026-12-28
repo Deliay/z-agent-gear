@@ -879,13 +879,13 @@ export class TerminalTakeoverService {
         | Record<string, unknown>
         | null;
       if (!controller || controller.status !== 'online') {
-        await this.release(sessionId, {
+        const released = await this.release(sessionId, {
           ptyId: String(session.terminalTakeoverPtyId ?? '') || null,
           exitReason: 'controller_disconnected',
           resume: false,
           writeNotice: false,
-        });
-        processed += 1;
+        }).catch(() => null);
+        if (released?.released) processed += 1;
         return;
       }
       const ptyId = String(session.terminalTakeoverPtyId ?? '');
@@ -901,13 +901,13 @@ export class TerminalTakeoverService {
       });
       const result = await confirmation;
       if (!result) return;
-      await this.release(sessionId, {
+      const released = await this.release(sessionId, {
         ptyId,
         exitReason: String(result.payload.reason ?? result.event),
         resume: true,
         writeNotice: true,
-      });
-      processed += 1;
+      }).catch(() => null);
+      if (released?.released) processed += 1;
       });
       } catch (err) {
         logger.warn({ component: 'terminal-takeover', sessionId: String(session._id), err }, 'takeover sweep candidate failed');
