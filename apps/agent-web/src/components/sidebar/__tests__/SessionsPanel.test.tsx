@@ -39,6 +39,8 @@ function makeController(overrides: Partial<HomeOverviewControllerData> = {}): Ho
   } as HomeOverviewControllerData;
 }
 
+const RECENT_ACTIVITY_AT = new Date(Date.now() - 5 * 60_000).toISOString();
+
 function makeSession(overrides: Partial<SessionData> = {}): SessionData {
   return {
     id: 'sess-1',
@@ -53,8 +55,8 @@ function makeSession(overrides: Partial<SessionData> = {}): SessionData {
     worktreePath: null,
     worktreeBranch: null,
     archived: false,
-    createdAt: '2026-11-27T00:00:00Z',
-    updatedAt: '2026-11-27T01:00:00Z',
+    createdAt: RECENT_ACTIVITY_AT,
+    updatedAt: RECENT_ACTIVITY_AT,
     endedAt: null,
     ...overrides,
   };
