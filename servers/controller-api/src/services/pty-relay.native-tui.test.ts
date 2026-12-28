@@ -6,10 +6,11 @@ import { resolve } from 'node:path';
 const h = vi.hoisted(() => ({
   session: { findById: vi.fn() },
   onTerminated: vi.fn(),
+  onControllerOffline: vi.fn(),
   redis: { getdel: vi.fn(), get: vi.fn(), set: vi.fn(), del: vi.fn() },
 }));
 vi.mock('../models/session.js', () => ({ Session: h.session }));
-vi.mock('./cli-hook-status-service.js', () => ({ cliHookStatusService: { onPtyTerminated: h.onTerminated, onCliStartFailed: vi.fn(), onCliStartSuccess: vi.fn(), onCliStopped: vi.fn(), onControllerOffline: vi.fn(async () => 1) } }));
+vi.mock('./cli-hook-status-service.js', () => ({ cliHookStatusService: { onPtyTerminated: h.onTerminated, onCliStartFailed: vi.fn(), onCliStartSuccess: vi.fn(), onCliStopped: vi.fn(), onControllerOffline: h.onControllerOffline } }));
 vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: vi.fn(async () => 1) }));
 vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) } }));
@@ -140,13 +141,23 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(fixture.cliStop.result.requestId).toBe(fixture.cliStop.command.requestId);
   });
 
-  it('handleControllerOffline 对无 binding PTY_CLI 会话调用 onControllerOffline 收敛', async () => {
+  it('handleControllerOffline 对无 binding PTY_CLI 会话调用 onControllerOffline 收敛并清 bind', async () => {
     (h.session as Record<string, unknown>).find = vi.fn(() => ({ select: () => ({ lean: async () => [{ activePtyId: 's1:p1' }] }) }));
+    h.onControllerOffline.mockResolvedValue(1);
     const { relay } = makeRelay();
     await relay.handleControllerOffline('ctrl-1');
-    expect(h.onTerminated).toBeDefined();
-    // cliHookStatusService mock 未暴露 onControllerOffline 到 h；此处由模块 mock 提供，验证无抛错且清理 bind
+    expect(h.onControllerOffline).toHaveBeenCalledWith('ctrl-1');
     expect(h.redis.del).toHaveBeenCalledWith('pty:bind:s1:p1');
+  });
+
+  it('handleControllerDisconnect 对无 binding PTY_CLI 会话同样触发 onControllerOffline 收敛', async () => {
+    (h.session as Record<string, unknown>).find = vi.fn(() => ({ select: () => ({ lean: async () => [{ activePtyId: 's2:p2' }] }) }));
+    h.onControllerOffline.mockResolvedValue(1);
+    const { relay } = makeRelay();
+    relay.handleControllerDisconnect('sock-1', 'ctrl-2');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.onControllerOffline).toHaveBeenCalledWith('ctrl-2');
+    expect(h.redis.del).toHaveBeenCalledWith('pty:bind:s2:p2');
   });
 
   it('TUI_ATTACH 浏览器断开登记 serverCloseRequest，后续无 binding pty:exit 发布 session:takeover', async () => {

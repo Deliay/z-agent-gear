@@ -20,6 +20,7 @@ describe('agent-gear 执行期 argv 复核', () => {
       expect(() => validateControlledArgv(fixture.validation.tuiAttach[key], 'tui_attach')).toThrow('COMMAND_INVALID');
     }
     expect(() => validateControlledArgv(fixture.validation.ptyCli.unknownPlaceholder, 'pty_cli')).toThrow('COMMAND_INVALID');
+    expect(() => validateControlledArgv(fixture.validation.ptyCli.metacharacter, 'pty_cli')).toThrow('COMMAND_INVALID');
     expect(fixture.ptyClose.serverCloseCommand.ackIfMissing).toBe(true);
     expect(fixture.harnessSpecs.result.applied).toBe(true);
   });

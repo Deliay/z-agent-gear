@@ -38,7 +38,7 @@ describe('cloud-controller harness-specs 原生 TUI', () => {
       expect(validateHarnessSpecs([spec.key], [spec])).toMatchObject({ ok: true });
     }
     expect(validateHarnessSpecs(['bad'], [{ ...fixture.harnessSpecs.ptyCliSpec, key: 'bad', ptyCliCommand: fixture.validation.ptyCli.metacharacter }])).toMatchObject({ ok: false });
-    expect(validateHarnessSpecs(['bad'], [{ ...fixture.harnessSpecs.tuiAttachBad ? fixture.harnessSpecs.tuiAttachBad : { ...fixture.harnessSpecs.acpSpec, key: 'bad', tuiAttachCommand: fixture.validation.tuiAttach.interpreter } }])).toMatchObject({ ok: false });
+    expect(validateHarnessSpecs(['bad'], [{ ...fixture.harnessSpecs.acpSpec, key: 'bad', tuiAttachCommand: fixture.validation.tuiAttach.interpreter }])).toMatchObject({ ok: false });
     expect(fixture.harnessSpecs.result.applied).toBe(true);
   });
 
