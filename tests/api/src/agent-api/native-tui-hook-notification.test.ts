@@ -348,14 +348,37 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       type: 'cli_attention_request', priority: 'urgent', title: 'empty', cliAttentionData: {}, isRead: false,
       createdAt: new Date(), updatedAt: new Date(),
     });
+    // 正常强类型 cliAttentionData 文档查询完整字段
+    await db!.collection('todoitems').insertOne({
+      userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      type: 'cli_attention_request', priority: 'urgent', title: 'typed', isRead: false,
+      cliAttentionData: { sessionId: new mongoose.Types.ObjectId(), attentionSeq: 4, message: 'typed msg' },
+      createdAt: new Date(), updatedAt: new Date(),
+    });
     const list = await gql<any>(`query { getTodoList { id type cliAttentionData { sessionId attentionSeq message } data { requestId } } }`, undefined, user.token);
     expect(list.errors).toBeUndefined();
     const empty = list.data.getTodoList.find((t: any) => t.title === 'empty');
     expect(empty.cliAttentionData).toBeNull();
+    const typed = list.data.getTodoList.find((t: any) => t.title === 'typed');
+    expect(typed.cliAttentionData).toMatchObject({ attentionSeq: 4, message: 'typed msg' });
+    expect(typed.cliAttentionData.sessionId).toEqual(expect.any(String));
+    // 存量旧 10 类偏好（缺 CLI_ATTENTION_REQUEST）读侧归一为 11 类且新类 enabled=true，原有关闭值保持
+    const legacyCategories = [
+      'PERMISSION_REQUEST', 'ELICITATION_REQUEST', 'HARNESS_LOGIN_REQUEST', 'WORKFLOW_INTERVENTION',
+      'WORKGROUP_INTERVENTION', 'SESSION_COMPLETED', 'SESSION_FAILED', 'SESSION_DISCONNECTED',
+      'SESSION_REVIEW_REQUESTED', 'AUTOMATION_FAILED',
+    ].map((category) => ({ category, enabled: category !== 'PERMISSION_REQUEST' }));
+    await db!.collection('notificationpreferences').insertOne({
+      userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      categories: legacyCategories, quietHours: { enabled: false, startTime: '22:00', endTime: '08:00', timezone: 'Asia/Shanghai' },
+      webActiveSuppression: { mode: 'DELAY', delaySeconds: 60 }, createdAt: new Date(), updatedAt: new Date(),
+    });
     const settings = await gql<any>(`query { notificationSettings { preferences { categories { category enabled } } } }`, undefined, user.token);
     const cats = settings.data.notificationSettings.preferences.categories;
     expect(cats).toHaveLength(11);
     expect(cats.find((c: any) => c.category === 'CLI_ATTENTION_REQUEST')?.enabled).toBe(true);
+    expect(cats.find((c: any) => c.category === 'PERMISSION_REQUEST')?.enabled).toBe(false);
+    expect(new Set(cats.map((c: any) => c.category)).size).toBe(11);
     const qh = { enabled: false, startTime: '22:00', endTime: '08:00', timezone: 'Asia/Shanghai' };
     const ten = cats.filter((c: any) => c.category !== 'CLI_ATTENTION_REQUEST');
     const env = { quietHours: qh, webActiveSuppression: { mode: 'DELAY', delaySeconds: 60 } };
