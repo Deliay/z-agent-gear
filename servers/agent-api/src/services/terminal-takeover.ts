@@ -828,9 +828,20 @@ export class TerminalTakeoverService {
     let processed = 0;
     const redis = getRedisClient();
     for (const session of candidates) {
-      try {
-      await this.withSessionWorkspace(session as unknown as Record<string, unknown>, async () => {
       const sessionId = String(session._id);
+      const workspace = await resolveSessionWorkspaceByDoc(session as unknown as Record<string, unknown>).catch(() => null);
+      if (workspace === null) {
+        await this.release(sessionId, {
+          ptyId: String(session.terminalTakeoverPtyId ?? '') || null,
+          exitReason: 'workspace_inaccessible',
+          resume: false,
+          writeNotice: false,
+        }).catch(() => undefined);
+        processed += 1;
+        continue;
+      }
+      try {
+      await runWithWorkspace(workspace, async () => {
       let lease: { ptyId?: string; expiresAt?: string; ptyStartedAt?: string } | null = null;
       const raw = await redis.get(keyFor(sessionId)).catch(() => null);
       if (raw) {

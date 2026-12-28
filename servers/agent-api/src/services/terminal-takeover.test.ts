@@ -43,13 +43,14 @@ function lean(v: unknown) {
 
 describe('terminal-takeover 服务（轨道 A）', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     h.resolveWorkspace.mockResolvedValue(undefined);
     vi.spyOn(sessionService, 'assertSessionWritable').mockResolvedValue(undefined);
     vi.spyOn(sessionService, 'resumeForTakeover').mockResolvedValue({ success: true, status: 'connecting' });
     vi.spyOn(sessionService, 'addMessage').mockResolvedValue({} as never);
     vi.spyOn(sessionService, 'mapSession').mockImplementation((s: Record<string, unknown>) => ({ id: 'sess-1', ...s }));
     vi.spyOn(sessionService, 'resolveSessionReadOnlyReason').mockResolvedValue(null);
+    h.publish.mockResolvedValue(1);
     h.redis.set.mockResolvedValue('OK');
     h.redis.del.mockResolvedValue(1);
     h.redis.get.mockResolvedValue(null);
@@ -66,6 +67,7 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     expect(h.publish).not.toHaveBeenCalled();
     // 前置校验在加锁前：重新初始化后确认无 publish/CAS
     vi.clearAllMocks();
+    h.publish.mockResolvedValue(1);
     h.redis.set.mockResolvedValue('OK');
     h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'running' }));
     await expect(terminalTakeoverService.begin('sess-1', 'u1')).rejects.toThrow('session takeover is not available');
@@ -218,6 +220,7 @@ describe('terminal-takeover 服务（轨道 A）', () => {
       expect(h.publish).toHaveBeenCalledWith('session:command', expect.objectContaining({ type: 'pty:close', launchMode: 'TUI_ATTACH', ackIfMissing: true }));
       // 补发 pty:exit 后重试 end 收敛：只恢复一次
       h.publish.mockClear();
+      h.session.findOneAndUpdate.mockResolvedValue(lean({ ...SESSION, terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
       const pendingRetry = terminalTakeoverService.end('sess-1', 'u1');
       await new Promise((r) => setTimeout(r, 5));
       await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'sess-1:p', event: 'pty_exit', reason: 'takeover_cancelled' });
@@ -251,6 +254,44 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     expect(h.redis.del).toHaveBeenCalledWith('session:takeover:sess-1');
     expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
     expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('releaseForSessionEnd/Delete/ControllerOffline 在 workspace=null 时均原子清理，不恢复/不写 Notice', async () => {
+    h.resolveWorkspace.mockResolvedValue(null as never);
+    h.session.findById.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+    h.session.findOneAndUpdate.mockResolvedValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
+    for (const fn of [
+      () => terminalTakeoverService.releaseForSessionEnd('sess-1', 'session_ended'),
+      () => terminalTakeoverService.releaseForDelete('sess-1'),
+      () => terminalTakeoverService.releaseForControllerOffline('sess-1'),
+    ]) {
+      h.session.findOneAndUpdate.mockClear();
+      h.redis.del.mockClear();
+      await fn();
+      expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.redis.del).toHaveBeenCalledWith('session:takeover:sess-1');
+    }
+    expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('sweep 命中 workspace=null 的过期接管执行 cleanup-only，不恢复/不写 Notice', async () => {
+    const original = config.takeoverPendingStartedTimeoutMs;
+    config.takeoverPendingStartedTimeoutMs = 1;
+    try {
+      h.resolveWorkspace.mockResolvedValue(null as never);
+      h.session.find.mockReturnValue({ limit: () => ({ lean: async () => [{ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p', terminalTakeoverLeaseExpiresAt: new Date(Date.now() - 1000), terminalTakeoverStartedAt: new Date(Date.now() - 5000) }] }) });
+      h.session.findById.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+      h.session.findOneAndUpdate.mockResolvedValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
+      const processed = await terminalTakeoverService.sweepExpiredTakeovers(10);
+      expect(processed).toBe(1);
+      expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.redis.del).toHaveBeenCalledWith('session:takeover:sess-1');
+      expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+      expect(sessionService.addMessage).not.toHaveBeenCalled();
+    } finally {
+      config.takeoverPendingStartedTimeoutMs = original;
+    }
   });
 
   it('controller offline 事件只清理不恢复、不写 Notice', async () => {
