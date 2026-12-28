@@ -37,6 +37,18 @@ export const todoResolvers = {
       todo.elicitationData?.requestId ? todo.elicitationData : null,
     harnessLoginData: (todo: { harnessLoginData?: { requestId?: string } | null }) =>
       todo.harnessLoginData?.requestId ? todo.harnessLoginData : null,
+    cliAttentionData: (todo: {
+      cliAttentionData?: { sessionId?: unknown; attentionSeq?: unknown; message?: unknown } | null;
+    }) =>
+      todo.cliAttentionData?.sessionId &&
+      typeof todo.cliAttentionData.attentionSeq === 'number' &&
+      Number.isFinite(todo.cliAttentionData.attentionSeq)
+        ? {
+            sessionId: String(todo.cliAttentionData.sessionId),
+            attentionSeq: todo.cliAttentionData.attentionSeq,
+            message: typeof todo.cliAttentionData.message === 'string' ? todo.cliAttentionData.message : '',
+          }
+        : null,
     resolution: (todo: { resolution?: string | null }) => todo.resolution ?? null,
     resolvedAt: (todo: { resolvedAt?: Date | string | null }) =>
       todo.resolvedAt ? new Date(todo.resolvedAt).toISOString() : null,

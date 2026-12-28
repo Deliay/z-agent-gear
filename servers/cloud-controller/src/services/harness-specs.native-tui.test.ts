@@ -1,0 +1,38 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createTestLogger } from '../observability/testing.js';
+import { assembleHarnessSpecs, buildHarnessSpec, validateHarnessSpecs } from './harness-specs.js';
+import { InMemoryWorkloadRepository, type CloudWorkloadEntity } from '../repositories/workload-repository.js';
+import { InMemoryHarnessConfigRepository } from '../repositories/harness-config-repository.js';
+
+function workload(overrides: Partial<CloudWorkloadEntity> = {}): CloudWorkloadEntity {
+  return {
+    id: 'w1', name: 'CLI', displayName: 'CLI', initScript: null, postScript: null,
+    workloadKind: 'harness', harnessKey: 'qa_cli', acpCommand: null, acpArgs: [],
+    protocolMode: 'PTY_CLI', ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'], hookEnvName: 'MY_HOOK',
+    createdAt: new Date(), updatedAt: new Date(), ...overrides,
+  };
+}
+
+describe('cloud-controller harness-specs 原生 TUI', () => {
+  it('PTY_CLI spec 字段齐全且合并 harnessconfigs.tuiAttachCommand', async () => {
+    const repo = new InMemoryWorkloadRepository([
+      workload(),
+      workload({ id: 'w2', harnessKey: 'qa_acp', protocolMode: 'ACP', acpCommand: 'cli-acp', ptyCliCommand: [], hookEnvName: null, displayName: 'ACP' }),
+      workload({ id: 'w3', harnessKey: 'bad_cli', ptyCliCommand: ['fake', 'a|b'] }),
+    ]);
+    const configs = new InMemoryHarnessConfigRepository({ qa_acp: ['tui-cli', '--resume={{acpSessionId}}'] });
+    const specs = await assembleHarnessSpecs(['qa_cli', 'qa_acp', 'bad_cli', 'missing'], repo, createTestLogger().logger, configs);
+    expect(specs).toHaveLength(2);
+    expect(specs.find((s) => s.key === 'qa_cli')).toEqual({
+      key: 'qa_cli', displayName: 'CLI', protocolMode: 'PTY_CLI', command: '', args: [],
+      probeCommand: null, tuiAttachCommand: [], ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'], hookEnvName: 'MY_HOOK',
+    });
+    expect(specs.find((s) => s.key === 'qa_acp')?.tuiAttachCommand).toEqual(['tui-cli', '--resume={{acpSessionId}}']);
+  });
+
+  it('validateHarnessSpecs 拒绝非法 PTC/模板元素', () => {
+    expect(validateHarnessSpecs(['x'], [{ key: 'x', protocolMode: 'PTY_CLI', ptyCliCommand: ['a', 'b|c'] }]).ok).toBe(false);
+    expect(validateHarnessSpecs(['x'], [{ key: 'x', protocolMode: 'PTY_CLI', protocolMode2: 'x', ptyCliCommand: ['a'] }]).ok).toBe(true);
+    expect(buildHarnessSpec(workload({ ptyCliCommand: [] }))).toBeNull();
+  });
+});

@@ -199,6 +199,12 @@ export class SessionHandoffService {
     if (normalizeSessionRuntimeKind((source as unknown as { runtimeKind?: string | null }).runtimeKind) === 'HOSTED_TOOL_LOOP') {
       throw handoffError('HANDOFF_SOURCE_UNSUPPORTED', 'HANDOFF_SOURCE_UNSUPPORTED');
     }
+    if (String((source as unknown as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new GraphQLError('terminal cli session does not support chat input');
+    }
+    if ((source as unknown as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new GraphQLError('session takeover is active');
+    }
 
     // G2 只读六场景（WORKGROUP_MEMBER_FAILED 不放行）
     const readOnlyReason = await sessionService.resolveSessionReadOnlyReason(

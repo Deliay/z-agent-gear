@@ -25,6 +25,9 @@ export interface CloudWorkloadEntity {
   displayName?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[];
+  protocolMode?: string | null;
+  ptyCliCommand?: string[];
+  hookEnvName?: string | null;
   probeCommand?: string | null;
   /** 可见性（cloud-controller 只读镜像，仅用于内部展示/审计，不做前台过滤）。 */
   visibility?: string | null;
@@ -46,6 +49,9 @@ interface RawDoc {
   displayName?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[] | null;
+  protocolMode?: string | null;
+  ptyCliCommand?: string[] | null;
+  hookEnvName?: string | null;
   probeCommand?: string | null;
   visibility?: string | null;
   visibleTenantIds?: unknown[] | null;
@@ -73,6 +79,9 @@ function toEntity(doc: RawDoc): CloudWorkloadEntity {
     displayName: doc.displayName ?? null,
     acpCommand: doc.acpCommand ?? null,
     acpArgs: Array.isArray(doc.acpArgs) ? doc.acpArgs.map(String) : [],
+    protocolMode: doc.protocolMode ?? 'ACP',
+    ptyCliCommand: Array.isArray(doc.ptyCliCommand) ? doc.ptyCliCommand.map(String) : [],
+    hookEnvName: doc.hookEnvName ?? null,
     probeCommand: doc.probeCommand ?? null,
     visibility: doc.visibility ?? 'public',
     visibleTenantIds: Array.isArray(doc.visibleTenantIds)

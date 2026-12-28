@@ -37,8 +37,19 @@ type HarnessConfig {
   source: HarnessConfigSource!
   # 原始上下文压缩指令：以 / 开头、trim 后 1~64 字符；默认 /compact
   compactCommand: String!
+  protocolMode: HarnessProtocolMode!
+  tuiAttachCommand: [String!]!
+  ptyCliCommand: [String!]!
+  hookEnvName: String
   # ISO 字符串（未落库行返回稳定占位值，前端仅展示）
   updatedAt: String!
+}
+
+input HarnessRuntimeConfigInput {
+  protocolMode: HarnessProtocolMode
+  tuiAttachCommand: [String!]
+  ptyCliCommand: [String!]
+  hookEnvName: String
 }
 
 type Query {
@@ -49,5 +60,7 @@ type Query {
 type Mutation {
   # 按 harnessKey upsert；key 格式非法/不存在返回 `invalid harness key`，
   # compactCommand 校验失败返回 `invalid compact command`
-  upsertHarnessConfig(harnessKey: String!, compactCommand: String!): HarnessConfig!
+  upsertHarnessConfig(harnessKey: String!, compactCommand: String!, runtime: HarnessRuntimeConfigInput): HarnessConfig!
 }
+
+# 错误文案（逐字）：invalid tui attach command / invalid pty cli command / command contains shell metacharacters / invalid placeholder in tui attach command / invalid placeholder in pty cli command / shell interpreter invocation is not allowed / invalid hook env name / pty cli command is required / acp command is required / pty cli command is not allowed for acp mode / hook env name is only allowed for pty cli mode / tui attach command is not allowed for pty cli mode / preset harness protocol mode is immutable / harness protocol config is only allowed for harness workload / harness key is immutable

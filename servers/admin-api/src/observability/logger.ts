@@ -55,6 +55,10 @@ export const REDACT_PATHS: string[] = [
   '["linear-signature"]', 'headers["linear-signature"]', 'req.headers["linear-signature"]',
   '["x-hub-signature"]', 'headers["x-hub-signature"]', 'req.headers["x-hub-signature"]',
   '["x-hub-signature-256"]', 'headers["x-hub-signature-256"]', 'req.headers["x-hub-signature-256"]',
+  // 原生 TUI 双轨（Issue #893）：Hook 令牌 / PTY 令牌精确保密路径
+  'hookToken', '*.hookToken', 'ZAG_HOOK_TOKEN', '*.ZAG_HOOK_TOKEN',
+  '["x-zag-hook-token"]', 'headers["x-zag-hook-token"]', 'req.headers["x-zag-hook-token"]',
+  'ptyToken', '*.ptyToken',
 ];
 
 /** 解析 `LOG_LEVEL`；非法/缺省回落 `info`（契约 §3）。 */

@@ -34,6 +34,7 @@ import { McpRelay } from './mcp/relay.js';
 import { LocalMcpServer } from './mcp/local-server.js';
 import { WorkloadExecutor, type WorkloadRunPayload, collectSecretValues, redactSecrets } from './workload-executor.js';
 import { ptyManager, type PtySink } from './pty-manager.js';
+import { CliHookServer } from './cli-hook-server.js';
 import { EXIT_SERVER_SHUTDOWN, resolveShutdownExitCode } from './exit-codes.js';
 import { logger as rootLogger, type ObservationLogger } from './observability/logger.js';
 import { injectTraceparent, withSpan } from './observability/trace.js';
@@ -763,6 +764,25 @@ export function connectToServer(
     }
   };
 
+  const cliHookServer = new CliHookServer({
+    logger: log,
+    onStatus: (event) => {
+      if (!socket.connected) return false;
+      socket.emit('cli:hook:status', {
+        sessionId: event.sessionId,
+        ptyId: event.ptyId,
+        status: event.status,
+        ...(event.message !== undefined ? { message: event.message } : {}),
+        seq: event.seq,
+        observedAt: event.observedAt,
+      });
+      return true;
+    },
+  });
+  if (!handleWorkload) {
+    ptyManager.setHookServer?.(cliHookServer);
+  }
+
   socket.on('connect', async () => {
     reportConnectionStatus({ state: 'connecting' });
     // 注意：不在此重置 reconnectAttempt —— KEY_ALREADY_ONLINE 在 connect 之后经 error 送达，
@@ -781,6 +801,9 @@ export function connectToServer(
       homeDir: homedir(),
       platform: platform(),
       ptyAvailable: ptyManager.isAvailable(),
+      ...(ptyManager.isAvailable()
+        ? { ptyFeatures: { tuiAttach: true, ptyCliHook: true } }
+        : {}),
     };
     // 仅标准 controller-api 连接上报端口网关连接级能力（云容器 /worker 连接按既有惯例保持兼容）
     if (options?.handleWorkload !== true) {
@@ -825,6 +848,7 @@ export function connectToServer(
       log.info({ event: 'resume_token_saved' }, 'resume token saved to config');
     }
     heartbeat.start(() => socket.emit('heartbeat'));
+    void cliHookServer.flushPendingStatuses().catch(() => undefined);
     options?.onRegistered?.(data);
     if (scopeManager) {
       // 重连/启动后总是上报 scope:adopted（无本地域也必须发 { scopes: [] } 驱动平台对账）。
@@ -1073,7 +1097,7 @@ export function connectToServer(
     clearReconnectTimer();
     const finishShutdown = (): void => {
       // 交互式 PTY：服务端终止即全量回收进程组（交互通道无恢复语义）
-      ptyManager.closeAll('shutdown');
+      void ptyManager.closeAll('shutdown');
       heartbeat.stop();
       if (options?.onShutdown) {
         // 云容器双连接：由 supervisor 统一关闭两端并退出（不发送 unregister）。
@@ -1911,6 +1935,90 @@ export function connectToServer(
     });
   });
 
+  socket.on('acp:suspend', async (data: { requestId?: unknown; sessionId?: unknown }) => {
+    const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    if (!requestId || !sessionId) return;
+    const bridge = acpBridges.get(sessionId);
+    if (!bridge) {
+      socket.emit('acp:suspend:result', { requestId, sessionId, success: true });
+      return;
+    }
+    try {
+      await bridge.suspend();
+      if (acpBridges.get(sessionId) === bridge) acpBridges.delete(sessionId);
+      processRegistry.deregister(sessionId);
+      socket.emit('acp:suspend:result', { requestId, sessionId, success: true });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'suspend failed';
+      socket.emit('acp:suspend:result', {
+        requestId,
+        sessionId,
+        success: false,
+        error: message.slice(0, 200),
+      });
+    }
+  });
+
+  socket.on('cli:start', async (data: Record<string, unknown>) => {
+    const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    if (!requestId || !sessionId) return;
+    const cwd = typeof data?.cwd === 'string' ? data.cwd : '';
+    const command = Array.isArray(data?.command) && data.command.every((item) => typeof item === 'string')
+      ? (data.command as string[])
+      : [];
+    const hookEnvName = typeof data?.hookEnvName === 'string' ? data.hookEnvName : null;
+    const resourceScopeId = scopeManager ? parsePayloadScopeId(data?.resourceScopeId) : undefined;
+    const cliStartSink: PtySink = {
+      started: () => undefined,
+      data: (payload) => socket.emit('pty:data', payload),
+      exit: (payload) => socket.emit('pty:exit', payload),
+      error: (payload) => socket.emit('pty:error', payload),
+    };
+    const result = await ptyManager.startCliSession(
+      {
+        sessionId,
+        cwd,
+        command,
+        hookEnvName,
+        ...(resourceScopeId ? { resourceScopeId } : {}),
+        cols: typeof data?.cols === 'number' ? data.cols : undefined,
+        rows: typeof data?.rows === 'number' ? data.rows : undefined,
+      },
+      cliStartSink,
+    );
+    if (result.success && result.ptyId) {
+      socket.emit('cli:start:result', {
+        requestId,
+        sessionId,
+        success: true,
+        ptyId: result.ptyId,
+        cwd,
+      });
+    } else {
+      socket.emit('cli:start:result', {
+        requestId,
+        sessionId,
+        success: false,
+        error: result.error ?? 'PTY_CLI_START_FAILED',
+      });
+    }
+  });
+
+  socket.on('cli:stop', async (data: { sessionId?: unknown; reason?: unknown; ackRequired?: unknown }) => {
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    if (!sessionId) return;
+    const result = await ptyManager.stopCliSession(sessionId);
+    socket.emit('cli:stopped', {
+      sessionId,
+      killed: result.killed,
+      exitCode: result.exitCode ?? null,
+      signal: result.signal ?? null,
+      ...(result.reason ? { reason: result.reason } : {}),
+    });
+  });
+
   socket.on('acp:stop', async (data: AcpStopPayload) => {
     if (!data || typeof data.sessionId !== 'string') {
       log.warn({ event: 'acp_stop_invalid_payload', payload: safeStringify(data) }, 'acp:stop ignored: invalid payload');
@@ -2585,8 +2693,8 @@ export function connectToServer(
     (data: { requestId?: unknown; harnessTypes?: unknown; specs?: unknown }) => {
       if (!handleWorkload) return;
       const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
-      const specs = normalizeHarnessSpecs(data?.specs);
-      if (!requestId || specs === null) {
+      const normalized = normalizeHarnessSpecs(data?.specs);
+      if (!requestId || normalized === null) {
         log.warn(
           { event: 'harness_specs_invalid', requestId },
           'harness:specs payload invalid',
@@ -2599,16 +2707,21 @@ export function connectToServer(
         });
         return;
       }
+      const { specs, skipped } = normalized;
       dynamicHarnessRegistry.replace(specs);
       dynamicHarnessRegistry.invalidateProbes();
+      for (const item of skipped) {
+        log.warn({ event: 'harness_spec_skipped', key: item.key, reason: item.reason }, 'harness spec skipped');
+      }
       log.info(
-        { event: 'harness_specs_applied', requestId, count: specs.length },
+        { event: 'harness_specs_applied', requestId, count: specs.length, skippedCount: skipped.length },
         'harness:specs applied',
       );
       socket.emit('harness:specs:result', {
         requestId,
         applied: true,
         count: specs.length,
+        ...(skipped.length > 0 ? { skipped } : {}),
       });
     },
   );
@@ -2628,7 +2741,7 @@ export function connectToServer(
       'acp:reconcile received',
     );
     // 交互式 PTY 反口径：重连对账不恢复临时通道，一律全量回收。
-    ptyManager.closeAll('socket_disconnected');
+    void ptyManager.closeAll('socket_disconnected');
     const registered = processRegistry.listEntries();
     for (const entry of registered) {
       const shouldKill = data.pendingKillSessionIds.includes(entry.sessionId) || !data.activeSessionIds.includes(entry.sessionId);
@@ -2684,13 +2797,28 @@ export function connectToServer(
     const ptyId = typeof data?.ptyId === 'string' ? data.ptyId : '';
     const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
     const cwd = typeof data?.cwd === 'string' ? data.cwd : '';
+    const launchModeRaw = data?.launchMode;
+    const launchMode =
+      launchModeRaw === 'TUI_ATTACH' || launchModeRaw === 'PTY_CLI' || launchModeRaw === 'SHELL'
+        ? launchModeRaw
+        : 'SHELL';
     if (!ptyId || !sessionId || !cwd) {
       socket.emit('pty:error', { ptyId, code: 'SPAWN_FAILED', message: 'SPAWN_FAILED' });
       return;
     }
+    if (launchMode === 'TUI_ATTACH' && (!Array.isArray(data?.command) || data.command.length === 0)) {
+      socket.emit('pty:error', { ptyId, code: 'COMMAND_INVALID', message: 'COMMAND_INVALID' });
+      return;
+    }
     const resourceScopeId = scopeManager ? parsePayloadScopeId(data?.resourceScopeId) : undefined;
     log.info(
-      { event: 'pty_open', ptyId, sessionId, ...(resourceScopeId ? { resourceScopeId } : {}) },
+      {
+        event: 'pty_open',
+        ptyId,
+        sessionId,
+        ...(launchMode !== 'SHELL' ? { launchMode } : {}),
+        ...(resourceScopeId ? { resourceScopeId } : {}),
+      },
       'pty open requested',
     );
     await ptyManager.open(
@@ -2698,8 +2826,11 @@ export function connectToServer(
         ptyId,
         sessionId,
         cwd,
+        ...(launchMode !== 'SHELL' ? { launchMode } : {}),
         cols: typeof data?.cols === 'number' ? data.cols : undefined,
         rows: typeof data?.rows === 'number' ? data.rows : undefined,
+        ...(launchMode === 'TUI_ATTACH' ? { command: data.command as string[] } : {}),
+        ...(launchMode === 'PTY_CLI' ? { attach: true } : {}),
         ...(resourceScopeId ? { resourceScopeId } : {}),
       },
       ptySink,
@@ -2717,10 +2848,30 @@ export function connectToServer(
     ptyManager.resize(data.ptyId, data.cols, data.rows);
   });
 
-  socket.on('pty:close', (data: { ptyId?: unknown }) => {
+  socket.on('pty:close', (data: { ptyId?: unknown; launchMode?: unknown; reason?: unknown; ackIfMissing?: unknown }) => {
     if (typeof data?.ptyId !== 'string') return;
-    log.info({ event: 'pty_close', ptyId: data.ptyId }, 'pty close requested');
-    ptyManager.close(data.ptyId);
+    const ptyId = data.ptyId;
+    const launchMode = data.launchMode;
+    const reason = typeof data.reason === 'string' ? data.reason : undefined;
+    log.info({ event: 'pty_close', ptyId, ...(launchMode ? { launchMode } : {}) }, 'pty close requested');
+    if (launchMode === 'PTY_CLI') {
+      // PTY_CLI 的 pty:close 仅 detach viewer，不杀会话级进程
+      return;
+    }
+    if (launchMode === 'TUI_ATTACH' && !(ptyManager.hasEntry?.(ptyId) ?? true)) {
+      if (data.ackIfMissing === true) {
+        socket.emit('pty:exit', {
+          ptyId,
+          launchMode: 'TUI_ATTACH',
+          exitCode: null,
+          signal: null,
+          reason: 'takeover_cancelled',
+        });
+      }
+      return;
+    }
+    if (reason !== undefined) void ptyManager.close(ptyId, reason);
+    else void ptyManager.close(ptyId);
   });
 
   // Port Forward events (event names kept unchanged for backward compatibility)
@@ -2800,7 +2951,7 @@ export function connectToServer(
     reportConnectionStatus({ state: 'disconnected' });
     log.info({ event: 'disconnected', reason }, 'disconnected');
     // 交互式 PTY：断连即全量回收（与 ACP 进程 reconcile 恢复语义相反）
-    ptyManager.closeAll('socket_disconnected');
+    void ptyManager.closeAll('socket_disconnected');
     heartbeat.stop();
     gatewayManager.closeAll();
     // 断线后 pending 计时器必须就地收敛：socket.io 会缓存断线期间 emit，

@@ -7,6 +7,8 @@ import { billingClient } from './billing-client.js';
 import { sessionQueueDispatcher } from './session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from './session-queue-steering.js';
 import { notificationStatusNotifier } from './notification/status-notifier.js';
+import { todoService } from './todo-service.js';
+import { Session } from '../models/session.js';
 
 const SESSION_STATUS_CHANNEL = 'session:status';
 
@@ -34,7 +36,7 @@ export class SessionLifecycleSubscriber {
     });
 
     this.subscriber.on('message', async (_channel: string, message: string) => {
-      let parsed: { sessionId?: string; status?: string; statusSeq?: number; promptCompleted?: boolean; requiresAction?: boolean; error?: string; reason?: string; _meta?: unknown };
+      let parsed: { sessionId?: string; status?: string; statusSeq?: number; promptCompleted?: boolean; promptStarted?: boolean; requiresAction?: boolean; error?: string; reason?: string; protocolMode?: string; cliAttention?: { seq: number; message?: string | null } | null; cliAttentionEdge?: 'entered' | 'left' | string; _meta?: unknown };
       try {
         parsed = JSON.parse(message);
       } catch {
@@ -71,11 +73,43 @@ export class SessionLifecycleSubscriber {
         logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to enqueue session status notification');
       }
 
+      // 轨道 B：cli_attention_request 待办创建/收敛旁路（异常不影响主链路）
+      try {
+        if (
+          parsed.protocolMode === 'PTY_CLI' &&
+          parsed.status === 'running' &&
+          parsed.requiresAction === true &&
+          parsed.cliAttentionEdge === 'entered' &&
+          parsed.cliAttention &&
+          Number.isFinite(parsed.cliAttention.seq)
+        ) {
+          const session = await Session.findById(parsed.sessionId).select('userId').lean();
+          const userId = session?.userId ? String(session.userId) : null;
+          if (userId) {
+            await todoService.createCliAttentionTodo({
+              userId,
+              sessionId: parsed.sessionId,
+              attentionSeq: parsed.cliAttention.seq,
+              message: parsed.cliAttention.message ?? null,
+            });
+          }
+        }
+        if (
+          parsed.cliAttentionEdge === 'left' ||
+          ['idling', 'ended', 'removed', 'disconnected'].includes(parsed.status)
+        ) {
+          await todoService.resolveCliAttentionTodos({ sessionId: parsed.sessionId });
+        }
+      } catch (err) {
+        logger.warn({ err, sessionId: parsed.sessionId }, 'cli attention todo side path failed');
+      }
+
       // 队列运行时状态：任一状态事件解除在途派发门控；idle/终态清除 Steering 在途 timer
       const statusEvent = {
         sessionId: parsed.sessionId,
         status: parsed.status,
         promptCompleted: parsed.promptCompleted,
+        protocolMode: parsed.protocolMode,
         error: parsed.error,
         ...(typeof parsed.statusSeq === 'number' ? { statusSeq: parsed.statusSeq } : {}),
         ...(typeof parsed.requiresAction === 'boolean' ? { requiresAction: parsed.requiresAction } : {}),

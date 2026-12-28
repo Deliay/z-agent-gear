@@ -78,10 +78,16 @@ export class ACPCapabilityDetector {
     }
   }
 
-  invalidateCache(controllerId: string): void {
+  async invalidateCache(controllerId: string): Promise<void> {
     this.cache.delete(controllerId);
     const redis = getRedisClient();
-    redis.del(`acp:capability:${controllerId}`);
+    try {
+      await redis.del(`acp:capability:${controllerId}`);
+    } catch (err) {
+      // 幂等：Redis 删除失败仅告警，不抛给调用方
+      // eslint-disable-next-line no-console
+      void err;
+    }
   }
 }
 

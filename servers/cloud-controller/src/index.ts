@@ -45,6 +45,7 @@ import { buildEventId } from './services/callback-delivery.js';
 import { internalAuth } from './middleware/internal-auth.js';
 import { createInternalRouter } from './routes/internal-api.js';
 import { assembleHarnessSpecs } from './services/harness-specs.js';
+import { MongoHarnessConfigRepository } from './repositories/harness-config-repository.js';
 import { runMigrations } from './migrations/runner.js';
 import * as migration001CloudcontainersTenantId from './migrations/001-cloudcontainers-tenant-id-backfill.js';
 import * as migration002CloudcontainersWorkspaceId from './migrations/002-cloudcontainers-workspace-id.js';
@@ -104,6 +105,11 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
 
   const repo = new MongoContainerRepository();
   const workloadRepository = new MongoWorkloadRepository();
+  const harnessConfigRepository = new MongoHarnessConfigRepository();
+  const harnessCacheInvalidateClient = new AgentApiClient({
+    baseUrl: config.agentApiUrl,
+    token: config.internalApiToken,
+  });
   const workloadLogRepository = new MongoWorkloadLogRepository();
   const tokenService = new TokenService(repo);
   const k8sClient = createK8sClient(config);
@@ -401,7 +407,19 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     heartbeatTracker,
     workloadDispatcher: dispatcher,
     assembleHarnessSpecs: (harnessTypes) =>
-      assembleHarnessSpecs(harnessTypes, workloadRepository, logger.child({ component: 'harness-specs' })),
+      assembleHarnessSpecs(
+        harnessTypes,
+        workloadRepository,
+        logger.child({ component: 'harness-specs' }),
+        harnessConfigRepository,
+      ),
+    onHarnessSpecsApplied: async (containerId) => {
+      const container = await containerService.getById(containerId).catch(() => null);
+      const controllerKeyId = container?.controllerKeyId;
+      if (controllerKeyId) {
+        await harnessCacheInvalidateClient.notifyHarnessRegistryCacheInvalidate({ controllerKeyId });
+      }
+    },
     logger: logger.child({ component: 'worker-gateway' }),
   });
   gatewayBridge.emitToContainer = gateway.emitToContainer;

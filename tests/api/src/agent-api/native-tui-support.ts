@@ -1,0 +1,432 @@
+import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
+import mongoose from 'mongoose';
+import { gql, CONTROLLER_API_URL, waitFor, mongoDb, redis } from '../support/control-plane.js';
+import { createFrontUser, agentApiBaseUrl } from '../support/front-users.js';
+import { adminGql, ensureAdminLogin } from '../admin-api/helpers.js';
+
+export { gql, createFrontUser, waitFor, mongoDb, redis, adminGql, ensureAdminLogin, agentApiBaseUrl };
+
+export interface NativeTuiFakeControllerOptions {
+  hostname?: string;
+  ptyAvailable?: boolean;
+  ptyFeatures?: { tuiAttach: boolean; ptyCliHook: boolean } | null;
+  omitPtyFeatures?: boolean;
+  autoAckStart?: boolean;
+  autoAckCliStart?: boolean;
+  suspendDelayMs?: number;
+  cliStartDelayMs?: number;
+  cliExitDelayMs?: number;
+  neverAckSuspend?: boolean;
+  neverAckCliExit?: boolean;
+  failSuspend?: boolean;
+  cliStartError?: string;
+  version?: string;
+}
+
+export interface NativeTuiFakeController {
+  controllerId: string;
+  keyId: string;
+  rawKey: string;
+  client: ClientSocket;
+  events: Array<{ name: string; payload: any; at: number }>;
+  received: Record<string, any[]>;
+  emitHookStatus(payload: Record<string, unknown>): void;
+  emitPtyExit(ptyId: string, payload?: Record<string, unknown>): void;
+  setPtyFeatures(features: { tuiAttach: boolean; ptyCliHook: boolean } | null): void;
+  stop(): void;
+}
+
+const CREATE_KEY = `mutation CreateKey($input: CreateKeyInput!) { createControllerKey(input: $input) { key { id } rawKey } }`;
+
+export async function createNativeTuiFakeController(
+  token: string,
+  opts: NativeTuiFakeControllerOptions = {},
+): Promise<NativeTuiFakeController> {
+  const keyRes = await gql<{ createControllerKey: { key: { id: string }; rawKey: string } }>(
+    CREATE_KEY,
+    { input: { name: `ntui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, type: 'local' } },
+    token,
+  );
+  if (keyRes.errors?.length) throw new Error(keyRes.errors[0]!.message);
+  const rawKey = keyRes.data!.createControllerKey.rawKey;
+  const keyId = keyRes.data!.createControllerKey.key.id;
+  let ptyFeatures = opts.ptyFeatures === undefined ? { tuiAttach: true, ptyCliHook: true } : opts.ptyFeatures;
+  const client = SocketIOClient(CONTROLLER_API_URL, { transports: ['websocket'], reconnection: false, forceNew: true });
+  const events: Array<{ name: string; payload: any; at: number }> = [];
+  const received: Record<string, any[]> = {};
+  const record = (name: string) => (payload: any) => {
+    events.push({ name, payload, at: Date.now() });
+    (received[name] ??= []).push(payload);
+  };
+  client.onAny((name: string, payload: any) => record(name)(payload));
+  const ptyExitHandlers = new Set<() => void>();
+  let cliStarts = 0;
+
+  const registered = new Promise<{ controllerId: string }>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout registering fake controller')), 15000);
+    client.once('registered', (p: { controllerId: string }) => { clearTimeout(timer); resolve(p); });
+  });
+  const payload: Record<string, unknown> = {
+    key: rawKey,
+    hostname: opts.hostname ?? `ntui-${Date.now()}`,
+    version: opts.version ?? '2.32.0',
+    ptyAvailable: opts.ptyAvailable !== false,
+  };
+  if (!opts.omitPtyFeatures) payload.ptyFeatures = ptyFeatures;
+  client.emit('register', payload);
+  const { controllerId } = await registered;
+
+  let externalSeq = 0;
+  client.on('acp:start', async (p: any) => {
+    if (opts.autoAckStart === false) return;
+    client.emit('acp:start:result', {
+      requestId: p.requestId, sessionId: p.sessionId, success: true,
+      externalSessionId: `ext_${Date.now()}_${++externalSeq}`,
+    });
+  });
+  client.on('acp:resume', async (p: any) => {
+    if (opts.autoAckStart === false) return;
+    client.emit('acp:resume:result', { requestId: p.requestId, sessionId: p.sessionId, success: true });
+  });
+  client.on('acp:suspend', async (p: any) => {
+    client.emit('acp:suspend:result', {
+      requestId: p.requestId, sessionId: p.sessionId,
+      ...(opts.failSuspend ? { success: false, error: 'spawn cleanup timeout' } : { success: true }),
+    });
+  });
+  client.on('harness:specs', (p: any) => {
+    client.emit('harness:specs:result', { requestId: p.requestId, applied: true, count: Array.isArray(p.specs) ? p.specs.length : 0 });
+  });
+  client.on('acp:check', (p: any) => {
+    client.emit('acp:check:result', { requestId: p.requestId, servers: [
+      { type: 'opencode', available: true, version: '1.0.0' },
+      ...(Array.isArray(received['harness:specs']?.at(-1)?.specs) ? received['harness:specs']!.at(-1).specs.map((s: any) => ({ type: s.key, available: true, version: '1.0.0' })) : []),
+    ] });
+  });
+  const activePty = new Map<string, { ptyId: string; sessionId: string; cwd: string; launchMode?: string }>();
+  client.on('cli:start', async (p: any) => {
+    cliStarts += 1;
+    const delay = opts.cliStartDelayMs ?? 20;
+    await new Promise((r) => setTimeout(r, delay));
+    if (opts.cliStartError) {
+      client.emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: false, error: opts.cliStartError });
+      return;
+    }
+    const ptyId = `${p.sessionId}:${crypto.randomUUID()}`;
+    activePty.set(ptyId, { ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: 'PTY_CLI' });
+    client.emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: true, ptyId, cwd: p.cwd });
+  });
+  client.on('cli:stop', async (p: any) => {
+    client.emit('cli:stopped', { sessionId: p.sessionId, killed: true, exitCode: null, signal: 'SIGTERM', reason: 'session_ended' });
+  });
+  client.on('pty:open', (p: any) => {
+    activePty.set(p.ptyId, { ptyId: p.ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: p.launchMode });
+    const attached = p.launchMode === 'PTY_CLI' || p.attach === true;
+    client.emit('pty:started', {
+      ptyId: p.ptyId, shell: p.launchMode === 'PTY_CLI' ? 'fake-cli' : '/bin/bash', cwd: p.cwd, cols: p.cols ?? 80, rows: p.rows ?? 24,
+      ...(p.launchMode ? { launchMode: p.launchMode, attached } : {}),
+      ...(replayBytes ? { replayBytes: replayBytes.length } : {}),
+    });
+    if (attached && replayBytes.length > 0) client.emit('pty:data', { ptyId: p.ptyId, data: replayBytes.toString('base64') });
+  });
+  let replayBytes = Buffer.from('replay\r\n');
+  client.on('pty:data', (p: any) => {
+    if (p?.ptyId) replayBytes = Buffer.concat([replayBytes, Buffer.from(String(p.data ?? ''), 'base64')]).subarray(-65536);
+  });
+  client.on('pty:close', async (p: any) => {
+    const entry = activePty.get(p.ptyId);
+    if (!entry) {
+      if (p.launchMode === 'TUI_ATTACH' && p.ackIfMissing === true) {
+        client.emit('pty:exit', { ptyId: p.ptyId, launchMode: 'TUI_ATTACH', exitCode: null, signal: null, reason: 'takeover_cancelled' });
+      }
+      return;
+    }
+    if (opts.neverAckCliExit) {
+      ptyExitHandlers.add(() => client.emit('pty:exit', { ptyId: p.ptyId, launchMode: entry.launchMode ?? p.launchMode, exitCode: 0, signal: null, reason: 'user_close' }));
+      return;
+    }
+    await new Promise((r) => setTimeout(r, opts.cliExitDelayMs ?? 10));
+    activePty.delete(p.ptyId);
+    client.emit('pty:exit', { ptyId: p.ptyId, launchMode: entry.launchMode ?? p.launchMode, exitCode: 0, signal: null, reason: p.reason ?? 'user_close' });
+  });
+  client.on('pty:resize', (p: any) => record('pty:resize-forwarded')(p));
+
+  return {
+    controllerId, keyId, rawKey, client, events, received,
+    emitHookStatus(payload) { client.emit('cli:hook:status', payload); },
+    emitPtyExit(ptyId, extra = {}) {
+      const entry = activePty.get(ptyId);
+      client.emit('pty:exit', { ptyId, launchMode: entry?.launchMode ?? 'TUI_ATTACH', exitCode: 0, signal: null, reason: 'cli_exit', ...extra });
+    },
+    setPtyFeatures(next) {
+      ptyFeatures = next;
+      client.emit('register', {
+        key: rawKey, hostname: opts.hostname ?? 'ntui', version: opts.version ?? '2.32.0',
+        ptyAvailable: opts.ptyAvailable !== false,
+        ...(next ? { ptyFeatures: next } : {}),
+      });
+    },
+    stop() { client.disconnect(); },
+  };
+}
+
+export async function configureHarnessTuiAttachCommand(
+  adminToken: string,
+  harnessKey: string,
+  argv: string[],
+): Promise<Record<string, any>> {
+  const res = await adminGql(
+    `mutation Upsert($harnessKey: String!, $compactCommand: String!, $runtime: HarnessRuntimeConfigInput) {
+      upsertHarnessConfig(harnessKey: $harnessKey, compactCommand: $compactCommand, runtime: $runtime) {
+        harnessKey protocolMode tuiAttachCommand ptyCliCommand hookEnvName updatedAt
+      }
+    }`,
+    { harnessKey, compactCommand: '/compact', runtime: { tuiAttachCommand: argv } },
+    adminToken,
+  );
+  if (res.errors?.length) throw new Error(res.errors[0]!.message);
+  return res.data!;
+}
+
+export async function createPtyCliHarnessWorkload(
+  adminToken: string,
+  opts: { ptyCliCommand?: string[]; hookEnvName?: string | null; visibility?: string; visibleTenantIds?: string[]; acpCommand?: string | null } = {},
+): Promise<{ id: string; harnessKey: string; cleanup: () => Promise<void> }> {
+  const harnessKey = `qa_cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 32);
+  const res = await adminGql<any>(
+    `mutation Create($input: CreateCloudWorkloadInput!) {
+      adminCreateCloudWorkload(input: $input) { id harnessKey protocolMode ptyCliCommand hookEnvName }
+    }`,
+    { input: {
+      name: `QA CLI ${harnessKey}`, initScript: 'echo ok', workloadKind: 'HARNESS', harnessKey,
+      displayName: `QA CLI ${harnessKey}`, protocolMode: 'PTY_CLI', acpCommand: opts.acpCommand ?? null,
+      ptyCliCommand: opts.ptyCliCommand ?? ['fake-cli', '--cwd={{cwd}}'], hookEnvName: opts.hookEnvName === undefined ? 'MY_CLI_HOOK' : opts.hookEnvName,
+      ...(opts.visibility ? { visibility: opts.visibility } : {}),
+      ...(opts.visibleTenantIds ? { visibleTenantIds: opts.visibleTenantIds } : {}),
+    } },
+    adminToken,
+  );
+  if (res.errors?.length) throw new Error(res.errors[0]!.message);
+  const id = res.data!.adminCreateCloudWorkload.id as string;
+  return { id, harnessKey, cleanup: async () => { await adminGql(`mutation($id: ID!){ adminDeleteCloudWorkload(id:$id) }`, { id }, adminToken); } };
+}
+
+export interface OpenedPtySocket {
+  socket: ClientSocket;
+  connectError: Error | null;
+  events: Array<{ name: string; payload: any }>;
+  waitEvent(name: string, predicate?: (p: any) => boolean, timeoutMs?: number): Promise<any>;
+  open(ptyId: string, cols?: number, rows?: number): void;
+  close(): void;
+}
+
+export async function openPtySocket(token: string, opts: { waitConnect?: boolean } = {}): Promise<OpenedPtySocket> {
+  const socket = SocketIOClient(`${CONTROLLER_API_URL}/pty`, {
+    transports: ['websocket'], reconnection: false, forceNew: true, auth: { token },
+  });
+  let connectError: Error | null = null;
+  const events: Array<{ name: string; payload: any }> = [];
+  const waiters: Array<{ name: string; predicate?: (p: any) => boolean; resolve: (p: any) => void; reject: (e: Error) => void; timer: any }> = [];
+  socket.onAny((name: string, payload: any) => {
+    events.push({ name, payload });
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      const w = waiters[i]!;
+      if (w.name === name && (!w.predicate || w.predicate(payload))) {
+        clearTimeout(w.timer); waiters.splice(i, 1); w.resolve(payload);
+      }
+    }
+  });
+  socket.on('connect_error', (err) => { connectError = err as Error; });
+  if (opts.waitConnect !== false) {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(connectError ?? new Error('pty connect timeout')), 8000);
+      socket.once('connect', () => { clearTimeout(timer); resolve(); });
+      socket.once('connect_error', (err) => { clearTimeout(timer); reject(err); });
+    }).catch(() => undefined);
+  }
+  return {
+    socket, events, get connectError() { return connectError; },
+    waitEvent(name, predicate, timeoutMs = 8000) {
+      return new Promise((resolve, reject) => {
+        const immediate = events.find((e) => e.name === name && (!predicate || predicate(e.payload)));
+        if (immediate) { resolve(immediate.payload); return; }
+        const timer = setTimeout(() => reject(new Error(`timeout waiting pty event ${name}`)), timeoutMs);
+        waiters.push({ name, predicate, resolve, reject, timer });
+      });
+    },
+    open(ptyId, cols = 80, rows = 24) { socket.emit('pty:open', { ptyId, cols, rows }); },
+    close() { socket.disconnect(); },
+  };
+}
+
+export async function createNativeTuiFakeControllerWithWorkspace(
+  token: string,
+  opts: NativeTuiFakeControllerOptions = {},
+): Promise<NativeTuiFakeController & { workspaceId: string; cwd: string }> {
+  const fake = await createNativeTuiFakeController(token, opts);
+  const ws = await gql<{ createWorkspace: { id: string; path: string } }>(
+    `mutation($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id path } }`,
+    { input: { controllerId: fake.controllerId, path: `/tmp/ntui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` } },
+    token,
+  );
+  if (ws.errors?.length) { fake.stop(); throw new Error(ws.errors[0]!.message); }
+  return { ...fake, workspaceId: ws.data!.createWorkspace.id, cwd: ws.data!.createWorkspace.path };
+}
+
+const createdTracker = {
+  fakeControllers: [] as NativeTuiFakeController[],
+  cleanupFns: [] as Array<() => Promise<void>>,
+  ptySockets: [] as OpenedPtySocket[],
+  sessionIds: [] as string[],
+  workspaceIds: [] as string[],
+  adminTokens: [] as string[],
+};
+
+export function trackNativeTuiFakeController(fake: NativeTuiFakeController): void {
+  createdTracker.fakeControllers.push(fake);
+}
+export function trackCleanup(fn: () => Promise<void>): void {
+  createdTracker.cleanupFns.push(fn);
+}
+export function trackPtySocket(s: OpenedPtySocket): void {
+  createdTracker.ptySockets.push(s);
+}
+export function trackSession(sessionId: string): void {
+  createdTracker.sessionIds.push(sessionId);
+}
+
+export async function cleanupNativeTui(): Promise<void> {
+  for (const s of createdTracker.ptySockets.splice(0)) { try { s.close(); } catch {} }
+  for (const fake of createdTracker.fakeControllers.splice(0)) { try { fake.stop(); } catch {} }
+  for (const fn of createdTracker.cleanupFns.splice(0).reverse()) { try { await fn(); } catch {} }
+  const db = await mongoDb().catch(() => null);
+  if (db) {
+    for (const id of createdTracker.sessionIds.splice(0)) {
+      try { await db.collection('sessions').deleteOne({ _id: new mongoose.Types.ObjectId(id) }); } catch {}
+      try { await db.collection('acpmessages').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) }); } catch {}
+      try { await db.collection('todoitems').deleteMany({ 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(id) }); } catch {}
+    }
+    for (const id of createdTracker.workspaceIds.splice(0)) {
+      try { await db.collection('controllerworkspaces').deleteOne({ _id: new mongoose.Types.ObjectId(id) }); } catch {}
+    }
+  }
+  for (const id of createdTracker.sessionIds) {
+    try { await redis().del(`session:takeover:${id}`); } catch {}
+    try {
+      const bindKeys = await redis().keys(`pty:bind:${id}:*`);
+      for (const key of bindKeys) await redis().del(key);
+      const tokenKeys = await redis().keys('pty:token:*');
+      for (const key of tokenKeys) {
+        try {
+          const raw = await redis().get(key);
+          if (raw && raw.includes(`"sessionId":"${id}"`)) await redis().del(key);
+        } catch {}
+      }
+    } catch {}
+  }
+}
+
+export async function readRedisJson<T = any>(key: string): Promise<T | null> {
+  const raw = await redis().get(key);
+  if (!raw) return null;
+  try { return JSON.parse(raw) as T; } catch { return null; }
+}
+
+export async function assertRedisKeyMissing(key: string): Promise<boolean> {
+  const val = await redis().get(key);
+  if (val === null) return true;
+  throw new Error(`expected redis key ${key} missing`);
+}
+
+export async function createIdleAcpSession(input: {
+  token: string;
+  controllerId: string;
+  workspaceId: string;
+  harnessKey?: string;
+  title?: string;
+}): Promise<{ sessionId: string }> {
+  const res = await gql<any>(
+    `mutation($input: CreateSessionInput!) { createSession(input: $input) { session { id status protocolMode externalSessionId } } }`,
+    { input: {
+      controllerId: input.controllerId, acpServerType: input.harnessKey ?? 'opencode',
+      workingDirectoryId: input.workspaceId, ...(input.title ? { title: input.title } : {}),
+    } },
+    input.token,
+  );
+  if (res.errors?.length) throw new Error(res.errors[0]!.message);
+  const sessionId = res.data!.createSession.session.id as string;
+  trackSession(sessionId);
+  await waitFor(async () => {
+    const r = await gql<any>(`query($id: ID!) { session(id: $id) { id status externalSessionId } }`, { id: sessionId }, input.token);
+    return r.data?.session?.status === 'idling' ? r.data.session : null;
+  }, 15000, `session ${sessionId} idling`);
+  return { sessionId };
+}
+
+export async function createPtyCliSession(input: {
+  token: string;
+  controllerId: string;
+  workspaceId: string;
+  harnessKey: string;
+  waitIdling?: boolean;
+}): Promise<{ sessionId: string }> {
+  const res = await gql<any>(
+    `mutation($input: CreateSessionInput!) { createSession(input: $input) { session { id status protocolMode } } }`,
+    { input: { controllerId: input.controllerId, acpServerType: input.harnessKey, workingDirectoryId: input.workspaceId } },
+    input.token,
+  );
+  if (res.errors?.length) throw new Error(res.errors[0]!.message);
+  const sessionId = res.data!.createSession.session.id as string;
+  trackSession(sessionId);
+  if (input.waitIdling !== false) {
+    await waitFor(async () => {
+      const r = await gql<any>(`query($id: ID!) { session(id: $id) { id status protocolMode } }`, { id: sessionId }, input.token);
+      return r.data?.session?.status === 'idling' ? r.data.session : null;
+    }, 15000, `pty cli session ${sessionId} idling`);
+  }
+  return { sessionId };
+}
+
+export async function createAgentScopedSession(input: {
+  token: string;
+  controllerId: string;
+  workspaceId: string;
+  harnessKey?: string;
+}): Promise<string> {
+  const res = await gql<any>(
+    `mutation($input: CreateSessionInput!) { createSession(input: $input) { session { id } } }`,
+    { input: { controllerId: input.controllerId, acpServerType: input.harnessKey ?? 'opencode', workingDirectoryId: input.workspaceId } },
+    input.token,
+  );
+  if (res.errors?.length) throw new Error(res.errors[0]!.message);
+  const id = res.data!.createSession.session.id as string;
+  trackSession(id);
+  return id;
+}
+
+export async function assertNoticeMessages(
+  sessionId: string,
+  expected: { count?: number; title?: string; source?: string; resumed?: boolean } = {},
+): Promise<Array<Record<string, any>>> {
+  const db = await mongoDb();
+  if (!db) throw new Error('MONGODB_URI required for notice assertion');
+  const rows = await db.collection('acpmessages')
+    .find({ sessionId: new mongoose.Types.ObjectId(sessionId), type: 'notice' })
+    .toArray();
+  if (expected.count !== undefined && rows.length !== expected.count) {
+    throw new Error(`expected ${expected.count} notices, got ${rows.length}`);
+  }
+  for (const row of rows) {
+    const content = row.content as Record<string, any>;
+    if (expected.title && content?.title !== expected.title) throw new Error(`notice title mismatch: ${content?.title}`);
+    const meta = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
+    if (expected.source && meta?.source !== expected.source) throw new Error('notice source mismatch');
+    if (expected.resumed !== undefined && meta?.resumed !== expected.resumed) throw new Error('notice resumed mismatch');
+    if (JSON.stringify(row).includes('pty:data')) throw new Error('notice leaked terminal data');
+  }
+  return rows;
+}
+
+export async function createFreshUser(prefix = 'ntui'): Promise<Awaited<ReturnType<typeof createFrontUser>>> {
+  return createFrontUser(`${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 20));
+}

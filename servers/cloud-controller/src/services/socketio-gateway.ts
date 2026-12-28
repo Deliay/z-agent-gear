@@ -76,6 +76,8 @@ export interface WorkerGatewayDeps {
    * 未注入时 `harness:specs` 推送跳过（单测/旧装配）。
    */
   assembleHarnessSpecs?: (harnessTypes: string[]) => Promise<HarnessSpec[]>;
+  /** `harness:specs:result` applied===true 成功后的回调（cloud-controller → agent-api 缓存失效）。 */
+  onHarnessSpecsApplied?: (containerId: string) => void | Promise<void>;
 }
 
 /** `requestAgentGearUpgrade` 的结果码（A.2.14 由 internal-api 映射为 HTTP 错误码）。 */
@@ -925,6 +927,18 @@ export function registerWorkerGateway(
             ? { delivered: true, count }
             : { delivered: false, reason: 'worker_error' },
         );
+        if (record.applied === true && deps.onHarnessSpecsApplied) {
+          try {
+            const cb = deps.onHarnessSpecsApplied(containerId);
+            if (cb && typeof (cb as Promise<void>).catch === 'function') {
+              void (cb as Promise<void>).catch((err: unknown) => {
+                logger.warn({ event: 'harness_specs_applied_callback_failed', containerId, err }, 'harness specs applied callback failed');
+              });
+            }
+          } catch (err) {
+            logger.warn({ event: 'harness_specs_applied_callback_failed', containerId, err }, 'harness specs applied callback failed');
+          }
+        }
         if (record.applied !== true && typeof record.error === 'string') {
           logger.warn(
             {

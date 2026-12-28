@@ -46,6 +46,13 @@ export const controllerResolvers = {
      * 交互式终端能力（Issue #725）：存量文档缺字段时归一为 false，避免非空字段崩查询。
      */
     ptyAvailable: (parent: Doc) => parent.ptyAvailable === true,
+    ptyFeatures: (parent: Doc) => {
+      const raw = parent.ptyFeatures as { tuiAttach?: unknown; ptyCliHook?: unknown } | null | undefined;
+      return {
+        tuiAttach: raw?.tuiAttach === true,
+        ptyCliHook: raw?.ptyCliHook === true,
+      };
+    },
     resourceScopeCapabilities: (parent: Doc) => {
       const raw = parent.resourceScopeCapabilities as
         | { supported?: unknown; cgroupV2?: unknown; dockerProxy?: unknown; platform?: unknown }

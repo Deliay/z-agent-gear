@@ -1,0 +1,61 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+const h = vi.hoisted(() => ({
+  session: { findById: vi.fn(), findOneAndUpdate: vi.fn(), updateOne: vi.fn() },
+  controller: { findById: vi.fn() },
+  publish: vi.fn(),
+}));
+vi.mock('../models/session.js', () => ({ Session: h.session }));
+vi.mock('../models/controller.js', () => ({ Controller: h.controller }));
+vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
+vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ warn: vi.fn(), info: vi.fn() }) } }));
+import { cliHookStatusService, sanitizeCliAttentionMessage } from './cli-hook-status-service.js';
+
+const baseSession = {
+  _id: 's1', controllerId: 'c1', protocolMode: 'PTY_CLI', status: 'idling', activePtyId: 's1:p',
+  cliAttentionActive: false, cliAttentionSeq: 0, cliAttentionMessage: null,
+};
+const lean = (v: unknown) => ({ lean: async () => v });
+
+describe('cli-hook-status-service', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.controller.findById.mockReturnValue(lean({ ptyAvailable: true, ptyFeatures: { ptyCliHook: true } }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'running', cliAttentionActive: true, cliAttentionMessage: '请确认 继续', cliAttentionSeq: 2, statusSeq: 3 }));
+  });
+  it('needs_attention 进入：原子写状态/statusSeq/cliAttention* 并发布 entered 边沿', async () => {
+    h.session.findById.mockReturnValue(lean(baseSession));
+    const res = await cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'needs_attention', message: '请确认\u0007继续', seq: 2 });
+    expect(res.accepted).toBe(true);
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 's1', activePtyId: 's1:p', status: 'idling' }),
+      expect.objectContaining({ $set: expect.objectContaining({ status: 'running', cliAttentionActive: true, cliAttentionMessage: '请确认 继续', cliAttentionSeq: 2 }), $inc: { statusSeq: 1 } }),
+      { new: true },
+    );
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ protocolMode: 'PTY_CLI', requiresAction: true, cliAttentionEdge: 'entered' }));
+  });
+  it('拒绝控制器不匹配/非 PTY_CLI/错误 pty/旧 seq/能力缺失/ended', async () => {
+    const cases: Array<[Record<string, unknown> | null, string, string, Record<string, unknown>?]> = [
+      [baseSession, 'c2', 's1:p'],
+      [{ ...baseSession, protocolMode: 'ACP' }, 'c1', 's1:p'],
+      [{ ...baseSession, activePtyId: 'other' }, 'c1', 's1:p'],
+      [{ ...baseSession, cliAttentionSeq: 5 }, 'c1', 's1:p'],
+      [{ ...baseSession, status: 'ended' }, 'c1', 's1:p'],
+      [baseSession, 'c1', 's1:p', { ptyAvailable: false }],
+    ];
+    for (const [session, cid, ptyId, ctrl] of cases) {
+      h.session.findById.mockReturnValue(lean(session));
+      if (ctrl) h.controller.findById.mockReturnValue(lean(ctrl));
+      else h.controller.findById.mockReturnValue(lean({ ptyAvailable: true, ptyFeatures: { ptyCliHook: true } }));
+      const r = await cliHookStatusService.handleStatus(cid, { sessionId: 's1', ptyId, status: 'running', seq: 1 });
+      expect(r.accepted).toBe(false);
+    }
+  });
+  it('同态重复只更新最大 seq，不发布事件；message 清洗截断 ≤500', async () => {
+    h.session.findById.mockReturnValue(lean({ ...baseSession, status: 'running', cliAttentionActive: true, cliAttentionMessage: 'x', cliAttentionSeq: 1 }));
+    h.session.updateOne.mockResolvedValue({ modifiedCount: 1 });
+    const r = await cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'needs_attention', message: 'x', seq: 2 });
+    expect(r).toMatchObject({ accepted: true, reason: 'duplicate_noop' });
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(sanitizeCliAttentionMessage('a\u0007b'.repeat(300))!.length).toBeLessThanOrEqual(500);
+  });
+});

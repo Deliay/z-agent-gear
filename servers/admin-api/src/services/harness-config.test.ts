@@ -28,7 +28,7 @@ import {
   HarnessConfigService,
   validateCompactCommand,
 } from './harness-config.js';
-import { BUILTIN_HARNESS_KEYS } from '../models/harness-config.js';
+import { BUILTIN_HARNESS_KEYS, RESERVED_ACP_HARNESS_KEYS } from '../models/harness-config.js';
 
 const service = new HarnessConfigService();
 
@@ -98,6 +98,7 @@ describe('harness-config 服务（T-HCA）', () => {
           $set: {
             harnessKey: 'opencode',
             compactCommand: '/trimmed',
+            tuiAttachCommand: [],
             harnessType: 'OPENCODE',
           },
         },
@@ -108,6 +109,10 @@ describe('harness-config 服务（T-HCA）', () => {
         displayName: 'opencode',
         source: 'BUILTIN',
         compactCommand: '/trimmed',
+        protocolMode: 'ACP',
+        tuiAttachCommand: [],
+        ptyCliCommand: [],
+        hookEnvName: null,
         updatedAt: '2026-01-02T03:04:05.000Z',
       });
     });
@@ -137,8 +142,8 @@ describe('harness-config 服务（T-HCA）', () => {
       const list = await service.listConfigs();
 
       expect(h.model.find).toHaveBeenCalledWith({});
-      expect(list.map((item) => item.harnessKey)).toEqual([...BUILTIN_HARNESS_KEYS]);
-      expect(list).toHaveLength(BUILTIN_HARNESS_KEYS.length);
+      expect(list.map((item) => item.harnessKey)).toEqual([...BUILTIN_HARNESS_KEYS, ...RESERVED_ACP_HARNESS_KEYS]);
+      expect(list).toHaveLength(BUILTIN_HARNESS_KEYS.length + RESERVED_ACP_HARNESS_KEYS.length);
       for (const item of list) {
         expect(item).toMatchObject({
           compactCommand: DEFAULT_COMPACT_COMMAND,
@@ -168,6 +173,7 @@ describe('harness-config 服务（T-HCA）', () => {
 
       expect(list.map((item) => item.harnessKey)).toEqual([
         ...BUILTIN_HARNESS_KEYS,
+        ...RESERVED_ACP_HARNESS_KEYS,
         'my_agent',
       ]);
       expect(byKey.get('kimi_code')).toEqual({
@@ -175,6 +181,10 @@ describe('harness-config 服务（T-HCA）', () => {
         displayName: 'kimi_code',
         source: 'BUILTIN',
         compactCommand: '/kimi-compact',
+        protocolMode: 'ACP',
+        tuiAttachCommand: [],
+        ptyCliCommand: [],
+        hookEnvName: null,
         updatedAt: '2026-02-03T04:05:06.000Z',
       });
       expect(byKey.get('my_agent')).toMatchObject({

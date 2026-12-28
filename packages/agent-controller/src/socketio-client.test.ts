@@ -1202,7 +1202,7 @@ describe('交互式 PTY 命令族（T-PTYB）', () => {
     const openSpy = vi.spyOn(ptyManager, 'open').mockResolvedValue(true);
     const writeSpy = vi.spyOn(ptyManager, 'write').mockImplementation(() => undefined);
     const resizeSpy = vi.spyOn(ptyManager, 'resize').mockImplementation(() => undefined);
-    const closeSpy = vi.spyOn(ptyManager, 'close').mockImplementation(() => undefined);
+    const closeSpy = vi.spyOn(ptyManager, 'close').mockImplementation(async () => true);
     setup();
 
     await fake.handlers.get('pty:open')?.({
@@ -1238,15 +1238,15 @@ describe('交互式 PTY 命令族（T-PTYB）', () => {
     expect(closeSpy).toHaveBeenCalledWith('sess-1:pty-1');
   });
 
-  it('T-PTYB3: disconnect / shutdown / reconcile 三链全量回收', () => {
-    const closeAllSpy = vi.spyOn(ptyManager, 'closeAll').mockImplementation(() => undefined);
+  it('T-PTYB3: disconnect / shutdown / reconcile 三链全量回收', async () => {
+    const closeAllSpy = vi.spyOn(ptyManager, 'closeAll').mockImplementation(async () => undefined);
 
     setup(false);
     fake.handlers.get('disconnect')?.('transport close');
-    expect(closeAllSpy).toHaveBeenCalledWith('socket_disconnected');
+    await vi.waitFor(() => expect(closeAllSpy).toHaveBeenCalledWith('socket_disconnected'));
 
     fake.handlers.get('acp:reconcile')?.({ activeSessionIds: [], pendingKillSessionIds: [] });
-    expect(closeAllSpy).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(closeAllSpy).toHaveBeenCalledTimes(2));
     expect(closeAllSpy).toHaveBeenLastCalledWith('socket_disconnected');
 
     setup(true);
@@ -1259,9 +1259,13 @@ describe('harness:specs 运行规格收敛（T-AG-HS）', () => {
   const SPEC = {
     key: 'my_agent',
     displayName: 'My Agent',
+    protocolMode: 'ACP' as const,
     command: 'my-agent',
     args: ['--acp'],
     probeCommand: null,
+    tuiAttachCommand: [],
+    ptyCliCommand: [],
+    hookEnvName: null,
   };
 
   it('T-AG-HS1: 原子替换动态注册表并回执 applied/count', async () => {
@@ -1309,7 +1313,15 @@ describe('harness:specs 运行规格收敛（T-AG-HS）', () => {
 
     handler({ requestId: 'r-hs2', specs: [{ ...SPEC, key: 'Bad_Key' }] });
 
-    expect(dynamicHarnessRegistry.get('my_agent')).toBeDefined();
+    expect(dynamicHarnessRegistry.get('my_agent')).toBeUndefined();
+    expect(fake.socket.emit).toHaveBeenCalledWith('harness:specs:result', {
+      requestId: 'r-hs2',
+      applied: true,
+      count: 0,
+      skipped: [{ key: 'Bad_Key', reason: 'invalid_spec' }],
+    });
+    fake.socket.emit.mockClear();
+    handler({ requestId: 'r-hs2', specs: 'not-an-array' });
     expect(fake.socket.emit).toHaveBeenCalledWith('harness:specs:result', {
       requestId: 'r-hs2',
       applied: false,

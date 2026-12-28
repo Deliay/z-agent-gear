@@ -129,6 +129,10 @@ describe('harness-config resolver 守卫与登记（T-HCA3）', () => {
       'displayName',
       'source',
       'compactCommand',
+      'protocolMode',
+      'tuiAttachCommand',
+      'ptyCliCommand',
+      'hookEnvName',
       'updatedAt',
     ]);
     const harnessType = schema.getType('HarnessType') as GraphQLEnumType;

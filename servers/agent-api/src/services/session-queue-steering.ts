@@ -148,6 +148,7 @@ export class SessionQueueSteeringService {
 
   /** 状态事件接线：idle 边沿/终态清除在途 timer（不泄露） */
   noteSessionStatus(event: SessionStatusEvent): void {
+    if (event.protocolMode === 'PTY_CLI') return;
     if (!this.timers.has(event.sessionId)) return;
     if (
       event.status === 'idling'

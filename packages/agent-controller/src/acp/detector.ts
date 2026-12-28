@@ -7,6 +7,7 @@ import {
   type HarnessSpec,
 } from './specs.js';
 import { logger as rootLogger } from '../observability/logger.js';
+import { resolveExecutableNoShell } from '../executable-resolver.js';
 
 const execAsync = promisify(exec);
 const logger = rootLogger.child({ component: 'acp-detector' });
@@ -51,26 +52,43 @@ export class AcpDetector {
     return [...builtin, ...dynamicResults];
   }
 
-  /** 动态 Harness 探测：优先 probeCommand；无 probe 时检测 command 是否可执行。 */
+  /** 动态 Harness 探测：优先 probeCommand；无 probe 时用纯 Node PATH/PATHEXT 解析可执行文件。 */
   private async detectDynamic(spec: HarnessSpec): Promise<AcpServerInfo> {
-    const command = spec.probeCommand ?? `command -v ${spec.command}`;
-    const result = await runProbeCommandDetailed(command);
-    if (!result.ok) {
-      // 不打印命令原文；仅记录 key/耗时/是否超时（§7.3 同 key 连续 3 次告警可据此落地）。
+    if (spec.probeCommand) {
+      const result = await runProbeCommandDetailed(spec.probeCommand);
+      if (!result.ok) {
+        logger.warn(
+          {
+            component: 'acp-detector',
+            event: result.timedOut ? 'harness_probe_timeout' : 'harness_probe_failed',
+            key: spec.key,
+            probeDurationMs: result.durationMs,
+            probeTimeout: result.timedOut,
+          },
+          'harness probe failed',
+        );
+        return { type: spec.key, available: false };
+      }
+      return { type: spec.key, available: true, version: this.parseVersion(result.stdout ?? '') };
+    }
+    const targetCommand =
+      spec.protocolMode === 'PTY_CLI' ? (spec.ptyCliCommand[0] ?? '') : spec.command;
+    const startedAt = Date.now();
+    const resolved = await resolveExecutableNoShell(targetCommand);
+    if (!resolved.available) {
       logger.warn(
         {
           component: 'acp-detector',
-          event: result.timedOut ? 'harness_probe_timeout' : 'harness_probe_failed',
+          event: 'harness_probe_failed',
           key: spec.key,
-          probeDurationMs: result.durationMs,
-          probeTimeout: result.timedOut,
+          probeDurationMs: Date.now() - startedAt,
+          probeTimeout: false,
         },
         'harness probe failed',
       );
       return { type: spec.key, available: false };
     }
-    // `command -v` 只输出路径，不含版本号；此时 version 记为 unknown。
-    return { type: spec.key, available: true, version: this.parseVersion(result.stdout ?? '') };
+    return { type: spec.key, available: true, version: 'unknown' };
   }
 
   private async detectOpenCode(): Promise<AcpServerInfo> {

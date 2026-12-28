@@ -29,6 +29,11 @@ export const cloudWorkloadTypeDefs = `#graphql
     HIDDEN
   }
 
+  enum HarnessProtocolMode {
+    ACP
+    PTY_CLI
+  }
+
   # 单个参数定义
   type CloudWorkloadParamField {
     key: String! # 参数标识，工作负载内唯一，用于脚本中引用（WORKLOAD_PARAM_<KEY_UPPER>）
@@ -60,6 +65,9 @@ export const cloudWorkloadTypeDefs = `#graphql
     displayName: String! # 展示名称；缺省回退 name
     acpCommand: String # ACP 启动命令（仅 HARNESS）
     acpArgs: [String!]!
+    protocolMode: HarnessProtocolMode!
+    ptyCliCommand: [String!]!
+    hookEnvName: String
     probeCommand: String # 可用性探测命令（仅 HARNESS）
     visibility: CloudWorkloadVisibility!
     visibleTenantIds: [ID!]!
@@ -80,6 +88,9 @@ export const cloudWorkloadTypeDefs = `#graphql
     displayName: String
     acpCommand: String
     acpArgs: [String!]
+    protocolMode: HarnessProtocolMode
+    ptyCliCommand: [String!]
+    hookEnvName: String
     probeCommand: String
     compactCommand: String
     # 可见性（缺省 PUBLIC）
@@ -97,6 +108,9 @@ export const cloudWorkloadTypeDefs = `#graphql
     displayName: String
     acpCommand: String
     acpArgs: [String!]
+    protocolMode: HarnessProtocolMode
+    ptyCliCommand: [String!]
+    hookEnvName: String
     probeCommand: String
     # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）
     # 缺省/null = 不修改；写入值必须 trim 后 1~64 且以 / 开头（不可用 null 清空）

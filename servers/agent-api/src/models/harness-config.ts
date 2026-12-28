@@ -16,6 +16,7 @@ const harnessConfigSchema = new mongoose.Schema(
     harnessType: { type: String, default: null },
     // 原始上下文压缩指令（trim 后 1~64、以 / 开头；默认 /compact）
     compactCommand: { type: String, required: true, trim: true },
+    tuiAttachCommand: { type: [String], default: [] },
   },
   { collection: 'harnessconfigs', timestamps: true, autoIndex: false },
 );
