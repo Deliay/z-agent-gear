@@ -10,6 +10,8 @@ import {
 import {
   renderWithProviders,
   setViewport,
+  setAppViewportOverride,
+  expectElementWithinAppViewport,
   expectNoHorizontalOverflow,
 } from '@/test/browser'
 
@@ -237,8 +239,9 @@ describe('InstantiateWorkflowDialog 模板第二步阻断态（T-WFB2b）', () =
 })
 
 describe('工作流优先执行模式窄视口布局（T-WCIP-WEB-B1）', () => {
-  it('375px 实例化自动解析说明与编辑弹窗优先模式选择均无横向溢出', async () => {
+  it('375px 实例化自动解析说明与编辑弹窗优先模式选择均无横向溢出，且注入覆盖帧后完整落入有效视口帧', async () => {
     await setViewport({ width: 375, height: 800 })
+    setAppViewportOverride({ heightPx: 600, offsetTopPx: 40 })
 
     const homeWithController = {
       ...homeValue,
@@ -277,6 +280,9 @@ describe('工作流优先执行模式窄视口布局（T-WCIP-WEB-B1）', () => 
     await expect
       .element(instantiateView.getByTestId('instantiate-isolation-resolution-hint'))
       .toBeVisible()
+    const instantiateDialog = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(instantiateDialog.className).toContain('max-h-app-viewport-inset')
+    expectElementWithinAppViewport(instantiateDialog)
     expectNoHorizontalOverflow()
     instantiateView.unmount()
 
@@ -295,6 +301,8 @@ describe('工作流优先执行模式窄视口布局（T-WCIP-WEB-B1）', () => 
     await expect
       .element(configureView.getByRole('radio', { name: '普通共享模式' }))
       .toBeVisible()
+    const configureDialog = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expectElementWithinAppViewport(configureDialog)
     expectNoHorizontalOverflow()
   })
 })

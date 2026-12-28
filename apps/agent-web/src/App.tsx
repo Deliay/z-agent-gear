@@ -16,6 +16,7 @@ import BillingPage from './pages/BillingPage'
 import WorkspacePage from './pages/WorkspacePage'
 import TenantMembersPage from './pages/TenantMembersPage'
 import ProtectedRoute from './components/ProtectedRoute'
+import ViewportHeightSync from './components/ViewportHeightSync'
 import { TooltipProvider } from './components/ui/tooltip'
 import WorkflowsIndexPage from './pages/WorkflowsIndexPage'
 import AutomationsPage from './pages/AutomationsPage'
@@ -42,6 +43,7 @@ function App() {
             跳到主要内容
           </a>
           <Toaster position="top-right" />
+          <ViewportHeightSync />
           <TooltipProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />

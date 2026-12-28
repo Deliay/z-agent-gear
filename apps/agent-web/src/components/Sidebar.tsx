@@ -354,9 +354,7 @@ export default function Sidebar({
 
   return (
     <nav
-      className={`flex min-w-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${
-        mobile ? 'h-full' : 'h-screen'
-      }`}
+      className="flex h-full min-h-0 min-w-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
       aria-label="侧边栏导航"
     >
       <ContextPanelHeader

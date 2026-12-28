@@ -167,6 +167,8 @@ describe('MainLayout 首页聚合查询', () => {
     render(<MainLayout />);
 
     expect(screen.getByText('首页数据加载失败')).toBeInTheDocument();
+    expect(screen.getByRole('alert').className).toContain('h-app-viewport');
+    expect(screen.getByRole('alert').className).toContain('min-h-app-viewport');
     // 错误页也挂载同步桥：清理非法持久化选择并立即重取
     expect(readPersistedWorkspaceId('user-1')).toBeNull();
     expect(mockRefetch).toHaveBeenCalled();
@@ -179,7 +181,10 @@ describe('MainLayout 首页聚合查询', () => {
     expect(screen.getByTestId('sidebar-resizer')).toBeInTheDocument();
     const grid = container.querySelector('.grid') as HTMLElement;
     expect(grid.className).toContain('var(--sidebar-width,17.5rem)_minmax(0,1fr)');
+    expect(grid.className).toContain('h-app-viewport');
+    expect(grid.className).toContain('min-h-0');
     expect(grid.style.getPropertyValue('--sidebar-width')).toBe('280px');
+    expect(document.documentElement.classList.contains('app-shell-scroll-locked')).toBe(true);
   });
 
   it('T-UIUX-SHELL1 / T-SIDEBAR-3: 桌面端挂载三层工作区外壳 ActivityRail，支持一键收起/展开二级列表栏、Ctrl/Cmd+B 快捷键与折叠态持久化', () => {
@@ -222,6 +227,9 @@ describe('MainLayout 首页聚合查询', () => {
 
     // 移动端唯一 4-Tab 底部导航：概览 / 会话 / 工作流 / 设置
     const bottomNav = screen.getByTestId('mobile-bottom-nav');
+    expect(bottomNav.className).toContain('min-h-14');
+    expect(bottomNav.className).toContain('pb-[env(safe-area-inset-bottom)]');
+    expect(document.querySelector('.app-viewport-frame')).not.toBeNull();
     expect(bottomNav).toHaveTextContent('概览');
     expect(bottomNav).toHaveTextContent('会话');
     expect(bottomNav).toHaveTextContent('工作流');

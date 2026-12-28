@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useQuery, useLazyQuery, useMutation } from '@apollo/client/react';
 import {
   GET_ACP_CAPABILITIES,
@@ -126,17 +127,6 @@ export default function NewSessionDialog({
   const [detectGitRepo] = useLazyQuery<{ detectGitRepo: GitRepoInfoData }>(DETECT_GIT_REPO, {
     fetchPolicy: 'network-only',
   });
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
 
   const onlineControllers = controllers.filter(
     (c) =>
@@ -382,13 +372,8 @@ export default function NewSessionDialog({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="新建会话"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50"
-    >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent aria-label="新建会话" className="w-full p-6 sm:max-w-md">
         <h2 className="mb-4 text-lg font-semibold text-foreground">新建会话</h2>
         <form onSubmit={handleSubmit}>
           <div className="mb-4">
@@ -810,7 +795,7 @@ export default function NewSessionDialog({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

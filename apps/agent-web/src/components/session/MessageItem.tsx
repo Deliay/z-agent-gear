@@ -330,11 +330,17 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
       )}
       {zoomImage && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/80"
+          className="fixed inset-0 z-50 bg-overlay/80"
           onClick={() => setZoomImage(null)}
           data-testid="message-image-zoom"
         >
-          <img src={zoomImage} alt="preview" className="max-h-[90vh] max-w-[90vw]" />
+          <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+            <img
+              src={zoomImage}
+              alt="preview"
+              className="pointer-events-auto max-h-[calc(var(--app-viewport-height)*0.9)] max-w-[90vw]"
+            />
+          </div>
         </div>
       )}
     </div>

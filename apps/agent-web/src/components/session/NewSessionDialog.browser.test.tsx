@@ -3,6 +3,8 @@ import NewSessionDialog from './NewSessionDialog';
 import {
   renderWithProviders,
   setViewport,
+  setAppViewportOverride,
+  expectElementWithinAppViewport,
   expectNoHorizontalOverflow,
 } from '@/test/browser';
 import {
@@ -94,7 +96,8 @@ describe('NewSessionDialog (L2 real Chromium layout guard)', () => {
     const submitBtn = screen.getByRole('button', { name: '创建会话' });
     await expect.element(submitBtn).toBeVisible();
     // 弹窗容器限制在视口高度内并支持纵向滚动，避免 720p 下提交按钮溢出不可点
-    const card = (dialog.element() as HTMLElement).firstElementChild as HTMLElement;
+    const card = dialog.element() as HTMLElement;
+    expect(card.className).toContain('max-h-app-viewport-inset');
     expect(getComputedStyle(card).overflowY).toBe('auto');
     expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(720);
     expectNoHorizontalOverflow();
@@ -174,5 +177,31 @@ describe('NewSessionDialog (L2 real Chromium layout guard)', () => {
       screen.getByText('暂无工作目录，请先在设置中管理工作目录'),
     ).toBeVisible();
     expectNoHorizontalOverflow();
+  });
+  it('注入软键盘覆盖帧与 offsetTop 时弹窗完整落入有效视口帧，关闭按钮可点且仅内部滚动', async () => {
+    await setViewport('MOBILE_NARROW');
+    setAppViewportOverride({ heightPx: 420, offsetTopPx: 40 });
+    const onClose = vi.fn();
+    const screen = await renderWithProviders(
+      <NewSessionDialog
+        controllers={[controller]}
+        onClose={onClose}
+        onCreate={vi.fn()}
+      />,
+      { mocks },
+    );
+    const dialog = screen.getByRole('dialog', { name: '新建会话' });
+    await expect.element(dialog).toBeVisible();
+    const card = dialog.element() as HTMLElement;
+    expectElementWithinAppViewport(card);
+    expect(getComputedStyle(card).overflowY).toBe('auto');
+    expect(card.scrollHeight).toBeGreaterThanOrEqual(card.clientHeight);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(card);
+    const closeButton = screen.getByRole('button', { name: '关闭' });
+    await expect.element(closeButton).toBeVisible();
+    expectElementWithinAppViewport(closeButton.element() as HTMLElement);
+    await closeButton.click();
+    expect(onClose).toHaveBeenCalled();
   });
 });

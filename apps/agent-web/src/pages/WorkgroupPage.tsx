@@ -345,7 +345,7 @@ export default function WorkgroupPage() {
           data-testid="workgroup-session-pane"
           data-session-id={selectedSessionId ?? ''}
           aria-label="成员会话"
-          className="flex min-h-[50vh] min-w-0 flex-col border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
+          className="flex min-h-[calc(var(--app-viewport-height)*0.5)] min-w-0 flex-col border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
         >
           {selectedMember && selectedSessionId ? (
             <SessionView

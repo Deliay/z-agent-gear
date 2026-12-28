@@ -6,6 +6,7 @@ import { CREATE_WORKING_DIRECTORY, DELETE_WORKING_DIRECTORY, CLEAR_WORKING_DIREC
 import type { GetWorkingDirectoriesQuery, GetAcpCapabilitiesQuery, WorkingDirectoryData, GitRepoInfoData, CreateWorkingDirectoryMutation, WorkingDirectoryArchiveImpactQuery } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import HistorySessionDialog from './HistorySessionDialog';
 import AddWorkingDirectoryDialog from './AddWorkingDirectoryDialog';
 import DirectoryPicker from '@/components/ui/DirectoryPicker';
@@ -525,8 +526,8 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
       ))}
 
       {deleteConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-          <div className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl">
+        <Dialog open onOpenChange={(next) => { if (!next) setDeleteConfirm(null); }}>
+          <DialogContent aria-label="删除工作目录" className="w-full p-6 sm:max-w-md">
             <h2 className="mb-4 text-lg font-semibold">删除工作目录</h2>
             <p className="mb-4 text-sm text-muted-foreground">
               删除工作目录将同时归档其下 {deleteConfirm.count} 个会话，是否继续？
@@ -547,13 +548,13 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
                 确认删除
               </Button>
             </div>
-          </div>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {showWorktreeDirPicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-          <div className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl">
+        <Dialog open onOpenChange={(next) => { if (!next) setShowWorktreeDirPicker(false); }}>
+          <DialogContent aria-label="选择 Worktree 工作目录" className="w-full p-6 sm:max-w-md">
             <h2 className="mb-4 text-lg font-semibold">选择 Worktree 工作目录</h2>
             <p className="mb-4 text-sm text-muted-foreground">所有 Git Worktree 将创建在此目录下</p>
             <DirectoryPicker
@@ -561,8 +562,8 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
               onSelect={handleWorktreeDirChange}
               onClose={() => setShowWorktreeDirPicker(false)}
             />
-          </div>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       <AddWorkingDirectoryDialog

@@ -4,6 +4,8 @@ import HandoffSessionDialog from './HandoffSessionDialog';
 import {
   renderWithProviders,
   setViewport,
+  setAppViewportOverride,
+  expectElementWithinAppViewport,
   expectNoHorizontalOverflow,
 } from '@/test/browser';
 import { GET_ACP_CAPABILITIES, GET_ACP_SERVER_OPTIONS } from '../../graphql/queries';
@@ -63,8 +65,35 @@ describe('HandoffSessionDialog（L2 real Chromium 布局守卫 T-HOFWB1）', () 
 
     expectNoHorizontalOverflow(document.documentElement);
 
-    const card = (screen.getByTestId('handoff-dialog').element() as HTMLElement).firstElementChild as HTMLElement;
+    const card = screen.getByTestId('handoff-dialog').element() as HTMLElement;
+    expect(card.className).toContain('max-h-app-viewport-inset');
     expect(getComputedStyle(card).overflowY).toBe('auto');
     expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(window.innerHeight);
+  });
+  it('注入软键盘覆盖帧与 offsetTop 时抽屉式弹窗落于有效视口帧内且关闭/取消可点', async () => {
+    await setViewport('MOBILE_NARROW');
+    setAppViewportOverride({ heightPx: 420, offsetTopPx: 40 });
+    const onClose = vi.fn();
+    const screen = await renderWithProviders(
+      <HandoffSessionDialog
+        controllerId="ctrl-1"
+        sourceSessionId="session-1"
+        sourceAcpServerType="opencode"
+        onClose={onClose}
+        onHandoff={vi.fn().mockResolvedValue(undefined)}
+      />,
+      { mocks },
+    );
+    const dialog = screen.getByTestId('handoff-dialog');
+    await expect.element(dialog).toBeVisible();
+    const card = dialog.element() as HTMLElement;
+    expect(card.className).toContain('max-h-app-viewport-inset');
+    expectElementWithinAppViewport(card);
+    expect(card.scrollHeight).toBeGreaterThanOrEqual(card.clientHeight);
+    expectNoHorizontalOverflow(document.documentElement);
+    const closeButton = screen.getByRole('button', { name: '关闭' });
+    expectElementWithinAppViewport(closeButton.element() as HTMLElement);
+    await closeButton.click();
+    expect(onClose).toHaveBeenCalled();
   });
 });

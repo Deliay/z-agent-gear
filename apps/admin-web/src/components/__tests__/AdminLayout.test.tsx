@@ -30,7 +30,11 @@ describe('AdminLayout', () => {
   });
 
   it('renders sidebar navigation and outlet', () => {
-    renderLayout();
+    const { container } = renderLayout();
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain('h-app-viewport');
+    expect(root.className).toContain('min-h-0');
+    expect(document.documentElement.classList.contains('app-shell-scroll-locked')).toBe(true);
     expect(screen.getByRole('link', { name: '模型配置' })).toBeDefined();
     expect(screen.getByRole('link', { name: '基础镜像' })).toBeDefined();
     expect(screen.getByRole('link', { name: '工作负载' })).toBeDefined();

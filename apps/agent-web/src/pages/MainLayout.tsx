@@ -35,6 +35,7 @@ import { emitUserEvent, type UserSessionReviewEvent } from '../lib/user-event-bu
 import { MOBILE_COUNT_LABEL } from '../lib/needs-you';
 import { recentVisitTargetFromPath } from '../lib/quick-jump-recents';
 import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
+import { useRootScrollLock } from '../hooks/useRootScrollLock';
 
 /** 工作区上下文同步桥：必须在 HomeOverviewContext.Provider 内（消费聚合数据）。 */
 function WorkspaceContextSyncBridge() {
@@ -44,7 +45,7 @@ function WorkspaceContextSyncBridge() {
 
 function FullPageSpinner() {
   return (
-    <output className="flex h-screen items-center justify-center" aria-label="加载中…">
+    <output className="flex h-app-viewport min-h-app-viewport items-center justify-center overflow-y-auto pt-safe" aria-label="加载中…">
       <div className="motion-safe:h-8 motion-safe:w-8 motion-safe:animate-spin motion-safe:rounded-full motion-safe:border-4 motion-safe:border-muted motion-safe:border-t-primary" />
       <span className="sr-only">加载中…</span>
     </output>
@@ -52,6 +53,7 @@ function FullPageSpinner() {
 }
 
 export default function MainLayout() {
+  useRootScrollLock();
   const { user, loading } = useAuth();
   const isMobile = useIsMobile();
   const location = useLocation();
@@ -244,7 +246,7 @@ export default function MainLayout() {
     return (
       <HomeOverviewContext.Provider value={homeContextValue}>
         <WorkspaceContextSyncBridge />
-        <div className="flex h-screen flex-col items-center justify-center gap-3" role="alert">
+        <div className="flex h-app-viewport min-h-app-viewport flex-col items-center justify-center gap-3 overflow-y-auto pt-safe" role="alert">
           <p className="text-sm text-destructive-text">首页数据加载失败</p>
           {error.message && <p className="max-w-md text-xs text-muted-foreground">{error.message}</p>}
           <Button onClick={() => void refetch()}>重试</Button>
@@ -286,7 +288,7 @@ export default function MainLayout() {
   if (!isMobile) {
     layout = (
       <div
-        className={`relative grid h-screen ${
+        className={`relative grid h-app-viewport min-h-0 pt-safe ${
           sidebarCollapsed
             ? 'grid-cols-[3.5rem_minmax(0,1fr)]'
             : 'grid-cols-[3.5rem_var(--sidebar-width,17.5rem)_minmax(0,1fr)]'
@@ -312,7 +314,7 @@ export default function MainLayout() {
             <SidebarResizer width={sidebarWidth} offsetLeft={56} onWidthChange={setSidebarWidth} />
           </>
         )}
-        <main id="main-content" className="min-w-0 overflow-auto">
+        <main id="main-content" className="min-h-0 min-w-0 overflow-auto">
           <Outlet />
         </main>
       </div>
@@ -331,7 +333,7 @@ export default function MainLayout() {
       path === '/settings';
 
     const content = isSessionsListRoute ? (
-      <main id="main-content" className="h-full min-w-0">
+      <main id="main-content" className="h-full min-h-0 min-w-0">
         <Sidebar
           name={user?.name ?? ''}
           mobile
@@ -340,7 +342,7 @@ export default function MainLayout() {
         />
       </main>
     ) : isBotListRoute ? (
-      <main id="main-content" className="h-full min-w-0" data-testid="mobile-bots-list-route">
+      <main id="main-content" className="h-full min-h-0 min-w-0" data-testid="mobile-bots-list-route">
         <Sidebar
           name={user?.name ?? ''}
           mobile
@@ -349,7 +351,7 @@ export default function MainLayout() {
         />
       </main>
     ) : (
-      <main id="main-content" className="h-full min-w-0 overflow-auto">
+      <main id="main-content" className="h-full min-h-0 min-w-0 overflow-auto">
         <Outlet />
       </main>
     );
@@ -392,13 +394,13 @@ export default function MainLayout() {
     ];
 
     layout = (
-      <div className="flex h-screen min-w-0 flex-col overflow-x-hidden">
+      <div className="app-viewport-frame flex min-w-0 flex-col overflow-x-hidden pt-safe">
         <div className="min-h-0 min-w-0 flex-1">{content}</div>
         {showBottomNav && (
           <nav
             aria-label="移动端主导航"
             data-testid="mobile-bottom-nav"
-            className="flex h-14 shrink-0 items-center justify-around border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]"
+            className="flex min-h-14 shrink-0 items-center justify-around border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]"
           >
             {mobileNavItems.map((item) => {
               const Icon = item.icon;

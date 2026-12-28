@@ -67,6 +67,27 @@ describe('Sheet 原子组件', () => {
     const popup = await screen.findByRole('dialog')
     expect(popup).toHaveAttribute('data-side', 'right')
     expect(popup.className).toContain('sm:max-w-[560px]')
-    expect(popup.className).toContain('right-0')
+    expect(popup.className).toContain('ml-auto')
+    expect(popup.className).not.toContain('inset-y-0')
+    const frame = document.querySelector('[data-slot="sheet-frame"]')
+    expect(frame).not.toBeNull()
+    expect(frame?.className).toContain('app-viewport-frame')
+  })
+
+  it('T-AUI-SH3: left 侧抽屉位于有效视口帧内左贴边', async () => {
+    render(
+      <Sheet open onOpenChange={() => {}}>
+        <SheetContent side="left">
+          <SheetHeader>
+            <SheetTitle>左侧抽屉</SheetTitle>
+          </SheetHeader>
+        </SheetContent>
+      </Sheet>,
+    )
+    const popup = await screen.findByRole('dialog')
+    expect(popup).toHaveAttribute('data-side', 'left')
+    expect(popup.className).toContain('mr-auto')
+    expect(popup.className).toContain('border-r')
+    expect(popup.className).not.toContain('fixed')
   })
 })

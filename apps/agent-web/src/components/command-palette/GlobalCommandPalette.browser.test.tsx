@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import {
+  expectElementWithinAppViewport,
   expectNoHorizontalOverflow,
   renderWithProviders,
+  setAppViewportOverride,
   setViewport,
   VIEWPORTS,
 } from '@/test/browser';
@@ -45,5 +47,27 @@ describe('GlobalCommandPalette 真实浏览器键盘与视口（F16）', () => {
     await page.getByTestId('origin-input').click();
     await userEvent.keyboard('{Control>}k{/Control}');
     expect(document.querySelector('[data-testid="command-palette"]')).toBeNull();
+  });
+  it('注入有效视口高度后命令面板 top 8% 偏移与 max-h 80% 等比缩放并落于帧内', async () => {
+    await setViewport(VIEWPORTS.DESKTOP);
+    setAppViewportOverride({ heightPx: 600, offsetTopPx: 40 });
+    renderWithProviders(
+      <>
+        <input data-testid="origin-input" defaultValue="" />
+        <GlobalCommandPalette />
+      </>,
+    );
+    await page.getByTestId('origin-input').click();
+    await userEvent.keyboard('{Control>}k{/Control}');
+    const palette = page.getByTestId('command-palette');
+    await expect.element(palette).toBeVisible();
+    const element = palette.element() as HTMLElement;
+    expectElementWithinAppViewport(element);
+    expect(Number.parseFloat(getComputedStyle(element).maxHeight)).toBeCloseTo(480, 0);
+    expect(Number.parseFloat(getComputedStyle(element).marginTop)).toBeCloseTo(48, 0);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(element);
+    await userEvent.keyboard('{Escape}');
+    await expect.element(palette).not.toBeInTheDocument();
   });
 });

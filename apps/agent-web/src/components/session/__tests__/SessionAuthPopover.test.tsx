@@ -227,7 +227,7 @@ describe('SessionAuthPopover（T-HAO-WEB1~8）', () => {
     expect(popover).toHaveAttribute('data-side', 'bottom');
     expect(popover.className).toContain('max-w-[calc(100vw-2rem)]');
     expect(popover.className).toContain('w-80');
-    expect(screen.getByTestId('session-auth-popover-body').className).toContain('max-h-[70vh]');
+    expect(screen.getByTestId('session-auth-popover-body').className).toContain('max-h-[calc(var(--app-viewport-height)*0.7)]');
     expect(screen.getByTestId('session-auth-popover-body').className).toContain('overflow-y-auto');
   });
 

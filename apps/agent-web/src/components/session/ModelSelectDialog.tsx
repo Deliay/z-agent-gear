@@ -1,4 +1,5 @@
 import type { AgentModelInfoData } from '../../graphql/types';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 interface ModelSelectDialogProps {
   open: boolean;
@@ -40,24 +41,11 @@ function groupModels(models: AgentModelInfoData[]): ModelGroup[] {
 export function ModelSelectDialog({ open, models, currentModelId, loading, onSelect, onClose }: ModelSelectDialogProps) {
   if (!open) return null;
 
-  const handleOverlayClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) onClose();
-  };
-  const handleOverlayKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') onClose();
-  };
-
   const groups = groupModels(models);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50"
-      role="dialog"
-      tabIndex={-1}
-      onClick={handleOverlayClick}
-      onKeyDown={handleOverlayKeyDown}
-    >
-      <div className="w-96 rounded-xl bg-popover p-4 shadow-xl">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent aria-label="切换模型" className="w-full min-w-0 p-4">
         <h3 className="mb-3 text-sm font-semibold text-popover-foreground">切换模型</h3>
         <div className="mb-3 max-h-72 space-y-3 overflow-y-auto">
           {groups.map((group) => (
@@ -116,7 +104,7 @@ export function ModelSelectDialog({ open, models, currentModelId, loading, onSel
             {loading ? '切换中...' : '确认'}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

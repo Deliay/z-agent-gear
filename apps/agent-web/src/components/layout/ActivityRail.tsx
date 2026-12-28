@@ -122,7 +122,7 @@ export default function ActivityRail({
     <aside
       data-testid="activity-rail"
       aria-label="一级导航轨"
-      className="flex h-screen w-14 shrink-0 flex-col items-center justify-between border-r border-sidebar-border bg-rail py-3 text-sidebar-foreground select-none"
+      className="flex h-full min-h-0 w-14 shrink-0 flex-col items-center justify-between border-r border-sidebar-border bg-rail py-3 text-sidebar-foreground select-none"
     >
       <div className="flex w-full flex-col items-center gap-1.5 px-2">
         <Tooltip content="Agent Gear 首页" side="right">

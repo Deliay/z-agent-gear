@@ -94,7 +94,7 @@ export default function WorkloadLogsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="min-w-0 overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>工作负载执行日志</DialogTitle>
           <DialogDescription className="min-w-0 truncate">{containerName}</DialogDescription>

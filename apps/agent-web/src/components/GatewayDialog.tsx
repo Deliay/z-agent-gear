@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useMutation } from '@apollo/client/react';
 import { CREATE_GATEWAY } from '../graphql/mutations';
 import { HOME_OVERVIEW } from '../graphql/home';
@@ -59,8 +60,12 @@ export default function GatewayDialog({ controllerId, onClose, onCreated, refetc
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-      <div className="w-80 rounded-lg bg-popover p-4 shadow-lg" data-testid="gateway-dialog">
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent
+        aria-label="新建网关暴露"
+        data-testid="gateway-dialog"
+        className="w-full min-w-0 p-4 sm:max-w-xs"
+      >
         <h3 className="mb-3 text-sm font-medium text-popover-foreground">新建网关暴露</h3>
         <form onSubmit={handleSubmit}>
           <input
@@ -98,7 +103,7 @@ export default function GatewayDialog({ controllerId, onClose, onCreated, refetc
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

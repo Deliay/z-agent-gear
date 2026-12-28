@@ -223,7 +223,7 @@ export default function BotImChannelBindingDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] min-w-0 space-y-4 overflow-y-auto overflow-x-hidden pr-1">
+        <div className="max-h-[calc(var(--app-viewport-height)*0.65)] min-w-0 space-y-4 overflow-y-auto overflow-x-hidden pr-1">
           {readOnly ? (
             <p className="break-words rounded-md border border-border bg-muted/60 px-3 py-2 text-sm text-muted-foreground">
               当前工作区为只读，无法新增或修改 IM 频道绑定。

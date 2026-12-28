@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 interface AgentMode {
   id: string;
@@ -27,20 +28,8 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/30"
-      role="dialog"
-      tabIndex={-1}
-      onClick={onClose}
-      onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
-    >
-      <div
-        className="w-96 rounded-lg bg-popover p-6 shadow-xl"
-        role="dialog"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
-      >
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent aria-label="切换模式" className="w-full min-w-0 p-6">
         <h2 className="mb-4 text-lg font-semibold text-popover-foreground">切换模式</h2>
         <div className="space-y-2">
           {modes.map((mode) => (
@@ -81,7 +70,7 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
             {loading ? '切换中...' : '确认'}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
