@@ -227,7 +227,7 @@ export default function BotDistillDialog({
         ) : preview ? (
           <div className="min-w-0 space-y-3" data-testid="bot-distill-preview">
             <div className="min-w-0 overflow-hidden rounded-lg border border-code-border">
-              <div className="max-h-[50vh] min-h-32 min-w-0 overflow-auto">
+              <div className="max-h-[calc(var(--app-viewport-height)*0.5)] min-h-32 min-w-0 overflow-auto">
                 <UnifiedDiffView
                   patch={preview.diff}
                   filePath={bot.scope === 'PROJECT' ? '.zag/bots/<slug>/MEMORY.md' : '长期记忆 MEMORY.md'}

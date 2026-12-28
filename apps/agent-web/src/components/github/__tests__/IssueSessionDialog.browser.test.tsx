@@ -78,7 +78,7 @@ function DialogHarness() {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   return (
-    <div className="min-h-screen p-4">
+    <div className="min-h-app-viewport p-4">
       <button ref={triggerRef} type="button" data-testid="browser-open-dialog" onClick={() => setOpen(true)}>
         打开弹窗
       </button>

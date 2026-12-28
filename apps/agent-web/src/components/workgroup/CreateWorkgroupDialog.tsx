@@ -217,9 +217,10 @@ export default function CreateWorkgroupDialog({
       aria-modal="true"
       aria-label="新建工作组"
       data-testid="create-workgroup-dialog"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-4"
+      className="fixed inset-0 z-50 bg-overlay/50"
     >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
+      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+      <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
         <h2 className="mb-4 text-lg font-semibold text-foreground">新建工作组</h2>
         <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
           <div>
@@ -512,6 +513,7 @@ export default function CreateWorkgroupDialog({
             </Button>
           </div>
         </form>
+      </div>
       </div>
     </div>
   );

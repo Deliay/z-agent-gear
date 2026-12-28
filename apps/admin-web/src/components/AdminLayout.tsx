@@ -20,6 +20,7 @@ import { useAuth } from '@/stores/auth'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { ThemeToggle } from '@/components/ThemeToggle'
+import { useRootScrollLock } from '@/hooks/useRootScrollLock'
 
 interface NavItem {
   to: string
@@ -71,6 +72,7 @@ const NAV_GROUPS: NavGroup[] = [
 ]
 
 export default function AdminLayout() {
+  useRootScrollLock()
   const { admin, logout } = useAuth()
   const navigate = useNavigate()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -135,14 +137,14 @@ export default function AdminLayout() {
   )
 
   return (
-    <div className="flex h-screen flex-col md:grid md:grid-cols-[260px_1fr]">
+    <div className="flex h-app-viewport min-h-0 flex-col md:grid md:grid-cols-[260px_1fr]">
       <a
         href="#main-content"
         className="sr-only z-[60] rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
       >
         跳到主要内容
       </a>
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-sidebar-border bg-sidebar px-3 text-sidebar-foreground md:hidden">
+      <header className="flex min-h-12 shrink-0 items-center justify-between border-b border-sidebar-border bg-sidebar px-3 pt-safe text-sidebar-foreground md:hidden">
         <div className="flex items-center gap-2">
           <Button
             type="button"
@@ -175,7 +177,7 @@ export default function AdminLayout() {
       >
         {renderSidebarContent()}
       </nav>
-      <main id="main-content" className="min-w-0 flex-1 overflow-auto" tabIndex={-1}>
+      <main id="main-content" className="min-h-0 min-w-0 flex-1 overflow-auto" tabIndex={-1}>
         <Outlet />
       </main>
     </div>

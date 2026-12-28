@@ -614,11 +614,12 @@ function PaletteOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-overlay/50 p-3 pt-[8vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 bg-overlay/50 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
+      <div className="app-overlay-frame pointer-events-none z-50 items-start justify-center">
       <div
         ref={dialogRef}
         role="dialog"
@@ -626,7 +627,7 @@ function PaletteOverlay({
         aria-label="全局快速跳转"
         data-testid="command-palette"
         onKeyDown={handleInputKeyDown}
-        className="flex max-h-[80vh] w-full min-w-0 max-w-xl flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
+        className="pointer-events-auto mt-[calc(var(--app-viewport-height)*0.08)] flex max-h-[calc(var(--app-viewport-height)*0.8)] w-full min-w-0 max-w-xl flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
       >
         <div className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2">
           <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -908,6 +909,7 @@ function PaletteOverlay({
           )}
           <span className="shrink-0">↑↓ 选择 · ↵ 打开 · Esc 关闭</span>
         </div>
+      </div>
       </div>
     </div>
   );

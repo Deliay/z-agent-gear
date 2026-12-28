@@ -333,10 +333,11 @@ export default function IssueSessionDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-2"
+        className="fixed inset-0 z-50 bg-overlay/50"
         data-testid="issue-session-dialog"
       >
-        <div className="w-full max-w-md rounded-lg bg-card p-5 shadow-xl">
+        <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+        <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-md overflow-y-auto rounded-lg bg-card p-5 shadow-xl">
           <div className="flex items-start gap-2" data-testid="issue-session-context-failed">
             <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning-text" aria-hidden />
             <div className="min-w-0 space-y-1">
@@ -372,6 +373,7 @@ export default function IssueSessionDialog({
             </Button>
           </div>
         </div>
+        </div>
       </div>
     )
   }
@@ -386,10 +388,11 @@ export default function IssueSessionDialog({
       aria-modal="true"
       aria-labelledby={titleId}
       tabIndex={-1}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-2"
+      className="fixed inset-0 z-50 bg-overlay/50"
       data-testid="issue-session-dialog"
     >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-card p-5 shadow-xl">
+      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+      <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-md overflow-y-auto rounded-lg bg-card p-5 shadow-xl">
         <h2 id={titleId} className="mb-3 text-base font-semibold text-foreground">创建会话处理此 Issue</h2>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="rounded-md border border-border bg-muted/40 p-3 text-xs" data-testid="issue-session-summary">
@@ -574,6 +577,7 @@ export default function IssueSessionDialog({
             </Button>
           </div>
         </form>
+      </div>
       </div>
     </div>
   )

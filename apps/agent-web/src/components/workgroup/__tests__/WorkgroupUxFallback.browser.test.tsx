@@ -203,7 +203,7 @@ describe('工作组 #765 窄视口布局（T-WGFB-WEB-B1）', () => {
         <div className="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_420px]">
           <section
             data-testid="session-pane"
-            className="min-h-[50vh] min-w-0 border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
+            className="min-h-[calc(var(--app-viewport-height)*0.5)] min-w-0 border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
           />
           <aside className="flex min-h-0 min-w-0 flex-col">
             <header className="shrink-0 space-y-2 border-b border-border bg-card px-4 py-3">

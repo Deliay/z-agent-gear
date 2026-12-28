@@ -59,8 +59,9 @@ export default function GatewayDialog({ controllerId, onClose, onCreated, refetc
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-      <div className="w-80 rounded-lg bg-popover p-4 shadow-lg" data-testid="gateway-dialog">
+    <div className="fixed inset-0 z-50 bg-overlay/50">
+      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+      <div className="pointer-events-auto max-h-app-viewport-inset w-80 max-w-full min-w-0 overflow-y-auto rounded-lg bg-popover p-4 shadow-lg" data-testid="gateway-dialog">
         <h3 className="mb-3 text-sm font-medium text-popover-foreground">新建网关暴露</h3>
         <form onSubmit={handleSubmit}>
           <input
@@ -98,6 +99,7 @@ export default function GatewayDialog({ controllerId, onClose, onCreated, refetc
             </button>
           </div>
         </form>
+      </div>
       </div>
     </div>
   );

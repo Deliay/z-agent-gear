@@ -63,7 +63,7 @@ describe('HandoffSessionDialog（L2 real Chromium 布局守卫 T-HOFWB1）', () 
 
     expectNoHorizontalOverflow(document.documentElement);
 
-    const card = (screen.getByTestId('handoff-dialog').element() as HTMLElement).firstElementChild as HTMLElement;
+    const card = (screen.getByTestId('handoff-dialog').element() as HTMLElement).querySelector('[class*="max-h-app-viewport-inset"]') as HTMLElement;
     expect(getComputedStyle(card).overflowY).toBe('auto');
     expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(window.innerHeight);
   });

@@ -525,8 +525,9 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
       ))}
 
       {deleteConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-          <div className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-overlay/50">
+          <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+          <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
             <h2 className="mb-4 text-lg font-semibold">删除工作目录</h2>
             <p className="mb-4 text-sm text-muted-foreground">
               删除工作目录将同时归档其下 {deleteConfirm.count} 个会话，是否继续？
@@ -548,12 +549,14 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
               </Button>
             </div>
           </div>
+          </div>
         </div>
       )}
 
       {showWorktreeDirPicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-          <div className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-overlay/50">
+          <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+          <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
             <h2 className="mb-4 text-lg font-semibold">选择 Worktree 工作目录</h2>
             <p className="mb-4 text-sm text-muted-foreground">所有 Git Worktree 将创建在此目录下</p>
             <DirectoryPicker
@@ -561,6 +564,7 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
               onSelect={handleWorktreeDirChange}
               onClose={() => setShowWorktreeDirPicker(false)}
             />
+          </div>
           </div>
         </div>
       )}

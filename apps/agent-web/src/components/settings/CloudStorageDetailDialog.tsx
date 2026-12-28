@@ -252,7 +252,7 @@ export default function CloudStorageDetailDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-        <DialogContent className="min-w-0 max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="min-w-0 overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>云存储详情</DialogTitle>
             <DialogDescription>

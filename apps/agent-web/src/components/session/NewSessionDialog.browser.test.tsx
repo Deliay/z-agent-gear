@@ -94,7 +94,7 @@ describe('NewSessionDialog (L2 real Chromium layout guard)', () => {
     const submitBtn = screen.getByRole('button', { name: '创建会话' });
     await expect.element(submitBtn).toBeVisible();
     // 弹窗容器限制在视口高度内并支持纵向滚动，避免 720p 下提交按钮溢出不可点
-    const card = (dialog.element() as HTMLElement).firstElementChild as HTMLElement;
+    const card = (dialog.element() as HTMLElement).querySelector('[class*="max-h-app-viewport-inset"]') as HTMLElement;
     expect(getComputedStyle(card).overflowY).toBe('auto');
     expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(720);
     expectNoHorizontalOverflow();

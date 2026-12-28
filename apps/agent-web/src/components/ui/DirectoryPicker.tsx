@@ -160,8 +160,9 @@ export default function DirectoryPicker({ controllerId, onSelect, onClose }: Dir
         </Button>
       </div>
     {showNewFolder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50">
-          <div className="w-full max-w-sm rounded-lg bg-card p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-overlay/50">
+          <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+          <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-sm overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
             <h3 className="mb-4 text-base font-semibold">新建文件夹</h3>
             <Input
               value={newFolderName}
@@ -178,6 +179,7 @@ export default function DirectoryPicker({ controllerId, onSelect, onClose }: Dir
                 创建
               </Button>
             </div>
+          </div>
           </div>
         </div>
       )}

@@ -239,7 +239,7 @@ export default function SessionAuthPopover({
         <div
           ref={contentRef}
           data-testid="session-auth-popover-body"
-          className="max-h-[70vh] overflow-y-auto p-3"
+          className="max-h-[calc(var(--app-viewport-height)*0.7)] overflow-y-auto p-3"
           onPointerEnter={(event) => {
             if (event.pointerType === 'touch') return;
             clearCloseTimer();

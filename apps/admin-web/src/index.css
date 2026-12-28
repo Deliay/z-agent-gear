@@ -4,6 +4,74 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* 动态可用区高度唯一事实源：旧浏览器回退静态高度，现代浏览器由 @supports 升级 100dvh */
+:root {
+  --app-viewport-height: 100vh;
+  --app-viewport-offset-top: 0px;
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --app-viewport-height: 100dvh;
+  }
+}
+
+@utility h-app-viewport {
+  height: var(--app-viewport-height);
+}
+
+@utility min-h-app-viewport {
+  min-height: var(--app-viewport-height);
+}
+
+@utility max-h-app-viewport-inset {
+  max-height: calc(var(--app-viewport-height) - 2rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* 有效视口帧：所有 fixed 外壳/浮层内容层消费，follow visualViewport offsetTop + height */
+.app-viewport-frame {
+  position: fixed;
+  top: var(--app-viewport-offset-top, 0px);
+  right: 0;
+  left: 0;
+  height: var(--app-viewport-height);
+  box-sizing: border-box;
+}
+
+.app-overlay-frame {
+  position: fixed;
+  top: var(--app-viewport-offset-top, 0px);
+  right: 0;
+  left: 0;
+  height: var(--app-viewport-height);
+  box-sizing: border-box;
+  display: flex;
+  padding: max(1rem, env(safe-area-inset-top, 0px)) 1rem max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* 根级滚动锁定仅由主外壳 hook 添加的限定 class 生效，禁止无条件下锁死认证页 */
+html.app-shell-scroll-locked,
+html.app-shell-scroll-locked body {
+  overflow: hidden;
+  height: 100%;
+  overscroll-behavior: none;
+}
+
+@media (display-mode: standalone) {
+  .app-viewport-frame,
+  .app-overlay-frame {
+    padding-top: max(0px, env(safe-area-inset-top, 0px));
+  }
+}
+
 @theme inline {
   --font-sans: 'Geist Variable', 'Inter', system-ui, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-mono: 'Geist Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

@@ -60,7 +60,7 @@ function Harness({
     ...initialTab,
   });
   return (
-    <div className="flex h-screen w-full min-w-0">
+    <div className="flex h-app-viewport w-full min-w-0">
       <AppPreview
         sessionId="sess-1"
         controllerId="ctrl-1"

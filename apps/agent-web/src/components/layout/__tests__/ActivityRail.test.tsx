@@ -37,6 +37,8 @@ describe('ActivityRail 三层工作区一级导航轨', () => {
     );
 
     expect(screen.getByTestId('activity-rail')).toBeInTheDocument();
+    expect(screen.getByTestId('activity-rail').className).toContain('h-full');
+    expect(screen.getByTestId('activity-rail').className).toContain('min-h-0');
     expect(screen.getByTestId('rail-item-home')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-sessions')).toBeInTheDocument();
     expect(screen.getByTestId('rail-item-bots')).toBeInTheDocument();

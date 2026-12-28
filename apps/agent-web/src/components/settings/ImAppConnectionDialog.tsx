@@ -181,7 +181,7 @@ export default function ImAppConnectionDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] min-w-0 space-y-4 overflow-y-auto overflow-x-hidden pr-1">
+        <div className="max-h-[calc(var(--app-viewport-height)*0.65)] min-w-0 space-y-4 overflow-y-auto overflow-x-hidden pr-1">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1.5">
               <Label htmlFor="im-connection-platform">平台</Label>

@@ -54,36 +54,41 @@ function SheetContent({
   return (
     <DialogPrimitive.Portal>
       <SheetOverlay />
-      <DialogPrimitive.Popup
-        data-slot="sheet-content"
-        data-side={side}
-        className={cn(
-          "fixed inset-y-0 z-50 flex h-full w-full flex-col gap-4 overflow-y-auto border-border bg-popover p-5 text-sm text-popover-foreground shadow-xl outline-none duration-200",
-          "sm:max-w-[560px] data-open:animate-in data-closed:animate-out",
-          side === "right"
-            ? "right-0 border-l data-open:slide-in-from-right data-closed:slide-out-to-right"
-            : "left-0 border-r data-open:slide-in-from-left data-closed:slide-out-to-left",
-          className,
-        )}
-        {...props}
+      <div
+        data-slot="sheet-frame"
+        className="app-viewport-frame pointer-events-none z-50 flex"
       >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="sheet-close"
-            render={
-              <Button
-                variant="ghost"
-                className="absolute top-3 right-3"
-                size="icon-sm"
-                aria-label="关闭"
-              />
-            }
-          >
-            <XIcon />
-          </DialogPrimitive.Close>
-        )}
-      </DialogPrimitive.Popup>
+        <DialogPrimitive.Popup
+          data-slot="sheet-content"
+          data-side={side}
+          className={cn(
+            "pointer-events-auto relative flex h-full w-full flex-col gap-4 overflow-y-auto border-border bg-popover p-5 pb-safe text-sm text-popover-foreground shadow-xl outline-none duration-200",
+            "sm:max-w-[560px] data-open:animate-in data-closed:animate-out",
+            side === "right"
+              ? "ml-auto border-l data-open:slide-in-from-right data-closed:slide-out-to-right"
+              : "mr-auto border-r data-open:slide-in-from-left data-closed:slide-out-to-left",
+            className,
+          )}
+          {...props}
+        >
+          {children}
+          {showCloseButton && (
+            <DialogPrimitive.Close
+              data-slot="sheet-close"
+              render={
+                <Button
+                  variant="ghost"
+                  className="order-first sticky top-2 z-20 -mb-6 ml-auto pointer-events-auto"
+                  size="icon-sm"
+                  aria-label="关闭"
+                />
+              }
+            >
+              <XIcon />
+            </DialogPrimitive.Close>
+          )}
+        </DialogPrimitive.Popup>
+      </div>
     </DialogPrimitive.Portal>
   )
 }
@@ -102,7 +107,7 @@ function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-footer"
-      className={cn("mt-auto flex flex-col gap-2", className)}
+      className={cn("mt-auto flex flex-col gap-2 pb-safe", className)}
       {...props}
     />
   )

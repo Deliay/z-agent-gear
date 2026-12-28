@@ -51,13 +51,14 @@ export function ModelSelectDialog({ open, models, currentModelId, loading, onSel
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50"
+      className="fixed inset-0 z-50 bg-overlay/50"
       role="dialog"
       tabIndex={-1}
       onClick={handleOverlayClick}
       onKeyDown={handleOverlayKeyDown}
     >
-      <div className="w-96 rounded-xl bg-popover p-4 shadow-xl">
+      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+      <div className="pointer-events-auto max-h-app-viewport-inset w-96 max-w-full min-w-0 overflow-y-auto rounded-xl bg-popover p-4 shadow-xl">
         <h3 className="mb-3 text-sm font-semibold text-popover-foreground">切换模型</h3>
         <div className="mb-3 max-h-72 space-y-3 overflow-y-auto">
           {groups.map((group) => (
@@ -116,6 +117,7 @@ export function ModelSelectDialog({ open, models, currentModelId, loading, onSel
             {loading ? '切换中...' : '确认'}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

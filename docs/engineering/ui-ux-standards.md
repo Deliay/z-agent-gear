@@ -97,7 +97,7 @@ type: Permanent
 
 ```mermaid
 flowchart LR
-    subgraph Shell["Agent Gear 桌面端整体工作区外壳 (100vw × 100vh)"]
+    subgraph Shell["Agent Gear 桌面端整体工作区外壳 (100vw × 动态可用区高度 --app-viewport-height)"]
         direction LR
         Rail["1. Activity Rail<br/>(56px 纯图标轨 + Tooltip)<br/>──────────<br/>· AgentGearLogo (首页)<br/>· 概览 / 会话 / 工作流<br/>· 工作组 / 知识库 / 主机<br/>──────────<br/>· 在线主机胶囊<br/>· 侧栏折叠 (⌘B)<br/>· 费用 / 设置"]
         Panel["2. Context Panel<br/>(220px–440px 可拖拽/可折叠)<br/>──────────<br/>· 顶部：WorkspaceSwitcher + 搜索(⌘K)<br/>· 中部：当前所选领域的专属列表<br/>  (会话 / 工作流 / 工作组 / 知识库 / 主机与网关)<br/>· 底部：已归档懒加载 + Footer(用户/Todo/主题)"]
@@ -137,6 +137,9 @@ flowchart LR
    - `< 768px`（移动端）：隐藏桌面端 Activity Rail，采用唯一 **4 项底部导航栏（`概览 / 会话 / 工作流 / 设置`）**，消除重复底部链接与多级顶栏冲突；聚焦核心对话、权限审批与工作流列表，重度 IDE/画布/基础设施配置优雅引导至桌面端。
    - `768px–1023px`（平板/窄屏桌面）：保留 56px 纯图标 Activity Rail，Context Panel 可折叠为抽屉（Drawer），会话分屏自动回退为「上下分栏」或 Tab 切换。
    - `≥ 1024px`（标准桌面）：完整三栏架构，会话舞台支持「左右分栏」实时代码/HTML/Review 预览。
+   - **动态可用区高度约束**：所有全屏外壳、全屏状态页、导航容器、弹窗/抽屉与底部弹层以 `--app-viewport-height`（`@supports (height: 100dvh)` 升级，旧浏览器回退基础层单条静态默认）为唯一高度基准；移动端外壳与 `fixed` 浮层内容层必须锚定「有效视口帧」（`top: var(--app-viewport-offset-top)` + `height: var(--app-viewport-height)`），禁止 `h-screen` 家族与任意静态 `<n>vh`（仅视口基础层单条回退受控白名单）；浮层内部比例分区使用 `calc(var(--app-viewport-height) * ratio)` 并保留固定像素上限，固定像素局部小块与横向 `vw` 豁免。
+   - **浮层与安全区**：无法区高度时弹窗/抽屉/底部弹层内部滚动，底部操作区与关闭入口可达；底部导航、输入区与浮层页脚避让 `env(safe-area-inset-bottom)`，独立/全屏模式顶部避让 `env(safe-area-inset-top)`；底部导航采用最小高度加安全区 padding，关键触控目标高度 ≥ `44px`；软键盘弹出时会话输入区保持在键盘上方完整可见。
+   - **根级滚动锁定边界**：`app-shell-scroll-locked` 仅在主外壳（`MainLayout` / `AdminLayout`）挂载期间添加，认证/登录/改密/回调页保持正常可滚动，禁止对 `html`/`body` 无条件写 `overflow: hidden`。
 
 ---
 

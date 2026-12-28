@@ -159,9 +159,10 @@ export default function HandoffSessionDialog({
       aria-modal="true"
       aria-label="交接到其他 Agent"
       data-testid="handoff-dialog"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-4"
+      className="fixed inset-0 z-50 bg-overlay/50"
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
+      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
+      <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-lg overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
         <div className="mb-4 flex items-start gap-2">
           <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
             <ArrowLeftRight className="size-4" aria-hidden />
@@ -353,6 +354,7 @@ export default function HandoffSessionDialog({
             </button>
           </div>
         </form>
+      </div>
       </div>
     </div>
   );

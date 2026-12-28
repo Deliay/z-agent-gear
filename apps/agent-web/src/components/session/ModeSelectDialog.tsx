@@ -28,14 +28,15 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/30"
+      className="fixed inset-0 z-50 bg-overlay/30"
       role="dialog"
       tabIndex={-1}
       onClick={onClose}
       onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
     >
+      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
       <div
-        className="w-96 rounded-lg bg-popover p-6 shadow-xl"
+        className="pointer-events-auto max-h-app-viewport-inset w-96 max-w-full min-w-0 overflow-y-auto rounded-lg bg-popover p-6 shadow-xl"
         role="dialog"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
@@ -81,6 +82,7 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
             {loading ? '切换中...' : '确认'}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );
