@@ -374,7 +374,7 @@ export default function NewSessionDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedIsPtyCli || selectedServerUnavailableReason) return;
+    if (selectedServerUnavailableReason) return;
     const trimmedSystemPrompt = systemPrompt.trim();
     if (trimmedSystemPrompt.length > 32000) {
       setSystemPromptError('系统提示词不能超过 32,000 个字符');
@@ -849,7 +849,7 @@ export default function NewSessionDialog({
             </button>
             <button
               type="submit"
-              disabled={!selectedController || !selectedAcpServer || !selectedWorkingDirectory || !selectedControllerSelectable || selectedIsPtyCli || Boolean(selectedServerUnavailableReason)}
+              disabled={!selectedController || !selectedAcpServer || !selectedWorkingDirectory || !selectedControllerSelectable || Boolean(selectedServerUnavailableReason)}
               className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
               创建会话

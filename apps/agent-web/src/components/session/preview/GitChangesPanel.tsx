@@ -78,6 +78,8 @@ export interface GitChangesPanelProps {
   controllerId?: string | null;
   /** 会话工作目录 id（会话 PR 详情 gh 回退上下文；App 授权仓库可省略） */
   workingDirectoryId?: string | null;
+  /** 轨道 B：终端 CLI 会话不支持自动轮次快照（隐藏单轮变更并展示空态说明） */
+  checkpointUnsupported?: boolean;
 }
 
 interface GitSelection {
@@ -176,6 +178,7 @@ export default function GitChangesPanel({
   managementUrlFallback = null,
   controllerId = null,
   workingDirectoryId = null,
+  checkpointUnsupported = false,
 }: GitChangesPanelProps) {
   const client = useApolloClient();
   const [statusOverride, setStatusOverride] = useState<GitStatusData | null>(null);
@@ -184,7 +187,11 @@ export default function GitChangesPanel({
     setStatusOverride(null);
   }, [statusProp]);
   const status = statusOverride ?? statusProp;
-  const [scope, setScope] = useState<DiffScope>(() => readDraft(sessionId).scope);
+  const [scopeState, setScope] = useState<DiffScope>(() => {
+    const draft = readDraft(sessionId).scope;
+    return checkpointUnsupported && draft === 'CHECKPOINT_RANGE' ? 'WORKING_TREE' : draft;
+  });
+  const scope: DiffScope = checkpointUnsupported && scopeState === 'CHECKPOINT_RANGE' ? 'WORKING_TREE' : scopeState;
   const [selection, setSelection] = useState<GitSelection | null>(null);
   const [checkpointId, setCheckpointId] = useState<string | null>(() => readDraft(sessionId).checkpointId);
   const [message, setMessage] = useState(() => readDraft(sessionId).message);
@@ -561,11 +568,18 @@ export default function GitChangesPanel({
               setScope(next);
               setInlineError(null);
             }}
-            options={[
-              { value: 'WORKING_TREE', label: '未提交变更' },
-              { value: 'VS_BASE', label: '对比基准分支' },
-              { value: 'CHECKPOINT_RANGE', label: '单轮变更' },
-            ]}
+            options={
+              checkpointUnsupported
+                ? [
+                    { value: 'WORKING_TREE', label: '未提交变更' },
+                    { value: 'VS_BASE', label: '对比基准分支' },
+                  ]
+                : [
+                    { value: 'WORKING_TREE', label: '未提交变更' },
+                    { value: 'VS_BASE', label: '对比基准分支' },
+                    { value: 'CHECKPOINT_RANGE', label: '单轮变更' },
+                  ]
+            }
           />
           <span
             className="inline-flex min-w-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground"
@@ -610,7 +624,15 @@ export default function GitChangesPanel({
             <RefreshCw className={`size-3.5 ${statusLoading ? 'animate-spin' : ''}`} aria-hidden />
           </Button>
         </div>
-        {scope === 'CHECKPOINT_RANGE' && (
+        {checkpointUnsupported && (
+          <div
+            className="mt-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+            data-testid="git-checkpoint-unsupported"
+          >
+            终端 CLI 会话不支持自动轮次快照，不提供自动快照与回滚。
+          </div>
+        )}
+        {!checkpointUnsupported && scope === 'CHECKPOINT_RANGE' && (
           <div className="mt-2 flex min-w-0 items-center gap-2">
             <span className="shrink-0 text-xs text-muted-foreground">轮次快照</span>
             <select

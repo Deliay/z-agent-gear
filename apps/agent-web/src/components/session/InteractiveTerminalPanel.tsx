@@ -109,7 +109,6 @@ export function InteractiveTerminalPanel({
   const onErrorCodeRef = useRef(onErrorCode);
   const onConnectionReadyRef = useRef(onConnectionReady);
   const attachedRef = useRef(attach);
-  const launchModeRef = useRef(launchMode);
 
   const [status, setStatus] = useState<TerminalStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState<string | null>(null);
@@ -143,10 +142,6 @@ export function InteractiveTerminalPanel({
   useEffect(() => {
     attachedRef.current = attach;
   }, [attach]);
-
-  useEffect(() => {
-    launchModeRef.current = launchMode;
-  }, [launchMode]);
 
   const sendInput = useCallback((text: string) => {
     const socket = socketRef.current;
@@ -406,6 +401,7 @@ export function InteractiveTerminalPanel({
       data-testid="interactive-terminal-panel"
       data-theme={isDark ? 'dark' : 'light'}
       data-status={status}
+      data-launch-mode={launchMode}
       data-session-id={sessionId}
       role="group"
       aria-label="交互式终端"

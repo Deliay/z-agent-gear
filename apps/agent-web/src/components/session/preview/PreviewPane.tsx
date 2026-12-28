@@ -82,6 +82,8 @@ export interface PreviewPaneProps {
   newGatewayDisabledReason?: string;
   /** 托管会话（HOSTED_TOOL_LOOP）：仅展示评审类标签，隐藏文件/Git/终端等控制器能力 */
   hosted?: boolean;
+  /** 轨道 B：终端 CLI 会话不支持自动轮次快照（Git 面板展示空态/禁用单轮变更） */
+  checkpointUnsupported?: boolean;
 }
 
 /** 终端访问凭据（令牌只在内存中流转，不落到 tab 状态） */
@@ -145,6 +147,7 @@ export function PreviewPane({
   insertDisabledReason,
   newGatewayDisabledReason,
   hosted = false,
+  checkpointUnsupported = false,
 }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
@@ -263,6 +266,7 @@ export function PreviewPane({
               managementUrlFallback={effectiveManagementUrlFallback}
               controllerId={sessionControllerId}
               workingDirectoryId={sessionWorkingDirectoryId}
+              checkpointUnsupported={checkpointUnsupported}
             />
           </div>
         )}
@@ -458,6 +462,7 @@ type GitChangesPanelComponent = React.ComponentType<{
   managementUrlFallback?: string | null;
   controllerId?: string | null;
   workingDirectoryId?: string | null;
+  checkpointUnsupported?: boolean;
 }>;
 
 type PrDetailPanelComponent = React.ComponentType<{

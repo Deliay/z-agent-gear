@@ -134,7 +134,7 @@ export function TerminalTakeoverView({
           token={ptyToken.token}
           endpoint={ptyToken.endpoint}
           cwd={ptyToken.cwd}
-          launchMode={ptyToken.launchMode ?? 'TUI_ATTACH'}
+          launchMode={ptyToken.launchMode}
           attach={false}
           onRequestToken={onRequestToken}
           onExit={onTerminalExit}

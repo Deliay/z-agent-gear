@@ -149,6 +149,21 @@ describe('SessionView 轨道 A 终端接管', () => {
     mocks.terminalError = null;
     mocks.begin.mockResolvedValue({ data: { beginSessionTerminalTakeover: { session: { ...sessionBase, terminalTakeoverActive: true, tuiAttachAvailable: false }, ptyToken } } });
     mocks.end.mockResolvedValue({ data: { endSessionTerminalTakeover: { success: true, resumed: true, error: null, session: { ...sessionBase } } } });
+    mocks.createToken.mockResolvedValue({
+      data: {
+        createSessionPtyToken: {
+          token: 'tk-shell',
+          endpoint: 'http://controller.local',
+          ptyId: 'sess-a:pty-shell',
+          sessionId: 'sess-a',
+          controllerId: 'c1',
+          cwd: '/ws',
+          expiresAt: '2026-01-01T00:01:00Z',
+          launchMode: 'SHELL',
+          attach: false,
+        },
+      },
+    });
     installQueryMock();
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({ matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
@@ -222,5 +237,32 @@ describe('SessionView 轨道 A 终端接管', () => {
     button = screen.getByTestId('session-terminal-takeover');
     expect(button).toHaveAttribute('aria-disabled', 'true');
     expect(button.getAttribute('title')).toContain('会话无写权限');
+  });
+
+  it('幂等结束（success=false, error=null）退出接管视图并提示，不显示失败重试', async () => {
+    mocks.end.mockResolvedValueOnce({
+      data: { endSessionTerminalTakeover: { success: false, resumed: false, error: null, session: null } },
+    });
+    render(<MemoryRouter><SessionView sessionId="sess-a" /></MemoryRouter>);
+    fireEvent.click(screen.getByTestId('session-terminal-takeover'));
+    await waitFor(() => expect(screen.getByTestId('terminal-takeover-view')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('takeover-return-chat'));
+    await waitFor(() => expect(mocks.end).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId('terminal-takeover-view')).toBeNull());
+    expect(screen.queryByTestId('takeover-end-error')).toBeNull();
+    expect(screen.getByTestId('input-box')).toHaveAttribute('data-locked', 'false');
+  });
+
+  it('接管期间严格互斥：已有分屏终端被关闭，普通终端入口与新建入口不可用', async () => {
+    render(<MemoryRouter><SessionView sessionId="sess-a" /></MemoryRouter>);
+    fireEvent.click(screen.getByTestId('session-terminal'));
+    await waitFor(() => expect(screen.getAllByTestId('preview-terminal-tab').length).toBe(1));
+    expect(screen.getByTestId('preview-new-terminal')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('session-terminal-takeover'));
+    await waitFor(() => expect(screen.getByTestId('terminal-takeover-view')).toBeTruthy());
+    expect(screen.queryByTestId('preview-terminal-tab')).toBeNull();
+    expect(screen.queryByTestId('preview-new-terminal')).toBeNull();
+    expect(screen.queryByTestId('session-terminal')).toBeNull();
   });
 });

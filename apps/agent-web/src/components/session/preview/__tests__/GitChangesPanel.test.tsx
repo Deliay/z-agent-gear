@@ -776,3 +776,12 @@ describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿
     expect(screen.getByLabelText('领先 1 个提交，落后 0 个提交')).toBe(screen.getByTestId('git-ahead-behind'));
   });
 });
+
+describe('GitChangesPanel checkpointUnsupported（PTY_CLI）', () => {
+  it('隐藏单轮变更并展示不支持自动轮次快照空态', () => {
+    renderPanel({ checkpointUnsupported: true });
+    expect(screen.getByTestId('git-checkpoint-unsupported')).toHaveTextContent('终端 CLI 会话不支持自动轮次快照');
+    expect(screen.queryByText('单轮变更')).toBeNull();
+    expect(screen.queryByTestId('git-checkpoint-select')).toBeNull();
+  });
+});

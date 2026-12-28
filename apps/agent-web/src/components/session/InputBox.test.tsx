@@ -305,11 +305,30 @@ describe('InputBox', () => {
     expect(composer.getSnapshot().refill).toBeNull();
   });
 
-  it('locked 锁定态：禁用输入/发送并展示接管提示，hideSend 隐藏发送按钮', () => {
+  it('locked 锁定态：禁用输入/发送/附件/语音/模式/模型/配置项/片段删除并拦截粘贴', () => {
     const onSend = vi.fn();
+    const onSetMode = vi.fn().mockResolvedValue(undefined);
+    const onSetModel = vi.fn().mockResolvedValue(undefined);
+    const onSetConfigOption = vi.fn().mockResolvedValue(undefined);
+    const sessionId = 'locked-session';
+    const composer = getPromptComposer(sessionId);
+    composer.appendPart({ id: 'part-1', type: 'text', text: '已有片段' });
     render(
       <InputBox
+        sessionId={sessionId}
         onSend={onSend}
+        onSetMode={onSetMode}
+        onSetModel={onSetModel}
+        onSetConfigOption={onSetConfigOption}
+        modes={[{ id: 'build', name: '构建' }]}
+        currentModeId="build"
+        availableModels={[{ id: 'm1', name: '模型一' }]}
+        currentModelId="m1"
+        configOptions={[
+          { id: 'speed', name: '速度', type: 'select', currentValue: 'fast', options: [{ value: 'fast', name: '快' }] },
+        ]}
+        availableCommands={[{ name: 'compact', description: '压缩' }]}
+        status="idling"
         disabled={false}
         locked
         hideSend
@@ -317,11 +336,29 @@ describe('InputBox', () => {
       />,
     );
     expect(screen.getByTestId('input-locked-notice')).toHaveTextContent('终端接管中，返回 Chat 后可继续对话');
-    expect(screen.getByPlaceholderText(/终端接管中/)).toBeDisabled();
-    const send = screen.getByTestId('input-send');
-    expect(send.className).toContain('hidden');
-    expect(send).toBeDisabled();
-    fireEvent.click(send);
+    const textarea = screen.getByPlaceholderText(/终端接管中/);
+    expect(textarea).toBeDisabled();
+    expect(screen.getByTestId('input-send')).toBeDisabled();
+    expect(screen.getByTestId('input-send').className).toContain('hidden');
+    expect(screen.getByTestId('prompt-image-add')).toBeDisabled();
+    expect(screen.getByTestId('prompt-slash-trigger')).toBeDisabled();
+    expect(screen.getByTestId('prompt-part-remove')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /构建/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /模型一/ })).toBeDisabled();
+    const configSelect = screen.getByLabelText('速度') as HTMLSelectElement;
+    expect(configSelect).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('input-send'));
+    fireEvent.click(screen.getByTestId('prompt-image-add'));
+    fireEvent.click(screen.getByTestId('prompt-slash-trigger'));
+    fireEvent.click(screen.getByTestId('prompt-part-remove'));
+    fireEvent.click(screen.getByRole('button', { name: /构建/ }));
+    fireEvent.click(screen.getByRole('button', { name: /模型一/ }));
     expect(onSend).not.toHaveBeenCalled();
+    expect(composer.getSnapshot().parts).toHaveLength(1);
+
+    const file = new File(['img'], 'shot.png', { type: 'image/png' });
+    fireEvent.paste(textarea, { clipboardData: { files: [file] } });
+    expect(composer.getSnapshot().parts).toHaveLength(1);
   });
 });

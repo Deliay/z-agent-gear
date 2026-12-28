@@ -813,24 +813,18 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
           </Button>
         )}
         {checkpointUnsupported && (
-          <Popover open={checkpointEmptyOpen} onOpenChange={setCheckpointEmptyOpen}>
-            <PopoverTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label="轮次快照"
-                title="终端 CLI 会话不支持自动轮次快照"
-                data-testid="session-checkpoints"
-                className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-              >
-                <Activity className="size-3.5" aria-hidden="true" />
-                <span>轮次快照</span>
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-72 p-3 text-xs text-muted-foreground" data-testid="checkpoints-empty-state">
-              终端 CLI 会话不支持自动轮次快照，不提供自动快照与回滚。
-            </PopoverContent>
-          </Popover>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="轮次快照"
+            title="终端 CLI 会话不支持自动轮次快照"
+            data-testid="session-checkpoints"
+            onClick={() => setCheckpointEmptyOpen(true)}
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <Activity className="size-3.5" aria-hidden="true" />
+            <span>轮次快照</span>
+          </Button>
         )}
         {showGitChanges && (
           <Button
@@ -1084,6 +1078,38 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
           </DropdownMenuPopup>
         </DropdownMenu>
       </div>
+      {checkpointEmptyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-4"
+          role="presentation"
+          onClick={() => setCheckpointEmptyOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="轮次快照"
+            data-testid="checkpoints-empty-state"
+            className="w-full max-w-sm min-w-0 rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-lg"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">轮次快照</h3>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setCheckpointEmptyOpen(false)}
+                data-testid="checkpoints-empty-close"
+              >
+                关闭
+              </Button>
+            </div>
+            <p className="min-w-0 wrap-anywhere text-xs text-muted-foreground">
+              终端 CLI 会话不支持自动轮次快照，不提供自动快照与回滚。
+            </p>
+          </div>
+        </div>
+      )}
       <AgentCapabilityPanel
         open={capabilityOpen}
         onOpenChange={setCapabilityOpen}

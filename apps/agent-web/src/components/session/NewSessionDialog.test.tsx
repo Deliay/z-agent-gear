@@ -884,3 +884,54 @@ describe('NewSessionDialog 原生 TUI 双轨能力展示与门控', () => {
     expect(screen.queryByText(/tuiAttachCommand/)).toBeNull();
   });
 });
+
+describe('NewSessionDialog PTY_CLI 支持控制器创建', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) {
+        return {
+          data: {
+            acpCapabilities: [
+              { type: 'aider_cli', available: true, protocolMode: 'PTY_CLI', displayName: 'Aider 终端 CLI', tuiAttachAvailable: false },
+            ],
+          },
+          loading: false,
+        };
+      }
+      if (query === GET_ENABLED_WORKING_DIRECTORIES) {
+        return { data: { workingDirectories: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
+      }
+      if (query === GET_MCP_SERVERS) return { data: { mcpServers: [] }, loading: false };
+      if (query === GET_CUSTOM_MCP_SERVERS) return { data: { customMcpServers: [] }, loading: false };
+      if (query === GET_SESSION_CAPABILITY_SNAPSHOTS) return { data: { sessions: [] }, loading: false };
+      return { data: undefined, loading: false };
+    });
+  });
+
+  it('控制器支持 ptyCliHook 时允许提交并传回 PTY_CLI Harness 与目录', async () => {
+    const onCreate = vi.fn();
+    render(
+      <NewSessionDialog
+        controllers={[{
+          id: 'ctrl-1',
+          name: '本机',
+          status: 'online',
+          ptyAvailable: true,
+          ptyFeatures: { tuiAttach: true, ptyCliHook: true },
+        }]}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
+    await waitFor(() => expect(screen.getByText('Aider 终端 CLI · 终端 CLI')).toBeDefined());
+    const submit = screen.getByRole('button', { name: '创建会话' });
+    expect(submit).not.toBeDisabled();
+    fireEvent.click(submit);
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    expect(onCreate.mock.calls[0].slice(0, 3)).toEqual(['ctrl-1', 'aider_cli', 'ws-1']);
+    expect(onCreate.mock.calls[0][7]).toBeUndefined();
+    expect(onCreate.mock.calls[0][8]).toBeUndefined();
+  });
+});

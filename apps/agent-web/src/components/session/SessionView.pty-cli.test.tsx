@@ -58,13 +58,20 @@ vi.mock('./InteractiveTerminalPanel', () => ({
 }));
 
 class MockEventSource {
+  static instances: MockEventSource[] = [];
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
   url: string;
   constructor(url: string) {
     this.url = url;
+    MockEventSource.instances.push(this);
   }
+}
+
+function emitSse(payload: unknown) {
+  const source = MockEventSource.instances[MockEventSource.instances.length - 1];
+  source?.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
 }
 vi.stubGlobal('EventSource', MockEventSource);
 
@@ -135,6 +142,7 @@ describe('SessionView 轨道 B PTY_CLI 全屏终端', () => {
   beforeEach(() => {
     cleanup();
     localStorage.clear();
+    MockEventSource.instances = [];
     vi.clearAllMocks();
     window.history.replaceState({}, '', '/sessions/sess-cli');
     destroyPreviewStore('sess-cli');
@@ -193,10 +201,36 @@ describe('SessionView 轨道 B PTY_CLI 全屏终端', () => {
     expect(screen.getByTestId('pty-cli-starting')).toHaveTextContent('控制器不支持交互式终端');
   });
 
-  it('CLI_SESSION_NOT_RUNNING 错误清除令牌并回到启动/等待态', async () => {
+  it('CLI_SESSION_NOT_RUNNING 错误保留终端视图与最后输出，不卸载面板', async () => {
     render(<MemoryRouter><SessionView sessionId="sess-cli" /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toBeTruthy());
     fireEvent.click(screen.getByTestId('mock-pty-cli-not-running'));
-    await waitFor(() => expect(screen.getByTestId('pty-cli-starting')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toBeTruthy());
+    expect(screen.queryByTestId('pty-cli-starting')).toBeNull();
+  });
+
+  it('SSE status=ended 不清空令牌/不卸载终端，保留最后输出并禁用快捷输入', async () => {
+    render(<MemoryRouter><SessionView sessionId="sess-cli" /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toBeTruthy());
+    await waitFor(() => expect(MockEventSource.instances.length).toBeGreaterThan(0));
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'ended' } });
+    await waitFor(() => expect(screen.getByTestId('session-status-badge')).toHaveTextContent('已结束'));
+    expect(screen.getByTestId('mock-pty-cli-terminal')).toBeTruthy();
+    expect(screen.queryByTestId('pty-cli-starting')).toBeNull();
+    expect(screen.getByTestId('quick-prompt-disabled-reason')).toHaveTextContent('终端会话已结束');
+    expect(screen.getByTestId('quick-prompt-input')).toBeDisabled();
+  });
+
+  it('永久错误停止自动重试，保留手动重试入口；点击重试仅再请求一次', async () => {
+    mocks.createToken.mockRejectedValue(new Error('pty cli hook is not supported by controller'));
+    render(<MemoryRouter><SessionView sessionId="sess-cli" /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('pty-cli-retry')).toBeTruthy());
+    expect(mocks.createToken).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 1150));
+    expect(mocks.createToken).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('pty-cli-retry'));
+    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 1150));
+    expect(mocks.createToken).toHaveBeenCalledTimes(2);
   });
 });
