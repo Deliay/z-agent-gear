@@ -92,6 +92,34 @@ describe('session-command 原生 TUI pending 校验', () => {
     expect(payload).toMatchObject({ success: false, error: 'invalid ptyId' });
     expect(payload.ptyId).toBeUndefined();
   });
+  it('cli:start:result 成功路径清理 pending 并写完整结果键/触发收敛', async () => {
+    (svc as any).pendingCliStart.set('r-ok', { sessionId: 's1', controllerId: 'c1', at: Date.now() });
+    await svc.handleCliStartResult('c1', { requestId: 'r-ok', sessionId: 's1', success: true, ptyId: 's1:11111111-1111-4111-8111-111111111111', cwd: '/repo' });
+    expect((svc as any).pendingCliStart.has('r-ok')).toBe(false);
+    const payload = JSON.parse(h.redis.set.mock.calls[0]![1] as string);
+    expect(payload).toEqual({ requestId: 'r-ok', sessionId: 's1', success: true, ptyId: 's1:11111111-1111-4111-8111-111111111111', cwd: '/repo' });
+    expect(h.hook.onCliStartSuccess).toHaveBeenCalledWith({ sessionId: 's1', ptyId: 's1:11111111-1111-4111-8111-111111111111', cwd: '/repo' });
+  });
+
+  it('并发 cli:stop 覆盖 pending 后迟到旧 requestId 被拒，新 requestId 成功并清理', async () => {
+    const fakeSocket = { emit: vi.fn(), id: 'sock-1' };
+    (svc as any).io = { sockets: { sockets: new Map([['sock-1', fakeSocket]]) } };
+    h.controller.findById.mockReturnValue({ lean: async () => ({ keyId: 'key-1', type: 'local' }) });
+    h.sessionService.getSocketId.mockResolvedValue('sock-1');
+    h.session.findById.mockReturnValue({ select: () => ({ lean: async () => ({ controllerId: 'c1', protocolMode: 'PTY_CLI', activePtyId: 'p1' }) }) });
+    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    await (svc as any).handleCliStop({ sessionId: 's1', controllerId: 'c1' });
+    const req1 = (fakeSocket.emit.mock.calls[0]![1] as any).requestId;
+    const req2 = (fakeSocket.emit.mock.calls[1]![1] as any).requestId;
+    expect(req1).not.toBe(req2);
+    h.session.findById.mockReturnValue(lean({ controllerId: 'c1', protocolMode: 'PTY_CLI', activePtyId: 'p1' }));
+    await svc.handleCliStopped('c1', { sessionId: 's1', requestId: req1, ptyId: 'p1' });
+    expect(h.hook.onCliStopped).not.toHaveBeenCalled();
+    await svc.handleCliStopped('c1', { sessionId: 's1', requestId: req2, ptyId: 'p1' });
+    expect(h.hook.onCliStopped).toHaveBeenCalledWith(expect.objectContaining({ expectedPtyId: 'p1' }));
+    expect((svc as any).pendingCliStop.has('s1')).toBe(false);
+  });
+
   it('cli:stopped 强制匹配 requestId/ptyId 且迟到旧结果被拒', async () => {
     h.session.findById.mockReturnValue(lean({ controllerId: 'c1', protocolMode: 'PTY_CLI', activePtyId: 'p1' }));
     (svc as any).pendingCliStop.set('s1', { controllerId: 'c1', ptyId: 'p1', requestId: 'req-new', at: Date.now() });

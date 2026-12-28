@@ -386,6 +386,7 @@ export async function cleanupNativeTui(): Promise<void> {
   try {
     for (const id of sessionIds) {
       const leaseKey = `session:takeover:${id}`;
+      createdTracker.redisKeys.add(leaseKey);
       await redis().del(leaseKey);
     }
     const trackedRedisKeys = [...createdTracker.redisKeys];
@@ -406,6 +407,12 @@ export async function cleanupNativeTui(): Promise<void> {
     for (const id of workspaceIds) {
       const left = await db.collection('controllerworkspaces').countDocuments({ _id: new mongoose.Types.ObjectId(id) });
       if (left > 0) errors.push(`residual workspace ${id}`);
+    }
+    for (const userId of userIds) {
+      const todos = await db.collection('todoitems').countDocuments({ userId: new mongoose.Types.ObjectId(userId) });
+      if (todos > 0) errors.push(`residual todoitems ${userId}: ${todos}`);
+      const prefs = await db.collection('notificationpreferences').countDocuments({ userId: new mongoose.Types.ObjectId(userId) });
+      if (prefs > 0) errors.push(`residual preferences ${userId}: ${prefs}`);
     }
   }
   const keysToCheck = [...createdTracker.redisKeys];
