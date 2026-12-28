@@ -129,7 +129,7 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
             <label
               key={opt.id}
               title={booleanBlocked ? '当前 Agent 不支持布尔配置项' : (opt.description || undefined)}
-              className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground"
+              className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-foreground md:min-h-0"
             >
               <button
                 type="button"
@@ -137,15 +137,20 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
                 aria-checked={checked}
                 disabled={disabled || booleanBlocked || savingId === opt.id}
                 onClick={() => handleSelect(opt, checked ? 'false' : 'true')}
-                className={`relative h-4 w-7 rounded-full transition-colors ${
-                  checked ? 'bg-primary' : 'bg-muted-foreground/40'
-                } disabled:cursor-not-allowed disabled:opacity-50`}
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
               >
                 <span
-                  className={`absolute top-0.5 h-3 w-3 rounded-full bg-background transition-transform ${
-                    checked ? 'translate-x-3.5' : 'translate-x-0.5'
+                  aria-hidden="true"
+                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                    checked ? 'bg-primary' : 'bg-muted-foreground/40'
                   }`}
-                />
+                >
+                  <span
+                    className={`absolute top-0.5 h-3 w-3 rounded-full bg-background transition-transform ${
+                      checked ? 'translate-x-3.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </span>
               </button>
               <span className="font-medium">{opt.name || opt.id.replace(/_/g, ' ')}</span>
             </label>
@@ -157,7 +162,7 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
             <label
               key={opt.id}
               title={opt.description || undefined}
-              className="flex items-center gap-1.5 text-xs text-foreground"
+              className="flex min-h-11 items-center gap-1.5 text-xs text-foreground md:min-h-0"
             >
               <span className="font-medium">{opt.name || opt.id.replace(/_/g, ' ')}</span>
               <select
@@ -170,7 +175,7 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
                   setPickerActive(false);
                   handleSelect(opt, e.target.value);
                 }}
-                className="rounded-md border border-input bg-background px-1.5 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                className="min-h-11 min-w-11 rounded-md border border-input bg-background px-1.5 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
               >
                 <option value="" disabled>
                   请选择

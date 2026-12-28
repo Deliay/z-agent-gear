@@ -28,6 +28,7 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
   });
 
   afterEach(async () => {
+    Reflect.deleteProperty(window, 'SpeechRecognition');
     await sendCdp('Emulation.setEmulatedMedia', { features: [] });
   });
 
@@ -164,12 +165,16 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
     expect(await presentationMode()).toBe('collapsed');
   });
 
-  it('T-CSC-B5 带草稿显式收起显示只读摘要，重新展开文本/焦点完整恢复且过渡使用 motion-safe', async () => {
+  it('T-CSC-B5 带草稿显式收起显示只读摘要（accessible name 完整），重新展开文本/焦点/选区完整恢复且过渡使用 motion-safe', async () => {
     await setViewport('MOBILE');
     await renderWithProviders(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
     const textarea = page.getByRole('textbox');
     await textarea.click();
-    await textarea.fill('第一行内容\n第二行内容');
+    const fullDraft = '第一行内容\n第二行内容';
+    await textarea.fill(fullDraft);
+    const textareaEl = textarea.element() as HTMLTextAreaElement;
+    textareaEl.focus();
+    textareaEl.setSelectionRange(2, 5);
 
     const footer = document.querySelector('[data-testid="input-island-footer"]') as HTMLElement;
     expect(footer.className).toContain('motion-safe:transition-all');
@@ -182,13 +187,143 @@ describe('InputBox 折叠/展开呈现（browser）', () => {
     expect(summary.element().textContent).toContain('第一行内容');
     expect(summary.element().textContent).not.toContain('第二行内容');
     expect(page.getByRole('button', { name: /发送/ }).query()).toBeNull();
+    // 读屏按完整可见内容命名：含草稿标识/首行预览/字数，不被 aria-label 覆盖
+    await expect
+      .element(page.getByRole('button', { name: /展开草稿：.*草稿.*第一行内容.*字/ }))
+      .toBeVisible();
 
     await summary.click();
     expect(await presentationMode()).toBe('expanded');
     const restored = page.getByRole('textbox');
     await expect.element(restored).toBeVisible();
-    expect((restored.element() as HTMLTextAreaElement).value).toBe('第一行内容\n第二行内容');
-    expect(document.activeElement).toBe(restored.element());
+    const restoredEl = restored.element() as HTMLTextAreaElement;
+    expect(restoredEl.value).toBe(fullDraft);
+    await expect.poll(() => document.activeElement).toBe(restored.element());
+    await expect.poll(() => restoredEl.selectionStart).toBe(2);
+    expect(restoredEl.selectionEnd).toBe(5);
+    expectNoHorizontalOverflow(document.documentElement);
+  });
+
+  it('T-CSC-B26 360px 运行态全控件热区 ≥44px、右侧操作组自动换行不竖排拉伸且无横向溢出', async () => {
+    await setViewport({ width: 360, height: 800 });
+    const FakeRecognition = class {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 0;
+      onstart: ((event: Event) => void) | null = null;
+      onend: ((event: Event) => void) | null = null;
+      onerror: ((event: SpeechRecognitionErrorEvent) => void) | null = null;
+      onresult: ((event: SpeechRecognitionEvent) => void) | null = null;
+      start() {}
+      stop() {}
+      abort() {}
+    };
+    Object.defineProperty(window, 'SpeechRecognition', {
+      value: FakeRecognition,
+      configurable: true,
+    });
+    await renderWithProviders(
+      <InputBox
+        onSend={vi.fn()}
+        onEnqueue={vi.fn()}
+        onSteer={vi.fn()}
+        onStop={vi.fn()}
+        disabled={false}
+        isWorking={true}
+        status="idling"
+        modes={[{ id: 'code', name: 'Code' }]}
+        currentModeId="code"
+        onSetMode={vi.fn().mockResolvedValue(undefined)}
+        availableModels={[{ id: 'gpt-4', name: 'GPT-4', provider: 'OpenAI' }] as never}
+        currentModelId="gpt-4"
+        onSetModel={vi.fn().mockResolvedValue(undefined)}
+        onSetConfigOption={vi.fn().mockResolvedValue(undefined)}
+        configOptions={[
+          { id: 'auto_save', name: 'Autosave', type: 'boolean', currentValue: 'false' },
+          {
+            id: 'thought_level',
+            name: 'Thought',
+            type: 'select',
+            currentValue: 'low',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ]}
+        availableCommands={[{ name: 'clear', description: 'Clear session' }]}
+      />,
+    );
+    await page.getByRole('textbox').click();
+    await expect.poll(() => presentationMode()).toBe('expanded');
+
+    const targets = [
+      ['mode', page.getByRole('button', { name: /Code/ })],
+      ['model', page.getByRole('button', { name: /GPT-4/ })],
+      ['config-switch', page.getByRole('switch')],
+      ['config-select', page.getByRole('combobox')],
+      ['dictation', page.getByTestId('dictation-start')],
+      ['image', page.getByTestId('prompt-image-add')],
+      ['slash', page.getByTestId('prompt-slash-trigger')],
+      ['collapse', page.getByTestId('composer-collapse')],
+      ['steer', page.getByTestId('input-steer')],
+      ['enqueue', page.getByTestId('input-enqueue')],
+      ['stop', page.getByTestId('input-stop')],
+    ] as const;
+    for (const [name, locator] of targets) {
+      const rect = locator.element().getBoundingClientRect();
+      expect(rect.height, `${name} height`).toBeGreaterThanOrEqual(43.5);
+      expect(rect.width, `${name} width`).toBeGreaterThanOrEqual(43.5);
+    }
+    // 底部操作按钮不得被压缩成竖排折行（当前 bug 为 76px+ 高）
+    for (const testId of ['input-steer', 'input-enqueue', 'input-stop']) {
+      const button = document.querySelector(`[data-testid="${testId}"]`) as HTMLElement;
+      expect(button.getBoundingClientRect().height, `${testId} not stretched`).toBeLessThanOrEqual(56);
+      expect(window.getComputedStyle(button).whiteSpace).toBe('nowrap');
+    }
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(islandElement());
+  });
+
+  it('T-CSC-B27 640–767px（700px）触屏宽度仍保持 ≥44px 热区（max-md 而非 sm 回退）', async () => {
+    await setViewport({ width: 700, height: 800 });
+    await renderWithProviders(
+      <InputBox
+        onSend={vi.fn()}
+        disabled={false}
+        status="idling"
+        modes={[{ id: 'code', name: 'Code' }]}
+        currentModeId="code"
+        onSetMode={vi.fn().mockResolvedValue(undefined)}
+        onSetConfigOption={vi.fn().mockResolvedValue(undefined)}
+        configOptions={[
+          { id: 'auto_save', name: 'Autosave', type: 'boolean', currentValue: 'false' },
+          {
+            id: 'thought_level',
+            name: 'Thought',
+            type: 'select',
+            currentValue: 'low',
+            options: [{ value: 'low', name: 'Low' }],
+          },
+        ]}
+        availableCommands={[{ name: 'clear', description: 'Clear session' }]}
+      />,
+    );
+    await page.getByRole('textbox').click();
+    await expect.poll(() => presentationMode()).toBe('expanded');
+    for (const locator of [
+      page.getByRole('button', { name: /Code/ }),
+      page.getByRole('switch'),
+      page.getByRole('combobox'),
+      page.getByTestId('prompt-image-add'),
+      page.getByTestId('prompt-slash-trigger'),
+      page.getByTestId('composer-collapse'),
+    ]) {
+      const rect = locator.element().getBoundingClientRect();
+      expect(rect.height).toBeGreaterThanOrEqual(43.5);
+      expect(rect.width).toBeGreaterThanOrEqual(43.5);
+    }
     expectNoHorizontalOverflow(document.documentElement);
   });
 

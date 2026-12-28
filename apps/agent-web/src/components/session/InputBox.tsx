@@ -338,21 +338,26 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     setShowSuggest(false);
     composer.removeParts(submittedIds);
     let failed = false;
+    const handleFailureRestore = () => {
+      restoreSubmitted();
+      // 失败回填（含 pending 期间曾点击外部折叠的情况）必须重新可见可编辑
+      presentation.notifyRefillOrPartInjected();
+    };
     try {
       const result: unknown = handler(sendParts);
       if (result instanceof Promise) {
         const resolved = await result;
         if (resolved === false) {
           failed = true;
-          restoreSubmitted();
+          handleFailureRestore();
         }
       } else if (result === false) {
         failed = true;
-        restoreSubmitted();
+        handleFailureRestore();
       }
     } catch (err) {
       failed = true;
-      restoreSubmitted();
+      handleFailureRestore();
       throw err;
     } finally {
       submittingRef.current = false;
@@ -537,7 +542,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                       )}
                       <button
                         type="button"
-                        className="shrink-0 text-muted-foreground hover:text-destructive-text"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-1 text-muted-foreground hover:text-destructive-text md:min-h-0 md:min-w-0"
                         onClick={() => composer.removePart(part.id)}
                         data-testid="prompt-part-remove"
                       >
@@ -608,7 +613,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                       : `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 发送`
               }
               className={`w-full resize-none border-0 bg-transparent px-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:text-muted-foreground ${
-                isCollapsed ? 'min-h-11 py-2' : 'py-1'
+                isCollapsed ? 'min-h-11 py-2' : 'min-h-11 py-1 md:min-h-0'
               }`}
               style={
                 isCollapsed
@@ -652,7 +657,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     event.stopPropagation();
                     handleStop();
                   }}
-                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-destructive px-3 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-destructive px-3 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Square className="size-3 fill-current" aria-hidden="true" />
                   <span>停止</span>
@@ -706,11 +711,11 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   onDialogOpenChange={(open) => presentation.setOverlayOpen('model', open)}
                 />
               )}
-              <div className="ml-auto flex items-center gap-1.5">
+              <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-1.5 md:ml-auto md:w-auto">
                 {dictation.supported && (
                   <button
                     type="button"
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0 sm:min-w-0 sm:p-1.5"
+                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0 md:p-1.5"
                     title="语音输入"
                     aria-label="语音输入"
                     data-testid="dictation-start"
@@ -736,7 +741,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     />
                     <button
                       type="button"
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:min-h-0 sm:min-w-0 sm:p-1.5"
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-0 md:min-w-0 md:p-1.5"
                       title="添加图片"
                       aria-label="添加图片"
                       data-testid="prompt-image-add"
@@ -752,7 +757,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 {availableCommands.length > 0 && (
                   <button
                     type="button"
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:min-h-0 sm:min-w-0 sm:p-1.5"
+                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-0 md:min-w-0 md:p-1.5"
                     title="斜杠命令"
                     aria-label="斜杠命令"
                     data-testid="prompt-slash-trigger"
@@ -774,12 +779,12 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   title={presentation.collapseDisabledReason ?? '收起输入框'}
                   disabled={!presentation.canCollapse}
                   onClick={() => presentation.collapse()}
-                  className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 sm:py-1"
+                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 md:min-h-0 md:min-w-0 md:py-1"
                 >
                   <ChevronDown className="size-3.5" aria-hidden="true" />
                   <span>收起</span>
                 </button>
-                <span className="hidden px-1 text-xs text-muted-foreground sm:inline">
+                <span className="hidden shrink-0 px-1 text-xs text-muted-foreground sm:inline">
                   {IS_MAC ? '⌘↵' : 'Ctrl+↵'}
                 </span>
                 {(working) ? (
@@ -791,7 +796,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         data-testid="input-steer"
                         disabled={disabled || submitting || !hasContent}
                         title={`立即纠偏（${IS_MAC ? '⌘' : 'Ctrl'}+Shift+Enter）`}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 md:min-h-0 md:min-w-0"
                       >
                         <Zap className="size-3.5" aria-hidden="true" />
                         <span>立即纠偏</span>
@@ -802,7 +807,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="submit"
                         data-testid="input-enqueue"
                         disabled={disabled || submitting || !hasContent}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0"
                       >
                         <span>加入队列</span>
                         <ListPlus className="size-3.5" aria-hidden="true" />
@@ -812,7 +817,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="submit"
                         data-testid="input-send"
                         disabled={disabled || submitting || !hasContent}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0"
                       >
                         <span>发送</span>
                         <Send className="size-3.5" aria-hidden="true" />
@@ -825,7 +830,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         data-testid="input-stop"
                         disabled={stopping}
                         aria-busy={stopping || undefined}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
                       >
                         <Square className="size-3 fill-current" aria-hidden="true" />
                         <span>停止</span>
@@ -838,7 +843,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                       type="submit"
                       data-testid="input-send"
                       disabled={disabled || sending || submitting || !hasContent}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0"
                     >
                       <span>发送</span>
                       <Send className="size-3.5" aria-hidden="true" />
@@ -850,7 +855,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         data-testid="input-stop"
                         disabled={stopping}
                         aria-busy={stopping || undefined}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
                       >
                         <Square className="size-3 fill-current" aria-hidden="true" />
                         <span>停止</span>

@@ -166,13 +166,16 @@ export function useComposerPresentation(
   const releaseFocus = useCallback(() => {
     if (typeof document === 'undefined') return;
     const textarea = callbacksRef.current.getTextarea?.() ?? null;
-    const active = document.activeElement;
-    if (textarea && active === textarea) {
-      savedSelectionRef.current = {
-        start: textarea.selectionStart ?? textarea.value.length,
-        end: textarea.selectionEnd ?? textarea.value.length,
-      };
+    // 无论当前 activeElement 是否已移到收起按钮等内部控件，都从 textarea 快照选区
+    if (textarea) {
+      const start =
+        typeof textarea.selectionStart === 'number'
+          ? textarea.selectionStart
+          : textarea.value.length;
+      const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : start;
+      savedSelectionRef.current = { start, end };
     }
+    const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) {
       const container = callbacksRef.current.containerRef?.current ?? null;
       const inside =

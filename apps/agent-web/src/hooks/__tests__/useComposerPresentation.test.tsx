@@ -255,24 +255,42 @@ describe('useComposerPresentation', () => {
     expect(result.current.mode).toBe('collapsed');
   });
 
-  it('T-CSC-HOOK12 Esc 优先关闭浮层，其次无草稿收起；摘要展开恢复焦点与选区', () => {
+  it('T-CSC-HOOK12 显式收起时焦点已移到按钮仍保存 textarea 选区，摘要展开恢复焦点与选区；Esc 优先关闭浮层', () => {
     const onDismissOverlay = vi.fn();
-    const { result, rerender, props } = renderComposer({ onDismissOverlay });
+    const { result, rerender, props } = renderComposer({
+      onDismissOverlay,
+      text: 'abcdef',
+    });
     act(() => result.current.expandAndFocus());
     textarea.value = 'abcdef';
     textarea.setSelectionRange(2, 4);
-    savedSelectionSetup();
-    expect(document.activeElement).toBe(textarea);
+    // 模拟点击「收起」按钮：焦点先移到内部按钮，activeElement 已不是 textarea
+    innerButton.focus();
+    expect(document.activeElement).toBe(innerButton);
 
+    act(() => result.current.collapse());
+    expect(result.current.mode).toBe('collapsed');
+
+    // 摘要条展开：恢复焦点与选区
+    act(() => result.current.expandAndFocus());
+    expect(result.current.mode).toBe('expanded');
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionStart).toBe(2);
+    expect(textarea.selectionEnd).toBe(4);
+
+    // Esc 无草稿路径：releaseFocus 也从 textarea 快照选区并恢复
+    rerender({ ...props, text: '', commandSuggestOpen: false });
+    textarea.value = 'abcdef';
+    textarea.focus();
+    textarea.setSelectionRange(1, 3);
     act(() => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(result.current.mode).toBe('collapsed');
-
-    // 摘要条点击展开：恢复焦点与选区
     act(() => result.current.expandAndFocus());
-    expect(result.current.mode).toBe('expanded');
     expect(document.activeElement).toBe(textarea);
+    expect(textarea.selectionStart).toBe(1);
+    expect(textarea.selectionEnd).toBe(3);
 
     // 浮层打开时 Esc 仅关闭浮层
     rerender({ ...props, commandSuggestOpen: true });
@@ -283,8 +301,3 @@ describe('useComposerPresentation', () => {
     expect(result.current.mode).toBe('expanded');
   });
 });
-
-function savedSelectionSetup() {
-  // 选区保存在 collapse 阶段；此处仅确保 setSelectionRange 在 jsdom 可用
-  textarea.setSelectionRange(2, 4);
-}

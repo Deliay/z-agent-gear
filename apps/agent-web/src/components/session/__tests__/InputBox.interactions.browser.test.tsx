@@ -226,4 +226,33 @@ describe('InputBox 内部交互守卫（browser）', () => {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(await presentationMode()).toBe('expanded');
   });
+
+  it('T-CSC-B28 提交 pending 期间点击外部折叠后返回失败，回填文本并恢复展开', async () => {
+    await setViewport('DESKTOP');
+    let resolveSend: (value: boolean) => void = () => {};
+    const onSend = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    await renderWithProviders(<InputBox onSend={onSend} disabled={false} sessionId="s1" />);
+    await expandInput();
+    const textarea = page.getByRole('textbox');
+    await textarea.fill('失败保留文本');
+    await page.getByTestId('input-send').click();
+    expect((textarea.element() as HTMLTextAreaElement).value).toBe('');
+
+    // pending 期间无草稿，点击外部折叠
+    await clickOutside();
+    await expect.poll(() => presentationMode()).toBe('collapsed');
+
+    resolveSend(false);
+    await expect
+      .poll(() => (textarea.element() as HTMLTextAreaElement).value)
+      .toBe('失败保留文本');
+    await expect.poll(() => presentationMode()).toBe('expanded');
+    expect(page.getByTestId('composer-draft-summary').query()).toBeNull();
+    await expect.element(textarea).toBeVisible();
+  });
 });

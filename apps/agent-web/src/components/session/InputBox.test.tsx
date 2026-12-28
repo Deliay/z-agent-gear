@@ -370,6 +370,8 @@ describe('InputBox 折叠/展开增强语义', () => {
     expect(summary.textContent).toContain('首行草稿');
     expect(summary.textContent).toContain('1 个附件');
     expect(summary.textContent).not.toContain('第二行内容');
+    // 读屏可感知完整摘要信息（不再被 aria-label 覆盖）
+    expect(summary).toHaveAccessibleName(/展开草稿：.*草稿.*首行草稿.*字.*1 个附件/);
     expect(screen.getByTestId('composer-input-region').className).toContain('hidden');
 
     fireEvent.click(summary);
@@ -447,6 +449,48 @@ describe('InputBox 折叠/展开增强语义', () => {
     fireEvent.click(screen.getByTestId('input-send'));
     await waitFor(() => expect(textarea.value).toBe('失败内容'));
     expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
+  });
+
+  it('提交 pending 期间点击外部折叠、随后失败回填时恢复展开并保留文本', async () => {
+    let resolveSend: (value: boolean) => void = () => {};
+    const onSend = vi.fn().mockImplementation(
+      () => new Promise<boolean>((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+    render(<InputBox onSend={onSend} disabled={false} />);
+    const textarea = focusAndExpand() as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '失败保留文本' } });
+    fireEvent.click(screen.getByTestId('input-send'));
+    expect(textarea.value).toBe('');
+
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
+
+    await act(async () => {
+      resolveSend(false);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(textarea.value).toBe('失败保留文本'));
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
+    expect(screen.queryByTestId('composer-draft-summary')).toBeNull();
+  });
+
+  it('禁用态草稿摘要向读屏暴露草稿标识/字数/附件数与暂不可发送原因', () => {
+    localStorage.setItem('session_input_disabled-summary', '禁用草稿');
+    localStorage.setItem(
+      'session_input_parts_disabled-summary',
+      JSON.stringify([{ id: 'p-1', type: 'text', text: '附件片段' }]),
+    );
+    render(<InputBox sessionId="disabled-summary" onSend={vi.fn()} disabled={true} />);
+    const summary = screen.getByTestId('composer-draft-summary');
+    expect(summary).toBeDisabled();
+    expect(summary).toHaveAccessibleName(
+      /展开草稿：.*草稿.*禁用草稿.*字.*1 个附件.*暂不可发送/,
+    );
+    fireEvent.click(summary);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
   });
 
   it('会话切换重置折叠态并保留按会话隔离的草稿摘要', () => {
