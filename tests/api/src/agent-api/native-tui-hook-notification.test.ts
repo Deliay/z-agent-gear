@@ -355,6 +355,12 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       cliAttentionData: { sessionId: new mongoose.Types.ObjectId(), attentionSeq: 4, message: 'typed msg' },
       createdAt: new Date(), updatedAt: new Date(),
     });
+    await db!.collection('todoitems').insertOne({
+      userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      type: 'permission_request', priority: 'high', title: 'permission', isRead: false,
+      data: { requestId: 'perm-req-1', sessionId: new mongoose.Types.ObjectId(), toolCallId: 'tc-1', options: [] },
+      createdAt: new Date(), updatedAt: new Date(),
+    });
     const list = await gql<any>(`query { getTodoList { id type cliAttentionData { sessionId attentionSeq message } data { requestId } } }`, undefined, user.token);
     expect(list.errors).toBeUndefined();
     const empty = list.data.getTodoList.find((t: any) => t.title === 'empty');
@@ -362,6 +368,8 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const typed = list.data.getTodoList.find((t: any) => t.title === 'typed');
     expect(typed.cliAttentionData).toMatchObject({ attentionSeq: 4, message: 'typed msg' });
     expect(typed.cliAttentionData.sessionId).toEqual(expect.any(String));
+    const permissionTodo = list.data.getTodoList.find((t: any) => t.title === 'permission');
+    expect(permissionTodo).toMatchObject({ type: 'permission_request', data: { requestId: 'perm-req-1' } });
     // 存量旧 10 类偏好（缺 CLI_ATTENTION_REQUEST）读侧归一为 11 类且新类 enabled=true，原有关闭值保持
     const legacyCategories = [
       'PERMISSION_REQUEST', 'ELICITATION_REQUEST', 'HARNESS_LOGIN_REQUEST', 'WORKFLOW_INTERVENTION',
@@ -382,14 +390,19 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const qh = { enabled: false, startTime: '22:00', endTime: '08:00', timezone: 'Asia/Shanghai' };
     const ten = cats.filter((c: any) => c.category !== 'CLI_ATTENTION_REQUEST');
     const env = { quietHours: qh, webActiveSuppression: { mode: 'DELAY', delaySeconds: 60 } };
+    const prefsBeforeReject = await db!.collection('notificationpreferences').findOne({ userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId) });
     const badTen = await gql<any>(`mutation($input: NotificationPreferencesInput!){ updateNotificationPreferences(input:$input){ categories { category } } }`, { input: { categories: ten, ...env } }, user.token);
     expect(badTen.errors?.[0]?.message).toBe('categories must cover all 11 notification categories without duplicates');
     const duplicateTwelve = [...cats, cats[0]];
     const badDup = await gql<any>(`mutation($input: NotificationPreferencesInput!){ updateNotificationPreferences(input:$input){ categories { category } } }`, { input: { categories: duplicateTwelve, ...env } }, user.token);
     expect(badDup.errors?.[0]?.message).toBe('categories must cover all 11 notification categories without duplicates');
     const unknown = await gql<any>(`mutation($input: NotificationPreferencesInput!){ updateNotificationPreferences(input:$input){ categories { category } } }`, { input: { categories: [{ category: 'UNKNOWN_CATEGORY', enabled: true }, ...ten], ...env } }, user.token);
-    expect(unknown.errors?.[0]?.message ?? '').toMatch(/UNKNOWN_CATEGORY|unknown notification category|categories contains an unknown notification category|Variable/);
+    expect(unknown.errors?.length ?? 0).toBeGreaterThan(0);
+    expect(JSON.stringify(unknown.errors)).toContain('UNKNOWN_CATEGORY');
+    expect(JSON.stringify(unknown.errors)).not.toContain('categories must cover all 11 notification categories without duplicates');
     expect(await db!.collection('notificationpreferences').countDocuments({ userId: new mongoose.Types.ObjectId(user.userId), 'categories.category': 'UNKNOWN_CATEGORY' })).toBe(0);
+    const prefsAfterReject = await db!.collection('notificationpreferences').findOne({ userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId) });
+    expect(prefsAfterReject?.categories).toEqual(prefsBeforeReject?.categories);
     const ok = await gql<any>(`mutation($input: NotificationPreferencesInput!){ updateNotificationPreferences(input:$input){ categories { category enabled } } }`, { input: { categories: cats, ...env } }, user.token);
     expect(ok.errors).toBeUndefined();
     // 旧 workflow_intervention TodoType 兼容查询
