@@ -174,7 +174,10 @@ export class CliHookStatusService {
       },
       { new: true },
     ).lean();
-    if (!updated) return this.reject('cas_conflict', sessionId);
+    if (!updated) {
+      if (retryCount < 2) return this.handleStatus(controllerId, payload, retryCount + 1);
+      return this.reject('cas_conflict', sessionId);
+    }
 
     const statusSeq = typeof (updated as { statusSeq?: unknown }).statusSeq === 'number'
       ? (updated as { statusSeq: number }).statusSeq

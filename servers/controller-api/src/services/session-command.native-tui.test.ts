@@ -94,20 +94,47 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
       { type: 'cli:start', hookEnvName: 42 }, { type: 'cli:start', cols: 1.5 }, { type: 'cli:start', rows: -1 },
       { type: 'harness:specs:sync', specs: 'bad' }, { type: 'cli:start', resourceScopeId: {} },
       { type: 'cli:start', hookEnvName: 123, secret: 'TOPSECRET' },
+      { type: 'harness:specs:sync', requestId: 'r', controllerId: 'c1', specs: [null] },
+      { type: 'harness:specs:sync', requestId: 'r', controllerId: 'c1', specs: [1] },
+      { type: 'harness:specs:sync', requestId: 'r', controllerId: 'c1', specs: [[]] },
+      { type: 'harness:specs:sync', requestId: 'r', controllerId: 'c1' },
+      { type: 'cli:start', requestId: 'r', sessionId: 's1', controllerId: 'c1', command: [] },
+      { type: 'cli:start', requestId: 'r', sessionId: 's1', controllerId: 'c1', command: ['ok', ''] },
+      { type: 'cli:stop', sessionId: 's1', cols: 10 },
+      { type: 'pty:close', sessionId: 's1', controllerId: 'c1', ptyId: 'p1', launchMode: 'BAD' },
+      { type: 'cli:start', requestId: 123, sessionId: 's1', controllerId: 'c1', command: ['fake-cli'], secret: 'TOPSECRET' },
+      { type: 'cli:stop', requestId: 'r', ptyId: 'p1', controllerId: 'c1' },
+      { type: 'pty:close', sessionId: 's1', controllerId: 'c1' },
+      { type: 'harness:specs:sync', controllerId: 'c1', specs: [] },
     ] as unknown[]) {
       h.warn.mockClear();
       await expect(svc.handleCommand(bad as never)).resolves.toBeUndefined();
       expect(h.warn).toHaveBeenCalled();
       expect(JSON.stringify(h.warn.mock.calls)).not.toContain('TOPSECRET');
       expect(h.warn.mock.calls[0]![0]).toMatchObject({ reason: expect.any(String) });
+      if (h.warn.mock.calls[0]![0].reason !== 'invalid_command') expect(h.warn.mock.calls[0]![0]).toHaveProperty('key');
     }
     expect(socket.emit).not.toHaveBeenCalled();
     expect(h.redis.set).not.toHaveBeenCalled();
     expect(h.hook.onCliStopped).not.toHaveBeenCalled();
     expect(h.hook.onCliStartSuccess).not.toHaveBeenCalled();
-    // 合法载荷不被校验误拒
+    // 合法载荷不被校验误拒（四命令正向）
     await svc.handleCommand({ type: 'cli:start', requestId: 'r1', sessionId: 's1', controllerId: 'c1', hookEnvName: null, cols: 120, rows: 30, resourceScopeId: 'scope', command: ['fake-cli'] });
     expect(socket.emit).toHaveBeenCalledWith('cli:start', expect.objectContaining({ requestId: 'r1', hookEnvName: null, cols: 120, rows: 30, resourceScopeId: 'scope' }));
+    socket.emit.mockClear();
+    setupSession({ activePtyId: fixture.cliStop.command.ptyId });
+    await svc.handleCommand({ type: 'cli:stop', ...fixture.cliStop.command, controllerId: 'c1', reason: 'session_ended' });
+    expect(socket.emit).toHaveBeenCalledWith('cli:stop', expect.objectContaining({ sessionId: fixture.cliStop.command.sessionId, requestId: fixture.cliStop.command.requestId, ptyId: fixture.cliStop.command.ptyId, ackRequired: true }));
+    socket.emit.mockClear();
+    const ptyCloseEmit = vi.fn();
+    const { ptyRelayService } = await import('./pty-relay.js');
+    vi.mocked(ptyRelayService.handleServerClose).mockClear();
+    await svc.handleCommand({ type: 'pty:close', ...fixture.ptyClose.serverCloseCommand });
+    expect(ptyRelayService.handleServerClose).toHaveBeenCalledWith(expect.objectContaining({ sessionId: fixture.ptyClose.serverCloseCommand.sessionId, controllerId: fixture.ptyClose.serverCloseCommand.controllerId, ptyId: fixture.ptyClose.serverCloseCommand.ptyId, launchMode: 'TUI_ATTACH', ackIfMissing: true }));
+    socket.emit.mockClear();
+    await svc.handleCommand({ type: 'harness:specs:sync', requestId: 'h9', controllerId: 'c1', specs: [fixture.harnessSpecs.acpSpec, fixture.harnessSpecs.ptyCliSpec] });
+    expect(socket.emit).toHaveBeenCalledWith('harness:specs', expect.objectContaining({ requestId: 'h9', harnessTypes: [fixture.harnessSpecs.acpSpec.key, fixture.harnessSpecs.ptyCliSpec.key] }));
+    void ptyCloseEmit;
   });
 
   it('acp:suspend 结果经公开入口：跨控制器/TTL 过期拒绝，匹配后写结果键并清理 pending', async () => {

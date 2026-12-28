@@ -258,7 +258,7 @@ export class SessionCommandService {
       this.logger.warn({ op: 'handleCommand', type: command.type, key: 'specs', reason: 'invalid_field_type' }, 'invalid session command field ignored');
       return;
     }
-    if (command.command !== undefined && (!Array.isArray(command.command) || !command.command.every((item) => typeof item === 'string'))) {
+    if (command.command !== undefined && (!Array.isArray(command.command) || !command.command.every((item) => typeof item === 'string' && item.trim() !== ''))) {
       this.logger.warn({ op: 'handleCommand', type: command.type, key: 'command', reason: 'invalid_field_type' }, 'invalid session command field ignored');
       return;
     }

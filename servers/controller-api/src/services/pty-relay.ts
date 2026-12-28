@@ -341,8 +341,16 @@ export class PtyRelay {
       } else {
         const valid = controllerOk && this.isActiveCliSession(session, claims);
         if (!valid) {
-          socket.data.ptyBindRejected = 'CLI_SESSION_NOT_RUNNING';
-          this.log.warn({ component: 'pty', event: 'token_rejected', reason: 'cli_session_not_running' }, 'pty token rejected');
+          const stalePtyToken = Boolean(
+            session &&
+            controllerOk &&
+            session.protocolMode === 'PTY_CLI' &&
+            session.activePtyId &&
+            String(session.activePtyId) !== claims.ptyId &&
+            ['connecting', 'idling', 'running'].includes(String(session.status ?? '')),
+          );
+          socket.data.ptyBindRejected = stalePtyToken ? 'TOKEN_INVALID' : 'CLI_SESSION_NOT_RUNNING';
+          this.log.warn({ component: 'pty', event: 'token_rejected', reason: stalePtyToken ? 'stale_pty_token' : 'cli_session_not_running' }, 'pty token rejected');
           return false;
         }
       }

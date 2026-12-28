@@ -308,6 +308,9 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     fx.emitHookStatus({ sessionId: s1.sessionId, ptyId: p1, status: 'needs_attention', message: '需要确认', seq: 2 });
     const db = await mongoDb();
     const todo = await waitFor(async () => db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(s1.sessionId) }), 8000, 'attention todo');
+    await waitFor(async () => (await sessionDoc(s1.sessionId))?.cliAttentionSeq === 2, 5000, 'attention seq2 persisted');
+    const oldTokenRes = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token ptyId } }`, { id: s1.sessionId }, user.token);
+    const oldPtyToken = oldTokenRes.data.createSessionPtyToken.token as string;
     fx.emitPtyExit(p1, { exitCode: 0, reason: 'cli_exit' });
     await waitFor(async () => (await sessionDoc(s1.sessionId))?.status === 'ended', 8000, 'normal exit ended');
     const d1 = await sessionDoc(s1.sessionId);
@@ -349,6 +352,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     await assertRedisKeyMissing(`pty:bind:${p4}`);
 
     // resume ended PTY_CLI -> 新 ptyId/新令牌/旧令牌失效
+    expect((await sessionDoc(s1.sessionId))?.cliAttentionSeq).toBe(2);
     const resume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: s1.sessionId }, user.token);
     expect(resume.errors).toBeUndefined();
     expect(resume.data.resumeSession).toMatchObject({ success: true, status: 'idling' });
@@ -358,20 +362,25 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     }, 10000, 'resume new ptyId');
     const newPty = await activePty(s1.sessionId);
     expect(newPty).not.toBe(p1);
-    // resume 后 seq 重置：旧会话留下 cliAttentionSeq=2；新 pty 的 seq1 Hook 必须被接受
-    expect((await sessionDoc(s1.sessionId))?.cliAttentionSeq ?? 0).toBe(0);
+    // resume 后 seq 严格重置为 0；新 pty 的 seq1 Hook 必须被接受
+    expect((await sessionDoc(s1.sessionId))?.cliAttentionSeq).toBe(0);
+    // 旧 token 在 resume 后必须被拒（TOKEN_INVALID）且无状态副作用
+    const staleConnect = await openPtySocket(oldPtyToken, { waitConnect: false }); trackPtySocket(staleConnect);
+    await waitFor(async () => staleConnect.connectError !== null || staleConnect.socket.connected, 3000, 'stale token rejected after resume');
+    expect(staleConnect.connectError?.message ?? '').toContain('TOKEN_INVALID');
+    expect((await sessionDoc(s1.sessionId))?.activePtyId).toBe(newPty);
     fx.emitHookStatus({ sessionId: s1.sessionId, ptyId: newPty, status: 'running', seq: 1 });
     const resumedHook = await waitFor(async () => {
       const doc = await sessionDoc(s1.sessionId);
       return doc?.status === 'running' && doc?.cliAttentionSeq === 1 ? doc : null;
     }, 8000, 'resume seq1 hook accepted');
     expect(resumedHook?.status).toBe('running');
-    // 旧 ptyId 在 resume 后上报被拒（零状态/seq 变化）
+    // 旧 ptyId 在 resume 后上报被拒；随后合法新 pty 事件作为栅栏证明未产生副作用
     const seqBeforeOld = (await sessionDoc(s1.sessionId))?.statusSeq;
     fx.emitHookStatus({ sessionId: s1.sessionId, ptyId: p1, status: 'idle', seq: 2 });
-    await new Promise((r) => setTimeout(r, 250));
-    expect((await sessionDoc(s1.sessionId))?.statusSeq).toBe(seqBeforeOld);
-    expect((await sessionDoc(s1.sessionId))?.status).toBe('running');
+    fx.emitHookStatus({ sessionId: s1.sessionId, ptyId: newPty, status: 'idle', seq: 2 });
+    await waitFor(async () => (await sessionDoc(s1.sessionId))?.status === 'idling' && (await sessionDoc(s1.sessionId))?.cliAttentionSeq === 2, 5000, 'new pty idle barrier');
+    expect((await sessionDoc(s1.sessionId))?.statusSeq).toBe((seqBeforeOld ?? 0) + 1);
     const oldAgain = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token ptyId launchMode attach } }`, { id: s1.sessionId }, user.token);
     expect(oldAgain.errors).toBeUndefined();
     expect(oldAgain.data.createSessionPtyToken).toMatchObject({ ptyId: newPty, launchMode: 'PTY_CLI', attach: true });
