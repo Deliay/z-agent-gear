@@ -9,6 +9,7 @@ import {
 import { HARNESS_KEY_PATTERN } from '../services/workload-visibility.js';
 import { harnessSpecsSyncService } from '../services/harness-specs-sync.js';
 import { Controller } from '../models/controller.js';
+import mongoose from 'mongoose';
 
 const logger = rootLogger.child({ component: 'harness-registry' });
 
@@ -74,30 +75,13 @@ internalHarnessRegistryRouter.post('/cache-invalidate', async (req: Request, res
     return;
   }
   const raw = (req.body as { controllerKeyId?: unknown } | undefined)?.controllerKeyId;
-  if (raw !== undefined && raw !== null) {
-    if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > 200) {
-      res.status(400).json({ error: 'INVALID_CONTROLLER_KEY_ID' });
-      return;
-    }
+  if (typeof raw !== 'string' || raw.trim().length === 0 || !mongoose.isValidObjectId(raw.trim())) {
+    res.status(400).json({ error: 'INVALID_CONTROLLER_KEY_ID' });
+    return;
   }
-  try {
-    if (typeof raw === 'string') {
-      const keyId = raw.trim();
-      const controller = mongooseLikeFindControllerByKeyId(keyId);
-      void controller;
-    }
-    const controllers = typeof raw === 'string'
-      ? ((await Controller.find({ keyId: raw.trim() }).select('_id').lean()) as Array<{ _id: unknown }>)
-      : ((await Controller.find({}).select('_id').lean()) as Array<{ _id: unknown }>);
-    const ids = controllers.map((row) => String(row._id));
-    await harnessSpecsSyncService.invalidateWarmCapabilities(ids);
-    res.status(200).json({ ok: true });
-  } catch (err) {
-    logger.warn({ err }, 'cache invalidate failed');
-    res.status(200).json({ ok: true });
-  }
+  const keyId = raw.trim();
+  const controllers = (await Controller.find({ keyId }).select('_id').lean()) as Array<{ _id: unknown }>;
+  const ids = controllers.map((row) => String(row._id));
+  await harnessSpecsSyncService.invalidateWarmCapabilities(ids);
+  res.status(200).json({ ok: true });
 });
-
-function mongooseLikeFindControllerByKeyId(_keyId: string): null {
-  return null;
-}

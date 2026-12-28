@@ -171,6 +171,9 @@ export class SessionCommandService {
   // Redis 订阅回调不等待 async handler，stop 与在途 start 并发处理时，
   // acpSessionManager 的 sessions Map 尚未写入，stop 会被误判为离线而吞掉（进程泄漏）。
   private sessionLifecycleChains = new Map<string, Promise<void>>();
+  private pendingAcpSuspend = new Map<string, { sessionId: string; controllerId: string }>();
+  private pendingCliStart = new Map<string, { sessionId: string; controllerId: string }>();
+  private pendingHarnessSpecs = new Map<string, { controllerId: string }>();
 
   constructor(logger: ObservationLogger = rootLogger.child({ component: 'session-command' })) {
     this.logger = logger;
@@ -848,6 +851,7 @@ export class SessionCommandService {
       await writeFailure('Controller offline');
       return;
     }
+    this.pendingAcpSuspend.set(requestId, { sessionId, controllerId: String(session.controllerId) });
     resolved.socket.emit('acp:suspend', withTraceMeta({ requestId, sessionId }));
   }
 
@@ -877,6 +881,7 @@ export class SessionCommandService {
       await writeFailure('Controller offline');
       return;
     }
+    this.pendingCliStart.set(command.requestId, { sessionId: command.sessionId, controllerId: command.controllerId });
     resolved.socket.emit(
       'cli:start',
       withTraceMeta({
@@ -933,6 +938,7 @@ export class SessionCommandService {
       await writeResult({ requestId, success: false, count: 0, error: 'Cloud controller not synced via standard channel' });
       return;
     }
+    this.pendingHarnessSpecs.set(requestId, { controllerId });
     const normalizedSpecs = Array.isArray(specs) ? specs : [];
     resolved.socket.emit(
       'harness:specs',
@@ -944,10 +950,16 @@ export class SessionCommandService {
     );
   }
 
-  async handleAcpSuspendResult(payload: Record<string, unknown>): Promise<void> {
+  async handleAcpSuspendResult(controllerId: string, payload: Record<string, unknown>): Promise<void> {
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
     if (!requestId || !sessionId) return;
+    const pending = this.pendingAcpSuspend.get(requestId);
+    if (!pending || pending.controllerId !== controllerId || pending.sessionId !== sessionId) {
+      this.logger.warn({ controllerId, requestId, sessionId }, 'acp:suspend:result rejected: pending mismatch');
+      return;
+    }
+    this.pendingAcpSuspend.delete(requestId);
     const success = payload.success === true;
     const error = typeof payload.error === 'string' ? payload.error.slice(0, 200) : undefined;
     await getRedisClient().set(
@@ -958,10 +970,16 @@ export class SessionCommandService {
     );
   }
 
-  async handleCliStartResult(payload: Record<string, unknown>): Promise<void> {
+  async handleCliStartResult(controllerId: string, payload: Record<string, unknown>): Promise<void> {
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
     if (!requestId || !sessionId) return;
+    const pending = this.pendingCliStart.get(requestId);
+    if (!pending || pending.controllerId !== controllerId || pending.sessionId !== sessionId) {
+      this.logger.warn({ controllerId, requestId, sessionId }, 'cli:start:result rejected: pending mismatch');
+      return;
+    }
+    this.pendingCliStart.delete(requestId);
     const success = payload.success === true;
     const error = typeof payload.error === 'string' && payload.error ? payload.error.slice(0, 200) : undefined;
     let ptyId = typeof payload.ptyId === 'string' && payload.ptyId ? payload.ptyId : '';
@@ -991,9 +1009,16 @@ export class SessionCommandService {
     }
   }
 
-  async handleCliStopped(payload: Record<string, unknown>): Promise<void> {
+  async handleCliStopped(controllerId: string, payload: Record<string, unknown>): Promise<void> {
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
     if (!sessionId) return;
+    const session = (await Session.findById(sessionId).select('controllerId protocolMode').lean()) as
+      | { controllerId?: unknown; protocolMode?: unknown }
+      | null;
+    if (!session || String(session.controllerId ?? '') !== controllerId || session.protocolMode !== 'PTY_CLI') {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: controller/session mismatch');
+      return;
+    }
     const error = typeof payload.error === 'string' && payload.error ? payload.error.slice(0, 200) : undefined;
     await cliHookStatusService
       .onCliStopped({
@@ -1008,6 +1033,12 @@ export class SessionCommandService {
   async handleHarnessSpecsResult(controllerId: string, payload: Record<string, unknown>): Promise<void> {
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
     if (!requestId) return;
+    const pending = this.pendingHarnessSpecs.get(requestId);
+    if (!pending || pending.controllerId !== controllerId) {
+      this.logger.warn({ controllerId, requestId }, 'harness:specs:result rejected: pending mismatch');
+      return;
+    }
+    this.pendingHarnessSpecs.delete(requestId);
     if (typeof payload.applied !== 'boolean') {
       this.logger.warn({ controllerId, requestId }, 'harness:specs:result missing boolean applied; ignored');
       return;

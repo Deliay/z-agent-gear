@@ -218,7 +218,7 @@ export class PtyRelay {
       void this.authenticate(socket).then(
         (ok) => {
           if (ok) next();
-          else next(new Error('TOKEN_INVALID'));
+          else next(new Error((socket.data.ptyBindRejected as string | undefined) ?? 'TOKEN_INVALID'));
         },
         (err) => {
           this.log.error({ event: 'pty_handshake_error', err }, 'pty handshake failed');
@@ -321,7 +321,7 @@ export class PtyRelay {
     socket.data.pty = claims;
     const traceparent = asNonEmptyString(socket.handshake.auth?.traceparent);
     if (traceparent) socket.data.traceparent = traceparent;
-    if (claims.launchMode) {
+    if (claims.launchMode && claims.launchMode !== 'SHELL') {
       await this.writeBind(claims, socket.id);
     }
     this.log.info(
@@ -622,6 +622,9 @@ export class PtyRelay {
     const binding = this.bindingsByPtyId.get(ptyId);
     const pendingKey = this.serverCloseKey(controllerId, ptyId);
     const pendingClose = this.serverCloseRequests.get(pendingKey);
+    if (binding && binding.active && binding.claims.controllerId === controllerId && pendingClose && (event === 'pty:exit' || event === 'pty_error')) {
+      this.serverCloseRequests.delete(pendingKey);
+    }
     if (!binding || !binding.active || binding.claims.controllerId !== controllerId) {
       if (pendingClose && Date.now() <= pendingClose.expiresAt && (event === 'pty:exit' || event === 'pty_error')) {
         this.serverCloseRequests.delete(pendingKey);
@@ -892,7 +895,12 @@ export class PtyRelay {
     for (const binding of this.bindingsForSession(sessionId)) {
       const controller = this.controllerSocketFor(binding.claims);
       if (controller && binding.active) {
-        controller.emit('pty:close', { ptyId: binding.claims.ptyId });
+        controller.emit('pty:close', {
+          ptyId: binding.claims.ptyId,
+          ...(binding.launchMode !== 'SHELL'
+            ? { launchMode: binding.launchMode, ackIfMissing: true }
+            : {}),
+        });
       }
       this.terminateBinding(binding, 'session_ended');
     }
@@ -902,6 +910,7 @@ export class PtyRelay {
     if (binding.active) {
       binding.active = false;
       this.bindingsByPtyId.delete(binding.claims.ptyId);
+      void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
       this.markClosed(binding, message);
     }
   }
@@ -910,6 +919,7 @@ export class PtyRelay {
     if (!binding.active) return;
     binding.active = false;
     this.bindingsByPtyId.delete(binding.claims.ptyId);
+    void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
     binding.socket.emit('pty:exit', {
       ptyId: binding.claims.ptyId,
       exitCode: null,

@@ -1695,11 +1695,31 @@ export class SessionService {
   /** 云容器停止/终态：该主机下所有非 ENDED 会话批量结束（只读，消息保留）。 */
   async endByController(controllerId: string, userId: string): Promise<number> {
     const ending = await Session.find({ controllerId, ...actorFilter(userId), status: { $ne: 'ended' } })
-      .select({ _id: 1 })
+      .select({ _id: 1, terminalTakeoverActive: 1, terminalTakeoverPtyId: 1, protocolMode: 1, activePtyId: 1 })
       .lean();
+    const { terminalTakeoverService } = await import('./terminal-takeover.js');
+    for (const item of ending) {
+      const endedId = String((item as { _id?: unknown })._id ?? '');
+      if (!endedId) continue;
+      if ((item as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+        await terminalTakeoverService.releaseForControllerOffline(endedId).catch(() => undefined);
+      }
+      if ((item as { protocolMode?: unknown }).protocolMode === 'PTY_CLI') {
+        const activePtyId = (item as { activePtyId?: unknown }).activePtyId;
+        await publish('session:command', {
+          type: 'pty:close',
+          sessionId: endedId,
+          controllerId,
+          ptyId: activePtyId ? String(activePtyId) : null,
+          launchMode: 'PTY_CLI',
+          reason: 'controller_disconnected',
+        }).catch(() => undefined);
+        await publish('session:command', { type: 'cli:stop', sessionId: endedId, ackRequired: false, reason: 'controller_disconnected' }).catch(() => undefined);
+      }
+    }
     const result = await Session.updateMany(
       { controllerId, ...actorFilter(userId), status: { $ne: 'ended' } },
-      { $set: { status: 'ended', endedAt: new Date() } },
+      { $set: { status: 'ended', endedAt: new Date(), activePtyId: null, terminalTakeoverActive: false, terminalTakeoverPtyId: null, terminalTakeoverStartedAt: null, terminalTakeoverLeaseExpiresAt: null, cliAttentionActive: false, cliAttentionMessage: null } },
     );
     for (const item of ending) {
       const endedId = String((item as { _id?: unknown })._id ?? '');
@@ -1921,6 +1941,80 @@ export class SessionService {
       return { success: false, status: 'ended', error: 'session is ended' };
     }
 
+    // 轨道 B：PTY_CLI 恢复走 cli:start，不重签 MCP/acp:resume
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      if (resumeInFlight) {
+        return { success: true, status: 'connecting' };
+      }
+      const harnessDefinition = await getHarnessRuntimeDefinition(
+        String(session.acpServerType ?? ''),
+        session.tenantId ? String(session.tenantId) : null,
+      );
+      if (!harnessDefinition || harnessDefinition.protocolMode !== 'PTY_CLI') {
+        return { success: false, status: 'ended', error: 'unsupported harness type' };
+      }
+      const cwd = String((session as { worktreePath?: unknown }).worktreePath || session.cwd || '');
+      let command: string[];
+      try {
+        command = renderPtyCliArgv(harnessDefinition.ptyCliCommand, { cwd });
+      } catch {
+        return { success: false, status: 'ended', error: 'pty cli command is invalid' };
+      }
+      const cleared = await Session.findOneAndUpdate(
+        {
+          _id: id,
+          protocolMode: 'PTY_CLI',
+          status: { $in: ['ended', 'disconnected'] },
+        },
+        {
+          $set: {
+            status: 'connecting',
+            activePtyId: null,
+            cliAttentionActive: false,
+            cliAttentionMessage: null,
+            endedAt: null,
+          },
+        },
+        { new: true },
+      );
+      if (!cleared) return { success: false, status: session.status, error: 'Session is not ended' };
+      this.clearControlledStop(id);
+      const scopeDispatch = await prepareSessionScopeDispatch({
+        _id: session._id,
+        controllerId: session.controllerId,
+        resourceScopeId: (session as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+      });
+      this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
+      try {
+        await publish('session:command', {
+          type: 'cli:start',
+          requestId: `cli_resume_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          sessionId: id,
+          controllerId: String(session.controllerId),
+          cwd,
+          command,
+          hookEnvName: harnessDefinition.hookEnvName,
+          cols: 120,
+          rows: 30,
+          ...(scopeDispatch.resourceScopeId
+            ? { resourceScopeId: scopeDispatch.resourceScopeId }
+            : {}),
+        });
+      } catch (err) {
+        this.resumingSessions.delete(id);
+        await Session.updateOne(
+          { _id: id, status: 'connecting' },
+          { $set: { status: 'ended', endedAt: new Date(), activePtyId: null } },
+        ).catch(() => undefined);
+        throw err;
+      }
+      logger.info(
+        { event: 'session-pty-cli-resume-accepted', sessionId: id },
+        'pty cli session resume command accepted',
+      );
+      return { success: true, status: 'connecting' };
+    }
+
     // 只读校验通过后才进入幂等门槛（并发重复调用不重复下发）
     if (resumeInFlight) {
       return { success: true, status: 'connecting' };
@@ -1998,6 +2092,18 @@ export class SessionService {
     return { success: true, status: 'connecting' };
   }
 
+  private async waitForCliStoppedAck(sessionId: string, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const row = (await Session.findById(sessionId).select('status').lean()) as
+        | { status?: string }
+        | null;
+      if (!row || row.status === 'ended') return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    logger.warn({ event: 'cli-stop-ack-timeout', sessionId, timeoutMs }, 'cli stop ack timeout, proceeding cleanup');
+  }
+
   /**
    * 关闭会话。
    *
@@ -2050,6 +2156,7 @@ export class SessionService {
         ackRequired: true,
         reason: opts?.reason ?? 'session_ended',
       }).catch(() => undefined);
+      await this.waitForCliStoppedAck(id);
       const { todoService } = await import('./todo-service.js');
       await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
     }
@@ -2142,9 +2249,19 @@ export class SessionService {
     // 先登记受控关闭抑制：覆盖后续 controller-api 两次 `session:status ended`
     this.markControlledStop(id);
     const redis = getRedisClient();
+    const preCleanup = (await Session.findOne(filter).lean()) as Record<string, unknown> | null;
+    if (preCleanup?.terminalTakeoverActive === true) {
+      const { terminalTakeoverService } = await import('./terminal-takeover.js');
+      await terminalTakeoverService.releaseForSessionEnd(id, opts.reason).catch(() => undefined);
+    }
+    if (preCleanup?.protocolMode === 'PTY_CLI') {
+      await publish('session:command', { type: 'cli:stop', sessionId: id, ackRequired: true, reason: opts.reason }).catch(() => undefined);
+      const { todoService } = await import('./todo-service.js');
+      await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
+    }
     const updated = await Session.findOneAndUpdate(
       filter,
-      { $set: { status: 'ended', endedAt: new Date() } },
+      { $set: { status: 'ended', endedAt: new Date(), activePtyId: null, terminalTakeoverActive: false, terminalTakeoverPtyId: null, cliAttentionActive: false, cliAttentionMessage: null } },
       { returnDocument: 'after' },
     );
     if (!updated) {
@@ -2332,6 +2449,7 @@ export class SessionService {
         ackRequired: true,
         reason: 'user_delete',
       }).catch(() => undefined);
+      await this.waitForCliStoppedAck(id);
       const { todoService } = await import('./todo-service.js');
       await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
     }
@@ -2876,7 +2994,10 @@ export class SessionService {
     let definitions: Awaited<ReturnType<typeof listHarnessRuntimeDefinitions>> = [];
     try {
       const ctxTenant = getWorkspaceContext()?.tenantId;
-      definitions = await listHarnessRuntimeDefinitions(ctxTenant ?? userId);
+      const ownerTenant = (controller as { tenantId?: unknown }).tenantId;
+      definitions = await listHarnessRuntimeDefinitions(
+        ownerTenant ? String(ownerTenant) : (ctxTenant ?? userId),
+      );
     } catch {
       definitions = [];
     }

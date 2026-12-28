@@ -102,8 +102,8 @@ export class CliHookServer {
   }> {
     await this.ensureListening();
     const existing = this.bindingsBySession.get(input.sessionId);
-    if (existing && existing.ptyId === input.ptyId) {
-      // 同一会话同 ptyId 重新绑定：旧令牌失效，重签新令牌
+    if (existing) {
+      // 同一会话重新绑定（含更换 ptyId）：无条件吊销旧路由/令牌
       this.bindingsByRoute.delete(existing.routeId);
     }
     const routeId = crypto.randomBytes(16).toString('hex');

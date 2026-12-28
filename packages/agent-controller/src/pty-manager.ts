@@ -267,6 +267,7 @@ export class PtyManager {
   private probeResult: boolean | null = null;
   private probing: Promise<boolean> | null = null;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly pendingCliStarts = new Map<string, Promise<{ success: boolean; ptyId?: string; error?: string }>>();
 
   constructor(options: PtyManagerOptions = {}) {
     this.loadPty = options.loadPty ?? defaultLoadPty;
@@ -339,7 +340,7 @@ export class PtyManager {
 
   async open(input: PtyOpenInput, sink: PtySink): Promise<boolean> {
     const launchMode: PtyLaunchMode = input.launchMode ?? 'SHELL';
-    if (launchMode === 'PTY_CLI' || input.attach === true) {
+    if (launchMode === 'PTY_CLI') {
       return this.attachCli(input, sink);
     }
     const available = this.probeResult === null ? await this.probeAvailability() : this.isAvailable();
@@ -352,16 +353,14 @@ export class PtyManager {
       return false;
     }
     const sameSession = [...this.entries.values()].filter((entry) => entry.sessionId === input.sessionId && !entry.closed);
-    const sessionCount = sameSession.length;
-    if (sessionCount >= this.maxPerSession) {
-      sink.error({ ptyId: input.ptyId, code: 'PTY_LIMIT_SESSION', message: 'PTY_LIMIT_SESSION' });
-      return false;
-    }
     if (launchMode === 'TUI_ATTACH') {
       if (sameSession.filter((entry) => entry.launchMode === 'TUI_ATTACH').length >= PTY_TUI_ATTACH_MAX_PER_SESSION) {
         sink.error({ ptyId: input.ptyId, code: 'PTY_LIMIT_SESSION', message: 'PTY_LIMIT_SESSION' });
         return false;
       }
+    } else if (sameSession.filter((entry) => entry.launchMode === 'SHELL').length >= this.maxPerSession) {
+      sink.error({ ptyId: input.ptyId, code: 'PTY_LIMIT_SESSION', message: 'PTY_LIMIT_SESSION' });
+      return false;
     }
     if (this.entries.size >= this.maxPerController) {
       sink.error({ ptyId: input.ptyId, code: 'PTY_LIMIT_CONTROLLER', message: 'PTY_LIMIT_CONTROLLER' });
@@ -529,6 +528,30 @@ export class PtyManager {
   }
 
   async startCliSession(
+    input: {
+      sessionId: string;
+      cwd: string;
+      command: string[];
+      hookEnvName?: string | null;
+      resourceScopeId?: string;
+      cols?: number;
+      rows?: number;
+      ptyId?: string;
+    },
+    sink: PtySink,
+  ): Promise<{ success: boolean; ptyId?: string; error?: string }> {
+    const existingPending = this.pendingCliStarts.get(input.sessionId);
+    if (existingPending) return existingPending;
+    const pending = this.startCliSessionLocked(input, sink).finally(() => {
+      if (this.pendingCliStarts.get(input.sessionId) === pending) {
+        this.pendingCliStarts.delete(input.sessionId);
+      }
+    });
+    this.pendingCliStarts.set(input.sessionId, pending);
+    return pending;
+  }
+
+  private async startCliSessionLocked(
     input: {
       sessionId: string;
       cwd: string;

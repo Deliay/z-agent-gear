@@ -1215,17 +1215,20 @@ export function createSocketIOServer(
     // 原生 TUI 双轨入站事件（Issue #893）
     onEvent(socket, 'acp:suspend:result', async (payload: Record<string, unknown>) => {
       if (!authenticated) return;
-      await sessionCommandService.handleAcpSuspendResult(payload ?? {});
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleAcpSuspendResult(socket.data.controllerId, payload ?? {});
     });
 
     onEvent(socket, 'cli:start:result', async (payload: Record<string, unknown>) => {
       if (!authenticated) return;
-      await sessionCommandService.handleCliStartResult(payload ?? {});
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleCliStartResult(socket.data.controllerId, payload ?? {});
     });
 
     onEvent(socket, 'cli:stopped', async (payload: Record<string, unknown>) => {
       if (!authenticated) return;
-      await sessionCommandService.handleCliStopped(payload ?? {});
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleCliStopped(socket.data.controllerId, payload ?? {});
     });
 
     onEvent(socket, 'cli:hook:status', async (payload: Record<string, unknown>) => {

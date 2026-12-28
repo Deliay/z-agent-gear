@@ -215,7 +215,7 @@ export class CliHookStatusService {
       {
         _id: input.sessionId,
         protocolMode: 'PTY_CLI',
-        status: { $nin: ['ended'] },
+        status: { $in: ['connecting', 'creating'] },
       },
       {
         $set: {
@@ -253,7 +253,7 @@ export class CliHookStatusService {
       {
         _id: input.sessionId,
         protocolMode: 'PTY_CLI',
-        status: { $ne: 'ended' },
+        status: { $in: ['connecting', 'creating', 'idling', 'running'] },
       },
       {
         $set: {

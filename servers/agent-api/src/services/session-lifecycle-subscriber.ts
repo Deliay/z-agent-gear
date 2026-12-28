@@ -9,6 +9,7 @@ import { sessionQueueSteeringService } from './session-queue-steering.js';
 import { notificationStatusNotifier } from './notification/status-notifier.js';
 import { todoService } from './todo-service.js';
 import { Session } from '../models/session.js';
+import { terminalTakeoverService } from './terminal-takeover.js';
 
 const SESSION_STATUS_CHANNEL = 'session:status';
 
@@ -73,6 +74,17 @@ export class SessionLifecycleSubscriber {
         logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to enqueue session status notification');
       }
 
+      // 控制器离线/会话断连：释放活跃接管（只清理不恢复）
+      if (parsed.status === 'disconnected' || parsed.status === 'ended') {
+        try {
+          const s = (await Session.findById(parsed.sessionId).select('terminalTakeoverActive').lean()) as { terminalTakeoverActive?: unknown } | null;
+          if (s?.terminalTakeoverActive === true) {
+            await terminalTakeoverService.releaseForControllerOffline(parsed.sessionId);
+          }
+        } catch (err) {
+          logger.warn({ err, sessionId: parsed.sessionId }, 'takeover offline cleanup failed');
+        }
+      }
       // 轨道 B：cli_attention_request 待办创建/收敛旁路（异常不影响主链路）
       try {
         if (

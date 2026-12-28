@@ -303,7 +303,9 @@ export class TerminalTakeoverService {
     const cas = await Session.findOneAndUpdate(
       {
         _id: sessionId,
+        status: 'idling',
         terminalTakeoverActive: { $ne: true },
+        $or: [{ protocolMode: { $exists: false } }, { protocolMode: 'ACP' }],
       },
       {
         $set: {
@@ -729,9 +731,31 @@ export class TerminalTakeoverService {
     });
   }
 
+  private async publishForcedClose(
+    sessionId: string,
+    reason: string,
+  ): Promise<string | null> {
+    const session = (await Session.findById(sessionId).lean().catch(() => null)) as TakeoverSession | null;
+    if (!session || session.terminalTakeoverActive !== true) return null;
+    const ptyId = typeof session.terminalTakeoverPtyId === 'string' ? session.terminalTakeoverPtyId : null;
+    if (ptyId) {
+      await publish('session:command', {
+        type: 'pty:close',
+        sessionId,
+        controllerId: String(session.controllerId ?? ''),
+        ptyId,
+        launchMode: 'TUI_ATTACH',
+        reason,
+        ackIfMissing: true,
+      }).catch(() => undefined);
+    }
+    return ptyId;
+  }
+
   async releaseForSessionEnd(sessionId: string, reason = 'session_ended'): Promise<void> {
+    const ptyId = await this.publishForcedClose(sessionId, reason);
     await this.release(sessionId, {
-      ptyId: null,
+      ptyId,
       exitReason: reason,
       resume: false,
       writeNotice: false,
@@ -739,8 +763,9 @@ export class TerminalTakeoverService {
   }
 
   async releaseForControllerOffline(sessionId: string): Promise<void> {
+    const ptyId = await this.publishForcedClose(sessionId, 'controller_disconnected');
     await this.release(sessionId, {
-      ptyId: null,
+      ptyId,
       exitReason: 'controller_disconnected',
       resume: false,
       writeNotice: false,
@@ -748,8 +773,9 @@ export class TerminalTakeoverService {
   }
 
   async releaseForDelete(sessionId: string): Promise<void> {
+    const ptyId = await this.publishForcedClose(sessionId, 'session_ended');
     await this.release(sessionId, {
-      ptyId: null,
+      ptyId,
       exitReason: 'session_ended',
       resume: false,
       writeNotice: false,

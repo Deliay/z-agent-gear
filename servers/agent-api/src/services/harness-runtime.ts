@@ -147,21 +147,8 @@ export async function getHarnessRuntimeDefinition(
     dbFailed = true;
   }
   if (dbFailed && !BUILTIN_HARNESS_KEYS.includes(key as never)) {
-    // 单测未连接 Mongo 时的宽松回退（生产连接正常时不走此路径）
-    return {
-      key,
-      displayName: key,
-      protocolMode: 'ACP',
-      command: key,
-      args: [],
-      probeCommand: null,
-      tuiAttachCommand: [],
-      ptyCliCommand: [],
-      hookEnvName: null,
-      isPreset: false,
-      visibility: 'public',
-      visibleTenantIds: [],
-    };
+    // fail-closed：数据库不可用/未连接时绝不构造任意 key 的 public ACP 定义
+    return null;
   }
   if (!row) {
     if (BUILTIN_HARNESS_KEYS.includes(key as never)) {
