@@ -1,10 +1,14 @@
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
+import { execFileSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { gql as controlPlaneGql, CONTROLLER_API_URL, waitFor, mongoDb, redis } from '../support/control-plane.js';
 import { createFrontUser, agentApiBaseUrl } from '../support/front-users.js';
 import { adminGql, ensureAdminLogin } from '../admin-api/helpers.js';
 
 export { createFrontUser, waitFor, mongoDb, redis, adminGql, ensureAdminLogin, agentApiBaseUrl };
+export { createTeamWorkspace, setTenantMemberRole } from '../support/control-plane.js';
 
 function trackTokens(value: unknown): void {
   if (!value || typeof value !== 'object') return;
@@ -35,6 +39,7 @@ export async function gql<T = any>(
 
 export interface NativeTuiFakeControllerOptions {
   hostname?: string;
+  headers?: Record<string, string>;
   ptyAvailable?: boolean;
   ptyFeatures?: { tuiAttach: boolean; ptyCliHook: boolean } | null;
   omitPtyFeatures?: boolean;
@@ -57,6 +62,7 @@ export interface NativeTuiFakeController {
   client: ClientSocket;
   events: Array<{ name: string; payload: any; at: number }>;
   received: Record<string, any[]>;
+  sent: Record<string, any[]>;
   emitHookStatus(payload: Record<string, unknown>): void;
   emitPtyExit(ptyId: string, payload?: Record<string, unknown>): void;
   setPtyFeatures(features: { tuiAttach: boolean; ptyCliHook: boolean } | null): void;
@@ -73,6 +79,7 @@ export async function createNativeTuiFakeController(
     CREATE_KEY,
     { input: { name: `ntui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, type: 'local' } },
     token,
+    opts.headers,
   );
   if (keyRes.errors?.length) throw new Error(keyRes.errors[0]!.message);
   const rawKey = keyRes.data!.createControllerKey.rawKey;
@@ -82,9 +89,14 @@ export async function createNativeTuiFakeController(
   const client = SocketIOClient(CONTROLLER_API_URL, { transports: ['websocket'], reconnection: false, forceNew: true });
   const events: Array<{ name: string; payload: any; at: number }> = [];
   const received: Record<string, any[]> = {};
+  const sent: Record<string, any[]> = {};
   const record = (name: string) => (payload: any) => {
     events.push({ name, payload, at: Date.now() });
     (received[name] ??= []).push(payload);
+  };
+  const emit = (name: string, payload: any) => {
+    (sent[name] ??= []).push(payload);
+    client.emit(name, payload);
   };
   client.onAny((name: string, payload: any) => record(name)(payload));
   const ptyExitHandlers = new Set<() => void>();
@@ -101,35 +113,38 @@ export async function createNativeTuiFakeController(
     ptyAvailable: opts.ptyAvailable !== false,
   };
   if (!opts.omitPtyFeatures) payload.ptyFeatures = ptyFeatures;
-  client.emit('register', payload);
+  emit('register', payload);
   const { controllerId } = await registered;
 
   let externalSeq = 0;
   client.on('acp:start', async (p: any) => {
     if (opts.autoAckStart === false) return;
-    client.emit('acp:start:result', {
+    emit('acp:start:result', {
       requestId: p.requestId, sessionId: p.sessionId, success: true,
       externalSessionId: `ext_${Date.now()}_${++externalSeq}`,
     });
   });
   client.on('acp:resume', async (p: any) => {
     if (opts.autoAckStart === false) return;
-    client.emit('acp:resume:result', { requestId: p.requestId, sessionId: p.sessionId, success: true });
+    emit('acp:resume:result', { requestId: p.requestId, sessionId: p.sessionId, success: true });
   });
   client.on('acp:suspend', async (p: any) => {
-    client.emit('acp:suspend:result', {
+    emit('acp:suspend:result', {
       requestId: p.requestId, sessionId: p.sessionId,
       ...(opts.failSuspend ? { success: false, error: 'spawn cleanup timeout' } : { success: true }),
     });
   });
   client.on('harness:specs', (p: any) => {
-    client.emit('harness:specs:result', { requestId: p.requestId, applied: true, count: Array.isArray(p.specs) ? p.specs.length : 0 });
+    emit('harness:specs:result', { requestId: p.requestId, applied: true, count: Array.isArray(p.specs) ? p.specs.length : 0 });
   });
   client.on('acp:check', (p: any) => {
-    client.emit('acp:check:result', { requestId: p.requestId, servers: [
+    emit('acp:check:result', { requestId: p.requestId, servers: [
       { type: 'opencode', available: true, version: '1.0.0' },
       ...(Array.isArray(received['harness:specs']?.at(-1)?.specs) ? received['harness:specs']!.at(-1).specs.map((s: any) => ({ type: s.key, available: true, version: '1.0.0' })) : []),
     ] });
+  });
+  client.on('acp:stop', (p: any) => {
+    emit('acp:stopped', { sessionId: p?.sessionId, reason: p?.reason ?? 'user_close' });
   });
   const activePty = new Map<string, { ptyId: string; sessionId: string; cwd: string; launchMode?: string }>();
   client.on('cli:start', async (p: any) => {
@@ -137,18 +152,18 @@ export async function createNativeTuiFakeController(
     const delay = opts.cliStartDelayMs ?? 20;
     await new Promise((r) => setTimeout(r, delay));
     if (opts.cliStartError) {
-      client.emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: false, error: opts.cliStartError });
+      emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: false, error: opts.cliStartError });
       return;
     }
     const ptyId = `${p.sessionId}:${crypto.randomUUID()}`;
     trackRedisKey(`pty:bind:${ptyId}`);
     activePty.set(ptyId, { ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: 'PTY_CLI' });
-    client.emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: true, ptyId, cwd: p.cwd });
+    emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: true, ptyId, cwd: p.cwd });
   });
   client.on('cli:stop', async (p: any) => {
     const stoppedPtyId = p.ptyId ?? null;
     if (stoppedPtyId) activePty.delete(stoppedPtyId);
-    client.emit('cli:stopped', {
+    emit('cli:stopped', {
       sessionId: p.sessionId,
       ...(typeof p.requestId === 'string' ? { requestId: p.requestId } : {}),
       ptyId: stoppedPtyId,
@@ -164,12 +179,12 @@ export async function createNativeTuiFakeController(
     void p;
     activePty.set(p.ptyId, { ptyId: p.ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: p.launchMode });
     const attached = p.launchMode === 'PTY_CLI' || p.attach === true;
-    client.emit('pty:started', {
+    emit('pty:started', {
       ptyId: p.ptyId, shell: p.launchMode === 'PTY_CLI' ? 'fake-cli' : '/bin/bash', cwd: p.cwd, cols: p.cols ?? 80, rows: p.rows ?? 24,
       ...(p.launchMode ? { launchMode: p.launchMode, attached } : {}),
       ...(replayBytes ? { replayBytes: replayBytes.length } : {}),
     });
-    if (attached && replayBytes.length > 0) client.emit('pty:data', { ptyId: p.ptyId, data: replayBytes.toString('base64') });
+    if (attached && replayBytes.length > 0) emit('pty:data', { ptyId: p.ptyId, data: replayBytes.toString('base64') });
   });
   let replayBytes = Buffer.from('replay\r\n');
   client.on('pty:data', (p: any) => {
@@ -179,30 +194,30 @@ export async function createNativeTuiFakeController(
     const entry = activePty.get(p.ptyId);
     if (!entry) {
       if (p.launchMode === 'TUI_ATTACH' && p.ackIfMissing === true) {
-        client.emit('pty:exit', { ptyId: p.ptyId, launchMode: 'TUI_ATTACH', exitCode: null, signal: null, reason: 'takeover_cancelled' });
+        emit('pty:exit', { ptyId: p.ptyId, launchMode: 'TUI_ATTACH', exitCode: null, signal: null, reason: 'takeover_cancelled' });
       }
       return;
     }
     if (opts.neverAckCliExit) {
-      ptyExitHandlers.add(() => client.emit('pty:exit', { ptyId: p.ptyId, launchMode: entry.launchMode ?? p.launchMode, exitCode: 0, signal: null, reason: 'user_close' }));
+      ptyExitHandlers.add(() => emit('pty:exit', { ptyId: p.ptyId, launchMode: entry.launchMode ?? p.launchMode, exitCode: 0, signal: null, reason: 'user_close' }));
       return;
     }
     await new Promise((r) => setTimeout(r, opts.cliExitDelayMs ?? 10));
     activePty.delete(p.ptyId);
-    client.emit('pty:exit', { ptyId: p.ptyId, launchMode: entry.launchMode ?? p.launchMode, exitCode: 0, signal: null, reason: p.reason ?? 'user_close' });
+    emit('pty:exit', { ptyId: p.ptyId, launchMode: entry.launchMode ?? p.launchMode, exitCode: 0, signal: null, reason: p.reason ?? 'user_close' });
   });
   client.on('pty:resize', (p: any) => record('pty:resize-forwarded')(p));
 
   return {
-    controllerId, keyId, rawKey, client, events, received,
-    emitHookStatus(payload) { client.emit('cli:hook:status', payload); },
+    controllerId, keyId, rawKey, client, events, received, sent,
+    emitHookStatus(payload) { emit('cli:hook:status', payload); },
     emitPtyExit(ptyId, extra = {}) {
       const entry = activePty.get(ptyId);
-      client.emit('pty:exit', { ptyId, launchMode: entry?.launchMode ?? 'TUI_ATTACH', exitCode: 0, signal: null, reason: 'cli_exit', ...extra });
+      emit('pty:exit', { ptyId, launchMode: entry?.launchMode ?? 'TUI_ATTACH', exitCode: 0, signal: null, reason: 'cli_exit', ...extra });
     },
     setPtyFeatures(next) {
       ptyFeatures = next;
-      client.emit('register', {
+      emit('register', {
         key: rawKey, hostname: opts.hostname ?? 'ntui', version: opts.version ?? '2.32.0',
         ptyAvailable: opts.ptyAvailable !== false,
         ...(next ? { ptyFeatures: next } : {}),
@@ -380,6 +395,7 @@ export async function createNativeTuiFakeControllerWithWorkspace(
     `mutation($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id path } }`,
     { input: { controllerId: fake.controllerId, path: `/tmp/ntui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` } },
     token,
+    opts.headers,
   );
   if (ws.errors?.length) { fake.stop(); throw new Error(ws.errors[0]!.message); }
   createdTracker.workspaceIds.push(ws.data!.createWorkspace.id);
@@ -433,6 +449,7 @@ export async function cleanupNativeTui(): Promise<void> {
         await db.collection('acpmessages').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
         await db.collection('todoitems').deleteMany({ 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(id) });
         await db.collection('sessionqueuedprompts').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
+        await db.collection('sessioncheckpoints').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
         await db.collection('notificationoutbox').deleteMany({
           $or: [
             { 'payload.data.sessionId': id },
@@ -539,6 +556,7 @@ export async function createIdleAcpSession(input: {
   workspaceId: string;
   harnessKey?: string;
   title?: string;
+  headers?: Record<string, string>;
 }): Promise<{ sessionId: string }> {
   const res = await gql<any>(
     `mutation($input: CreateSessionInput!) { createSession(input: $input) { session { id status protocolMode externalSessionId } } }`,
@@ -547,12 +565,13 @@ export async function createIdleAcpSession(input: {
       workingDirectoryId: input.workspaceId, ...(input.title ? { title: input.title } : {}),
     } },
     input.token,
+    input.headers,
   );
   if (res.errors?.length) throw new Error(res.errors[0]!.message);
   const sessionId = res.data!.createSession.session.id as string;
   trackSession(sessionId);
   await waitFor(async () => {
-    const r = await gql<any>(`query($id: ID!) { session(id: $id) { id status externalSessionId } }`, { id: sessionId }, input.token);
+    const r = await gql<any>(`query($id: ID!) { session(id: $id) { id status externalSessionId } }`, { id: sessionId }, input.token, input.headers);
     return r.data?.session?.status === 'idling' ? r.data.session : null;
   }, 15000, `session ${sessionId} idling`);
   return { sessionId };
@@ -564,18 +583,20 @@ export async function createPtyCliSession(input: {
   workspaceId: string;
   harnessKey: string;
   waitIdling?: boolean;
+  headers?: Record<string, string>;
 }): Promise<{ sessionId: string }> {
   const res = await gql<any>(
     `mutation($input: CreateSessionInput!) { createSession(input: $input) { session { id status protocolMode } } }`,
     { input: { controllerId: input.controllerId, acpServerType: input.harnessKey, workingDirectoryId: input.workspaceId } },
     input.token,
+    input.headers,
   );
   if (res.errors?.length) throw new Error(res.errors[0]!.message);
   const sessionId = res.data!.createSession.session.id as string;
   trackSession(sessionId);
   if (input.waitIdling !== false) {
     await waitFor(async () => {
-      const r = await gql<any>(`query($id: ID!) { session(id: $id) { id status protocolMode } }`, { id: sessionId }, input.token);
+      const r = await gql<any>(`query($id: ID!) { session(id: $id) { id status protocolMode } }`, { id: sessionId }, input.token, input.headers);
       return r.data?.session?.status === 'idling' ? r.data.session : null;
     }, 15000, `pty cli session ${sessionId} idling`);
   }
@@ -626,4 +647,37 @@ export async function createFreshUser(prefix = 'ntui'): Promise<Awaited<ReturnTy
   const user = await createFrontUser(`${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 20));
   createdTracker.userIds.push(user.userId);
   return user;
+}
+
+
+export interface ControllerApiLogEntry {
+  resourceName?: string;
+  isError?: boolean;
+  content: string;
+  parsed?: Record<string, any>;
+}
+
+/** 仓库根目录（与调用 cwd 无关；Aspire CLI 需在 AppHost 所在仓库根扫描）。 */
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+
+/** 读取当前 Aspire controller-api 进程真实日志（CLI backchannel 聚合），用于 API-NTUI27 真实链路 warn 断言。 */
+export async function controllerApiLogs(): Promise<ControllerApiLogEntry[]> {
+  const raw = execFileSync('aspire', ['logs', 'controller-api', '--format', 'json'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const start = raw.indexOf('{');
+  if (start < 0) return [];
+  const body = JSON.parse(raw.slice(start)) as { logs?: Array<{ resourceName?: string; content?: string; isError?: boolean }> };
+  return (body.logs ?? []).map((entry) => {
+    const content = String(entry.content ?? '');
+    let parsed: Record<string, any> | undefined;
+    try {
+      const trimmed = content.trim();
+      if (trimmed.startsWith('{')) parsed = JSON.parse(trimmed) as Record<string, any>;
+    } catch { /* non-json line */ }
+    return { resourceName: entry.resourceName, isError: entry.isError, content, parsed };
+  });
 }

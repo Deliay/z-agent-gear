@@ -83,29 +83,44 @@ describe('cli-hook-status-service', () => {
     );
     expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ protocolMode: 'PTY_CLI', requiresAction: true, cliAttentionEdge: 'entered' }));
   });
-  it('拒绝控制器不匹配/非 PTY_CLI/错误 pty/旧 seq/能力缺失/ended', async () => {
-    const cases: Array<[Record<string, unknown> | null, string, string, Record<string, unknown>?]> = [
-      [baseSession, 'c2', 's1:p'],
-      [{ ...baseSession, protocolMode: 'ACP' }, 'c1', 's1:p'],
-      [{ ...baseSession, activePtyId: 'other' }, 'c1', 's1:p'],
-      [{ ...baseSession, cliAttentionSeq: 5 }, 'c1', 's1:p'],
-      [{ ...baseSession, status: 'ended' }, 'c1', 's1:p'],
-      [baseSession, 'c1', 's1:p', { ptyAvailable: false }],
+  it('拒绝控制器不匹配/非 PTY_CLI/错误 pty/旧 seq/能力缺失/ended 逐分支 reason，且不泄露原文', async () => {
+    const cases: Array<[Record<string, unknown> | null, string, string, Record<string, unknown> | undefined, string]> = [
+      [baseSession, 'c2', 's1:p', undefined, 'controller_mismatch'],
+      [{ ...baseSession, protocolMode: 'ACP' }, 'c1', 's1:p', undefined, 'protocol_not_pty_cli'],
+      [{ ...baseSession, activePtyId: 'other' }, 'c1', 's1:p', undefined, 'pty_mismatch'],
+      [{ ...baseSession, cliAttentionSeq: 5 }, 'c1', 's1:p', undefined, 'stale_seq'],
+      [{ ...baseSession, status: 'ended' }, 'c1', 's1:p', undefined, 'ended'],
+      [baseSession, 'c1', 's1:p', { ptyAvailable: false }, 'capability_missing'],
     ];
-    for (const [session, cid, ptyId, ctrl] of cases) {
+    for (const [session, cid, ptyId, ctrl, expectedReason] of cases) {
+      h.warn.mockClear();
       h.session.findById.mockReturnValue(lean(session));
       if (ctrl) h.controller.findById.mockReturnValue(lean(ctrl));
       else h.controller.findById.mockReturnValue(lean({ ptyAvailable: true, ptyFeatures: { ptyCliHook: true } }));
-      const r = await cliHookStatusService.handleStatus(cid, { sessionId: 's1', ptyId, status: 'running', seq: 1 });
-      expect(r.accepted).toBe(false);
+      const r = await cliHookStatusService.handleStatus(cid, { sessionId: 's1', ptyId, status: 'running', seq: 1, message: 'SECRET_BODY', token: 'BEARER_SECRET' } as never);
+      expect(r).toMatchObject({ accepted: false, reason: expectedReason });
+      expect(h.publish).not.toHaveBeenCalled();
+      expect(h.warn).toHaveBeenCalledTimes(1);
+      const meta = h.warn.mock.calls[0]![0] as Record<string, unknown>;
+      expect(meta.reason).toBe(expectedReason);
+      expect(JSON.stringify(h.warn.mock.calls)).not.toContain('SECRET_BODY');
+      expect(JSON.stringify(h.warn.mock.calls)).not.toContain('BEARER_SECRET');
+      expect(JSON.stringify(h.warn.mock.calls)).not.toContain('running');
     }
-    expect(h.warn).toHaveBeenCalled();
-    for (const call of h.warn.mock.calls) {
-      const meta = call[0] as Record<string, unknown>;
-      expect(meta.reason).toEqual(expect.any(String));
-      expect(JSON.stringify(call)).not.toContain('running');
-      expect(JSON.stringify(call)).not.toContain('token');
-    }
+  });
+
+  it('共享 fixture cliHookStatus 非法派生向量逐分支拒绝（busy/负 seq/旧 pty/旧 seq）', async () => {
+    const fixtureSession = { ...baseSession, activePtyId: fixture.cliHookStatus.running.ptyId, cliAttentionSeq: fixture.cliHookStatus.idle.seq };
+    h.session.findById.mockReturnValue(lean(fixtureSession));
+    const badStatus = await cliHookStatusService.handleStatus('c1', { ...fixture.cliHookStatus.running, status: 'busy' as never });
+    expect(badStatus).toEqual({ accepted: false, reason: 'invalid_status' });
+    const badSeq = await cliHookStatusService.handleStatus('c1', { ...fixture.cliHookStatus.running, seq: -1 });
+    expect(badSeq).toEqual({ accepted: false, reason: 'invalid_seq' });
+    const wrongPty = await cliHookStatusService.handleStatus('c1', { ...fixture.cliHookStatus.running, ptyId: 'session_1:other' });
+    expect(wrongPty).toEqual({ accepted: false, reason: 'pty_mismatch' });
+    const stale = await cliHookStatusService.handleStatus('c1', { ...fixture.cliHookStatus.idle });
+    expect(stale).toEqual({ accepted: false, reason: 'stale_seq' });
+    expect(h.publish).not.toHaveBeenCalled();
   });
   it('同态重复只更新最大 seq，不发布事件；message 清洗截断 ≤500', async () => {
     h.session.findById.mockReturnValue(lean({ ...baseSession, status: 'running', cliAttentionActive: true, cliAttentionMessage: 'x', cliAttentionSeq: 1 }));

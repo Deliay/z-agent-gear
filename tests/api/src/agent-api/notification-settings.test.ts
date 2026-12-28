@@ -30,7 +30,6 @@ import {
   getTestRedis,
   closeTestRedis,
   findTodoByRequestId,
-  findSessionDoc,
   createTeamTenantWorkspace,
   seedReview,
   seedSessionInteraction,
@@ -94,6 +93,7 @@ const ALL_CATEGORIES = [
   'SESSION_DISCONNECTED',
   'SESSION_REVIEW_REQUESTED',
   'AUTOMATION_FAILED',
+  'CLI_ATTENTION_REQUEST',
 ];
 
 function validInput(overrides: Record<string, unknown> = {}) {
@@ -145,10 +145,10 @@ describe.skipIf(!HAS_ENV)('通知偏好与抑制（API-NT20~28）', () => {
     await connection.connection.db!.collection('webhookendpoints').deleteMany({});
   });
 
-  it('API-NT20: 无任何文档时返回 10 类全开 + 默认免打扰/抑制，且不落库', async () => {
+  it('API-NT20: 无任何文档时返回 11 类全开 + 默认免打扰/抑制，且不落库', async () => {
     const settings = await gql<{ notificationSettings: Record<string, any> }>(SETTINGS, undefined, token);
     const preferences = settings.notificationSettings.preferences;
-    expect(preferences.categories).toHaveLength(10);
+    expect(preferences.categories).toHaveLength(11);
     expect(preferences.categories.map((entry: any) => entry.category)).toEqual(ALL_CATEGORIES);
     expect(preferences.categories.every((entry: any) => entry.enabled)).toBe(true);
     expect(preferences.quietHours).toEqual({
@@ -166,9 +166,9 @@ describe.skipIf(!HAS_ENV)('通知偏好与抑制（API-NT20~28）', () => {
   });
 
 
-  it('API-AUTO-32: 9 类历史偏好读侧自动补齐 AUTOMATION_FAILED；9 类更新拒绝、10 类更新成功', async () => {
+  it('API-AUTO-32: 9 类历史偏好读侧自动补齐 AUTOMATION_FAILED + CLI_ATTENTION_REQUEST；9 类更新拒绝、11 类更新成功', async () => {
     const connection = await connectDb();
-    const historical = ALL_CATEGORIES.filter((category) => category !== 'AUTOMATION_FAILED');
+    const historical = ALL_CATEGORIES.filter((category) => category !== 'AUTOMATION_FAILED' && category !== 'CLI_ATTENTION_REQUEST');
     await connection.connection.db!.collection('notificationpreferences').insertOne({
       userId: oid(userId),
       tenantId: oid(tenantId),
@@ -180,8 +180,9 @@ describe.skipIf(!HAS_ENV)('通知偏好与抑制（API-NT20~28）', () => {
     } as never);
     const settings = await gql<{ notificationSettings: Record<string, any> }>(SETTINGS, undefined, token);
     const categories = settings.notificationSettings.preferences.categories;
-    expect(categories).toHaveLength(10);
+    expect(categories).toHaveLength(11);
     expect(categories).toContainEqual({ category: 'AUTOMATION_FAILED', enabled: true });
+    expect(categories).toContainEqual({ category: 'CLI_ATTENTION_REQUEST', enabled: true });
 
     await expectCode(
       gql(
@@ -200,7 +201,7 @@ describe.skipIf(!HAS_ENV)('通知偏好与抑制（API-NT20~28）', () => {
       { input: validInput() },
       token,
     );
-    expect(updated.updateNotificationPreferences.categories).toHaveLength(10);
+    expect(updated.updateNotificationPreferences.categories).toHaveLength(11);
   });
 
   it('API-NT21: 校验矩阵（HH:mm / IANA / delay 范围 / 分类全量且不重复）', async () => {
@@ -736,7 +737,7 @@ describe.skipIf(!HAS_ENV)('通知偏好与抑制（API-NT20~28）', () => {
     await waitFor(async () => ((await getPresenceKey(userId)).sse === 0 ? true : null), 10_000);
   });
 
-  it('API-NT28: 站内 SSE 零回归——正常投递 / 渠道全失败 / 10 类全关三组变体', async () => {
+  it('API-NT28: 站内 SSE 零回归——正常投递 / 渠道全失败 / 11 类全关三组变体', async () => {
     const triggerPermission = (controller: Awaited<ReturnType<typeof createFreshController>>, sessionId: string, requestId: string) => {
       controller.client.emit('acp:permission', {
         requestId,
@@ -839,7 +840,7 @@ describe.skipIf(!HAS_ENV)('通知偏好与抑制（API-NT20~28）', () => {
         const failTodo = await waitFor(() => findTodoByRequestId(userId, failPermId), 20_000);
         expect(failTodo.type).toBe('permission_request');
 
-        // ③ 10 类全关：外部渠道 SKIPPED，站内 SSE 完全不受影响
+        // ③ 11 类全关：外部渠道 SKIPPED，站内 SSE 完全不受影响
         await gql(UPDATE, {
           input: validInput({ categories: ALL_CATEGORIES.map((category) => ({ category, enabled: false })) }),
         }, token);

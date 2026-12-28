@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PtyManager, type PtyModule, type PtyProcess, type PtySink } from './pty-manager.js';
 import { createTestLogger } from './observability/testing.js';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
 
 function fakePty(pid = 2000): PtyProcess & { emitExit(code: number): void; emitData(d: string): void } {
   const exitListeners: Array<(e: { exitCode: number; signal?: number | string }) => void> = [];
@@ -46,15 +49,16 @@ describe('PtyManager 原生 TUI 双轨', () => {
     });
     await manager.probeAvailability();
     const s1 = sink();
+    const cliStart = { ...fixture.cliStart.command, sessionId: 's' };
     const [r1, r2] = await Promise.all([
-      manager.startCliSession({ sessionId: 's', cwd: '/repo', command: ['fake-cli', '--cwd=/repo'], hookEnvName: 'MY_HOOK' }, s1),
-      manager.startCliSession({ sessionId: 's', cwd: '/repo', command: ['fake-cli', '--cwd=/repo'], hookEnvName: 'MY_HOOK' }, s1),
+      manager.startCliSession({ sessionId: cliStart.sessionId, cwd: cliStart.cwd, command: cliStart.command, hookEnvName: cliStart.hookEnvName }, s1),
+      manager.startCliSession({ sessionId: cliStart.sessionId, cwd: cliStart.cwd, command: cliStart.command, hookEnvName: cliStart.hookEnvName }, s1),
     ]);
     expect(r1).toEqual(r2);
     expect(module.spawn).toHaveBeenCalledTimes(1);
     const spawnEnv = vi.mocked(module.spawn).mock.calls[0]![2].env;
     expect(spawnEnv.ZAG_HOOK_ENDPOINT).toBeTruthy();
-    expect(spawnEnv.MY_HOOK).toBe('http://127.0.0.1:1/x');
+    expect(spawnEnv[cliStart.hookEnvName!]).toBe('http://127.0.0.1:1/x');
     expect(spawnEnv.ZAG_HOOK_TOKEN).toBe('tok');
     proc.emitData('history\r\n');
     const s2 = sink();

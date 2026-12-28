@@ -1,9 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import mongoose from 'mongoose';
+const fixture = JSON.parse(
+  readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'),
+) as {
+  sessionTakeover: {
+    ptyStarted: Record<string, unknown>;
+    ptyExit: Record<string, unknown>;
+    ptyError: Record<string, unknown>;
+  };
+};
 
 const h = vi.hoisted(() => ({
   session: { findOne: vi.fn(), findById: vi.fn(), findOneAndUpdate: vi.fn(), updateOne: vi.fn(), find: vi.fn() },
   controller: { findOne: vi.fn(), findById: vi.fn() },
+  workingDirectory: { exists: vi.fn(), find: vi.fn() },
+  cloudHost: { findOne: vi.fn() },
+  workgroup: { findOne: vi.fn() },
+  workgroupMember: { findOne: vi.fn() },
+  legacyFindOneWorkingDirectory: vi.fn(),
   redis: { set: vi.fn(), get: vi.fn(), del: vi.fn(), ttl: vi.fn() },
   publish: vi.fn(),
   getTui: vi.fn(),
@@ -14,6 +30,11 @@ const h = vi.hoisted(() => ({
 vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ info: vi.fn(), warn: h.warn, error: vi.fn(), debug: vi.fn() }) } }));
 vi.mock('../models/session.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/session.js')>()), Session: h.session }));
 vi.mock('../models/controller.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/controller.js')>()), Controller: h.controller }));
+vi.mock('../models/working-directory.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/working-directory.js')>()), WorkingDirectory: h.workingDirectory }));
+vi.mock('../models/cloud-host.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/cloud-host.js')>()), CloudHost: h.cloudHost }));
+vi.mock('../models/workgroup.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/workgroup.js')>()), Workgroup: h.workgroup }));
+vi.mock('../models/workgroup-member.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/workgroup-member.js')>()), WorkgroupMember: h.workgroupMember }));
+vi.mock('./working-directory-compat.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./working-directory-compat.js')>()), legacyFindOneWorkingDirectory: h.legacyFindOneWorkingDirectory }));
 vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
 vi.mock('./harness-runtime.js', () => ({ getTuiAttachCommand: h.getTui, getHarnessRuntimeDefinition: vi.fn(async () => null) }));
@@ -43,6 +64,10 @@ const SESSION = {
 function lean(v: unknown) {
   const result = { lean: vi.fn(async () => v), select: vi.fn(() => ({ lean: vi.fn(async () => v) })) };
   return result;
+}
+
+function selectDoc(v: unknown) {
+  return { select: vi.fn(() => ({ lean: vi.fn(async () => v) })) };
 }
 
 describe('terminal-takeover 服务（轨道 A）', () => {
@@ -270,12 +295,6 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     ['云容器离线', () => { h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'cloud', status: 'offline', ptyAvailable: true, ptyFeatures: { tuiAttach: true } })); }, 'session takeover is not available', false],
     ['非归属用户', () => { h.session.findOne.mockReturnValue(lean(null)); }, 'Session not found', false],
     ['全局只读工作区上下文', () => {}, 'global workspace is read-only', true],
-    ['只读：工作目录缺失（assertSessionWritable 统一 session is ended）', () => { vi.mocked(sessionService.assertSessionWritable).mockRejectedValue(new Error('session is ended')); }, 'session is ended', false],
-    ['只读：控制器缺失（assertSessionWritable 统一 session is ended）', () => { vi.mocked(sessionService.assertSessionWritable).mockRejectedValue(new Error('session is ended')); }, 'session is ended', false],
-    ['只读：云容器终态（assertSessionWritable 统一 session is ended）', () => { vi.mocked(sessionService.assertSessionWritable).mockRejectedValue(new Error('session is ended')); }, 'session is ended', false],
-    ['只读：工作组成员会话销毁（assertSessionWritable 统一 session is ended）', () => { vi.mocked(sessionService.assertSessionWritable).mockRejectedValue(new Error('session is ended')); }, 'session is ended', false],
-    ['只读：工作组成员 FAILED（assertSessionWritable 统一 session is ended）', () => { vi.mocked(sessionService.assertSessionWritable).mockRejectedValue(new Error('session is ended')); }, 'session is ended', false],
-    ['只读：工作组归档（assertSessionWritable 统一 session is ended）', () => { vi.mocked(sessionService.assertSessionWritable).mockRejectedValue(new Error('session is ended')); }, 'session is ended', false],
     ['tuiAttachCommand 元字符', () => { h.getTui.mockResolvedValue(['node', 'x;y']); }, 'command contains shell metacharacters', false],
     ['tuiAttachCommand 解释器', () => { h.getTui.mockResolvedValue(['bash', '-c', 'echo hi']); }, 'shell interpreter invocation is not allowed', false],
     ['tuiAttachCommand 未知占位符', () => { h.getTui.mockResolvedValue(['node', '{{shell}}']); }, 'invalid placeholder in tui attach command', false],
@@ -294,6 +313,118 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     expect(h.publish).not.toHaveBeenCalled();
     expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
     expect(h.issuePtyToken).not.toHaveBeenCalled();
+    expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['工作目录缺失', 'WORKSPACE_MISSING', () => {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'idling', controllerWorkspaceId: 'wd-missing', workingDirectoryId: 'wd-missing' }));
+      h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
+      h.workingDirectory.exists.mockResolvedValue(null);
+      h.legacyFindOneWorkingDirectory.mockResolvedValue(null);
+    }],
+    ['控制器缺失', 'CONTROLLER_MISSING', () => {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'idling' }));
+      h.controller.findOne.mockReturnValue(lean(null));
+    }],
+    ['云容器终态', 'CLOUD_HOST_DESTROYED', () => {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'idling' }));
+      h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'cloud', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
+      h.cloudHost.findOne.mockReturnValue(lean({ status: 'STOPPED', deletedAt: null }));
+    }],
+    ['工作组成员会话销毁', 'WORKGROUP_MEMBER_DESTROYED', () => {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'idling', workgroupInstanceId: 'wg-1', workgroupMemberId: 'member-1' }));
+      h.workgroup.findOne.mockReturnValue(selectDoc({ status: 'ACTIVE', deletedAt: null }));
+      h.workgroupMember.findOne.mockReturnValue(selectDoc({ state: 'DESTROYED', sessionId: 'sess-1' }));
+      h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
+      h.workingDirectory.exists.mockResolvedValue({ _id: 'wd-1' });
+    }],
+    ['工作组成员 FAILED', 'WORKGROUP_MEMBER_FAILED', () => {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'idling', workgroupInstanceId: 'wg-1', workgroupMemberId: 'member-1' }));
+      h.workgroup.findOne.mockReturnValue(selectDoc({ status: 'ACTIVE', deletedAt: null }));
+      h.workgroupMember.findOne.mockReturnValue(selectDoc({ state: 'FAILED', sessionId: 'sess-1' }));
+      h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
+      h.workingDirectory.exists.mockResolvedValue({ _id: 'wd-1' });
+    }],
+    ['工作组归档', 'WORKGROUP_ARCHIVED', () => {
+      h.session.findOne.mockReturnValue(lean({ ...SESSION, status: 'idling', workgroupInstanceId: 'wg-1', workgroupMemberId: 'member-1' }));
+      h.workgroup.findOne.mockReturnValue(selectDoc({ status: 'ARCHIVED', deletedAt: new Date() }));
+      h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
+    }],
+  ])('真实只读六场景：%s 分别经 resolveSessionReadOnlyReason + assertSessionWritable + begin 拒绝且零副作用', async (_name, expectedReason, setup) => {
+    vi.mocked(sessionService.assertSessionWritable).mockRestore();
+    vi.mocked(sessionService.resolveSessionReadOnlyReason).mockRestore();
+    setup();
+    await expect(
+      sessionService.resolveSessionReadOnlyReason(
+        {
+          ...SESSION,
+          _id: 'sess-1',
+          status: 'idling',
+          controllerWorkspaceId: 'wd-1',
+          workingDirectoryId: 'wd-1',
+          ...(expectedReason.startsWith('WORKGROUP_')
+            ? { workgroupInstanceId: 'wg-1', workgroupMemberId: 'member-1' }
+            : {}),
+        },
+        'u1',
+      ),
+    ).resolves.toBe(expectedReason);
+    await expect(sessionService.assertSessionWritable('sess-1', 'u1')).rejects.toThrow('session is ended');
+    await expect(terminalTakeoverService.begin('sess-1', 'u1')).rejects.toThrow('session is ended');
+    expect(h.redis.set).not.toHaveBeenCalled();
+    expect(h.redis.del).not.toHaveBeenCalled();
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(h.session.updateOne).not.toHaveBeenCalled();
+    expect(h.issuePtyToken).not.toHaveBeenCalled();
+    expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('共享 fixture sessionTakeover ptyExit/ptyError 合法消费与错 ptyId 非法向量零副作用', async () => {
+    const activeDoc = {
+      ...SESSION,
+      status: 'idling',
+      terminalTakeoverActive: true,
+      terminalTakeoverPtyId: fixture.sessionTakeover.ptyExit.ptyId,
+    };
+    h.session.findById.mockReturnValue(lean(activeDoc));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...activeDoc, terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
+    await terminalTakeoverService.handleTakeoverEvent(fixture.sessionTakeover.ptyExit as never);
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(h.redis.del).toHaveBeenCalledWith(`session:takeover:${String(fixture.sessionTakeover.ptyExit.sessionId)}`);
+    expect(sessionService.resumeForTakeover).toHaveBeenCalledTimes(1);
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+    // 非法：错 ptyId（由 fixture 派生）不得释放/恢复/Notice
+    vi.clearAllMocks();
+    h.session.findById.mockReturnValue(lean(activeDoc));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...activeDoc, terminalTakeoverActive: false }));
+    await terminalTakeoverService.handleTakeoverEvent({
+      ...fixture.sessionTakeover.ptyError,
+      ptyId: `${String(fixture.sessionTakeover.ptyExit.ptyId)}:wrong`,
+    } as never);
+    expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(h.redis.del).not.toHaveBeenCalled();
+    expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('真实只读端 active 接管 end 清理允许（readOnly 工作区上下文下 CAS 不被全局只读拦截）且不恢复/不写 Notice', async () => {
+    const takeoverDoc = { ...SESSION, status: 'idling', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' };
+    h.session.findOne.mockReturnValue(lean(takeoverDoc));
+    h.session.findById.mockReturnValue(lean(takeoverDoc));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...takeoverDoc, terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
+    h.controller.findOne.mockReturnValue(lean(null));
+    h.resolveWorkspace.mockResolvedValue({ id: 'w1', tenantId: 't1', type: 'global', role: 'developer', readOnly: true, globalWorkspaceId: 'w1' } as never);
+    await expect(
+      runWithWorkspace({ id: 'w1', tenantId: 't1', type: 'global', role: 'developer', readOnly: true, globalWorkspaceId: 'w1' }, () =>
+        terminalTakeoverService.release('sess-1', { ptyId: 'sess-1:p', exitReason: 'read_only', resume: true, writeNotice: true }),
+      ),
+    ).resolves.toMatchObject({ released: true, resumed: false, error: null });
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(h.redis.del).toHaveBeenCalledWith('session:takeover:sess-1');
     expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
     expect(sessionService.addMessage).not.toHaveBeenCalled();
   });

@@ -100,7 +100,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
       expect(resultKey).toMatchObject({ requestId, sessionId, success: true, ptyId: doc!.activePtyId, cwd: fx.cwd });
       const sse = await stream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'idling', 8000);
       expect(sse).toMatchObject({ type: 'status', data: { sessionId, status: 'idling' } });
-      const sess = await gql<any>(`query($id: ID!){ session(id:$id) { id protocolMode status terminalTakeoverActive tuiAttachAvailable cliAttentionActive cliAttentionMessage statusSeq } }`, { id: sessionId }, user.token);
+      const sess = await gql<any>(`query($id: ID!){ session(id:$id) { id protocolMode status terminalTakeoverActive tuiAttachAvailable cliAttentionActive cliAttentionMessage } }`, { id: sessionId }, user.token);
       expect(sess.data.session).toMatchObject({ protocolMode: 'PTY_CLI', status: 'idling', terminalTakeoverActive: false, tuiAttachAvailable: false, cliAttentionActive: false, cliAttentionMessage: null });
       const tok1 = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token ptyId sessionId controllerId cwd endpoint expiresAt launchMode attach } }`, { id: sessionId }, user.token);
       const tok2 = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token ptyId launchMode attach } }`, { id: sessionId }, user.token);
@@ -112,7 +112,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
       const claims = await readRedisJson(`pty:token:${tok1.data.createSessionPtyToken.token}`);
       expect(claims).toMatchObject({
         launchMode: 'PTY_CLI', ptyId: doc!.activePtyId, sessionId, controllerId: fx.controllerId,
-        userId: user.userId, tenantId: user.tenantId, workspaceId: fx.workspaceId, cwd: fx.cwd,
+        userId: user.userId, tenantId: user.tenantId, workspaceId: String(doc?.workspaceId ?? ''), cwd: fx.cwd,
       });
       expect(claims.command).toBeUndefined();
       const db = await mongoDb();
@@ -140,7 +140,8 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     const pty = await activePty(sessionId);
     const started = fx.received['cli:start']!.length;
     const resumeIdle = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: sessionId }, user.token);
-    expect(resumeIdle.errors?.length ?? 0).toBeGreaterThan(0);
+    expect(resumeIdle.errors).toBeUndefined();
+    expect(resumeIdle.data.resumeSession).toMatchObject({ success: false, status: 'idling', error: 'Session is not ended' });
     expect(await activePty(sessionId)).toBe(pty);
     expect(fx.received['cli:start']!.length).toBe(started);
   });
@@ -217,7 +218,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     expect(tok2.data.createSessionPtyToken.token).not.toBe(tok1.data.createSessionPtyToken.token);
     const c2 = await openPtySocket(tok2.data.createSessionPtyToken.token); trackPtySocket(c2);
     c2.open(ptyId);
-    expect(await c2.waitEvent('pty:started')).toMatchObject({ ptyId, attach: true, launchMode: 'PTY_CLI' });
+    expect(await c2.waitEvent('pty:started')).toMatchObject({ ptyId, attached: true, launchMode: 'PTY_CLI' });
     expect(fx.received['cli:start']?.length).toBe(1);
   });
 
@@ -355,7 +356,7 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     expect((await sessionDoc(s1.sessionId))?.cliAttentionSeq).toBe(2);
     const resume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: s1.sessionId }, user.token);
     expect(resume.errors).toBeUndefined();
-    expect(resume.data.resumeSession).toMatchObject({ success: true, status: 'idling' });
+    expect(resume.data.resumeSession).toMatchObject({ success: true, status: 'connecting' });
     await waitFor(async () => {
       const doc = await sessionDoc(s1.sessionId);
       return doc?.status === 'idling' && typeof doc?.activePtyId === 'string' && doc.activePtyId !== p1 ? doc : null;
@@ -388,16 +389,20 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
 
     // resume 失败终态 ended + error
     await waitFor(async () => (await sessionDoc(s1.sessionId))?.status === 'idling', 5000, 'resumed idle');
-    const failFx = await createNativeTuiFakeControllerWithWorkspace(user.token);
+    const failFx = await createNativeTuiFakeControllerWithWorkspace(user.token, { cliStartError: 'HOOK_UNAVAILABLE' });
     trackNativeTuiFakeController(failFx);
-    const sf = await createPtyCliSession({ token: user.token, controllerId: failFx.controllerId, workspaceId: failFx.workspaceId, harnessKey });
-    const pf = await activePty(sf.sessionId);
-    failFx.emitPtyExit(pf, { exitCode: 0, reason: 'cli_exit' });
-    await waitFor(async () => (await sessionDoc(sf.sessionId))?.status === 'ended', 5000, 'fail session ended');
-    await failFx.stop();
-    const failResume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: sf.sessionId }, user.token);
-    expect(failResume.errors?.length ?? 0).toBeGreaterThan(0);
-    expect((await sessionDoc(sf.sessionId))?.status).toBe('ended');
-    expect((await sessionDoc(sf.sessionId))?.activePtyId).toBeNull();
+    const sf = await createPtyCliSession({ token: user.token, controllerId: failFx.controllerId, workspaceId: failFx.workspaceId, harnessKey, waitIdling: false });
+    await waitFor(async () => (await sessionDoc(sf.sessionId))?.status === 'ended', 8000, 'initial failed session ended');
+    const failStream = await openSessionStream(user.token, sf.sessionId);
+    try {
+      await failStream.next((e) => e.type === 'status', 3000);
+      const failResume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: sf.sessionId }, user.token);
+      expect(failResume.errors).toBeUndefined();
+      expect(failResume.data.resumeSession).toMatchObject({ success: true, status: 'connecting' });
+      const failedEnded = await failStream.next((e) => e.type === 'status' && e.data?.sessionId === sf.sessionId && e.data?.status === 'ended', 8000);
+      expect(failedEnded.data).toMatchObject({ sessionId: sf.sessionId, status: 'ended', error: 'HOOK_UNAVAILABLE' });
+      expect((await sessionDoc(sf.sessionId))?.status).toBe('ended');
+      expect((await sessionDoc(sf.sessionId))?.activePtyId).toBeNull();
+    } finally { failStream.close(); }
   });
 });

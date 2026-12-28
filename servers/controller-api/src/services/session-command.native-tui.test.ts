@@ -196,6 +196,26 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
     expect(h.redis.set).not.toHaveBeenCalled();
   });
 
+  it('共享 fixture acpSuspend/cliStart 非法派生向量：错 session/错 ptyId 结果被拒且零结果键/零收敛', async () => {
+    setupIoSocket(); setupController(); setupSession();
+    await seedAcpSuspend(fixture.acpSuspend.command.requestId, fixture.acpSuspend.command.sessionId);
+    h.redis.set.mockClear();
+    await svc.handleAcpSuspendResult('c1', { ...fixture.acpSuspend.result, sessionId: 'other-session' });
+    expect(h.redis.set).not.toHaveBeenCalled();
+    h.redis.set.mockClear();
+    await svc.handleAcpSuspendResult('c2', fixture.acpSuspend.result);
+    expect(h.redis.set).not.toHaveBeenCalled();
+
+    setupSession();
+    await seedCliStart('r-fixture-invalid', fixture.cliStart.result.sessionId, 'c1');
+    h.redis.set.mockClear(); h.hook.onCliStartFailed.mockClear(); h.hook.onCliStartSuccess.mockClear();
+    await svc.handleCliStartResult('c1', { ...fixture.cliStart.result, requestId: 'r-fixture-invalid', ptyId: `${fixture.cliStart.result.sessionId}:not-a-uuid` });
+    const payload = JSON.parse(h.redis.set.mock.calls[0]![1] as string);
+    expect(payload).toMatchObject({ requestId: 'r-fixture-invalid', sessionId: fixture.cliStart.result.sessionId, success: false, error: 'invalid ptyId' });
+    expect(h.hook.onCliStartFailed).toHaveBeenCalledWith({ sessionId: fixture.cliStart.result.sessionId, error: 'invalid ptyId' });
+    expect(h.hook.onCliStartSuccess).not.toHaveBeenCalled();
+  });
+
   it('cli:start:result 成功写完整结果键/触发收敛；失败分支透传 error 并触发 onCliStartFailed', async () => {
     setupIoSocket(); setupController(); setupSession();
     await seedCliStart('r-ok');
@@ -222,13 +242,27 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
 
   it('harness:specs 公开入口结果校验：跨控制器/TTL 拒绝，applied 写结果键并失效缓存', async () => {
     setupIoSocket(); setupController();
-    await seedHarnessSpecs('h1');
+    const fixtureRequestId = fixture.harnessSpecs.result.requestId as string;
+    await seedHarnessSpecs(fixtureRequestId);
     expect(h.redis.set).not.toHaveBeenCalled();
-    await svc.handleHarnessSpecsResult('c2', { requestId: 'h1', applied: true, count: 2 });
+    await svc.handleHarnessSpecsResult('c2', fixture.harnessSpecs.result);
     expect(h.redis.set).not.toHaveBeenCalled();
-    await svc.handleHarnessSpecsResult('c1', { requestId: 'h1', applied: true, count: 2, skipped: [] });
-    expect(h.redis.set).toHaveBeenCalledWith('harness:specs:h1', expect.stringContaining('"success":true'), 'EX', 60);
+    await svc.handleHarnessSpecsResult('c1', fixture.harnessSpecs.result);
+    expect(h.redis.set).toHaveBeenCalledWith(
+      `harness:specs:${fixtureRequestId}`,
+      JSON.stringify(fixture.harnessSpecs.redisResult),
+      'EX',
+      60,
+    );
     expect(h.detector.invalidateCache).toHaveBeenCalledWith('c1');
+
+    // 非法派生：缺少布尔 applied（由 fixture.result 去掉 applied）不写结果键
+    await seedHarnessSpecs('h-bad');
+    h.redis.set.mockClear(); h.detector.invalidateCache.mockClear();
+    const { applied: _applied, ...missingApplied } = fixture.harnessSpecs.result;
+    await svc.handleHarnessSpecsResult('c1', { ...missingApplied, requestId: 'h-bad' });
+    expect(h.redis.set).not.toHaveBeenCalled();
+    expect(h.detector.invalidateCache).not.toHaveBeenCalled();
 
     h.redis.set.mockClear();
     const now = vi.spyOn(Date, 'now');

@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+const nativeTuiFixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
 
 const fake = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
@@ -1193,7 +1196,10 @@ describe('交互式 PTY 命令族（T-PTYB）', () => {
     await vi.waitFor(() => {
       expect(fake.socket.emit).toHaveBeenCalledWith(
         'register',
-        expect.objectContaining({ ptyAvailable: true }),
+        expect.objectContaining({
+          ptyAvailable: nativeTuiFixture.register.withPtyFeatures.ptyAvailable,
+          ptyFeatures: nativeTuiFixture.register.withPtyFeatures.ptyFeatures,
+        }),
       );
     });
   });

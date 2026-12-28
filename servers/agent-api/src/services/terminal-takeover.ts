@@ -655,17 +655,22 @@ export class TerminalTakeoverService {
       return { success: false, resumed: false, error: null, released: false };
     }
     const workspace = await resolveSessionWorkspaceByDoc(preDoc).catch(() => null);
-    const updated = await Session.findOneAndUpdate(
-      filter,
-      {
-        $set: {
-          terminalTakeoverActive: false,
-          terminalTakeoverStartedAt: null,
-          terminalTakeoverLeaseExpiresAt: null,
-          terminalTakeoverPtyId: null,
+    // 释放/清理是系统收尾，不受全局工作区 developer 只读拦截；仍保留工作区会员/租户作用域。
+    const cleanupWorkspace =
+      workspace && typeof workspace === 'object' ? { ...workspace, readOnly: false } : undefined;
+    const updated = await runWithWorkspace(cleanupWorkspace, () =>
+      Session.findOneAndUpdate(
+        filter,
+        {
+          $set: {
+            terminalTakeoverActive: false,
+            terminalTakeoverStartedAt: null,
+            terminalTakeoverLeaseExpiresAt: null,
+            terminalTakeoverPtyId: null,
+          },
         },
-      },
-      { new: true },
+        { new: true },
+      ),
     );
     if (!updated) {
       return { success: false, resumed: false, error: null, released: false };
@@ -681,8 +686,9 @@ export class TerminalTakeoverService {
 
     const execute = async (): Promise<void> => {
     const sessionEnded = doc.status === 'ended' || doc.status === 'disconnected';
-    let readOnly = sessionEnded;
-    let shouldNotice = opts.writeNotice;
+    const workspaceReadOnly = getWorkspaceContext()?.readOnly === true;
+    let readOnly = sessionEnded || workspaceReadOnly;
+    let shouldNotice = opts.writeNotice && !workspaceReadOnly;
     if (!readOnly && opts.resume) {
       const { sessionService } = await import('./session.js');
       // 只读六场景检查

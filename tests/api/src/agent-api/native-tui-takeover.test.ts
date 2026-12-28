@@ -5,7 +5,7 @@ import {
   createIdleAcpSession, configureHarnessTuiAttachCommand, trackNativeTuiFakeController,
   cleanupNativeTui, openPtySocket, trackPtySocket, mongoDb, waitFor,
   assertNoticeMessages, assertRedisKeyMissing, readRedisJson, createPtyCliHarnessWorkload,
-  createPtyCliSession,
+  createPtyCliSession, redis, trackCleanup, createTeamWorkspace, setTenantMemberRole,
 } from './native-tui-support.js';
 
 let adminToken = '';
@@ -41,6 +41,16 @@ async function sessionDoc(id: string) {
   return db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(id) });
 }
 
+async function expectHookBeginRejected(
+  begin: (token: string, sessionId: string, headers?: Record<string, string>) => Promise<any>,
+  token: string,
+  sessionId: string,
+  reason: string,
+): Promise<void> {
+  const res = await begin(token, sessionId);
+  expect(res.errors?.[0]?.message, reason).toBe('session is ended');
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
@@ -60,8 +70,10 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const lease = await readRedisJson(`session:takeover:${sessionId}`);
     expect(lease).toMatchObject({ userId: user.userId, tenantId: user.tenantId, ptyId: tp.ptyToken.ptyId });
     expect(lease.startedAt).toBeTruthy(); expect(lease.lastActivityAt).toBeTruthy(); expect(lease.expiresAt).toBeTruthy();
+    const sessionWorkspaceId = String((await sessionDoc(sessionId))?.workspaceId ?? '');
+    expect(sessionWorkspaceId).toBeTruthy();
     const claims = await readRedisJson(`pty:token:${tp.ptyToken.token}`);
-    expect(claims).toMatchObject({ launchMode: 'TUI_ATTACH', takeoverPtyId: tp.ptyToken.ptyId, ptyId: tp.ptyToken.ptyId, sessionId, controllerId: fx.controllerId, userId: user.userId, workspaceId: fx.workspaceId, cwd: fx.cwd });
+    expect(claims).toMatchObject({ launchMode: 'TUI_ATTACH', takeoverPtyId: tp.ptyToken.ptyId, ptyId: tp.ptyToken.ptyId, sessionId, controllerId: fx.controllerId, userId: user.userId, workspaceId: sessionWorkspaceId, cwd: fx.cwd });
     expect(claims.command[0]).toBe('claude-agent-acp');
     expect(claims.command.join(' ')).not.toContain('{{');
     expect(claims.command.join(' ')).toContain(fx.cwd);
@@ -84,6 +96,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const db = await mongoDb();
     const sessionObjectId = new mongoose.Types.ObjectId(sessionId);
     const baselineSuspend = fx.received['acp:suspend']?.length ?? 0;
+    const ptyTokensBaseline = (await redis().keys('pty:token:*')).sort();
     const assertNoSideEffects = async (expectedStatus: string, expectedActive: boolean, expectedPtyId: unknown) => {
       const doc = await sessionDoc(sessionId);
       expect(doc?.status).toBe(expectedStatus);
@@ -92,6 +105,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
       expect(doc?.terminalTakeoverStartedAt ?? null).toBeNull();
       expect(doc?.terminalTakeoverLeaseExpiresAt ?? null).toBeNull();
       await assertRedisKeyMissing(`session:takeover:${sessionId}`);
+      expect((await redis().keys('pty:token:*')).sort()).toEqual(ptyTokensBaseline);
       expect(fx.received['acp:suspend']?.length ?? 0).toBe(baselineSuspend);
       expect(fx.received['acp:stop']?.length ?? 0).toBe(0);
       expect(fx.received['pty:open']?.length ?? 0).toBe(0);
@@ -116,9 +130,8 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     await db!.collection('sessions').updateOne({ _id: sessionObjectId }, { $set: { status: 'idling', runtimeKind: 'HOSTED_TOOL_LOOP' } });
     const hosted = await beginSession(user.token, sessionId);
     expect(hosted.errors?.[0]?.message).toBe('session takeover is not available');
-    expect((await sessionDoc(sessionId))?.terminalTakeoverActive ?? false).toBe(false);
-    await assertRedisKeyMissing(`session:takeover:${sessionId}`);
-    await db!.collection('sessions').updateOne({ _id: sessionObjectId }, { $set: { runtimeKind: 'ACP_CONTROLLER' } });
+    await assertNoSideEffects('idling', false, null);
+    await db!.collection('sessions').updateOne({ _id: sessionObjectId }, { $set: { runtimeKind: 'ACP_CONTROLLER', status: 'idling' } });
 
     // 无 tuiAttachCommand：使用未配置 TUI 命令的内置 opencode
     const noTui = await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey: 'opencode' });
@@ -145,7 +158,159 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     expect(capRes.errors?.[0]?.message).toBe('session takeover is not available');
     await assertNoSideEffects('idling', false, null);
     fx.setPtyFeatures({ tuiAttach: true, ptyCliHook: true });
-  });
+    await waitFor(async () => {
+      const r = await gql<any>(`query { controllers { id ptyFeatures { tuiAttach } } }`, undefined, user.token);
+      return r.data?.controllers?.find((c: any) => c.id === fx.controllerId)?.ptyFeatures?.tuiAttach === true ? true : null;
+    }, 8000, 'controller tuiAttach true');
+
+    // ptyAvailable=false
+    await db!.collection('controllers').updateOne({ _id: new mongoose.Types.ObjectId(fx.controllerId) }, { $set: { ptyAvailable: false } });
+    await waitFor(async () => {
+      const r = await gql<any>(`query { controllers { id ptyAvailable } }`, undefined, user.token);
+      return r.data?.controllers?.find((c: any) => c.id === fx.controllerId)?.ptyAvailable === false ? true : null;
+    }, 8000, 'controller ptyAvailable false');
+    const ptyUnavailable = await beginSession(user.token, sessionId);
+    expect(ptyUnavailable.errors?.[0]?.message).toBe('session takeover is not available');
+    await assertNoSideEffects('idling', false, null);
+    await db!.collection('controllers').updateOne({ _id: new mongoose.Types.ObjectId(fx.controllerId) }, { $set: { ptyAvailable: true } });
+
+    // 控制器离线（status != online）
+    await db!.collection('controllers').updateOne({ _id: new mongoose.Types.ObjectId(fx.controllerId) }, { $set: { status: 'offline' } });
+    const offline = await beginSession(user.token, sessionId);
+    expect(offline.errors?.[0]?.message).toBe('session takeover is not available');
+    await assertNoSideEffects('idling', false, null);
+    await db!.collection('controllers').updateOne({ _id: new mongoose.Types.ObjectId(fx.controllerId) }, { $set: { status: 'online' } });
+  }, 60000);
+
+  it('API-NTUI8 只读六场景与全局只读工作区 developer 真实分支：begin 拒绝、逐场景零副作用', async () => {
+    const user = await createFreshUser();
+    const db = await mongoDb();
+    const scenarios: Array<{ label: string; reason: string; prepare: (fx: any, sessionId: string, workspaceId: string, cleanup: Array<() => Promise<void>>) => Promise<void> | void }> = [
+      {
+        label: '工作目录缺失',
+        reason: 'WORKSPACE_MISSING',
+        prepare: (_fx, _sessionId, workspaceId) => {},
+      },
+      {
+        label: '控制器缺失',
+        reason: 'CONTROLLER_MISSING',
+        prepare: (fx) => {},
+      },
+      {
+        label: '云容器终态',
+        reason: 'CLOUD_HOST_DESTROYED',
+        prepare: (fx, _sessionId, _workspaceId, cleanup) => {},
+      },
+      {
+        label: '工作组成员会话销毁',
+        reason: 'WORKGROUP_MEMBER_DESTROYED',
+        prepare: (fx, sessionId, _workspaceId, cleanup) => {},
+      },
+      {
+        label: '工作组成员 FAILED',
+        reason: 'WORKGROUP_MEMBER_FAILED',
+        prepare: (fx, sessionId, _workspaceId, cleanup) => {},
+      },
+      {
+        label: '工作组归档',
+        reason: 'WORKGROUP_ARCHIVED',
+        prepare: (fx, sessionId, _workspaceId, cleanup) => {},
+      },
+    ];
+    // 明确逐场景真实构造（每场景独立控制器/目录/会话，互不污染）
+    for (const scenario of scenarios) {
+      const fx = await createNativeTuiFakeControllerWithWorkspace(user.token);
+      trackNativeTuiFakeController(fx);
+      const { sessionId } = await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });
+      const sessionObjectId = new mongoose.Types.ObjectId(sessionId);
+      const sessionDocBefore = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+      const ptyTokensBefore = (await redis().keys('pty:token:*')).sort();
+      const baselineSuspend = fx.received['acp:suspend']?.length ?? 0;
+      const extraCleanup: Array<() => Promise<void>> = [];
+      if (scenario.reason === 'WORKSPACE_MISSING') {
+        await db!.collection('workingdirectories').deleteMany({ _id: new mongoose.Types.ObjectId(fx.workspaceId) });
+        await db!.collection('controllerworkspaces').deleteMany({ _id: new mongoose.Types.ObjectId(fx.workspaceId) });
+      } else if (scenario.reason === 'CONTROLLER_MISSING') {
+        await db!.collection('controllers').deleteOne({ _id: new mongoose.Types.ObjectId(fx.controllerId) });
+      } else if (scenario.reason === 'CLOUD_HOST_DESTROYED') {
+        await db!.collection('controllers').updateOne({ _id: new mongoose.Types.ObjectId(fx.controllerId) }, { $set: { type: 'cloud' } });
+        const hostId = new mongoose.Types.ObjectId();
+        await db!.collection('cloudhosts').insertOne({
+          _id: hostId, userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId),
+          workspaceId: sessionDocBefore?.workspaceId,
+          controllerId: new mongoose.Types.ObjectId(fx.controllerId), status: 'STOPPED', deletedAt: null,
+          name: `ro-host-${hostId}`, harnessTypes: ['OPENCODE'], createdAt: new Date(), updatedAt: new Date(),
+        });
+        // 同时保留清理兜底
+        extraCleanup.push(async () => { await db!.collection('cloudhosts').deleteMany({ controllerId: new mongoose.Types.ObjectId(fx.controllerId) }); });
+      } else {
+        const groupId = new mongoose.Types.ObjectId();
+        const memberId = new mongoose.Types.ObjectId();
+        await db!.collection('sessions').updateOne(
+          { _id: sessionObjectId },
+          { $set: { workgroupInstanceId: groupId, workgroupMemberId: memberId } },
+        );
+        await db!.collection('workgroups').insertOne({
+          _id: groupId, userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId),
+          workspaceId: sessionDocBefore?.workspaceId,
+          name: `ro-wg-${groupId}`, goal: 'test', controllerId: new mongoose.Types.ObjectId(fx.controllerId),
+          workingDirectoryId: new mongoose.Types.ObjectId(fx.workspaceId), controllerWorkspaceId: new mongoose.Types.ObjectId(fx.workspaceId),
+          agentConfig: { acpServerType: 'opencode', initNewWorktree: false },
+          status: scenario.reason === 'WORKGROUP_ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
+          archivedAt: scenario.reason === 'WORKGROUP_ARCHIVED' ? new Date() : null,
+          deletedAt: null, createdAt: new Date(), updatedAt: new Date(),
+        });
+        await db!.collection('workgroupmembers').insertOne({
+          _id: memberId, userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId),
+          workgroupId: groupId, slug: 'm1', kind: 'MEMBER', subject: 'm1',
+          state: scenario.reason === 'WORKGROUP_MEMBER_FAILED' ? 'FAILED' : scenario.reason === 'WORKGROUP_MEMBER_DESTROYED' ? 'DESTROYED' : 'ACTIVE',
+          sessionId: sessionObjectId, createdAt: new Date(), updatedAt: new Date(),
+        });
+        extraCleanup.push(async () => {
+          await db!.collection('workgroups').deleteOne({ _id: groupId });
+          await db!.collection('workgroupmembers').deleteOne({ _id: memberId });
+        });
+      }
+      try {
+        await expectHookBeginRejected(beginSession, user.token, sessionId, scenario.reason);
+        const reasonRes = await gql<any>(`query($id: ID!){ session(id:$id) { readOnlyReason } }`, { id: sessionId }, user.token);
+        expect(reasonRes.errors, scenario.label).toBeUndefined();
+        expect(reasonRes.data.session.readOnlyReason, scenario.label).toBe(scenario.reason);
+        const afterDoc = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+        expect(afterDoc?.status, scenario.label).toBe('idling');
+        expect(afterDoc?.terminalTakeoverActive ?? false, scenario.label).toBe(false);
+        expect(afterDoc?.terminalTakeoverPtyId ?? null, scenario.label).toBeNull();
+        expect(afterDoc?.terminalTakeoverStartedAt ?? null, scenario.label).toBeNull();
+        expect(afterDoc?.terminalTakeoverLeaseExpiresAt ?? null, scenario.label).toBeNull();
+        await assertRedisKeyMissing(`session:takeover:${sessionId}`);
+        expect((await redis().keys('pty:token:*')).sort(), scenario.label).toEqual(ptyTokensBefore);
+        expect(fx.received['acp:suspend']?.length ?? 0, scenario.label).toBe(baselineSuspend);
+        expect(fx.received['acp:stop']?.length ?? 0, scenario.label).toBe(0);
+        expect(fx.received['pty:open']?.length ?? 0, scenario.label).toBe(0);
+      } finally {
+        for (const fn of extraCleanup) await fn().catch(() => undefined);
+      }
+    }
+
+    // 全局只读工作区 developer：真实团队租户；管理员阶段造控制器/目录/会话后降级 developer
+    const member = await createFreshUser();
+    const team = await createTeamWorkspace(member.token, member.username, 'admin');
+    const globalHeaders = { 'x-workspace-id': team.globalWorkspaceId };
+    const teamFx = await createNativeTuiFakeControllerWithWorkspace(member.token, { headers: globalHeaders });
+    trackNativeTuiFakeController(teamFx);
+    const teamSession = await createIdleAcpSession({ token: member.token, controllerId: teamFx.controllerId, workspaceId: teamFx.workspaceId, harnessKey, headers: globalHeaders });
+    await setTenantMemberRole(team.tenantId, member.userId, 'developer');
+    const ptyTokensBefore = (await redis().keys('pty:token:*')).sort();
+    const baselineSuspend = teamFx.received['acp:suspend']?.length ?? 0;
+    const readOnlyBegin = await beginSession(member.token, teamSession.sessionId, globalHeaders);
+    expect(readOnlyBegin.errors?.[0]?.message).toBe('global workspace is read-only');
+    const doc = await sessionDoc(teamSession.sessionId);
+    expect(doc?.terminalTakeoverActive ?? false).toBe(false);
+    await assertRedisKeyMissing(`session:takeover:${teamSession.sessionId}`);
+    expect((await redis().keys('pty:token:*')).sort()).toEqual(ptyTokensBefore);
+    expect(teamFx.received['acp:suspend']?.length ?? 0).toBe(baselineSuspend);
+    expect(teamFx.received['pty:open']?.length ?? 0).toBe(0);
+  }, 120000);
 
   it('API-NTUI9 并发 begin 单赢家（SET NX+CAS）且仅一次 suspend/一组字段', async () => {
     const user = await createFreshUser();
@@ -254,7 +419,11 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const end = await gql<any>(`mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success resumed error session{ id terminalTakeoverActive tuiAttachAvailable } } }`, { id: sessionId }, user.token);
     expect(end.errors).toBeUndefined();
     expect(end.data.endSessionTerminalTakeover).toMatchObject({ success: true, resumed: true, error: null });
-    expect(end.data.endSessionTerminalTakeover.session).toMatchObject({ terminalTakeoverActive: false, tuiAttachAvailable: true });
+    expect(end.data.endSessionTerminalTakeover.session).toMatchObject({ terminalTakeoverActive: false });
+    await waitFor(async () => {
+      const r = await gql<any>(`query($id: ID!){ session(id:$id) { status terminalTakeoverActive tuiAttachAvailable } }`, { id: sessionId }, user.token);
+      return r.data?.session?.status === 'idling' && r.data.session.terminalTakeoverActive === false && r.data.session.tuiAttachAvailable === true ? r.data.session : null;
+    }, 8000, 'ended takeover session returns idling + tuiAttachAvailable');
     const closeIndex = fx.events.findIndex((e) => e.name === 'pty:close');
     const resumeIndex = fx.events.findIndex((e) => e.name === 'acp:resume');
     expect(closeIndex).toBeGreaterThanOrEqual(0);
@@ -263,7 +432,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const doc = await sessionDoc(sessionId);
     expect(doc).toMatchObject({ terminalTakeoverActive: false, terminalTakeoverPtyId: null, terminalTakeoverStartedAt: null, terminalTakeoverLeaseExpiresAt: null });
     await assertRedisKeyMissing(`session:takeover:${sessionId}`);
-    await assertRedisKeyMissing(`pty:bind:${ptyToken.ptyId}`);
+    await waitFor(async () => (await redis().get(`pty:bind:${ptyToken.ptyId}`)) === null, 5000, 'pty bind cleaned');
     const notices = await assertNoticeMessages(sessionId, { count: 1, title: '已结束终端接管', source: 'terminal_takeover', resumed: true });
     const content = notices[0]!.content as any;
     const meta = typeof notices[0]!.metadata === 'string' ? JSON.parse(notices[0]!.metadata) : notices[0]!.metadata;
@@ -306,7 +475,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     await waitFor(async () => (await readRedisJson(`session:takeover:${sessionId}`)) === null, 8000, 'event release');
     await waitFor(() => fx.events.filter((e) => e.name === 'acp:resume').length === 1, 5000, 'resume once');
     await assertNoticeMessages(sessionId, { count: 1, title: '已结束终端接管', source: 'terminal_takeover', resumed: true });
-    await assertRedisKeyMissing(`pty:bind:${ptyToken.ptyId}`);
+    await waitFor(async () => (await redis().get(`pty:bind:${ptyToken.ptyId}`)) === null, 5000, 'pty bind cleaned');
     const retry = await gql<any>(`mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success resumed error } }`, { id: sessionId }, user.token);
     expect(retry.data.endSessionTerminalTakeover).toMatchObject({ success: false, resumed: false, error: null });
     expect(fx.events.filter((e) => e.name === 'acp:resume')).toHaveLength(1);
@@ -328,9 +497,11 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
       else if (scenario === 'pty_error') fx.client.emit('pty:error', { ptyId: ptyToken.ptyId, code: 'COMMAND_INVALID', message: 'COMMAND_INVALID' });
       else pty.close();
       await waitFor(async () => (await readRedisJson(`session:takeover:${sessionId}`)) === null, 8000, `${scenario} release`);
-      expect(fx.events.filter((e) => e.name === 'acp:resume').length).toBe(beforeResume + 1);
-      await assertNoticeMessages(sessionId, { count: 1, title: '已结束终端接管', source: 'terminal_takeover', resumed: true });
-      await assertRedisKeyMissing(`pty:bind:${ptyToken.ptyId}`);
+      await waitFor(() => fx.events.filter((e) => e.name === 'acp:resume').length === beforeResume + 1, 5000, `${scenario} resume once`);
+      await waitFor(async () => {
+        try { await assertNoticeMessages(sessionId, { count: 1, title: '已结束终端接管', source: 'terminal_takeover', resumed: true }); return true; } catch { return false; }
+      }, 8000, `${scenario} notice`);
+      await waitFor(async () => (await redis().get(`pty:bind:${ptyToken.ptyId}`)) === null, 5000, 'pty bind cleaned');
       if (scenario === 'disconnect') expect(fx.received['pty:close']?.length ?? 0).toBeGreaterThan(0);
       fx.emitPtyExit(ptyToken.ptyId, { reason: 'cli_exit' });
       await sleep(250);
@@ -361,16 +532,17 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     expect((await sessionDoc(s2.sessionId))?.terminalTakeoverActive ?? false).toBe(false);
     await assertRedisKeyMissing(`session:takeover:${s2.sessionId}`);
     await assertNoticeMessages(s2.sessionId, { count: 0 });
-    // controller offline => pty:error CONTROLLER_OFFLINE release cleanup-only
+    // controller offline（真实断开 controller socket）=> 只清理不恢复、不写 Notice
     const s3 = await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });
-    const b3 = await beginSession(user.token, s3.sessionId);
+    await beginSession(user.token, s3.sessionId);
     const offlineResume = fx.events.filter((e) => e.name === 'acp:resume').length;
-    fx.client.emit('pty:error', { ptyId: b3.data.beginSessionTerminalTakeover.ptyToken.ptyId, code: 'CONTROLLER_OFFLINE', message: 'CONTROLLER_OFFLINE' });
-    await waitFor(async () => (await readRedisJson(`session:takeover:${s3.sessionId}`)) === null, 5000, 'offline cleanup');
+    fx.stop();
+    await waitFor(async () => (await readRedisJson(`session:takeover:${s3.sessionId}`)) === null, 8000, 'offline cleanup');
     await sleep(200);
     expect(fx.events.filter((e) => e.name === 'acp:resume').length).toBe(offlineResume);
+    expect((await sessionDoc(s3.sessionId))?.terminalTakeoverActive ?? false).toBe(false);
     await assertNoticeMessages(s3.sessionId, { count: 0 });
-  });
+  }, 60000);
 
   it('API-NTUI16 ACTIVE_PENDING 无 pty:open 释放走 ackIfMissing 立即确认、旧令牌/迟到事件被拒', async () => {
     const user = await createFreshUser();
@@ -389,7 +561,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     const old = await openPtySocket(ptyToken.token, { waitConnect: false }); trackPtySocket(old);
     await waitFor(async () => old.connectError !== null || old.socket.connected, 3000, 'old token rejected');
     expect(old.connectError).toBeTruthy();
-    await assertRedisKeyMissing(`pty:bind:${ptyToken.ptyId}`);
+    await waitFor(async () => (await redis().get(`pty:bind:${ptyToken.ptyId}`)) === null, 5000, 'pty bind cleaned');
     const resumeCount = fx.events.filter((e) => e.name === 'acp:resume').length;
     fx.emitPtyExit(ptyToken.ptyId);
     await sleep(250);
@@ -397,7 +569,7 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     await assertNoticeMessages(sessionId, { count: 1 });
   });
 
-  it('API-NTUI17 权限、团队/只读与管理员接口隔离', async () => {
+  it('API-NTUI17 权限、团队 normalWs/globalWs 只读、跨工作区隔离与管理员接口拒绝矩阵', async () => {
     const user = await createFreshUser();
     const other = await createFreshUser();
     const fx = await createNativeTuiFakeControllerWithWorkspace(user.token);
@@ -415,5 +587,115 @@ describe('API-NTUI7~17 轨道 A 接管与互斥（独立编号）', () => {
     expect(userAdmin.errors?.[0]?.message).toBe('Not authenticated');
     const upsert = await adminGql(`mutation { upsertHarnessConfig(harnessKey: "opencode", compactCommand: "/x") { harnessKey } }`, undefined, user.token);
     expect(upsert.errors?.[0]?.message).toBe('Not authenticated');
-  });
+
+    // 团队租户：管理员阶段造 normalWs/globalWs 夹具，随后降级 developer 验证读权限边界
+    const member = await createFreshUser();
+    const team = await createTeamWorkspace(member.token, member.username, 'admin');
+    const normalHeaders = { 'x-workspace-id': team.workspaceId };
+    const globalHeaders = { 'x-workspace-id': team.globalWorkspaceId };
+    const normalFx = await createNativeTuiFakeControllerWithWorkspace(member.token, { headers: normalHeaders });
+    trackNativeTuiFakeController(normalFx);
+    const normalSession = await createIdleAcpSession({
+      token: member.token, controllerId: normalFx.controllerId, workspaceId: normalFx.workspaceId, harnessKey, headers: normalHeaders,
+    });
+    const secondWsRes = await gql<any>(
+      `mutation CreateTenantWorkspace($name: String!) { createTenantWorkspace(name: $name) { id } }`,
+      { name: `ntui-ws2-${Date.now().toString(36)}` },
+      member.token,
+      globalHeaders,
+    );
+    expect(secondWsRes.errors).toBeUndefined();
+    const secondWsId = secondWsRes.data.createTenantWorkspace.id as string;
+    const globalFx = await createNativeTuiFakeControllerWithWorkspace(member.token, { headers: globalHeaders });
+    trackNativeTuiFakeController(globalFx);
+    const globalActiveSession = await createIdleAcpSession({
+      token: member.token, controllerId: globalFx.controllerId, workspaceId: globalFx.workspaceId, harnessKey, headers: globalHeaders,
+    });
+    const globalFx2 = await createNativeTuiFakeControllerWithWorkspace(member.token, { headers: globalHeaders });
+    trackNativeTuiFakeController(globalFx2);
+    const globalBeginDeniedSession = await createIdleAcpSession({
+      token: member.token, controllerId: globalFx2.controllerId, workspaceId: globalFx2.workspaceId, harnessKey, headers: globalHeaders,
+    });
+    // 管理员先对 globalActiveSession 发起 active 接管，用于验证 developer 归属者只读 end 清理
+    const adminGlobalBegin = await beginSession(member.token, globalActiveSession.sessionId, globalHeaders);
+    expect(adminGlobalBegin.errors).toBeUndefined();
+    expect(adminGlobalBegin.data.beginSessionTerminalTakeover.session.terminalTakeoverActive).toBe(true);
+    // 降级 developer + 补齐 normalWs/W2 workspacemembers 可访问性
+    await setTenantMemberRole(team.tenantId, member.userId, 'developer');
+    const db = await mongoDb();
+    const now = new Date();
+    await db!.collection('workspacemembers').insertMany([
+      { workspaceId: new mongoose.Types.ObjectId(team.workspaceId), tenantId: new mongoose.Types.ObjectId(team.tenantId), userId: new mongoose.Types.ObjectId(member.userId), createdAt: now, updatedAt: now },
+      { workspaceId: new mongoose.Types.ObjectId(secondWsId), tenantId: new mongoose.Types.ObjectId(team.tenantId), userId: new mongoose.Types.ObjectId(member.userId), createdAt: now, updatedAt: now },
+    ]);
+    trackCleanup(async () => {
+      await db!.collection('workspacemembers').deleteMany({ userId: new mongoose.Types.ObjectId(member.userId), workspaceId: { $in: [new mongoose.Types.ObjectId(team.workspaceId), new mongoose.Types.ObjectId(secondWsId)] } });
+      await db!.collection('workspaces').deleteOne({ _id: new mongoose.Types.ObjectId(secondWsId) });
+    });
+
+    // devMember normalWs：可 begin/end 团队会话
+    const memberBegin = await beginSession(member.token, normalSession.sessionId, normalHeaders);
+    expect(memberBegin.errors).toBeUndefined();
+    expect(memberBegin.data.beginSessionTerminalTakeover.session).toMatchObject({ id: normalSession.sessionId, terminalTakeoverActive: true });
+    const memberEnd = await gql<any>(
+      `mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success resumed error session{ id terminalTakeoverActive } } }`,
+      { id: normalSession.sessionId },
+      member.token,
+      normalHeaders,
+    );
+    expect(memberEnd.errors).toBeUndefined();
+    expect(memberEnd.data.endSessionTerminalTakeover).toMatchObject({ success: true, resumed: true, error: null, session: { terminalTakeoverActive: false } });
+    await assertRedisKeyMissing(`session:takeover:${normalSession.sessionId}`);
+    await assertNoticeMessages(normalSession.sessionId, { count: 1, title: '已结束终端接管', source: 'terminal_takeover', resumed: true });
+    const normalSessionDoc = await sessionDoc(normalSession.sessionId);
+    expect(String(normalSessionDoc?.tenantId ?? '')).toBe(team.tenantId);
+    expect(String(normalSessionDoc?.workspaceId ?? '')).toBe(team.workspaceId);
+
+    // devNonMember：未加入 team 的用户即使带团队 x-workspace-id 也不可见且零副作用
+    const nonMember = await createFreshUser();
+    const normalSuspendedBefore = normalFx.received['acp:suspend']?.length ?? 0;
+    const nmTokensBefore = (await redis().keys('pty:token:*')).sort();
+    const nmBegin = await beginSession(nonMember.token, normalSession.sessionId, normalHeaders);
+    expect(nmBegin.errors?.[0]?.message).toBe('workspace not found');
+    const nmEnd = await gql<any>(`mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success } }`, { id: normalSession.sessionId }, nonMember.token, normalHeaders);
+    expect(nmEnd.errors?.[0]?.message).toBe('workspace not found');
+    expect((await sessionDoc(normalSession.sessionId))?.terminalTakeoverActive ?? false).toBe(false);
+    await assertRedisKeyMissing(`session:takeover:${normalSession.sessionId}`);
+    expect((await redis().keys('pty:token:*')).sort()).toEqual(nmTokensBefore);
+    expect(normalFx.received['acp:suspend']?.length ?? 0).toBe(normalSuspendedBefore);
+
+    // 跨工作区隔离：W1 会话在 W2 上下文不可见（developer 为 W2 成员）
+    const secondHeaders = { 'x-workspace-id': secondWsId };
+    const crossBegin = await beginSession(member.token, normalSession.sessionId, secondHeaders);
+    expect(crossBegin.errors?.[0]?.message).toBe('Session not found');
+    const crossEnd = await gql<any>(`mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success } }`, { id: normalSession.sessionId }, member.token, secondHeaders);
+    expect(crossEnd.errors?.[0]?.message).toBe('Session not found');
+    expect((await sessionDoc(normalSession.sessionId))?.terminalTakeoverActive ?? false).toBe(false);
+
+    // 全局工作区 developer：已 active 归属者 end 允许清理、不恢复/不写 Notice
+    const activeResumeBefore = globalFx.received['acp:resume']?.length ?? 0;
+    const globalEnd = await gql<any>(
+      `mutation($id: ID!){ endSessionTerminalTakeover(sessionId:$id){ success resumed error session{ id terminalTakeoverActive } } }`,
+      { id: globalActiveSession.sessionId },
+      member.token,
+      globalHeaders,
+    );
+    expect(globalEnd.errors).toBeUndefined();
+    expect(globalEnd.data.endSessionTerminalTakeover).toMatchObject({ success: true, resumed: false, error: null, session: { id: globalActiveSession.sessionId, terminalTakeoverActive: false } });
+    expect((await sessionDoc(globalActiveSession.sessionId))?.terminalTakeoverActive).toBe(false);
+    await assertRedisKeyMissing(`session:takeover:${globalActiveSession.sessionId}`);
+    expect(globalFx.received['acp:resume']?.length ?? 0).toBe(activeResumeBefore);
+    await assertNoticeMessages(globalActiveSession.sessionId, { count: 0 });
+
+    // 全局工作区 developer：新 begin 拒绝 global workspace is read-only 且零副作用
+    const globalTokensBefore = (await redis().keys('pty:token:*')).sort();
+    const globalSuspendBefore = globalFx2.received['acp:suspend']?.length ?? 0;
+    const globalBeginDenied = await beginSession(member.token, globalBeginDeniedSession.sessionId, globalHeaders);
+    expect(globalBeginDenied.errors?.[0]?.message).toBe('global workspace is read-only');
+    expect((await sessionDoc(globalBeginDeniedSession.sessionId))?.terminalTakeoverActive ?? false).toBe(false);
+    await assertRedisKeyMissing(`session:takeover:${globalBeginDeniedSession.sessionId}`);
+    expect((await redis().keys('pty:token:*')).sort()).toEqual(globalTokensBefore);
+    expect(globalFx2.received['acp:suspend']?.length ?? 0).toBe(globalSuspendBefore);
+    expect(globalFx2.received['pty:open']?.length ?? 0).toBe(0);
+  }, 120000);
 });

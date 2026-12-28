@@ -2976,6 +2976,14 @@ export class SessionService {
       if (result) {
         return this.parseCapabilitiesWithCheckedAt(result, controller, userId);
       }
+      // 结果未到达时补发重试（例如首次探测与 harness:specs:result 失效并发，缓存被短暂清除）
+      if (i === 5 || i === 11) {
+        await publish('session:command', {
+          type: 'acp:check',
+          requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+          controllerId,
+        });
+      }
     }
 
     // Timeout — return empty

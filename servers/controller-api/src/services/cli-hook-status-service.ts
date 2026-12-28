@@ -62,8 +62,11 @@ export class CliHookStatusService {
     if (String(session.controllerId ?? '') !== String(controllerId)) {
       return this.reject('controller_mismatch', sessionId);
     }
-    if (session.protocolMode !== 'PTY_CLI' || session.status === 'ended') {
-      return this.reject('not_pty_cli_or_ended', sessionId);
+    if (session.protocolMode !== 'PTY_CLI') {
+      return this.reject('protocol_not_pty_cli', sessionId);
+    }
+    if (session.status === 'ended') {
+      return this.reject('ended', sessionId);
     }
     if (!session.activePtyId || String(session.activePtyId) !== ptyId) {
       return this.reject('pty_mismatch', sessionId);

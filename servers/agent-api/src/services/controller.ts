@@ -333,6 +333,13 @@ export class ControllerService {
       worktreeDir: (controller as any).worktreeDir || null,
       // 交互式 PTY 终端能力（存量文档缺字段归一 false，非空 GraphQL 字段防崩）
       ptyAvailable: controller.ptyAvailable === true,
+      ptyFeatures: (() => {
+        const raw = controller.ptyFeatures as { tuiAttach?: unknown; ptyCliHook?: unknown } | null | undefined;
+        return {
+          tuiAttach: raw?.tuiAttach === true,
+          ptyCliHook: raw?.ptyCliHook === true,
+        };
+      })(),
       resourceScopeCapabilities:
         controller.resourceScopeCapabilities &&
         typeof controller.resourceScopeCapabilities === 'object'

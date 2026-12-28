@@ -36,7 +36,7 @@ describe('API-NTUI5~6 Harness 目录同步与能力缓存双层失效', () => {
       if (spec.protocolMode === 'ACP') expect(spec.ptyCliCommand).toEqual([]);
       if (spec.protocolMode === 'PTY_CLI') expect(spec.tuiAttachCommand).toEqual([]);
     }
-    expect(fx.received['harness:specs:result']?.at(-1)).toMatchObject({ applied: true });
+    expect(fx.sent['harness:specs:result']?.at(-1)).toMatchObject({ applied: true });
     const requestId = last.requestId as string;
     const result = await waitFor(async () => await readRedisJson(`harness:specs:${requestId}`), 3000, 'harness specs result key');
     expect(result).toMatchObject({ requestId, success: true, count: last.specs.length });
