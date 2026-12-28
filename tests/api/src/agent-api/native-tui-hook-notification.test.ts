@@ -74,7 +74,9 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       await sleep(220);
       await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
       expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
-      expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqAttn);
+      const afterDuplicate = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+      expect(afterDuplicate?.cliAttentionSeq).toBe(3);
+      expect(afterDuplicate?.statusSeq).toBe(seqAttn);
       fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
       const idleEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'idling', 5000);
       expect(idleEvent.data).toMatchObject({ sessionId, status: 'idling' });
@@ -97,8 +99,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const user = await createFreshUser();
     const fx = await createNativeTuiFakeControllerWithWorkspace(user.token);
     const fx2 = await createNativeTuiFakeControllerWithWorkspace(user.token);
-    const fxNoHook = await createNativeTuiFakeControllerWithWorkspace(user.token, { ptyFeatures: { tuiAttach: true, ptyCliHook: false } });
-    trackNativeTuiFakeController(fx); trackNativeTuiFakeController(fx2); trackNativeTuiFakeController(fxNoHook);
+    trackNativeTuiFakeController(fx); trackNativeTuiFakeController(fx2);
     const { sessionId } = await createPtyCliSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });
     const ptyId = await activePty(sessionId);
     const acp = await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey: 'opencode' });
@@ -114,7 +115,6 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
 
     // 非法集合：错误控制器/缺能力/非法 status（含空/对象）/非法 seq（负/小数/0/NaN/Infinity）/旧 ptyId/ACP 会话
     fx2.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
-    fxNoHook.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
     fx.emitHookStatus({ sessionId, ptyId, status: 'busy', seq: 1 });
     fx.emitHookStatus({ sessionId, ptyId, status: '', seq: 1 });
     fx.emitHookStatus({ sessionId, ptyId, status: { bad: true }, seq: 1 });
@@ -132,6 +132,24 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(afterInvalid?.status).toBe('idling');
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(0);
     expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(0);
+
+    // 同一归属控制器 fx 上报但 ptyCliHook=false（真正覆盖 capability_missing 分支）
+    fx.setPtyFeatures({ tuiAttach: true, ptyCliHook: false });
+    await waitFor(async () => {
+      const r = await gql<any>(`query { controllers { id ptyFeatures { tuiAttach ptyCliHook } } }`, undefined, user.token);
+      return r.data?.controllers?.find((c: any) => c.id === fx.controllerId)?.ptyFeatures?.ptyCliHook === false ? true : null;
+    }, 8000, 'controller ptyCliHook false');
+    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
+    await sleep(250);
+    await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
+    const afterCapMissing = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+    expect(afterCapMissing?.statusSeq).toBe(before?.statusSeq);
+    expect(afterCapMissing?.cliAttentionSeq ?? 0).toBe(0);
+    fx.setPtyFeatures({ tuiAttach: true, ptyCliHook: true });
+    await waitFor(async () => {
+      const r = await gql<any>(`query { controllers { id ptyFeatures { tuiAttach ptyCliHook } } }`, undefined, user.token);
+      return r.data?.controllers?.find((c: any) => c.id === fx.controllerId)?.ptyFeatures?.ptyCliHook === true ? true : null;
+    }, 8000, 'controller ptyCliHook true');
 
     // 合法 seq2 running
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 2 });
@@ -183,10 +201,17 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(cleaned?.cliAttentionMessage ?? '').not.toContain('\u001b');
     const attentionEvent5 = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 3000);
     expect(attentionEvent5.data).toMatchObject({ sessionId, status: 'running' });
+    expect(JSON.stringify(attentionEvent5)).not.toContain('\u0007');
+    expect(JSON.stringify(attentionEvent5)).not.toContain('\u001b');
     const todo5 = await waitFor(async () => await db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId, 'cliAttentionData.attentionSeq': 5 }), 8000, 'todo seq5');
     expect(todo5).toBeTruthy();
+    expect(String((todo5 as any).cliAttentionData?.message ?? '').length).toBeLessThanOrEqual(500);
+    expect(JSON.stringify(todo5)).not.toContain('\u0007');
+    expect(JSON.stringify(todo5)).not.toContain('\u001b');
     const outbox5 = await waitFor(async () => await db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String((todo5 as any)._id) }), 8000, 'outbox seq5');
     expect(outbox5).toBeTruthy();
+    expect(JSON.stringify(outbox5)).not.toContain('\u0007');
+    expect(JSON.stringify(outbox5)).not.toContain('\u001b');
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(2);
     expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(2);
 
@@ -204,6 +229,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(closeRes.errors).toBeUndefined();
     expect(closeRes.data.closeSession).toBe(true);
     await waitFor(async () => (await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.status === 'ended', 8000, 'close session ended');
+    expect((await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.activePtyId ?? null).toBeNull();
     const endedEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'ended', 5000);
     expect(endedEvent.data).toMatchObject({ sessionId, status: 'ended' });
     const endedBefore = await db!.collection('sessions').findOne({ _id: sessionObjectId });
