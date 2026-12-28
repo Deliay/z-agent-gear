@@ -66,9 +66,12 @@ html.app-shell-scroll-locked body {
 }
 
 @media (display-mode: standalone) {
-  .app-viewport-frame,
+  /* 独立应用模式：弹窗/抽屉帧保留 1rem 基础边距，外壳帧单独避让顶部安全区 */
   .app-overlay-frame {
-    padding-top: max(0px, env(safe-area-inset-top, 0px));
+    padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  }
+  .app-viewport-frame {
+    padding-top: env(safe-area-inset-top, 0px);
   }
 }
 

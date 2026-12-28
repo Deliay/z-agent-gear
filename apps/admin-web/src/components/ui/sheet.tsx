@@ -60,9 +60,10 @@ function SheetContent({
       >
         <DialogPrimitive.Popup
           data-slot="sheet-content"
+          aria-modal="true"
           data-side={side}
           className={cn(
-            "pointer-events-auto relative flex h-full w-full flex-col gap-4 overflow-y-auto border-border bg-popover p-5 pb-safe text-sm text-popover-foreground shadow-xl outline-none duration-200",
+            "pointer-events-auto relative flex h-full w-full flex-col gap-4 overflow-y-auto border-border bg-popover px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-sm text-popover-foreground shadow-xl outline-none duration-200",
             "sm:max-w-[560px] data-open:animate-in data-closed:animate-out",
             side === "right"
               ? "ml-auto border-l data-open:slide-in-from-right data-closed:slide-out-to-right"
@@ -73,19 +74,24 @@ function SheetContent({
         >
           {children}
           {showCloseButton && (
-            <DialogPrimitive.Close
-              data-slot="sheet-close"
-              render={
-                <Button
-                  variant="ghost"
-                  className="order-first sticky top-2 z-20 -mb-6 ml-auto pointer-events-auto"
-                  size="icon-sm"
-                  aria-label="关闭"
-                />
-              }
+            <div
+              data-slot="sheet-close-anchor"
+              className="pointer-events-none sticky top-0 z-20 order-first -mb-4 flex h-0 justify-end"
             >
-              <XIcon />
-            </DialogPrimitive.Close>
+              <DialogPrimitive.Close
+                data-slot="sheet-close"
+                render={
+                  <Button
+                    variant="ghost"
+                    className="pointer-events-auto mt-1 -mr-3"
+                    size="icon-sm"
+                    aria-label="关闭"
+                  />
+                }
+              >
+                <XIcon />
+              </DialogPrimitive.Close>
+            </div>
           )}
         </DialogPrimitive.Popup>
       </div>
@@ -107,7 +113,7 @@ function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-footer"
-      className={cn("mt-auto flex flex-col gap-2 pb-safe", className)}
+      className={cn("mt-auto flex flex-col gap-2", className)}
       {...props}
     />
   )

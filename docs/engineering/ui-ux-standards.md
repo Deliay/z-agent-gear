@@ -138,7 +138,7 @@ flowchart LR
    - `768px–1023px`（平板/窄屏桌面）：保留 56px 纯图标 Activity Rail，Context Panel 可折叠为抽屉（Drawer），会话分屏自动回退为「上下分栏」或 Tab 切换。
    - `≥ 1024px`（标准桌面）：完整三栏架构，会话舞台支持「左右分栏」实时代码/HTML/Review 预览。
    - **动态可用区高度约束**：所有全屏外壳、全屏状态页、导航容器、弹窗/抽屉与底部弹层以 `--app-viewport-height`（`@supports (height: 100dvh)` 升级，旧浏览器回退基础层单条静态默认）为唯一高度基准；移动端外壳与 `fixed` 浮层内容层必须锚定「有效视口帧」（`top: var(--app-viewport-offset-top)` + `height: var(--app-viewport-height)`），禁止 `h-screen` 家族与任意静态 `<n>vh`（仅视口基础层单条回退受控白名单）；浮层内部比例分区使用 `calc(var(--app-viewport-height) * ratio)` 并保留固定像素上限，固定像素局部小块与横向 `vw` 豁免。
-   - **浮层与安全区**：无法区高度时弹窗/抽屉/底部弹层内部滚动，底部操作区与关闭入口可达；底部导航、输入区与浮层页脚避让 `env(safe-area-inset-bottom)`，独立/全屏模式顶部避让 `env(safe-area-inset-top)`；底部导航采用最小高度加安全区 padding，关键触控目标高度 ≥ `44px`；软键盘弹出时会话输入区保持在键盘上方完整可见。
+   - **浮层与安全区**：可用区高度不足时弹窗/抽屉/底部弹层内部滚动，底部操作区与关闭入口可达；底部导航、输入区与浮层页脚避让 `env(safe-area-inset-bottom)`，独立/全屏模式顶部避让 `env(safe-area-inset-top)`；底部导航采用最小高度加安全区 padding，关键触控目标高度 ≥ `44px`；软键盘弹出时会话输入区保持在键盘上方完整可见。
    - **根级滚动锁定边界**：`app-shell-scroll-locked` 仅在主外壳（`MainLayout` / `AdminLayout`）挂载期间添加，认证/登录/改密/回调页保持正常可滚动，禁止对 `html`/`body` 无条件写 `overflow: hidden`。
 
 ---

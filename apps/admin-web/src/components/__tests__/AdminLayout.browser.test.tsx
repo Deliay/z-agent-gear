@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { Route, Routes } from 'react-router-dom';
 import AdminLayout from '../AdminLayout';
+import WorkloadFormDialog from '../cloud-workloads/WorkloadFormDialog';
 import {
   renderWithProviders,
   setViewport,
@@ -61,5 +62,30 @@ describe('AdminLayout（real Chromium 动态可用区）', () => {
     expect(getComputedStyle(root).display).toBe('grid');
     expectNoHorizontalOverflow(document.documentElement);
     expectNoDocumentVerticalScroll();
+  });
+  it('业务弹窗叠在管理后台外壳之上时同样落于有效视口帧内', async () => {
+    await setViewport('MOBILE_NARROW');
+    setAppViewportOverride({ heightPx: 420, offsetTopPx: 40 });
+    await renderWithProviders(
+      <Routes>
+        <Route element={<AdminLayout />}>
+          <Route
+            path="/cloud-workloads"
+            element={
+              <WorkloadFormDialog open onOpenChange={() => {}} onSave={vi.fn().mockResolvedValue(undefined)} />
+            }
+          />
+        </Route>
+      </Routes>,
+      { initialEntries: ['/cloud-workloads'], auth: { token: 'token', admin } },
+    );
+    await expect.element(page.getByRole('dialog')).toBeVisible();
+    const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement;
+    await expect.poll(() => content.getBoundingClientRect().width).toBeGreaterThan(0);
+    expectElementWithinAppViewport(content);
+    expect(document.documentElement.classList.contains('app-shell-scroll-locked')).toBe(true);
+    expectNoDocumentVerticalScroll();
+    expectNoHorizontalOverflow(document.documentElement);
+    await page.getByRole('button', { name: '关闭' }).click();
   });
 });

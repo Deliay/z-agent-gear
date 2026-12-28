@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { Route, Routes } from 'react-router-dom';
 import MainLayout from '../MainLayout';
@@ -25,11 +25,44 @@ const homeData = {
   },
 };
 
+const queryState = vi.hoisted(() => ({
+  data: undefined as typeof homeData | undefined,
+  loading: false,
+  error: undefined as Error | undefined,
+}));
+
 vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
   return {
     ...actual,
-    useQuery: () => ({ data: homeData, loading: false, error: undefined, refetch: vi.fn() }),
+    useQuery: () => ({
+      data: queryState.data,
+      loading: queryState.loading,
+      error: queryState.error,
+      refetch: vi.fn(),
+    }),
+  };
+});
+
+
+const authState = vi.hoisted(() => ({
+  loading: false,
+  user: { id: 'u-1', name: 'tester' },
+  token: 'token' as string | null,
+}));
+
+vi.mock('@/stores/auth', async () => {
+  const actual = await vi.importActual<typeof import('@/stores/auth')>('@/stores/auth');
+  return {
+    ...actual,
+    useAuth: () => ({
+      loading: authState.loading,
+      user: authState.user,
+      token: authState.token,
+      login: vi.fn(),
+      logout: vi.fn(),
+      setUser: vi.fn(),
+    }),
   };
 });
 
@@ -71,6 +104,15 @@ function renderShell() {
 }
 
 describe('MainLayout（real Chromium 动态可用区外壳）', () => {
+  beforeEach(() => {
+    queryState.data = homeData;
+    queryState.loading = false;
+    queryState.error = undefined;
+    authState.loading = false;
+    authState.user = { id: 'u-1', name: 'tester' };
+    authState.token = 'token';
+  });
+
   it('移动端外壳消费有效视口帧，底栏落于帧内且触控高度 >= 44px，文档无纵向滚动', async () => {
     await setViewport('MOBILE');
     setAppViewportOverride({ heightPx: 640, offsetTopPx: 72 });
@@ -103,5 +145,60 @@ describe('MainLayout（real Chromium 动态可用区外壳）', () => {
     await expect.poll(() => shell.getBoundingClientRect().height).toBeCloseTo(520, 0);
     expectElementWithinAppViewport(bottomNav);
     expectNoHorizontalOverflow(document.documentElement);
+  });
+  it('桌面与平板视口外壳高度贴合动态可用区，三栏/导航轨/侧栏高度同步且无横向溢出', async () => {
+    await setViewport('DESKTOP');
+    setAppViewportOverride({ heightPx: 720, offsetTopPx: 0 });
+    await renderShell();
+    await expect.element(page.getByTestId('page-content')).toBeVisible();
+    const grid = document.querySelector('.grid') as HTMLElement;
+    expect(grid.className).toContain('h-app-viewport');
+    expect(grid.getBoundingClientRect().height).toBeCloseTo(720, 0);
+    const rail = document.querySelector('[data-testid="activity-rail"]') as HTMLElement;
+    expect(rail.getBoundingClientRect().height).toBeCloseTo(720, 0);
+    const main = document.getElementById('main-content') as HTMLElement;
+    expect(getComputedStyle(main).overflowY).toBe('auto');
+    expectNoDocumentVerticalScroll();
+    expectNoHorizontalOverflow(document.documentElement);
+
+    setAppViewportOverride({ heightPx: 640, offsetTopPx: 0 });
+    await expect.poll(() => grid.getBoundingClientRect().height).toBeCloseTo(640, 0);
+    await expect.poll(() => rail.getBoundingClientRect().height).toBeCloseTo(640, 0);
+
+    await setViewport('TABLET');
+    setAppViewportOverride({ heightPx: 1024, offsetTopPx: 0 });
+    await expect.poll(() => grid.getBoundingClientRect().height).toBeCloseTo(1024, 0);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoDocumentVerticalScroll();
+  });
+
+  it('登录校验加载态与首页错误态使用动态视口高度并保持根滚动锁定', async () => {
+    await setViewport('MOBILE');
+    setAppViewportOverride({ heightPx: 600, offsetTopPx: 40 });
+    authState.loading = true;
+    queryState.data = homeData;
+    queryState.loading = false;
+    queryState.error = undefined;
+    const loadingView = await renderShell();
+    const spinner = document.querySelector('output[aria-label="加载中…"]') as HTMLElement | null;
+    expect(spinner).not.toBeNull();
+    expect(spinner!.className).toContain('h-app-viewport');
+    expect(spinner!.className).toContain('min-h-app-viewport');
+    expect(document.documentElement.classList.contains('app-shell-scroll-locked')).toBe(true);
+    expectNoDocumentVerticalScroll();
+    loadingView.unmount();
+
+    authState.loading = false;
+    queryState.loading = false;
+    queryState.data = undefined;
+    queryState.error = new Error('首页加载失败');
+    const errorView = await renderShell();
+    const alert = errorView.getByRole('alert');
+    await expect.element(alert).toBeVisible();
+    expect(alert.element().className).toContain('h-app-viewport');
+    expect(errorView.getByRole('button', { name: '重试' })).toBeDefined();
+    expectNoDocumentVerticalScroll();
+    expectNoHorizontalOverflow(document.documentElement);
+    expect(document.documentElement.classList.contains('app-shell-scroll-locked')).toBe(true);
   });
 });

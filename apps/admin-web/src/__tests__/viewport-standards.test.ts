@@ -70,6 +70,9 @@ describe('admin viewport height static standards', () => {
     expect(css).toContain('app-viewport-frame');
     expect(css).toContain('app-overlay-frame');
     expect(css).toContain('html.app-shell-scroll-locked');
+    expect(css).toContain('@media (display-mode: standalone)');
+    expect(css).toMatch(/@media \(display-mode: standalone\)[\s\S]*\.app-overlay-frame\s*\{[^}]*padding-top:\s*max\(1rem,\s*env\(safe-area-inset-top/);
+    expect(css).toMatch(/@media \(display-mode: standalone\)[\s\S]*\.app-viewport-frame\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top/);
     expect(css).not.toMatch(/(?:^|})\s*html\s*\{[^}]*overflow\s*:\s*hidden/is);
     expect(css).not.toMatch(/(?:^|})\s*body\s*\{[^}]*overflow\s*:\s*hidden/is);
     const supportsIndex = css.indexOf('@supports (height: 100dvh)');
@@ -91,6 +94,10 @@ describe('admin viewport height static standards', () => {
     expect(dialog).toContain('pointer-events-none');
     expect(dialog).toContain('pointer-events-auto');
     expect(dialog).toContain('max-h-app-viewport-inset');
+    expect(dialog).toContain('max-w-full');
+    expect(dialog).not.toContain('max-w-[calc(100%-2rem)]');
+    expect(dialog).toContain('data-slot="dialog-close-anchor"');
+    expect(dialog).toContain('pr-8');
     expect(dialog).toContain('overflow-y-auto');
     expect(dialog).not.toContain(['fixed top-1', '/2'].join(''));
   });
@@ -102,6 +109,10 @@ describe('admin viewport height static standards', () => {
     expect(sheet).toContain('ml-auto');
     expect(sheet).toContain('mr-auto');
     expect(sheet).toContain('data-side={side}');
+    expect(sheet).toContain('pb-[max(1.25rem,env(safe-area-inset-bottom))]');
+    expect(sheet).toContain('data-slot="sheet-close-anchor"');
+    expect(sheet).not.toContain('pb-safe');
+    expect(sheet).not.toContain('mb-6 ml-auto');
     expect(sheet).not.toContain(['fixed inset', '-y-0'].join(''));
   });
 

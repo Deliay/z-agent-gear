@@ -1228,4 +1228,18 @@ describe('Sidebar 集成测试', () => {
     });
   });
 
+  it('外壳高度约定：桌面与移动侧栏均以 h-full min-h-0 填充父外壳，不重复声明静态视口高度', () => {
+    const desktop = renderSidebar({ mobile: false });
+    const desktopNav = desktop.getByLabelText('侧边栏导航');
+    expect(desktopNav.className).toContain('h-full');
+    expect(desktopNav.className).toContain('min-h-0');
+    expect(desktopNav.className).not.toContain(['h', '-screen'].join(''));
+    desktop.unmount();
+
+    const mobile = renderSidebar({ mobile: true });
+    const mobileNav = mobile.getByLabelText('侧边栏导航');
+    expect(mobileNav.className).toContain('h-full');
+    expect(mobileNav.className).toContain('min-h-0');
+    expect(mobileNav.className).not.toContain(['h', '-screen'].join(''));
+  });
 });

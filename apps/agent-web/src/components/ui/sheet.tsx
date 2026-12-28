@@ -53,8 +53,9 @@ function SheetContent({
       >
         <DialogPrimitive.Popup
           data-slot="sheet-content"
+          aria-modal="true"
           className={cn(
-            "pointer-events-auto relative ml-auto flex h-full w-full flex-col gap-4 overflow-y-auto border-l border-border bg-popover p-4 pb-safe text-sm text-popover-foreground shadow-xl outline-none duration-200",
+            "pointer-events-auto relative ml-auto flex h-full w-full flex-col gap-4 overflow-y-auto border-l border-border bg-popover px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-sm text-popover-foreground shadow-xl outline-none duration-200",
             "sm:max-w-md data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right",
             className,
           )}
@@ -62,13 +63,18 @@ function SheetContent({
         >
           {children}
           {showCloseButton && (
-            <DialogPrimitive.Close
-              data-slot="sheet-close"
-              render={<Button variant="ghost" className="order-first sticky top-2 z-20 -mb-6 ml-auto pointer-events-auto" size="icon-sm" />}
+            <div
+              data-slot="sheet-close-anchor"
+              className="pointer-events-none sticky top-0 z-20 order-first -mb-4 flex h-0 justify-end"
             >
-              <XIcon />
-              <span className="sr-only">关闭</span>
-            </DialogPrimitive.Close>
+              <DialogPrimitive.Close
+                data-slot="sheet-close"
+                render={<Button variant="ghost" className="pointer-events-auto mt-1 -mr-2" size="icon-sm" />}
+              >
+                <XIcon />
+                <span className="sr-only">关闭</span>
+              </DialogPrimitive.Close>
+            </div>
           )}
         </DialogPrimitive.Popup>
       </div>
@@ -81,7 +87,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="sheet-footer" className={cn("mt-auto flex flex-col gap-2 pb-safe", className)} {...props} />
+  return <div data-slot="sheet-footer" className={cn("mt-auto flex flex-col gap-2", className)} {...props} />
 }
 
 function SheetTitle({ className, ...props }: DialogPrimitive.Title.Props) {

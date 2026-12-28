@@ -12,8 +12,10 @@ import {
 } from '../../../graphql/queries'
 import type { CloudHostCapabilitiesData } from '../../../graphql/types'
 import {
+  expectElementWithinAppViewport,
   expectNoHorizontalOverflow,
   renderWithProviders,
+  setAppViewportOverride,
   setViewport,
 } from '@/test/browser'
 
@@ -190,4 +192,24 @@ describe('NewCloudHostDialog（browser）', () => {
     expectNoHorizontalOverflow()
     onSpecsRecovered = undefined
   })
-})
+  it('T-NCH-B3 注入键盘覆盖帧时弹窗完整落入有效视口帧且无横向溢出', async () => {
+    installQueryMocks()
+    await setViewport('MOBILE_NARROW')
+    setAppViewportOverride({ heightPx: 420, offsetTopPx: 40 })
+    await renderWithProviders(
+      <NewCloudHostDialog
+        open
+        capabilities={capabilities}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+    )
+    await expect.element(page.getByText('新建云容器')).toBeVisible()
+    const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(content.className).toContain('max-h-app-viewport-inset')
+    await expect.poll(() => content.getBoundingClientRect().width).toBeGreaterThan(0)
+    expectElementWithinAppViewport(content)
+    expectNoHorizontalOverflow(document.documentElement)
+    expectNoHorizontalOverflow(content)
+  });
+});

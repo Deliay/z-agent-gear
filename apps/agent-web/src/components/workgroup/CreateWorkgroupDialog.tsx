@@ -24,6 +24,7 @@ import type {
   GetAcpServerOptionsQuery,
 } from '@/graphql/types';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
 export interface CreateWorkgroupDialogProps {
@@ -94,17 +95,6 @@ export default function CreateWorkgroupDialog({
   const [isolationMode, setIsolationMode] = useState<ResourceScopeIsolationMode>('SHARED');
   const userTouchedIsolationRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
 
   const { data: controllerData, loading: controllersLoading } = useQuery<{
     controllers: ControllerData[];
@@ -212,15 +202,12 @@ export default function CreateWorkgroupDialog({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="新建工作组"
-      data-testid="create-workgroup-dialog"
-      className="fixed inset-0 z-50 bg-overlay/50"
-    >
-      <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
-      <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent
+        aria-label="新建工作组"
+        data-testid="create-workgroup-dialog"
+        className="w-full p-6 sm:max-w-md"
+      >
         <h2 className="mb-4 text-lg font-semibold text-foreground">新建工作组</h2>
         <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
           <div>
@@ -513,8 +500,7 @@ export default function CreateWorkgroupDialog({
             </Button>
           </div>
         </form>
-      </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

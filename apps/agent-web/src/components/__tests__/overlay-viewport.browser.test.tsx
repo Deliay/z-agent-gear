@@ -70,6 +70,8 @@ describe('手写浮层视口帧契约（real Chromium）', () => {
     await expect.element(page.getByText('切换模型')).toBeVisible();
     expectElementWithinAppViewport(content);
     expectNoHorizontalOverflow(document.documentElement);
-    expect(content.querySelector('.max-h-72')).not.toBeNull();
+    const fixedList = content.querySelector('.max-h-72') as HTMLElement;
+    expect(fixedList).not.toBeNull();
+    expect(Number.parseFloat(getComputedStyle(fixedList).maxHeight)).toBeCloseTo(288, 0);
   });
 });

@@ -6,6 +6,7 @@ import { logger } from '@/lib/logger';
 import type { FolderEntryData, CreateFolderMutation } from '../../graphql/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 interface DirectoryPickerProps {
   controllerId: string;
@@ -160,9 +161,8 @@ export default function DirectoryPicker({ controllerId, onSelect, onClose }: Dir
         </Button>
       </div>
     {showNewFolder && (
-        <div className="fixed inset-0 z-50 bg-overlay/50">
-          <div className="app-overlay-frame pointer-events-none z-50 items-center justify-center">
-          <div className="pointer-events-auto max-h-app-viewport-inset w-full max-w-sm overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
+      <Dialog open onOpenChange={(next) => { if (!next) setShowNewFolder(false); }}>
+        <DialogContent aria-label="新建文件夹" className="w-full p-6 sm:max-w-sm">
             <h3 className="mb-4 text-base font-semibold">新建文件夹</h3>
             <Input
               value={newFolderName}
@@ -179,9 +179,8 @@ export default function DirectoryPicker({ controllerId, onSelect, onClose }: Dir
                 创建
               </Button>
             </div>
-          </div>
-          </div>
-        </div>
+        </DialogContent>
+      </Dialog>
       )}
     </div>
   );

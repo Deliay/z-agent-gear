@@ -61,4 +61,32 @@ describe('SheetContent (real Chromium viewport frame)', () => {
     await page.getByRole('button', { name: '关闭' }).click();
     expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
   });
+  it('桌面端抽屉保留基础底部/顶部内边距，Footer 不重复叠加安全区 padding，Header 预留关闭按钮空间', async () => {
+    await setViewport('DESKTOP');
+    await renderWithProviders(
+      <Sheet open onOpenChange={vi.fn()}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>很长的抽屉标题用于验证关闭按钮不会覆盖标题内容</SheetTitle>
+          </SheetHeader>
+          <div>抽屉正文</div>
+          <SheetFooter>
+            <button type="button">保存</button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>,
+    );
+    await expect.element(page.getByText('抽屉正文')).toBeVisible();
+    const content = document.querySelector('[data-slot="sheet-content"]') as HTMLElement;
+    const header = document.querySelector('[data-slot="sheet-header"]') as HTMLElement;
+    const title = document.querySelector('[data-slot="sheet-title"]') as HTMLElement;
+    const close = document.querySelector('[data-slot="sheet-close"]') as HTMLElement;
+    const footer = document.querySelector('[data-slot="sheet-footer"]') as HTMLElement;
+    expect(Number.parseFloat(getComputedStyle(content).paddingBottom)).toBeCloseTo(16, 0);
+    expect(Number.parseFloat(getComputedStyle(content).paddingTop)).toBeCloseTo(16, 0);
+    expect(Number.parseFloat(getComputedStyle(footer).paddingBottom)).toBe(0);
+    await expect.poll(() => header.getBoundingClientRect().top - content.getBoundingClientRect().top).toBeCloseTo(16, 0);
+    expect(getComputedStyle(header).paddingRight).toBe('32px');
+    await expect.poll(() => title.getBoundingClientRect().right).toBeLessThanOrEqual(close.getBoundingClientRect().left);
+  });
 });
