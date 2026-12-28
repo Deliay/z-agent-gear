@@ -91,6 +91,11 @@ sessionInteractionSchema.index(
   { elicitationId: 1 },
   { sparse: true, name: 'session_interaction_elicitation' },
 );
+// Needs You 收件箱读路径（当前用户/租户 + PENDING 且未过期）；与迁移 053 同名同键
+sessionInteractionSchema.index(
+  { tenantId: 1, userId: 1, status: 1, expiresAt: 1 },
+  { name: 'session_interaction_user_status_expires' },
+);
 
 applyTenantScope(sessionInteractionSchema);
 

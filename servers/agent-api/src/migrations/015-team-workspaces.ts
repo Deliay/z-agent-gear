@@ -40,6 +40,9 @@ export const WORKSPACE_ID_COLLECTIONS: readonly WorkspaceIdCollection[] = [
   { collection: 'bots', model: 'Bot', field: 'workspaceId' },
   { collection: 'workspacebotmemories', model: 'WorkspaceBotMemory', field: 'workspaceId' },
   { collection: 'workspacebotmemoryevents', model: 'WorkspaceBotMemoryEvent', field: 'workspaceId' },
+  // IM 路由与会话映射（#895）：历史迁移在已有环境为 no-op；索引由迁移 053 兜底
+  { collection: 'botimchannelbindings', model: 'BotImChannelBinding', field: 'workspaceId' },
+  { collection: 'imconversationmappings', model: 'ImConversationMapping', field: 'workspaceId' },
 ];
 
 /**

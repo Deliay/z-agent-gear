@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import SessionsPanel from '../SessionsPanel';
 import type {
   HomeOverviewControllerData,
@@ -39,6 +39,8 @@ function makeController(overrides: Partial<HomeOverviewControllerData> = {}): Ho
   } as HomeOverviewControllerData;
 }
 
+const RECENT_ACTIVITY_AT = new Date(Date.now() - 5 * 60_000).toISOString();
+
 function makeSession(overrides: Partial<SessionData> = {}): SessionData {
   return {
     id: 'sess-1',
@@ -53,8 +55,8 @@ function makeSession(overrides: Partial<SessionData> = {}): SessionData {
     worktreePath: null,
     worktreeBranch: null,
     archived: false,
-    createdAt: new Date(Date.now() - 120_000).toISOString(),
-    updatedAt: new Date(Date.now() - 60_000).toISOString(),
+    createdAt: RECENT_ACTIVITY_AT,
+    updatedAt: RECENT_ACTIVITY_AT,
     endedAt: null,
     ...overrides,
   };
@@ -225,6 +227,25 @@ describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）'
     renderPanel({ mobile: true, todos: [] });
     expect(screen.queryByTestId('mobile-pending-approvals-banner')).toBeNull();
   });
+
+  it('工作目录筛选标签展示目录名并能清除筛选', () => {
+    const onClear = vi.fn();
+    render(
+      <SessionsPanel
+        sessions={[makeSession()]}
+        controllers={[makeController()]}
+        filterQuery=""
+        onClearFilter={vi.fn()}
+        resolveWorkingDirectoryName={() => 'z-agent-gear'}
+        workingDirectoryFilterLabel="project"
+        onClearWorkingDirectoryFilter={onClear}
+      />,
+    );
+    expect(screen.getByTestId('working-directory-filter-chip')).toHaveTextContent('project');
+    fireEvent.click(screen.getByTestId('working-directory-filter-clear'));
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
 });
 
 describe('SessionsPanel cliAttentionActive 警示状态', () => {

@@ -1,0 +1,134 @@
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const APP_ROOT = existsSync(join(process.cwd(), 'src', 'index.css')) ? process.cwd() : join(process.cwd(), 'apps', 'admin-web');
+const SRC_ROOT = join(APP_ROOT, 'src');
+const VH_UNIT = ['v', 'h'].join('');
+const SCREEN_CLASS_RE = new RegExp(['\\b(?:min-|max-)?h', '-screen\\b'].join(''), 'g');
+const STATIC_VH_RE = new RegExp(`\\d+(?:\\.\\d+)?${VH_UNIT}\\b`, 'gi');
+const ALLOWED_FALLBACK_LINE = ['--app-viewport-height: 100', VH_UNIT, ';'].join('');
+
+function collectSourceFiles(dir: string): string[] {
+  const result: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const stat = statSync(full);
+    if (stat.isDirectory()) {
+      if (entry === 'generated') continue;
+      result.push(...collectSourceFiles(full));
+      continue;
+    }
+    if (!/\.(ts|tsx|css)$/.test(entry)) continue;
+    if (entry.endsWith('.d.ts')) continue;
+    result.push(full);
+  }
+  return result;
+}
+
+function findForbidden(content: string, file: string): string[] {
+  const hits: string[] = [];
+  SCREEN_CLASS_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SCREEN_CLASS_RE.exec(content)) !== null) {
+    hits.push(`${file}: ${match[0]}`);
+  }
+  STATIC_VH_RE.lastIndex = 0;
+  while ((match = STATIC_VH_RE.exec(content)) !== null) {
+    hits.push(`${file}: ${match[0]}`);
+  }
+  return hits;
+}
+
+describe('admin viewport height static standards', () => {
+  it('全局拦截 screen 家族与所有静态比例视口高度，仅 index.css 保留单条回退', () => {
+    const files = collectSourceFiles(SRC_ROOT);
+    expect(files.length).toBeGreaterThan(10);
+
+    const violations: string[] = [];
+    for (const file of files) {
+      const rel = relative(APP_ROOT, file);
+      let content = readFileSync(file, 'utf8');
+      if (rel === join('src', 'index.css')) {
+        const lines = content.split('\n');
+        const allowedCount = lines.filter((line) => line.trim() === ALLOWED_FALLBACK_LINE).length;
+        expect(allowedCount, 'index.css must contain exactly one fallback declaration').toBe(1);
+        content = lines.filter((line) => line.trim() !== ALLOWED_FALLBACK_LINE).join('\n');
+      }
+      violations.push(...findForbidden(content, rel));
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('index.css 通过 @supports 升级动态视口，声明偏移默认值、utility 与限定作用域根锁定', () => {
+    const css = readFileSync(join(SRC_ROOT, 'index.css'), 'utf8');
+    expect(css).toContain('@supports (height: 100dvh)');
+    expect(css).toContain('--app-viewport-offset-top: 0px;');
+    expect(css).toContain('h-app-viewport');
+    expect(css).toContain('min-h-app-viewport');
+    expect(css).toContain('max-h-app-viewport-inset');
+    expect(css).toContain('app-viewport-frame');
+    expect(css).toContain('app-overlay-frame');
+    expect(css).toContain('html.app-shell-scroll-locked');
+    expect(css).toContain('@media (display-mode: standalone)');
+    expect(css).toMatch(/@media \(display-mode: standalone\)[\s\S]*\.app-overlay-frame\s*\{[^}]*padding-top:\s*max\(1rem,\s*env\(safe-area-inset-top/);
+    expect(css).toMatch(/@media \(display-mode: standalone\)[\s\S]*\.app-viewport-frame\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top/);
+    expect(css).not.toMatch(/(?:^|})\s*html\s*\{[^}]*overflow\s*:\s*hidden/is);
+    expect(css).not.toMatch(/(?:^|})\s*body\s*\{[^}]*overflow\s*:\s*hidden/is);
+    const supportsIndex = css.indexOf('@supports (height: 100dvh)');
+    const fallbackIndex = css.indexOf(ALLOWED_FALLBACK_LINE);
+    expect(fallbackIndex).toBeGreaterThanOrEqual(0);
+    expect(fallbackIndex).toBeLessThan(supportsIndex);
+  });
+
+  it('入口 viewport 元信息包含 cover 与 resizes-content', () => {
+    const html = readFileSync(join(APP_ROOT, 'index.html'), 'utf8');
+    expect(html).toContain('viewport-fit=cover');
+    expect(html).toContain('interactive-widget=resizes-content');
+  });
+
+  it('DialogContent 补齐动态最大高度与内部滚动，并位于有效视口帧内', () => {
+    const dialog = readFileSync(join(SRC_ROOT, 'components', 'ui', 'dialog.tsx'), 'utf8');
+    expect(dialog).toContain('data-slot="dialog-frame"');
+    expect(dialog).toContain('app-overlay-frame');
+    expect(dialog).toContain('pointer-events-none');
+    expect(dialog).toContain('pointer-events-auto');
+    expect(dialog).toContain('max-h-app-viewport-inset');
+    expect(dialog).toContain('max-w-full');
+    expect(dialog).not.toContain('max-w-[calc(100%-2rem)]');
+    expect(dialog).toContain('data-slot="dialog-close-anchor"');
+    expect(dialog).toContain('pr-8');
+    expect(dialog).toContain('overflow-y-auto');
+    expect(dialog).not.toContain(['fixed top-1', '/2'].join(''));
+  });
+
+  it('SheetContent 支持左右帧内贴边，不使用相对 Layout Viewport 的旧定位', () => {
+    const sheet = readFileSync(join(SRC_ROOT, 'components', 'ui', 'sheet.tsx'), 'utf8');
+    expect(sheet).toContain('data-slot="sheet-frame"');
+    expect(sheet).toContain('app-viewport-frame');
+    expect(sheet).toContain('ml-auto');
+    expect(sheet).toContain('mr-auto');
+    expect(sheet).toContain('data-side={side}');
+    expect(sheet).toContain('pb-[max(1.25rem,env(safe-area-inset-bottom))]');
+    expect(sheet).toContain('data-slot="sheet-close-anchor"');
+    expect(sheet).not.toContain('pb-safe');
+    expect(sheet).not.toContain('mb-6 ml-auto');
+    expect(sheet).not.toContain(['fixed inset', '-y-0'].join(''));
+  });
+
+  it('AdminLayout 使用动态视口高度与根锁定，业务弹窗不再静态限高', () => {
+    const layout = readFileSync(join(SRC_ROOT, 'components', 'AdminLayout.tsx'), 'utf8');
+    expect(layout).toContain('h-app-viewport');
+    expect(layout).toContain('useRootScrollLock');
+    expect(layout).toContain('min-h-0');
+    for (const rel of [
+      'components/cloud-containers/StartContainerDialog.tsx',
+      'components/cloud-containers/WorkloadLogsDialog.tsx',
+      'components/cloud-host-specs/SpecFormDialog.tsx',
+      'components/cloud-workloads/WorkloadFormDialog.tsx',
+    ]) {
+      const content = readFileSync(join(SRC_ROOT, rel), 'utf8');
+      expect(findForbidden(content, rel)).toEqual([]);
+    }
+  });
+});

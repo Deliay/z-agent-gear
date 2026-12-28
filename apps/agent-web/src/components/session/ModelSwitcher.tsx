@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import { ModelSelectDialog } from './ModelSelectDialog';
@@ -12,11 +12,34 @@ interface ModelSwitcherProps {
   /** 能力门控：仅「有快照 + 明确 unsupported」时为 true */
   blocked?: boolean;
   blockedReason?: string | null;
+  /** 模态选择弹窗打开态上报（供输入区交互守卫锁定展开态） */
+  onDialogOpenChange?: (open: boolean) => void;
 }
 
-export function ModelSwitcher({ currentModelId, availableModels, status, onSetModel, disabled: disabledProp, blocked, blockedReason }: ModelSwitcherProps) {
+export function ModelSwitcher({ currentModelId, availableModels, status, onSetModel, disabled: disabledProp, blocked, blockedReason, onDialogOpenChange }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const openRef = useRef(open);
+  const onDialogOpenChangeRef = useRef(onDialogOpenChange);
+
+  useEffect(() => {
+    onDialogOpenChangeRef.current = onDialogOpenChange;
+  });
+
+  useEffect(() => {
+    openRef.current = open;
+    onDialogOpenChangeRef.current?.(open);
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (openRef.current) {
+        openRef.current = false;
+        onDialogOpenChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
 
   const currentModel = currentModelId
     ? availableModels.find((m) => m.id === currentModelId)
@@ -44,7 +67,7 @@ export function ModelSwitcher({ currentModelId, availableModels, status, onSetMo
         type="button"
         onClick={() => setOpen(true)}
         disabled={disabled || loading}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:bg-muted/30 disabled:text-muted-foreground"
+        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:bg-muted/30 disabled:text-muted-foreground md:min-h-0 md:min-w-0"
         title={title}
       >
         <span

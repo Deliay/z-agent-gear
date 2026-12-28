@@ -13,7 +13,7 @@ User-Agent: zag-notification/1
 | 请求头 | 必填 | 说明 |
 |---|---|---|
 | `X-ZAG-Signature-256` | 是 | `sha256=<hex>`，`HMAC-SHA256(共享密钥, 原始请求体字节)`；接收方须以常量时间比较 |
-| `X-ZAG-Event` | 是 | 事件类型（5 类）：`todo.created` / `session.status` / `session.review.requested` / `workgroup.idle.escalated` / `automation.run.failed` |
+| `X-ZAG-Event` | 是 | 事件类型（6 类）：`todo.created` / `workflow.human.pending` / `session.status` / `session.review.requested` / `workgroup.idle.escalated` / `automation.run.failed` |
 | `X-ZAG-Delivery` | 是 | 投递标识 = `eventId`，接收方按此幂等去重 |
 
 - 签名与发送使用**同一份 Buffer**（`JSON.stringify` 一次 → 签名 → body 原样发送），不得二次序列化。
@@ -45,7 +45,7 @@ User-Agent: zag-notification/1
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `eventId` | string | 是 | 确定性幂等键 |
-| `eventType` | string | 是 | 五类集成事件之一 |
+| `eventType` | string | 是 | 六类集成事件之一（含 `workflow.human.pending`，category `WORKFLOW_INTERVENTION`） |
 | `category` | string | 是 | `NotificationCategory` 10 值之一 |
 | `occurredAt` | string | 是 | ISO 8601 |
 | `tenantId` | string | 是 | 租户 |
@@ -53,9 +53,9 @@ User-Agent: zag-notification/1
 | `title` | string | 是 | 定长中文短语 |
 | `summary` | string | 是 | 脱敏摘要（≤200 字符）；**不含工具入参原文** |
 | `deepLink` | string | 是 | 前端深链（基址 `FRONTEND_URL`） |
-| `data` | object | 是 | 仅引用 id（`sessionId` / `todoId` / `interactionId` / `reviewId`；自动化失败事件可选 `automationTriggerId` / `automationRunId`），可为 null |
+| `data` | object | 是 | 仅引用 id（`sessionId` / `todoId` / `interactionId` / `reviewId`；自动化失败事件可选 `automationTriggerId` / `automationRunId`；工作流事件可选 `workflowInstanceId` / `nodeId` / `workflowNodeType`（`HUMAN`/`AI`/`FLAG`，可为 null）），可为 null |
 
-**数据最小化红线**：载荷不得包含代码正文、diff、消息全文、密钥、`Authorization`、完整对话、工具入参原文。深链复用既有前端语义：
+**数据最小化红线**：载荷不得包含代码正文、diff、消息全文、密钥、`Authorization`、完整对话、工具入参原文、Action Token、短码、`context_token`。`workflow.human.pending` 表示工作流 HUMAN 节点进入待人工审批（`READY`/`RUNNING`），免打扰顺延使用 24h 独立窗口（`HUMAN_NODE_NOTIFICATION_WINDOW_MS`），首节点打回不适用；既有 AI 节点失败介入 `todo.created`（`workflowNodeType='AI'`）仍只摘要 + 深链、不渲染批准/打回动作、保持 5 分钟窗口。深链复用既有前端语义：
 - 权限 / 提问 / Harness 登录：`/sessions/:id#interaction-<requestId>`
 - 评审挂起：`/sessions/:id?review=<reviewId>`
 - 工作流人工介入：`/workflows/<instanceId>`

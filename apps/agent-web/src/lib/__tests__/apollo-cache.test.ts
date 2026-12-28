@@ -168,3 +168,53 @@ describe('apollo-cache automationRuns keyArgs', () => {
     expect(readRuns(cache, 'trigger-a')?.automationRuns.items.map((r) => r.id)).toEqual(['run-3']);
   });
 });
+
+describe('apollo-cache NeedsYouItem keyFields', () => {
+  it('NeedsYouItem 以 key 规范化，不同工作区/类型同 key 合并到同一缓存实体', () => {
+    const NEEDS_YOU_KEY_QUERY = gql`
+      query NeedsYouKeyTest {
+        needsYouInbox {
+          __typename
+          totalCount
+          truncated
+          partial
+          items {
+            __typename
+            key
+            kind
+            title
+          }
+        }
+      }
+    `;
+    const cache = createAgentGearCache();
+    cache.writeQuery({
+      query: NEEDS_YOU_KEY_QUERY,
+      data: {
+        needsYouInbox: {
+          __typename: 'NeedsYouInbox',
+          totalCount: 2,
+          truncated: false,
+          partial: false,
+          items: [
+            { __typename: 'NeedsYouItem', key: 'permission:p1', kind: 'PERMISSION', title: '审批' },
+            { __typename: 'NeedsYouItem', key: 'review:r1', kind: 'SESSION_REVIEW', title: '评审' },
+          ],
+        },
+      },
+    });
+    const extracted = cache.extract();
+    const normalizedKeys = Object.keys(extracted).filter((key) => key.startsWith('NeedsYouItem:'));
+    expect(normalizedKeys).toHaveLength(2);
+    const p1Key = normalizedKeys.find((key) => key.includes('permission:p1'))!;
+    const r1Key = normalizedKeys.find((key) => key.includes('review:r1'))!;
+    expect(p1Key).toBeTruthy();
+    expect(r1Key).toBeTruthy();
+    expect(extracted[p1Key]).toMatchObject({
+      __typename: 'NeedsYouItem',
+      key: 'permission:p1',
+      title: '审批',
+    });
+    expect(extracted[r1Key]).toMatchObject({ key: 'review:r1', title: '评审' });
+  });
+});

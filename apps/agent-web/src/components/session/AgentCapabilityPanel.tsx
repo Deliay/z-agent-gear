@@ -87,7 +87,7 @@ export function AgentCapabilityPanel({ open, onOpenChange, session }: AgentCapab
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[80vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>能力清单</DialogTitle>
         </DialogHeader>

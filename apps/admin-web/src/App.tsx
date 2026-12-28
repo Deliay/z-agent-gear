@@ -19,6 +19,7 @@ import TenantDetailPage from './pages/TenantDetailPage'
 import HarnessConfigsPage from './pages/HarnessConfigsPage'
 import AdminLayout from './components/AdminLayout'
 import ProtectedRoute from './components/ProtectedRoute'
+import ViewportHeightSync from './components/ViewportHeightSync'
 import { getBasePath } from './lib/base-path'
 import { resolveTheme, subscribe } from './lib/theme'
 
@@ -37,6 +38,7 @@ function App() {
     <BrowserRouter basename={basename}>
       <AuthProvider>
         <Toaster position="top-right" theme={toasterTheme} />
+        <ViewportHeightSync />
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/login/callback" element={<LoginCallbackPage />} />

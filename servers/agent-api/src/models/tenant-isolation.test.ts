@@ -37,11 +37,16 @@ import { PersonalAccessToken } from './personal-access-token.js';
 import { Bot } from './bot.js';
 import { WorkspaceBotMemory } from './workspace-bot-memory.js';
 import { WorkspaceBotMemoryEvent } from './workspace-bot-memory-event.js';
+import { ImAppConnection } from './im-app-connection.js';
+import { ImUserBinding } from './im-user-binding.js';
+import { BotImChannelBinding } from './bot-im-channel-binding.js';
+import { ImConversationMapping } from './im-conversation-mapping.js';
+import { ImInboundEvent } from './im-inbound-event.js';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 
 /**
- * T-ISO 等价层级：31 个带 userId 的集合逐一验证
+ * T-ISO 等价层级：39 个带 userId 的集合逐一验证
  * ① schema 同时声明 userId + tenantId；② 实际查询（countDocuments）经插件注入 tenantId=userId。
  * 这覆盖了 mock 掉 model 的 service 单测无法验证的「Mongoose 编译期注入」路径。
  *
@@ -84,6 +89,11 @@ const CASES = [
   ['Bot', Bot, 'bots'],
   ['WorkspaceBotMemory', WorkspaceBotMemory, 'workspacebotmemories'],
   ['WorkspaceBotMemoryEvent', WorkspaceBotMemoryEvent, 'workspacebotmemoryevents'],
+  ['ImAppConnection', ImAppConnection, 'imappconnections'],
+  ['ImUserBinding', ImUserBinding, 'imuserbindings'],
+  ['BotImChannelBinding', BotImChannelBinding, 'botimchannelbindings'],
+  ['ImConversationMapping', ImConversationMapping, 'imconversationmappings'],
+  ['ImInboundEvent', ImInboundEvent, 'iminboundevents'],
 ] as const;
 
 const TENANT_SCOPED_CASES = CASES.filter(([, model]) => model.modelName !== 'UserCommitSetting');
@@ -92,9 +102,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('34 collections tenantId isolation (T-ISO)', () => {
-  it('has exactly the 34 planned collections', () => {
-    expect(CASES).toHaveLength(34);
+describe('39 collections tenantId isolation (T-ISO)', () => {
+  it('has exactly the 39 planned collections', () => {
+    expect(CASES).toHaveLength(39);
     expect(CASES.map(([, , collection]) => collection)).toEqual([
       'sessions',
       'controllers',
@@ -130,12 +140,17 @@ describe('34 collections tenantId isolation (T-ISO)', () => {
       'bots',
       'workspacebotmemories',
       'workspacebotmemoryevents',
+      'imappconnections',
+      'imuserbindings',
+      'botimchannelbindings',
+      'imconversationmappings',
+      'iminboundevents',
     ]);
   });
 
-  it('TENANT_ID_COLLECTIONS 的集合名与 34 个模型 model.collection.name 逐一相等', () => {
+  it('TENANT_ID_COLLECTIONS 的集合名与 39 个模型 model.collection.name 逐一相等', () => {
     const actualByModel = new Map(CASES.map(([, model]) => [model.modelName, model.collection.name]));
-    expect(TENANT_ID_COLLECTIONS).toHaveLength(34);
+    expect(TENANT_ID_COLLECTIONS).toHaveLength(39);
     for (const target of TENANT_ID_COLLECTIONS) {
       const expectedCollection = target.model === 'ControllerWorkspace'
         ? 'workingdirectories'
@@ -143,11 +158,11 @@ describe('34 collections tenantId isolation (T-ISO)', () => {
       const modelName = target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model;
       expect(actualByModel.get(modelName)).toBe(expectedCollection);
     }
-    // 反向覆盖：31 个模型逐一被常量覆盖，且无重复 model / 无遗漏
+    // 反向覆盖：39 个模型逐一被常量覆盖，且无重复 model / 无遗漏
     const constantModels = TENANT_ID_COLLECTIONS.map((target) =>
       target.model === 'ControllerWorkspace' ? 'WorkingDirectory' : target.model,
     );
-    expect(new Set(constantModels).size).toBe(34);
+    expect(new Set(constantModels).size).toBe(39);
     expect(new Set(constantModels)).toEqual(new Set(CASES.map(([, model]) => model.modelName)));
   });
 
@@ -236,7 +251,7 @@ describe('34 collections tenantId isolation (T-ISO)', () => {
       expect(actual).toEqual(filter);
       spy.mockRestore();
     }
-    // CASES 恒 34（知识库集合不进矩阵）
-    expect(CASES).toHaveLength(34);
+    // CASES 恒 39（知识库集合不进矩阵）
+    expect(CASES).toHaveLength(39);
   });
 });

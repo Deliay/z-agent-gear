@@ -66,7 +66,7 @@ describe('InterruptRetryScheduler', () => {
     await new InterruptRetryScheduler().scan();
 
     expect(executeScheduledRetry).toHaveBeenCalledTimes(1);
-    expect(executeScheduledRetry).toHaveBeenCalledWith('inst-1', 'due');
+    expect(executeScheduledRetry).toHaveBeenCalledWith('inst-1', 'due', { executionEpoch: 0, sessionId: 'sess-1' });
   });
 
   it('T-SCH2: 扫描 B：RECONNECTING 且 deadline 过期 → 重排（带 expectedPhase）', async () => {
@@ -90,6 +90,7 @@ describe('InterruptRetryScheduler', () => {
       sessionId: 'sess-1',
       trigger: 'IDLED',
       expectedPhase: 'RECONNECTING',
+      executionEpoch: 0,
     });
     expect(executeScheduledRetry).not.toHaveBeenCalled();
   });
@@ -175,6 +176,7 @@ describe('InterruptRetryScheduler', () => {
       sessionId: null,
       trigger: 'ENDED',
       expectedPhase: 'RECONNECTING',
+      executionEpoch: 0,
     });
   });
 
@@ -193,11 +195,32 @@ describe('InterruptRetryScheduler', () => {
       await vi.waitFor(() => {
         expect(executeScheduledRetry).toHaveBeenCalledTimes(2);
       });
-      expect(executeScheduledRetry).toHaveBeenCalledWith('inst-1', 'fast');
+      expect(executeScheduledRetry).toHaveBeenCalledWith('inst-1', 'fast', { executionEpoch: 0, sessionId: 'sess-1' });
     } finally {
       release?.();
       await scanPromise;
     }
+  });
+
+  it('T-SCH9: 扫描快照携带 executionEpoch 与归一 sessionId（缺失 epoch 按 0）', async () => {
+    stubFindOnce([instance([node({ nodeId: 'e5', executionEpoch: 5, sessionId: null })])]);
+    stubFindOnce([
+      instance([
+        node({
+          nodeId: 'stale5',
+          executionEpoch: 7,
+          retryPhase: 'RECONNECTING',
+          retryDeadlineAt: new Date(Date.now() - 1_000),
+        }),
+      ]),
+    ]);
+
+    await new InterruptRetryScheduler().scan();
+
+    expect(executeScheduledRetry).toHaveBeenCalledWith('inst-1', 'e5', { executionEpoch: 5, sessionId: null });
+    expect(scheduleInterruptionRetry).toHaveBeenCalledWith(
+      expect.objectContaining({ nodeId: 'stale5', executionEpoch: 7, sessionId: 'sess-1', expectedPhase: 'RECONNECTING' }),
+    );
   });
 
   it('T-SCH8: 扫描查询按 nextRetryAt / retryDeadlineAt 升序，异常文档不饿死正常实例', async () => {

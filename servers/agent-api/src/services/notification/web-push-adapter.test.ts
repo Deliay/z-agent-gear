@@ -89,3 +89,90 @@ describe('WebPushChannelAdapter（T-NTP1~3）', () => {
     });
   });
 });
+
+
+describe('WebPushChannelAdapter needsYouKey / 同源深链（#894）', () => {
+  const originalPublic = config.vapidPublicKey;
+  const originalPrivate = config.vapidPrivateKey;
+  const originalFrontend = config.frontendUrl;
+
+  beforeEach(() => {
+    const keys = generateVAPIDKeys();
+    config.vapidPublicKey = keys.publicKey;
+    config.vapidPrivateKey = keys.privateKey;
+    config.frontendUrl = 'http://localhost:5173/';
+  });
+
+  afterEach(() => {
+    config.vapidPublicKey = originalPublic;
+    config.vapidPrivateKey = originalPrivate;
+    config.frontendUrl = originalFrontend;
+  });
+
+  function sendAndCapture(eventOverride: Partial<NotificationEventEnvelope>) {
+    const captured: { payload?: string } = {};
+    const { adapter } = makeAdapter(new Response('', { status: 201 }), captured);
+    const full = { ...event, ...eventOverride, data: eventOverride.data ?? event.data };
+    return adapter.send(full, subscription).then(() => JSON.parse(captured.payload!) as Record<string, any>);
+  }
+
+  it('有 needsYouKey：服务端统一构造同源 URL 并编码 focus/workspaceId，保留既有字段', async () => {
+    const payload = await sendAndCapture({
+      workspaceId: 'ws 1/2',
+      data: {
+        sessionId: 's1',
+        todoId: 'todo-1',
+        interactionId: 'req/1',
+        reviewId: null,
+        needsYouKey: 'permission:req/1',
+      },
+    });
+    expect(payload.url).toBe(
+      `http://localhost:5173/needs-you?focus=${encodeURIComponent('permission:req/1')}&workspaceId=${encodeURIComponent('ws 1/2')}`,
+    );
+    expect(payload.needsYouKey).toBe('permission:req/1');
+    expect(payload.workspaceId).toBe('ws 1/2');
+    expect(payload).toMatchObject({
+      eventId: 'todo:1',
+      category: 'PERMISSION_REQUEST',
+      title: '权限审批待处理',
+      body: '请求权限',
+      todoId: 'todo-1',
+      reviewId: null,
+    });
+    expect(payload.url.startsWith('http://localhost:5173/')).toBe(true);
+    expect(payload.url).not.toContain(event.deepLink);
+  });
+
+  it('无 workspaceId：不带 workspaceId 查询参数；无 needsYouKey：url 完全沿用 deepLink', async () => {
+    const withKey = await sendAndCapture({
+      workspaceId: null,
+      data: { ...event.data, needsYouKey: 'review:r-1' },
+    });
+    expect(withKey.url).toBe(
+      `http://localhost:5173/needs-you?focus=${encodeURIComponent('review:r-1')}`,
+    );
+    expect(withKey.workspaceId).toBeNull();
+
+    const withoutKey = await sendAndCapture({ workspaceId: null, data: { ...event.data } });
+    expect(withoutKey.url).toBe(event.deepLink);
+    expect(withoutKey.needsYouKey).toBeNull();
+    expect(withoutKey.workspaceId).toBeNull();
+  });
+
+  it('超过 4096 字节仅截断 body，保留 url/needsYouKey/workspaceId 与其余字段', async () => {
+    const payload = await sendAndCapture({
+      workspaceId: 'ws-1',
+      summary: '长摘要'.repeat(5000),
+      data: { ...event.data, needsYouKey: 'permission:req-1' },
+    });
+    expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeLessThanOrEqual(4096);
+    expect(payload.url).toBe(
+      `http://localhost:5173/needs-you?focus=${encodeURIComponent('permission:req-1')}&workspaceId=ws-1`,
+    );
+    expect(payload.needsYouKey).toBe('permission:req-1');
+    expect(payload.workspaceId).toBe('ws-1');
+    expect(payload.eventId).toBe('todo:1');
+    expect(payload.body.length).toBeLessThan('长摘要'.repeat(5000).length);
+  });
+});

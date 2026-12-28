@@ -113,6 +113,54 @@ describe('资源进程域与归档提醒 L2 真实浏览器（T-WFRS-WEB-B1）',
     expectElementWithinViewport(retryStaleButton.element() as HTMLElement);
   });
 
+  it('375px drawer 变体：紧凑摘要与长文本展开明细无横向溢出、按钮在视口内、键盘 Enter/Space 切换', async () => {
+    await setViewport({ width: 375, height: 812 });
+    const screen = await renderWithProviders(
+      <div className="min-h-dvh w-full min-w-0 bg-background p-3">
+        <ResourceScopePanel variant="drawer" rootKind="WORKFLOW" rootId="wf-1" scope={makeScope()} />
+      </div>,
+      { withToaster: false },
+    );
+
+    const panel = screen.getByTestId('resource-scope-panel');
+    await expect.element(panel).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+    expect(panel.element().innerHTML).not.toMatch(/text-\[(?:[1-9]|1[01])px\]/);
+
+    const toggle = screen.getByTestId('resource-scope-details-toggle');
+    await expect.element(toggle).toBeVisible();
+    expect(toggle.element()).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('[data-testid="resource-scope-details"]')).toBeNull();
+    expectNoHorizontalOverflow(document.documentElement);
+
+    const releaseButton = screen.getByTestId('resource-scope-release-button');
+    await expect.element(releaseButton).toBeVisible();
+    expectElementWithinViewport(releaseButton.element() as HTMLElement);
+    const retryStaleButton = screen.getByTestId('resource-scope-retry-stale-button');
+    await expect.element(retryStaleButton).toBeVisible();
+    expectElementWithinViewport(retryStaleButton.element() as HTMLElement);
+
+    toggle.element().focus();
+    expect(document.activeElement).toBe(toggle.element());
+    await userEvent.keyboard('{Enter}');
+    expect(toggle.element()).toHaveAttribute('aria-expanded', 'true');
+    const details = screen.getByTestId('resource-scope-details');
+    await expect.element(details).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(panel.element() as HTMLElement);
+    expect(panel.element().querySelector('details')).toBeNull();
+    expect(panel.element().innerHTML).not.toMatch(/text-\[(?:[1-9]|1[01])px\]/);
+    await expect.element(screen.getByTestId('resource-scope-child-wf-child')).toBeVisible();
+    await expect.element(screen.getByTestId('resource-scope-gateway-gw-1')).toBeVisible();
+    expectElementWithinViewport(releaseButton.element() as HTMLElement);
+    expectElementWithinViewport(retryStaleButton.element() as HTMLElement);
+
+    toggle.element().focus();
+    await userEvent.keyboard(' ');
+    expect(toggle.element()).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('[data-testid="resource-scope-details"]')).toBeNull();
+  });
+
   it('375px 工作流归档提醒弹窗：可操作且无横向溢出', async () => {
     await setViewport({ width: 375, height: 812 });
     const quickRelease = vi.fn();

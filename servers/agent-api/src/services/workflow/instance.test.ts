@@ -105,6 +105,7 @@ import { prHandlerRegistry } from './pr-handler-registry.js';
 import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
 import { commitSettingsService } from '../commit-settings-service.js';
 import { resourceScopeService } from '../resource-scope/service.js';
+import { runWithWorkspace } from '../workspace-context.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -2202,5 +2203,118 @@ describe('WorkflowInstanceService.failNode（人工立即失败，T-MNF2~T-MNF6�
     expect(normalizeManualFailReason(null)).toBe('人工标记失败');
     expect(normalizeManualFailReason(undefined)).toBe('人工标记失败');
     expect(normalizeManualFailReason(' a ')).toBe('a');
+  });
+});
+
+
+describe('WorkflowInstanceService.listLight（QuickJump / NeedsYou 轻量投影）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('复用 list 可见性过滤且仅 select 轻字段（不含 blackboard/prompts/agentConfig）', async () => {
+    const lean = vi.fn().mockResolvedValue([]);
+    const sort = vi.fn().mockReturnValue({ lean });
+    const select = vi.fn().mockReturnValue({ sort });
+    vi.mocked(WorkflowInstance.find).mockReturnValue({ select } as never);
+
+    await workflowInstanceService.listLight('user-1', { archived: false });
+
+    expect(WorkflowInstance.find).toHaveBeenCalledWith({
+      userId: 'user-1',
+      deletedAt: null,
+      archivedAt: null,
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+    const fields = String(select.mock.calls[0]![0]);
+    expect(fields).toContain('_id name controllerId workingDirectoryId resourceWorkspaceId');
+    expect(fields).toContain('nodes.nodeId nodes.name nodes.type nodes.status nodes.description nodes.dependsOn nodes.startedAt nodes.createdAt nodes.sessionId');
+    expect(fields).toContain('finishedAt deletedAt archivedAt lastNodeName currentNodeNames createdAt updatedAt');
+    expect(fields).not.toContain('blackboard');
+    expect(fields).not.toContain('blackboardTrash');
+    expect(fields).not.toContain('additionalPrompts');
+    expect(fields).not.toContain('nodes.prompts');
+    expect(fields).not.toContain('nodes.agentConfig');
+    expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+  });
+});
+
+
+describe('WorkflowInstanceService 全局工作区只读守卫（#894 API-WB-26）', () => {
+  it('developer 在全局工作区调用 completeHumanNode/rejectNode 在读取/状态机前拒绝且零副作用', async () => {
+    vi.clearAllMocks();
+    const readOnlyCtx = {
+      id: 'ws-global',
+      tenantId: 'tenant-1',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: 'ws-global',
+    };
+    await runWithWorkspace(readOnlyCtx, async () => {
+      await expect(
+        workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'node-1', 'x'),
+      ).rejects.toThrow('global workspace is read-only');
+      await expect(
+        workflowInstanceService.rejectNode('user-1', 'inst-1', 'node-1', 'x'),
+      ).rejects.toThrow('global workspace is read-only');
+      await expect(
+        workflowInstanceService.restartNode('user-1', 'inst-1', 'node-1'),
+      ).rejects.toThrow('global workspace is read-only');
+    });
+    expect(WorkflowInstance.findOne).not.toHaveBeenCalled();
+    expect(Controller.findById).not.toHaveBeenCalled();
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('WorkflowInstanceService.restartNode 阶段二错误冒泡', () => {
+  it('引擎阶段二抛错原样冒泡（不吞成节点成功）', async () => {
+    vi.clearAllMocks();
+    mockControllerStatus('online');
+    const instance = {
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      deletedAt: null,
+      nodes: [
+        {
+          nodeId: 'node-1',
+          nodeKey: 'ai',
+          type: 'AI',
+          name: '执行',
+          stage: '阶段',
+          status: 'RUNNING',
+          dependsOn: [],
+          reworkCount: 0,
+          agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+        },
+      ],
+    };
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
+    vi.mocked(workflowEngine.transition).mockRejectedValueOnce(new Error('节点会话启动失败'));
+
+    await expect(
+      workflowInstanceService.restartNode('user-1', 'inst-1', 'node-1'),
+    ).rejects.toThrow('节点会话启动失败');
+    expect(workflowEngine.transition).toHaveBeenCalledWith('inst-1', 'node-1', 'restart', { agentConfig: undefined });
+  });
+
+  it('不可用实例在读取/能力探测前拒绝且错误文案不变', async () => {
+    vi.clearAllMocks();
+    mockControllerStatus('offline');
+    const instance = {
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      deletedAt: null,
+      nodes: [{ nodeId: 'node-1', nodeKey: 'ai', type: 'AI', name: '执行', stage: '阶段', status: 'RUNNING', dependsOn: [], reworkCount: 0 }],
+    };
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
+    await expect(
+      workflowInstanceService.restartNode('user-1', 'inst-1', 'node-1'),
+    ).rejects.toThrow('工作流实例不可用（控制器离线或已删除），请先接续后再操作');
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
   });
 });

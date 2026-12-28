@@ -70,4 +70,21 @@ describe('SessionHeader · 应用预览入口（T-APV-HDR1~4）', () => {
     fireEvent.click(item);
     expect(onOpenAppPreview).toHaveBeenCalledTimes(1);
   });
+
+  it('仅按控制器可用性禁用：控制器离线禁用并说明原因；只读/ended 仍可打开预览', () => {
+    const onOpenAppPreview = vi.fn();
+    renderHeader({ onOpenAppPreview, controllerOnline: false });
+    const disabled = screen.getByTestId('session-app-preview');
+    expect(disabled).toBeDisabled();
+    expect(disabled).toHaveAttribute('title', '控制器离线');
+    fireEvent.click(disabled);
+    expect(onOpenAppPreview).not.toHaveBeenCalled();
+    cleanup();
+    renderHeader({ onOpenAppPreview, controllerOnline: true, readOnly: true, status: 'ended' });
+    const enabled = screen.getByTestId('session-app-preview');
+    expect(enabled).not.toBeDisabled();
+    fireEvent.click(enabled);
+    expect(onOpenAppPreview).toHaveBeenCalledTimes(1);
+  });
+
 });

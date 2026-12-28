@@ -19,6 +19,9 @@ async function safeEnqueueTodoCreated(
     workspaceId?: string | null;
     sessionTitle?: string | null;
     deepLink?: string;
+    workflowInstanceId?: string | null;
+    nodeId?: string | null;
+    workflowNodeType?: 'HUMAN' | 'AI' | 'FLAG' | null;
   },
 ): Promise<void> {
   try {
@@ -28,6 +31,13 @@ async function safeEnqueueTodoCreated(
       workspaceId: context.workspaceId ?? scope?.workspaceId ?? null,
       sessionTitle: context.sessionTitle ?? scope?.title ?? null,
       ...(context.deepLink ? { deepLink: context.deepLink } : {}),
+      ...(context.workflowInstanceId
+        ? {
+            workflowInstanceId: context.workflowInstanceId,
+            nodeId: context.nodeId ?? null,
+            workflowNodeType: context.workflowNodeType ?? null,
+          }
+        : {}),
     });
   } catch (err) {
     // 旁路不变量：即使会话查询或实现层抛出，也不影响待办创建返回
@@ -190,6 +200,9 @@ export class TodoService {
       sessionId: data.sessionId,
       tenantId,
       deepLink: `${config.frontendUrl.replace(/\/+$/, '')}/workflows/${data.instanceId}`,
+      workflowInstanceId: data.instanceId,
+      nodeId: data.nodeId,
+      workflowNodeType: 'AI',
     });
 
     return todo;

@@ -54,36 +54,47 @@ function SheetContent({
   return (
     <DialogPrimitive.Portal>
       <SheetOverlay />
-      <DialogPrimitive.Popup
-        data-slot="sheet-content"
-        data-side={side}
-        className={cn(
-          "fixed inset-y-0 z-50 flex h-full w-full flex-col gap-4 overflow-y-auto border-border bg-popover p-5 text-sm text-popover-foreground shadow-xl outline-none duration-200",
-          "sm:max-w-[560px] data-open:animate-in data-closed:animate-out",
-          side === "right"
-            ? "right-0 border-l data-open:slide-in-from-right data-closed:slide-out-to-right"
-            : "left-0 border-r data-open:slide-in-from-left data-closed:slide-out-to-left",
-          className,
-        )}
-        {...props}
+      <div
+        data-slot="sheet-frame"
+        className="app-viewport-frame pointer-events-none z-50 flex"
       >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="sheet-close"
-            render={
-              <Button
-                variant="ghost"
-                className="absolute top-3 right-3"
-                size="icon-sm"
-                aria-label="关闭"
-              />
-            }
-          >
-            <XIcon />
-          </DialogPrimitive.Close>
-        )}
-      </DialogPrimitive.Popup>
+        <DialogPrimitive.Popup
+          data-slot="sheet-content"
+          aria-modal="true"
+          data-side={side}
+          className={cn(
+            "pointer-events-auto relative flex h-full w-full flex-col gap-4 overflow-y-auto border-border bg-popover px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-sm text-popover-foreground shadow-xl outline-none duration-200",
+            "sm:max-w-[560px] data-open:animate-in data-closed:animate-out",
+            side === "right"
+              ? "ml-auto border-l data-open:slide-in-from-right data-closed:slide-out-to-right"
+              : "mr-auto border-r data-open:slide-in-from-left data-closed:slide-out-to-left",
+            className,
+          )}
+          {...props}
+        >
+          {children}
+          {showCloseButton && (
+            <div
+              data-slot="sheet-close-anchor"
+              className="pointer-events-none sticky top-0 z-20 order-first -mb-4 flex h-0 justify-end"
+            >
+              <DialogPrimitive.Close
+                data-slot="sheet-close"
+                render={
+                  <Button
+                    variant="ghost"
+                    className="pointer-events-auto mt-1 -mr-3"
+                    size="icon-sm"
+                    aria-label="关闭"
+                  />
+                }
+              >
+                <XIcon />
+              </DialogPrimitive.Close>
+            </div>
+          )}
+        </DialogPrimitive.Popup>
+      </div>
     </DialogPrimitive.Portal>
   )
 }

@@ -180,7 +180,7 @@ describe('ConfigureRepoWorkflowDialog 布局与脏检查（T-WFUX12）', () => {
     );
     const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement;
     expect(content.className).toContain('flex');
-    expect(content.className).toContain('max-h-[85vh]');
+    expect(content.className).toContain('max-h-app-viewport-inset');
     expect(content.className).toContain('flex-col');
     expect(content.className).toContain('overflow-hidden');
     expect(content.querySelector('.overflow-y-auto')).toBeTruthy();

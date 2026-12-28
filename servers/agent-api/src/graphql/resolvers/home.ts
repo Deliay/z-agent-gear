@@ -11,6 +11,8 @@ import { sessionReviewService } from '../../services/session-review-service.js';
 import { enrichSessionTitles } from '../../services/session-title.js';
 import { gatewayService } from '../../services/gateway.js';
 import { worktreeService } from '../../services/worktree.js';
+import { quickJumpSearchService } from '../../services/quick-jump/quick-jump-search-service.js';
+import { needsYouInboxService } from '../../services/needs-you/needs-you-inbox-service.js';
 import { mapConfigured, mapInstance, mapTemplate } from './workflow.js';
 import { buildWorkspaceContext } from './workspace.js';
 import type { AuthContext } from './auth.js';
@@ -46,8 +48,91 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   });
 }
 
+const QUICK_JUMP_QUERY_MAX_LENGTH = 100;
+const QUICK_JUMP_DEFAULT_LIMIT = 20;
+const QUICK_JUMP_MIN_LIMIT = 1;
+const QUICK_JUMP_MAX_LIMIT = 50;
+const NEEDS_YOU_DEFAULT_LIMIT = 50;
+const NEEDS_YOU_MIN_LIMIT = 1;
+const NEEDS_YOU_MAX_LIMIT = 100;
+
+function badUserInput(message: string): GraphQLError {
+  return new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+}
+
+function requireUserId(context: AuthContext): string {
+  if (!context.currentUser) {
+    throw new GraphQLError('Not authenticated');
+  }
+  return context.currentUser.id;
+}
+
+function validateLimit(value: unknown, fallback: number, min: number, max: number, name: string): number {
+  const limit = value === undefined || value === null ? fallback : value;
+  if (
+    typeof limit !== 'number' ||
+    !Number.isInteger(limit) ||
+    limit < min ||
+    limit > max
+  ) {
+    throw badUserInput(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return limit;
+}
+
 export const homeResolvers = {
   Query: {
+    quickJumpSearch: async (
+      _parent: unknown,
+      args: { query?: unknown; limit?: unknown },
+      context: AuthContext,
+    ) => {
+      const userId = requireUserId(context);
+      const rawQuery = args.query;
+      if (typeof rawQuery !== 'string') {
+        throw badUserInput('query must be a string');
+      }
+      const trimmed = rawQuery.trim();
+      if (!trimmed) {
+        return { items: [], truncated: false, partial: false };
+      }
+      if (trimmed.length > QUICK_JUMP_QUERY_MAX_LENGTH) {
+        throw badUserInput(`query must be at most ${QUICK_JUMP_QUERY_MAX_LENGTH} characters`);
+      }
+      const limit = validateLimit(
+        args.limit,
+        QUICK_JUMP_DEFAULT_LIMIT,
+        QUICK_JUMP_MIN_LIMIT,
+        QUICK_JUMP_MAX_LIMIT,
+        'limit',
+      );
+      try {
+        return await quickJumpSearchService.search(userId, rawQuery, limit);
+      } catch (err) {
+        rootLogger.warn({ component: 'home', branch: 'quickJumpSearch', err }, 'quickJumpSearch branch degraded');
+        return { items: [], truncated: false, partial: true };
+      }
+    },
+    needsYouInbox: async (
+      _parent: unknown,
+      args: { limit?: unknown },
+      context: AuthContext,
+    ) => {
+      const userId = requireUserId(context);
+      const limit = validateLimit(
+        args.limit,
+        NEEDS_YOU_DEFAULT_LIMIT,
+        NEEDS_YOU_MIN_LIMIT,
+        NEEDS_YOU_MAX_LIMIT,
+        'limit',
+      );
+      try {
+        return await needsYouInboxService.list(userId, limit);
+      } catch (err) {
+        rootLogger.warn({ component: 'home', branch: 'needsYouInbox', err }, 'needsYouInbox branch degraded');
+        return { items: [], totalCount: 0, truncated: false, partial: true };
+      }
+    },
     // 薄聚合 resolver：并行组合既有 service，不新增 service 层
     homeOverview: async (_parent: unknown, _args: unknown, context: AuthContext) => {
       if (!context.currentUser) {
@@ -65,6 +150,7 @@ export const homeResolvers = {
         configuredDocs,
         templateDocs,
         workspaceContext,
+        needsYouCount,
       ] = await Promise.all([
         degrade<Doc[]>(
           async () => (await controllerService.findAllByUser(userId)) as Doc[],
@@ -139,6 +225,11 @@ export const homeResolvers = {
           { myWorkspaces: [], myTenants: [] },
           'workspaceContext',
         ),
+        degrade<number>(
+          () => needsYouInboxService.count(userId),
+          0,
+          'needsYouCount',
+        ),
       ]);
 
       return {
@@ -154,6 +245,7 @@ export const homeResolvers = {
         configuredWorkflows: configuredDocs,
         workflowTemplates: templateDocs,
         workspaceContext,
+        needsYouCount,
       };
     },
   },

@@ -215,16 +215,33 @@ describe('WorkflowGraphView 自动定位执行中节点', () => {
 })
 
 describe('画布 chrome 与交互（T-GC-C13 ~ C16）', () => {
-  it('T-GC-C13 实例资源栏在正常文档流，工具条含两个按钮；无执行中时定位禁用', () => {
+  it('T-WFNR-WEB7 带黑板/PR/追加提示词时画布顶部无实例资源行，仅保留两个画布操作按钮', () => {
     const inst = instance(chain(['DONE', 'READY']))
     inst.blackboard = [{ key: 'legacy-key-without-marker', value: 'v', updatedAt: '' }]
-    render(<WorkflowGraphView instance={inst} />)
+    inst.additionalPrompts = [{ key: 'prompt-1', value: '追加提示' }]
+    inst.pullRequestLinks = [
+      {
+        nodeId: 'ghost-node',
+        nodeName: '已删除节点',
+        pullRequestId: 'Deliay/z-agent-gear#921',
+        prUrl: 'https://github.com/Deliay/z-agent-gear/pull/921',
+        registeredAt: '',
+        checkRunUrl: null,
+        lastSyncAt: null,
+        lastSyncedCommitSha: null,
+        lastSyncError: null,
+      },
+    ]
+    const { container } = render(<WorkflowGraphView instance={inst} />)
 
-    const row = screen.getByTestId('instance-resource-row')
-    expect(row.className).not.toContain('absolute')
+    expect(screen.queryByTestId('instance-resource-row')).not.toBeInTheDocument()
+    expect(screen.queryByText('实例资源')).not.toBeInTheDocument()
+    expect(screen.queryByText('legacy-key-without-marker')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-testid="resource-row"]')).toBeNull()
     expect(screen.getByTestId('graph-fit-view')).toBeInTheDocument()
     expect(screen.getByTestId('graph-focus-active')).toBeDisabled()
     expect(screen.getByTestId('graph-focus-active')).toHaveAttribute('title', '当前没有执行中的节点')
+    expect(screen.getByTestId('graph-fit-view').parentElement?.children).toHaveLength(2)
   })
 
   it('T-GC-C13 有执行中节点时「定位执行中节点」可用', () => {

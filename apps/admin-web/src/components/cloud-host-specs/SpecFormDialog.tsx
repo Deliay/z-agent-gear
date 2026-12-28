@@ -110,7 +110,7 @@ export default function SpecFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="min-w-0 max-h-[85vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="min-w-0 overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{initialData ? '编辑云容器规格' : '新建云容器规格'}</DialogTitle>
         </DialogHeader>

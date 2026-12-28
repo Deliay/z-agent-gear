@@ -21,7 +21,6 @@ import type { WorkflowInstanceData } from '@/graphql/workflow'
 import WorkflowNodeCard from './graph/WorkflowNodeCard'
 import StageBands from './graph/StageBands'
 import { computeStageBands } from './graph/graph-stages'
-import { ResourceChips } from './graph/ResourceChip'
 import {
   GRAPH_NODE_WIDTH,
   buildGraphViewModel,
@@ -51,7 +50,7 @@ const DEFAULT_CHROME_HEIGHT = 140
 
 /**
  * 工作流图形视图：
- * - 画布 chrome 回到正常文档流（实例资源栏 + 工具条），不再覆盖首节点；
+ * - 画布 chrome 回到正常文档流（仅画布操作工具条），不再覆盖首节点；
  * - 两阶段布局：结构估算首帧 → `measured` 真实高度二次校正，2px 量化签名抑制轮询抖动；
  * - 节点不可拖动；`fitView maxZoom=1`；连线按目标状态语义着色；阶段带叠加于节点之下。
  */
@@ -216,20 +215,8 @@ export default function WorkflowGraphView({
 
   return (
     <div className="flex h-full min-h-[480px] w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border">
-      {/* 画布 chrome：实例资源栏与工具条在正常文档流中独立占位，不覆盖首节点 */}
+      {/* 画布 chrome：仅画布操作工具条在正常文档流中独立占位，不覆盖首节点；实例级资源统一经顶栏「实例资源」抽屉查看 */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-background px-2 py-1">
-        {viewModel.instanceResources.length > 0 && (
-          <div
-            data-testid="instance-resource-row"
-            className="flex min-w-0 flex-wrap items-center gap-1"
-          >
-            <span className="shrink-0 text-xs text-muted-foreground">实例资源</span>
-            <ResourceChips
-              resources={viewModel.instanceResources}
-              onOpen={(resource) => onOpenDetail?.({ type: 'resource', resource })}
-            />
-          </div>
-        )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button
             size="xs"

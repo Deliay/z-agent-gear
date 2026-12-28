@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent } from '@/components/ui/dialog'
 import {
   GET_ACP_CAPABILITIES,
   GET_ACP_SERVER_OPTIONS,
@@ -122,17 +123,10 @@ export default function IssueSessionDialog({
     else container.focus()
   }, [open, pendingContextFailure])
 
-  // Escape 关闭（提交中不关闭）+ Tab 焦点陷阱
+  // Tab 焦点陷阱：保持在弹窗内部循环（Escape/遮罩关闭由 Dialog 原语统一处理）
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (!pendingRef.current) {
-          event.preventDefault()
-          onClose()
-        }
-        return
-      }
       if (event.key !== 'Tab') return
       const container = dialogRef.current
       if (!container) return
@@ -158,7 +152,7 @@ export default function IssueSessionDialog({
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, onClose])
+  }, [open])
 
   // 打开时按页面上下文带入默认控制器（仅在线可选）
   useEffect(() => {
@@ -328,16 +322,14 @@ export default function IssueSessionDialog({
 
   if (pendingContextFailure) {
     return (
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-2"
-        data-testid="issue-session-dialog"
-      >
-        <div className="w-full max-w-md rounded-lg bg-card p-5 shadow-xl">
+      <Dialog open onOpenChange={(next) => { if (!next && !pendingRef.current) onClose(); }}>
+        <DialogContent
+          ref={dialogRef}
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          data-testid="issue-session-dialog"
+          className="w-full min-w-0 p-5 sm:max-w-md"
+        >
           <div className="flex items-start gap-2" data-testid="issue-session-context-failed">
             <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning-text" aria-hidden />
             <div className="min-w-0 space-y-1">
@@ -372,8 +364,8 @@ export default function IssueSessionDialog({
               进入会话
             </Button>
           </div>
-        </div>
-      </div>
+        </DialogContent>
+      </Dialog>
     )
   }
 
@@ -381,16 +373,14 @@ export default function IssueSessionDialog({
   const closed = issue.state === 'CLOSED'
 
   return (
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      tabIndex={-1}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-2"
-      data-testid="issue-session-dialog"
-    >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-card p-5 shadow-xl">
+    <Dialog open onOpenChange={(next) => { if (!next && !pendingRef.current) onClose(); }}>
+      <DialogContent
+        ref={dialogRef}
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-testid="issue-session-dialog"
+        className="w-full min-w-0 p-5 sm:max-w-md"
+      >
         <h2 id={titleId} className="mb-3 text-base font-semibold text-foreground">创建会话处理此 Issue</h2>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="rounded-md border border-border bg-muted/40 p-3 text-xs" data-testid="issue-session-summary">
@@ -575,7 +565,7 @@ export default function IssueSessionDialog({
             </Button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

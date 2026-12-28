@@ -1,11 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Bot } from '../../models/bot.js';
 import { Controller } from '../../models/controller.js';
 import { WorkingDirectory } from '../../models/working-directory.js';
 import { Session } from '../../models/session.js';
 import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { WorkspaceBotMemoryEvent } from '../../models/workspace-bot-memory-event.js';
+import { BotImChannelBinding } from '../../models/bot-im-channel-binding.js';
+import { ImConversationMapping } from '../../models/im-conversation-mapping.js';
 import { billingClient } from '../billing-client.js';
 import { hostedRunner } from './hosted-runner.js';
 import { botService } from './bot-service.js';
@@ -229,5 +232,80 @@ describe('BotService', () => {
       expect(updated.defaultHarnessKey).toBeNull();
       expect(updated.enabledToolGroups).toContain('bot_memory');
     });
+  });
+
+  it('deletes IM channel bindings hard and closes conversation mappings on bot delete cascade', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const created = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE', slug: 'cascade-bot', name: 'Cascade', runtimeMode: 'HOSTED',
+      });
+      const binding = await BotImChannelBinding.create({
+        userId, tenantId, workspaceId: wsId, botId: created.id, appConnectionId: new mongoose.Types.ObjectId(),
+        platform: 'SLACK', routeType: 'DM', channelId: 'dm-cascade', enabled: true, redactSensitiveContent: true,
+      });
+      const mapping = await ImConversationMapping.create({
+        userId, tenantId, workspaceId: wsId, appConnectionId: binding.appConnectionId,
+        platform: 'SLACK', channelBindingId: binding._id, botId: created.id, routeType: 'DM',
+        channelId: 'dm-cascade', threadKey: null, conversationKey: 'dm-cascade:u1',
+        botSessionId: new mongoose.Types.ObjectId(), status: 'ACTIVE',
+      });
+      const deleted = await botService.delete(String(userId), created.id);
+      expect(deleted).toBe(true);
+      expect(await BotImChannelBinding.countDocuments({ botId: created.id })).toBe(0);
+      const afterMapping = await ImConversationMapping.findById(mapping._id).lean();
+      expect(afterMapping?.status).toBe('CLOSED');
+    });
+  });
+});
+
+
+describe('BotService.listForQuickJump（QuickJump 轻量投影）', () => {
+  it('需要 WorkspaceContext；仅 select 元信息字段，不加载人设/记忆/绑定 join', async () => {
+    await runWithWorkspace(adminCtx, async () => {
+      const created = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'quick-bot',
+        name: 'Quick Bot',
+        description: 'searchable',
+      });
+      await Bot.updateOne(
+        { _id: created.id },
+        { $set: { soulMarkdown: 'soul-secret-token', memoryMarkdownCache: 'memory-secret-token' } },
+      );
+      const captured: string[] = [];
+      const originalFind = Bot.find.bind(Bot);
+      const findSpy = vi.spyOn(Bot, 'find').mockImplementation(((...args: unknown[]) => {
+        const query = (originalFind as (...a: unknown[]) => any)(...args);
+        const originalSelect = query.select.bind(query);
+        query.select = (fields: string) => {
+          captured.push(String(fields));
+          return originalSelect(fields);
+        };
+        return query;
+      }) as never);
+      const bindSpy = vi.spyOn(botService, 'deriveBindingsMap');
+
+      const rows = await botService.listForQuickJump(String(userId));
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: created.id,
+        name: 'Quick Bot',
+        slug: 'quick-bot',
+        description: 'searchable',
+        scope: 'WORKSPACE',
+        runtimeMode: 'HOSTED',
+      });
+      expect(rows[0]).not.toHaveProperty('soulMarkdown');
+      expect(rows[0]).not.toHaveProperty('memoryMarkdownCache');
+      expect(captured).toEqual(['_id name slug description scope runtimeMode updatedAt']);
+      expect(bindSpy).not.toHaveBeenCalled();
+      findSpy.mockRestore();
+      bindSpy.mockRestore();
+    });
+  });
+
+  it('无上下文时 requireContext 拒绝（由 QuickJump 服务跳过）', async () => {
+    await expect(botService.listForQuickJump(String(userId))).rejects.toThrow();
   });
 });

@@ -83,6 +83,26 @@ describe('notification schema 契约对齐（T-NTSEQ1）', () => {
     expect(contractValues).toContain('WORKGROUP_INTERVENTION');
   });
 
+  it('NotificationChannelKind 7 值与契约逐字一致（含 5 个 IM 渠道）', () => {
+    const contractDocument = parse(contract);
+    const enumDefinition = contractDocument.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === 'NotificationChannelKind',
+    ) as { values?: Array<{ name: { value: string } }> } | undefined;
+    expect((enumDefinition?.values ?? []).map((value) => value.name.value)).toEqual([
+      'WEB_PUSH',
+      'WEBHOOK',
+      'SLACK',
+      'FEISHU',
+      'QQ',
+      'WECHAT',
+      'WECOM',
+    ]);
+    expect(contract).toContain('六类事件类型');
+    expect(contract).toContain('workflow.human.pending');
+  });
+
   it('PR #738 评审项：PushStatus.vapidPublicKey 与 QuietHours.timezone 同时存在', () => {
     const schemaDocument = parse(notificationTypeDefs);
     const findField = (typeName: string, fieldName: string): boolean => {

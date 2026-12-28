@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Gauge } from 'lucide-react';
 import type { SessionConfigOptionData } from '../../graphql/types';
 
@@ -12,6 +12,8 @@ interface ConfigOptionsPanelProps {
   disabled?: boolean;
   /** 配置项设置失败提示（SSE session_error：configId + 文案）；状态修正随 configOptions 快照回读 */
   configOptionError?: { configId: string; error: string } | null;
+  /** 原生 <select> 系统选择器生命周期上报（移动端打开/取消/返回期间锁定展开态） */
+  onPickerActiveChange?: (active: boolean) => void;
 }
 
 const UNCATEGORIZED = '其他';
@@ -29,8 +31,37 @@ function normalizeCategory(category?: string | null): string {
   return KNOWN_CATEGORIES.has(category) ? category : UNCATEGORIZED;
 }
 
-export default function ConfigOptionsPanel({ configOptions, status, onSetConfigOption, booleanBlocked, disabled: disabledProp, configOptionError }: ConfigOptionsPanelProps) {
+export default function ConfigOptionsPanel({ configOptions, status, onSetConfigOption, booleanBlocked, disabled: disabledProp, configOptionError, onPickerActiveChange }: ConfigOptionsPanelProps) {
   const [savingId, setSavingId] = useState<string | null>(null);
+  const pickerActiveRef = useRef(false);
+  const onPickerActiveChangeRef = useRef(onPickerActiveChange);
+
+  useEffect(() => {
+    onPickerActiveChangeRef.current = onPickerActiveChange;
+  });
+
+  const setPickerActive = useCallback((active: boolean) => {
+    if (pickerActiveRef.current === active) return;
+    pickerActiveRef.current = active;
+    onPickerActiveChangeRef.current?.(active);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleWindowFocus = () => setPickerActive(false);
+    window.addEventListener('focus', handleWindowFocus);
+    return () => window.removeEventListener('focus', handleWindowFocus);
+  }, [setPickerActive]);
+
+  useEffect(
+    () => () => {
+      if (pickerActiveRef.current) {
+        pickerActiveRef.current = false;
+        onPickerActiveChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
 
   // mode/model 由 ModeSwitcher/ModelSwitcher 负责（bridge 已双轨路由到 setSessionConfigOption），此处过滤避免重复控件
   const visibleOptions = configOptions.filter((opt) => opt.category !== 'mode' && opt.category !== 'model');
@@ -100,7 +131,7 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
             <label
               key={opt.id}
               title={booleanBlocked ? '当前 Agent 不支持布尔配置项' : (opt.description || undefined)}
-              className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground"
+              className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-foreground md:min-h-0"
             >
               <button
                 type="button"
@@ -108,15 +139,20 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
                 aria-checked={checked}
                 disabled={disabled || booleanBlocked || savingId === opt.id}
                 onClick={() => handleSelect(opt, checked ? 'false' : 'true')}
-                className={`relative h-4 w-7 rounded-full transition-colors ${
-                  checked ? 'bg-primary' : 'bg-muted-foreground/40'
-                } disabled:cursor-not-allowed disabled:opacity-50`}
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
               >
                 <span
-                  className={`absolute top-0.5 h-3 w-3 rounded-full bg-background transition-transform ${
-                    checked ? 'translate-x-3.5' : 'translate-x-0.5'
+                  aria-hidden="true"
+                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                    checked ? 'bg-primary' : 'bg-muted-foreground/40'
                   }`}
-                />
+                >
+                  <span
+                    className={`absolute top-0.5 h-3 w-3 rounded-full bg-background transition-transform ${
+                      checked ? 'translate-x-3.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </span>
               </button>
               <span className="font-medium">{opt.name || opt.id.replace(/_/g, ' ')}</span>
             </label>
@@ -128,14 +164,20 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
             <label
               key={opt.id}
               title={opt.description || undefined}
-              className="flex items-center gap-1.5 text-xs text-foreground"
+              className="flex min-h-11 items-center gap-1.5 text-xs text-foreground md:min-h-0"
             >
               <span className="font-medium">{opt.name || opt.id.replace(/_/g, ' ')}</span>
               <select
                 value={currentValue}
                 disabled={disabled || savingId === opt.id}
-                onChange={(e) => handleSelect(opt, e.target.value)}
-                className="rounded-md border border-input bg-background px-1.5 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                onPointerDown={() => setPickerActive(true)}
+                onFocus={() => setPickerActive(true)}
+                onBlur={() => setPickerActive(false)}
+                onChange={(e) => {
+                  setPickerActive(false);
+                  handleSelect(opt, e.target.value);
+                }}
+                className="min-h-11 min-w-11 rounded-md border border-input bg-background px-1.5 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
               >
                 <option value="" disabled>
                   请选择

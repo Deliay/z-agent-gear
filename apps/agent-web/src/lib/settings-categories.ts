@@ -7,9 +7,10 @@ import {
   Workflow,
   HardDrive,
   Bell,
+  MessagesSquare,
 } from 'lucide-react';
 
-/** 设置工作室 8 大分类键（URL `?category=<key>`）。 */
+/** 设置工作室 9 大分类键（URL `?category=<key>`）。 */
 export type SettingsCategoryKey =
   | 'account'
   | 'git'
@@ -18,7 +19,8 @@ export type SettingsCategoryKey =
   | 'mcp'
   | 'workflows'
   | 'storage'
-  | 'notifications';
+  | 'notifications'
+  | 'im';
 
 export interface CategoryDef {
   key: SettingsCategoryKey;
@@ -38,6 +40,7 @@ export const SETTINGS_CATEGORIES: CategoryDef[] = [
   { key: 'workflows', label: '工作流编排', description: '工作流模板与配置', icon: Workflow, heavyOnMobile: true },
   { key: 'storage', label: '云存储', description: '云存储的创建、详情与 Fork', icon: HardDrive, heavyOnMobile: true },
   { key: 'notifications', label: '通知', description: '浏览器推送、事件偏好、免打扰与 Webhook', icon: Bell, heavyOnMobile: true },
+  { key: 'im', label: 'IM 集成', description: 'IM 平台接入、账号绑定与 Bot 频道绑定', icon: MessagesSquare, heavyOnMobile: false },
 ];
 
 /** 旧版 `?section=` 深链 → 新分类键（向后兼容 HarnessLoginNudge 与既有 E2E）。 */
@@ -79,6 +82,10 @@ const SECTION_TO_CATEGORY: Record<string, SettingsCategoryKey> = {
   notifications: 'notifications',
   notification: 'notifications',
   'notification-section': 'notifications',
+  im: 'im',
+  'im-section': 'im',
+  'im-integration': 'im',
+  'im-integration-section': 'im',
 };
 
 const CATEGORY_KEYS = new Set<string>(SETTINGS_CATEGORIES.map((c) => c.key));

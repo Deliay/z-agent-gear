@@ -7,6 +7,12 @@ import { getRedisClient } from '../../middleware/redis.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { injectTraceparent } from '../../observability/trace.js';
 import {
+  elicitationKey,
+  permissionKey,
+  reviewKey,
+  workgroupStalledKey,
+} from '../needs-you/keys.js';
+import {
   NOTIFICATION_DISPATCH_STREAM,
   NOTIFICATION_EVENT_TYPES,
   type NotificationEventEnvelope,
@@ -66,6 +72,10 @@ export interface NotificationScopeInput {
   sessionTitle?: string | null;
   /** 覆盖默认深链（工作流人工介入指向 `/workflows/<instanceId>`） */
   deepLink?: string;
+  /** 工作流元数据透传（AI 失败介入 todo.created 写 workflowNodeType='AI'） */
+  workflowInstanceId?: string | null;
+  nodeId?: string | null;
+  workflowNodeType?: 'HUMAN' | 'AI' | 'FLAG' | null;
 }
 
 interface TodoLike {
@@ -149,6 +159,10 @@ export class NotificationEventPublisher {
           memberSlug: input.data?.memberSlug ?? null,
           automationTriggerId: input.data?.automationTriggerId ?? null,
           automationRunId: input.data?.automationRunId ?? null,
+          workflowInstanceId: input.data?.workflowInstanceId ?? null,
+          nodeId: input.data?.nodeId ?? null,
+          workflowNodeType: input.data?.workflowNodeType ?? null,
+          needsYouKey: input.data?.needsYouKey ?? null,
         },
       };
 
@@ -246,6 +260,13 @@ export class NotificationEventPublisher {
             : `${this.frontendBase()}/sessions/${sessionId}#interaction-${interactionId}`
           : `${this.frontendBase()}/`);
 
+      const needsYouKey =
+        category === 'PERMISSION_REQUEST' && interactionId
+          ? permissionKey(interactionId)
+          : category === 'ELICITATION_REQUEST' && interactionId
+            ? elicitationKey(interactionId)
+            : null;
+
       await this.enqueue({
         eventId: `todo:${todoId}`,
         eventType: NOTIFICATION_EVENT_TYPES.todoCreated,
@@ -259,7 +280,20 @@ export class NotificationEventPublisher {
         data:
           category === 'CLI_ATTENTION_REQUEST'
             ? { sessionId, todoId }
-            : { sessionId, todoId, interactionId, reviewId: null },
+            : {
+                sessionId,
+                todoId,
+                interactionId,
+                reviewId: null,
+                needsYouKey,
+                ...(scope.workflowInstanceId
+                  ? {
+                      workflowInstanceId: scope.workflowInstanceId,
+                      nodeId: scope.nodeId ?? null,
+                      workflowNodeType: scope.workflowNodeType ?? null,
+                    }
+                  : {}),
+              },
       });
     } catch (err) {
       log.error({ err }, 'enqueue todo notification failed');
@@ -290,7 +324,7 @@ export class NotificationEventPublisher {
         title: CATEGORY_TITLES.SESSION_REVIEW_REQUESTED,
         summary,
         deepLink: `${this.frontendBase()}/sessions/${sessionId}?review=${reviewId}`,
-        data: { sessionId, todoId: null, interactionId: null, reviewId },
+        data: { sessionId, todoId: null, interactionId: null, reviewId, needsYouKey: reviewKey(reviewId) },
       });
     } catch (err) {
       log.error({ err }, 'enqueue review notification failed');
@@ -418,7 +452,11 @@ export class NotificationEventPublisher {
         title: input.title,
         summary: input.summary,
         deepLink: `${this.frontendBase()}/workgroups/${input.workgroupId}`,
-        data: { workgroupId: input.workgroupId, memberSlug: input.memberSlug },
+        data: {
+          workgroupId: input.workgroupId,
+          memberSlug: input.memberSlug,
+          needsYouKey: workgroupStalledKey(input.workgroupId, input.memberSlug),
+        },
       });
     } catch (err) {
       log.error({ err, eventId: input.eventId }, 'enqueue workgroup idle escalation failed');

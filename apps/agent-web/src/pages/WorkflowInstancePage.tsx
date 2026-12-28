@@ -1,5 +1,6 @@
 import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useRef, useState } from 'react'
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
@@ -30,8 +31,6 @@ import SessionSidePanel from '@/components/workflow/SessionSidePanel'
 import NodeDetailDrawer, { type NodeDetailTarget } from '@/components/workflow/NodeDetailDrawer'
 import ContinueWorkflowDialog from '@/components/workflow/ContinueWorkflowDialog'
 import { pendingApprovalSummary } from '@/components/workflow/pending-approval'
-import ResourceScopePanel from '@/components/resource-scope/ResourceScopePanel'
-import InheritedScopeBadge from '@/components/resource-scope/InheritedScopeBadge'
 import ReleaseResourceScopeDialog from '@/components/resource-scope/ReleaseResourceScopeDialog'
 import { subscribeUserEvent } from '@/lib/user-event-bus'
 import {
@@ -58,7 +57,7 @@ export default function WorkflowInstancePage() {
   const [sideSessionId, setSideSessionId] = useState<string | null>(null)
   // 节点/资源详情抽屉：图表与列表共用，状态提升到页面层（轮询刷新不重置）
   const [detailTarget, setDetailTarget] = useState<NodeDetailTarget | null>(null)
-  // 图表模式下的实例资源右侧抽屉（黑板/垃圾桶/关联 PR/追加提示词）
+  // 图表与列表共用右侧「实例资源」抽屉（资源进程域/黑板/垃圾桶/关联 PR/追加提示词）；状态提升到页面层（轮询不重置）
   const [inspectorOpen, setInspectorOpen] = useState(false)
   // 抽屉内「重启节点」：复用实例节点对话框 restartMode（页面级持有，列表视图另有自己的对话框）
   // 唯一节点编辑弹窗目标：编辑（restartMode=false）或重启（restartMode=true）
@@ -118,6 +117,11 @@ export default function WorkflowInstancePage() {
   }, [refetch])
 
   const instance = data?.workflowInstance
+  useQuickJumpRecentVisit(
+    instance && id
+      ? { kind: 'WORKFLOW_INSTANCE', id, title: instance.name, subtitle: null, route: `/workflows/${id}` }
+      : null,
+  )
   const nodes = instance?.nodes
   const unavailable = Boolean(instance?.unavailableReason)
 
@@ -347,11 +351,7 @@ export default function WorkflowInstancePage() {
         onOpenPendingApproval={handleOpenPendingApproval}
         onArchive={handleArchiveRequest}
         onOpenDelete={() => setDeleteOpen(true)}
-        onOpenResourceScope={() => {
-          document
-            .getElementById('workflow-resource-scope-anchor')
-            ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-        }}
+        onOpenResourceScope={() => setInspectorOpen(true)}
       />
 
       <WorkflowAlertBanners
@@ -364,31 +364,6 @@ export default function WorkflowInstancePage() {
         }}
         onRestartNode={unavailable ? undefined : (node) => setEditTarget({ node, restartMode: true })}
       />
-
-      {instance.resourceScopeRelation === 'INHERITED' ? (
-        instance.resourceScope && (
-          <div className="shrink-0 px-4 pt-3 md:px-6">
-            <InheritedScopeBadge scope={instance.resourceScope} />
-          </div>
-        )
-      ) : instance.resourceScope ? (
-        <div
-          id="workflow-resource-scope-anchor"
-          data-testid="workflow-resource-scope-section"
-          className="shrink-0 scroll-mt-2 px-4 pt-3 md:px-6"
-        >
-          <ResourceScopePanel
-            rootKind="WORKFLOW"
-            rootId={instance.id}
-            scope={instance.resourceScope}
-            resourceUnreleased={instance.resourceUnreleased}
-            refetchQueries={[HOME_OVERVIEW, GET_WORKFLOW_INSTANCES]}
-            onScopeUpdated={() => {
-              void refreshResourceScopeRelated()
-            }}
-          />
-        </div>
-      ) : null}
 
       {viewMode === 'graph' && !isMobile ? (
         <div className="min-h-0 min-w-0 flex-1 p-4 md:p-6">
@@ -420,6 +395,9 @@ export default function WorkflowInstancePage() {
         open={inspectorOpen}
         onOpenChange={setInspectorOpen}
         instance={instance}
+        onScopeUpdated={() => {
+          void refreshResourceScopeRelated()
+        }}
       />
 
       <NodeDetailDrawer

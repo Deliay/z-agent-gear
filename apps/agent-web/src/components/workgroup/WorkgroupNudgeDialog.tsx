@@ -116,6 +116,7 @@ export default function WorkgroupNudgeDialog({
           <Button
             type="button"
             variant="outline"
+            className="min-h-11"
             onClick={() => onOpenChange(false)}
             disabled={submitting}
           >
@@ -123,6 +124,7 @@ export default function WorkgroupNudgeDialog({
           </Button>
           <Button
             type="button"
+            className="min-h-11"
             data-testid="workgroup-nudge-submit"
             aria-busy={submitting}
             disabled={submitting}

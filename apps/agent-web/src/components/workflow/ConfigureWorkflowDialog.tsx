@@ -332,7 +332,7 @@ export default function ConfigureWorkflowDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{editing ? '编辑已配置工作流' : '配置工作流'}</DialogTitle>
           {sourceTemplate && (

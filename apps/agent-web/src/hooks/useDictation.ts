@@ -325,6 +325,18 @@ export function useDictation({
     finish();
   }, [sessionId, release, finish]);
 
+  // 提交中/已过期等 disabled 状态变化：停止录音但保留已转写文字
+  useEffect(() => {
+    if (!disabled) return;
+    if (!recognitionRef.current) return;
+    stoppedRef.current = true;
+    try {
+      recognitionRef.current.stop();
+    } catch {
+      finish();
+    }
+  }, [disabled, finish]);
+
   // 页面隐藏：自动停止并释放识别器（避免后台静默录音）
   useEffect(() => {
     if (typeof document === 'undefined') return;

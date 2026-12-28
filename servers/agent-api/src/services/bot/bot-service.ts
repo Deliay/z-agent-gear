@@ -28,6 +28,7 @@ import { normalizeAndValidateBotToolGroups } from './bot-tool-groups.js';
 import { assertBotModelVisible } from './bot-model-resolver.js';
 import { workspaceBotMemoryService } from './workspace-bot-memory-service.js';
 import { runWithSessionStoreContext } from './session-store-context.js';
+import { imChannelBindingService } from '../im/im-channel-binding-service.js';
 
 const log = rootLogger.child({ component: 'bot' });
 
@@ -341,6 +342,35 @@ export class BotService {
       createdAt: toIso(doc.createdAt),
       updatedAt: toIso(doc.updatedAt),
     };
+  }
+
+  /**
+   * QuickJump 轻量投影：仅元信息字段，不加载 soulMarkdown / memoryMarkdownCache，
+   * 不触发 deriveBindingsMap；复用 requireContext + workspace-scope 可见性（硬删除无 deletedAt）。
+   */
+  async listForQuickJump(userId: string): Promise<Array<{
+    id: string;
+    name: string;
+    slug: string;
+    description: string;
+    scope: BotScope;
+    runtimeMode: BotRuntimeMode;
+    updatedAt: string;
+  }>> {
+    const { ctx } = this.requireContext(userId);
+    const docs = (await Bot.find({ tenantId: new mongoose.Types.ObjectId(ctx.tenantId) })
+      .select('_id name slug description scope runtimeMode updatedAt')
+      .sort({ updatedAt: -1, _id: 1 })
+      .lean()) as unknown as Array<Record<string, unknown>>;
+    return docs.map((doc) => ({
+      id: String(doc._id),
+      name: String(doc.name ?? ''),
+      slug: String(doc.slug ?? ''),
+      description: typeof doc.description === 'string' ? doc.description : '',
+      scope: doc.scope as BotScope,
+      runtimeMode: doc.runtimeMode as BotRuntimeMode,
+      updatedAt: toIso(doc.updatedAt),
+    }));
   }
 
   async list(userId: string, filters?: { scope?: BotScope | null; workingDirectoryId?: string | null }): Promise<BotView[]> {
@@ -721,6 +751,9 @@ export class BotService {
     if (current.scope === 'WORKSPACE') {
       await workspaceBotMemoryService.deleteByBot(id);
     }
+
+    // IM 频道绑定硬删除 + 会话映射置 CLOSED（历史会话保留只读）
+    await imChannelBindingService.deleteByBotCascade(id);
 
     const deleted = await Bot.deleteOne({ _id: current._id });
     log.info({ botId: id, scope: current.scope, workspaceId: ctx.id, userId }, 'bot.deleted');

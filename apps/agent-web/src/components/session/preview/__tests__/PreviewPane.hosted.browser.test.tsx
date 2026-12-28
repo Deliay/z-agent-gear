@@ -27,10 +27,13 @@ describe('PreviewPane 托管会话评审可见性（L2 browser）', () => {
       </div>,
       {
         withToaster: false,
-        mocks: [{
-          request: { query: GET_GITHUB_ACCOUNTS },
-          result: { data: { githubAccounts: [] } },
-        }],
+        mocks: [
+          {
+            request: { query: GET_GITHUB_ACCOUNTS },
+            result: { data: { githubAccounts: [] } },
+            maxUsageCount: 5,
+          },
+        ],
       },
     );
     await expect.element(page.getByTestId('hosted-review-panel')).toBeVisible();

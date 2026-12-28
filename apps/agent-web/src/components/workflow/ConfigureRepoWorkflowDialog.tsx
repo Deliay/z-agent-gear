@@ -171,7 +171,7 @@ export default function ConfigureRepoWorkflowDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl" data-testid="configure-repo-workflow-dialog">
+      <DialogContent className="flex flex-col overflow-hidden sm:max-w-2xl" data-testid="configure-repo-workflow-dialog">
         <DialogHeader>
           <DialogTitle>配置项目工作流</DialogTitle>
           {template && (

@@ -19,6 +19,10 @@ import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
 import { isReentrantLockError } from '../keyed-mutex.js';
 import { workflowStageBranchSuffix } from './worktree-utils.js';
 import { WORKFLOW_SYSTEM_PROMPT, FALLBACK_PROMPT, IDLE_NUDGE_PROMPT, RESUME_CONTINUE_PROMPT, buildReworkSection } from './prompts.js';
+import { runWithWorkspace } from '../workspace-context.js';
+import { runWithInstanceSystemWorkspace } from './workflow-system-workspace.js';
+import { normalizeExecutionEpoch, normalizeSessionId } from './execution-fence.js';
+import { cancelSessionIdleWaiters } from '../session-idle-waiter.js';
 
 const logger = rootLogger.child({ component: 'workflow-orchestrator' });
 
@@ -28,6 +32,19 @@ export { WORKFLOW_SYSTEM_PROMPT, FALLBACK_PROMPT, IDLE_NUDGE_PROMPT };
 /** N-4：锁内兜底回环的延迟重试上限与退避基数（100ms/200ms/400ms） */
 const FALLBACK_RETRY_MAX = 3;
 const FALLBACK_RETRY_BASE_MS = 100;
+
+async function resolveLean<T>(queryOrValue: unknown): Promise<T | null> {
+  let resolved = queryOrValue;
+  if (resolved && typeof (resolved as { lean?: unknown }).lean === 'function') {
+    resolved = await (resolved as { lean: () => Promise<T | null> }).lean();
+  } else if (resolved && typeof (resolved as PromiseLike<unknown>).then === 'function') {
+    resolved = await (resolved as PromiseLike<unknown>);
+    if (resolved && typeof (resolved as { lean?: unknown }).lean === 'function') {
+      resolved = await (resolved as { lean: () => Promise<T | null> }).lean();
+    }
+  }
+  return (resolved ?? null) as T | null;
+}
 
 class WorkflowOrchestrator {
   private engineHooks?: Parameters<typeof workflowEngine.registerHooks>[0];
@@ -41,6 +58,7 @@ class WorkflowOrchestrator {
         onNodeResume: (instance, node) => this.resumeNodeSession(instance, node),
         onNodeDone: (instance, node) => this.endNodeSession(instance, node),
         onNodeRestart: (instance, node, payload) => this.restartNodeSession(instance, node, payload),
+        onNodeRestartRetire: (instance, node, payload) => this.retireNodeRestartSession(instance, node, payload),
         onNodeSessionOrphaned: (instance, sessionIds) => this.closeOrphanedSessions(instance, sessionIds),
       };
     }
@@ -77,19 +95,75 @@ class WorkflowOrchestrator {
     });
   }
 
+  /** 无请求 ALS 的跨实例会话查找（不注入 workspace/tenant 过滤），仅取实例 id 后还原系统工作区 */
+  private async findInstanceIdBySession(sessionId: string): Promise<string | null> {
+    const instance = await runWithWorkspace(undefined, async () =>
+      await resolveLean<{ _id?: unknown }>(
+        WorkflowInstance.findOne({ 'nodes.sessionId': sessionId, deletedAt: null }),
+      ),
+    );
+    const id = instance?._id;
+    return id ? String(id) : null;
+  }
+
+  /**
+   * 在目标实例持久化系统工作区/租户上下文内执行会话事件处理。
+   * 先全局定位实例 id，再还原其系统上下文；回调内按当前绑定重新查询并过滤。
+   */
+  private async withSessionInstance(
+    sessionId: string,
+    fn: (instance: WorkflowInstanceDoc, node: WorkflowNodeDoc) => Promise<void>,
+  ): Promise<void> {
+    const instanceId = await this.findInstanceIdBySession(sessionId);
+    if (!instanceId) return;
+    await runWithInstanceSystemWorkspace(instanceId, async () => {
+      // 受控 unscoped 读：存量缺失 resourceWorkspaceId 实例在系统上下文回退后仍按 _id 读取；
+      // 回调内会话服务/引擎/待办仍在目标实例系统工作区上下文执行
+      const instance = await runWithWorkspace(undefined, async () =>
+        await resolveLean<WorkflowInstanceDoc>(
+          WorkflowInstance.findOne({
+            _id: instanceId,
+            'nodes.sessionId': sessionId,
+            deletedAt: null,
+          }),
+        ),
+      );
+      if (!instance) return;
+      const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
+      if (!node) return;
+      await fn(instance, node);
+    });
+  }
+
   /** 受控关闭（资源域释放/子组收敛）引起的 ended：清除该会话绑定的自动重试排期并复位 retryCount。 */
   private async cancelControlledSessionRetry(sessionId: string): Promise<void> {
-    const instance = (await WorkflowInstance.findOne({
-      'nodes.sessionId': sessionId,
-      deletedAt: null,
-    })) as unknown as WorkflowInstanceDoc | null;
-    if (!instance) return;
-    const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
-    if (!node) return;
-    await cancelInterruptionRetry({
-      instanceId: instance._id.toString(),
-      nodeId: node.nodeId,
-      sessionId,
+    await this.withSessionInstance(sessionId, async (instance, node) => {
+      const expectedEpoch = normalizeExecutionEpoch(node);
+      // 等待器取消不写库；仅清理旧等待器，避免引擎预保存 hook/转移窗口被外部 ended 事件推进 epoch
+      cancelSessionIdleWaiters({ sessionId });
+      const statusActive = node.status === 'RUNNING' || node.status === 'REWORK';
+      const phaseActive = node.retryPhase === 'SCHEDULED' || node.retryPhase === 'RECONNECTING';
+      if (!statusActive || !phaseActive) {
+        logger.info(
+          {
+            event: 'retry-cancel-skipped',
+            workflowInstanceId: instance._id.toString(),
+            nodeId: node.nodeId,
+            sessionId,
+            executionEpoch: expectedEpoch,
+            reason: 'not_active_retry',
+            stage: 'controlled-session-ended',
+          },
+          'controlled session ended ignored: node not in active retry',
+        );
+        return;
+      }
+      await cancelInterruptionRetry({
+        instanceId: instance._id.toString(),
+        nodeId: node.nodeId,
+        sessionId,
+        executionEpoch: expectedEpoch,
+      });
     });
   }
 
@@ -98,56 +172,56 @@ class WorkflowOrchestrator {
    * 典型场景：权限审批超时 → harness 取消当前 turn → 会话空闲，节点停在 RUNNING。
    * 统一走中断自动重试排期（10 次预算 + 指数退避），超限后由 retryExhausted 转 RETRY_FAILED。
    */
-  async handleSessionIdled(sessionId: string, _attempt = 0): Promise<void> {
+  async handleSessionIdled(
+    sessionId: string,
+    _attempt = 0,
+    expectedSnapshot?: { executionEpoch: number; sessionId: string },
+  ): Promise<void> {
     if (sessionService.isControlledStop?.(sessionId) === true) {
       await this.cancelControlledSessionRetry(sessionId);
       return;
     }
-    const instance = (await WorkflowInstance.findOne({
-      'nodes.sessionId': sessionId,
-      deletedAt: null,
-    })) as unknown as WorkflowInstanceDoc | null;
-    if (!instance) return;
-    const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
-    if (!node || (node.status !== 'RUNNING' && node.status !== 'REWORK')) return;
-    // 压缩回合结束（promptCompleted→idling）不应误判为节点停滞而排期中断重试（提案 D1）：
-    // 一次性消费压缩登记，后续回合的空闲通知恢复既有停滞检测行为。
-    if (consumeCompactInFlight(sessionId)) return;
+    await this.withSessionInstance(sessionId, async (instance, node) => {
+      if (node.status !== 'RUNNING' && node.status !== 'REWORK') return;
+      // 压缩回合结束（promptCompleted→idling）不应误判为节点停滞而排期中断重试（提案 D1）：
+      // 一次性消费压缩登记，后续回合的空闲通知恢复既有停滞检测行为。
+      if (consumeCompactInFlight(sessionId)) return;
 
-    await scheduleInterruptionRetry({
-      instanceId: instance._id.toString(),
-      nodeId: node.nodeId,
-      sessionId,
-      trigger: 'IDLED',
+      await scheduleInterruptionRetry({
+        instanceId: instance._id.toString(),
+        nodeId: node.nodeId,
+        sessionId,
+        trigger: 'IDLED',
+        executionEpoch: expectedSnapshot?.executionEpoch ?? normalizeExecutionEpoch(node),
+      });
     });
   }
 
   /**
    * 会话被移除（start/resume 失败清理）：节点仍 RUNNING/REWORK 时升级 FAILED。
-   * 会话文档已删除，兜底 resume 无意义——必须让节点可见地失败，
-   * 否则节点停在 RUNNING、sessionId 悬空，流程永久卡死（人工可「重启节点」恢复）。
    */
-  async handleSessionRemoved(sessionId: string, attempt = 0): Promise<void> {
-    const instance = (await WorkflowInstance.findOne({
-      'nodes.sessionId': sessionId,
-      deletedAt: null,
-    })) as unknown as WorkflowInstanceDoc | null;
-    if (!instance) return;
-    const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
-    if (!node || (node.status !== 'RUNNING' && node.status !== 'REWORK')) return;
-
-    await this.transitionOrDefer(
-      'removed',
-      sessionId,
-      instance,
-      node,
-      'fail',
-      {
-        reason: '节点会话启动失败或运行中被移除，请人工介入后重启节点',
-        source: 'SESSION_START_FAILED',
-      },
-      attempt,
-    );
+  async handleSessionRemoved(
+    sessionId: string,
+    attempt = 0,
+    expectedSnapshot?: { executionEpoch: number; sessionId: string },
+  ): Promise<void> {
+    await this.withSessionInstance(sessionId, async (instance, node) => {
+      if (node.status !== 'RUNNING' && node.status !== 'REWORK') return;
+      const expectedEpoch = expectedSnapshot?.executionEpoch ?? normalizeExecutionEpoch(node);
+      await this.transitionOrDefer(
+        'removed',
+        sessionId,
+        instance,
+        node,
+        'fail',
+        {
+          reason: '节点会话启动失败或运行中被移除，请人工介入后重启节点',
+          source: 'SESSION_START_FAILED',
+        },
+        attempt,
+        { executionEpoch: expectedEpoch, sessionId },
+      );
+    });
   }
 
   /** AI 节点 READY→RUNNING：组装提示词 → 创建打标会话（按阶段 worktree）→ 发送提示词 */
@@ -246,11 +320,16 @@ class WorkflowOrchestrator {
     });
     node.sessionId = session.id as string;
 
-    await sessionService.addMessage(node.sessionId as string, {
-      direction: 'input',
-      type: 'text',
-      content: prompt,
-    });
+    await sessionService.addMessage(
+      node.sessionId as string,
+      {
+        direction: 'input',
+        type: 'text',
+        content: prompt,
+      },
+      undefined,
+      { trustedWorkflowHook: true },
+    );
   }
 
   /** 节点进入 REWORK：按 reworkSessionBehavior 分流（新会话 / 原始会话 + 可选压缩） */
@@ -409,42 +488,126 @@ class WorkflowOrchestrator {
     reason: 'workflow_node_rework' | 'workflow_node_resume' | 'workflow_node_restart',
   ): Promise<void> {
     if (!node.sessionId) return;
-    await sessionService.close(node.sessionId.toString(), instance.userId.toString(), {
+    const sessionId = node.sessionId.toString();
+    await sessionService.close(sessionId, instance.userId.toString(), {
       suppressFallback: true,
       reason,
+      fence: {
+        mode: 'retire',
+        instanceId: instance._id.toString(),
+        nodeId: node.nodeId,
+        oldSessionId: sessionId,
+        expectedEpoch: normalizeExecutionEpoch(node),
+      },
     });
     node.sessionId = undefined;
   }
 
-  /** 重启节点：关闭旧会话，以全新会话重启（可携带新 agentConfig 更新节点快照） */
+  /** 重启节点：关闭旧会话（best-effort），以全新会话重启（阶段一已透传 retiredSessionId/newExecutionEpoch） */
   async restartNodeSession(
     instance: WorkflowInstanceDoc,
     node: WorkflowNodeDoc,
-    payload: { agentConfig?: { acpServerType: string; modeId?: string | null; modelId?: string | null; initNewWorktree: boolean } | null },
+    payload: {
+      agentConfig?: { acpServerType: string; modeId?: string | null; modelId?: string | null; initNewWorktree: boolean } | null;
+      retiredSessionId?: string | null;
+      newExecutionEpoch?: number;
+    },
   ): Promise<void> {
     // HUMAN/FLAG 节点无会话，重启仅需引擎置 RUNNING，无需拉起会话
     if (node.type !== 'AI') {
       return;
     }
-    // 关闭旧会话
-    if (node.sessionId) {
-      await sessionService.close(node.sessionId.toString(), instance.userId.toString(), {
+    const retiredSessionId =
+      payload.retiredSessionId !== undefined
+        ? normalizeSessionId(payload.retiredSessionId)
+        : normalizeSessionId(node.sessionId);
+    if (retiredSessionId) {
+      try {
+        await sessionService.close(retiredSessionId, instance.userId.toString(), {
+          suppressFallback: true,
+          reason: 'workflow_node_restart',
+          fence: {
+            mode: 'retire',
+            instanceId: instance._id.toString(),
+            nodeId: node.nodeId,
+            oldSessionId: retiredSessionId,
+            expectedEpoch: normalizeExecutionEpoch(
+              payload.newExecutionEpoch ?? node.executionEpoch,
+            ),
+          },
+        });
+      } catch (err) {
+        logger.warn(
+          {
+            event: 'restart-old-session-close-failed',
+            workflowInstanceId: instance._id.toString(),
+            nodeId: node.nodeId,
+            sessionId: retiredSessionId,
+            err,
+          },
+          'restart old session close failed (best-effort)',
+        );
+      }
+    }
+    node.sessionId = undefined;
+    // startNodeSession 会读取最新 node.agentConfig 创建新会话并发送首条 prompt
+    await this.startNodeSession(instance, node);
+  }
+
+  /** 排队重启阶段一后仅关闭旧会话（不创建新会话）；失败 best-effort 仅告警 */
+  async retireNodeRestartSession(
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    payload: {
+      retiredSessionId?: string | null;
+      newExecutionEpoch: number;
+      agentConfig?: { acpServerType: string; modeId?: string | null; modelId?: string | null; initNewWorktree: boolean } | null;
+    },
+  ): Promise<void> {
+    if (node.type !== 'AI') return;
+    const retiredSessionId = normalizeSessionId(payload.retiredSessionId);
+    if (!retiredSessionId) return;
+    try {
+      await sessionService.close(retiredSessionId, instance.userId.toString(), {
         suppressFallback: true,
         reason: 'workflow_node_restart',
+        fence: {
+          mode: 'retire',
+          instanceId: instance._id.toString(),
+          nodeId: node.nodeId,
+          oldSessionId: retiredSessionId,
+          expectedEpoch: normalizeExecutionEpoch(payload.newExecutionEpoch),
+        },
       });
-      node.sessionId = undefined;
+    } catch (err) {
+      logger.warn(
+        {
+          event: 'restart-old-session-close-failed',
+          workflowInstanceId: instance._id.toString(),
+          nodeId: node.nodeId,
+          sessionId: retiredSessionId,
+          err,
+        },
+        'queued restart old session close failed (best-effort)',
+      );
     }
-    // 注意：engine.ts 已在 restart 转移前将新 agentConfig 写入节点快照
-    // 此处 startNodeSession 会读取最新的 node.agentConfig
-    await this.startNodeSession(instance, node);
+    node.sessionId = undefined;
   }
 
   /** 节点 DONE：结束本会话（由引擎保证在下游 start 之后调用） */
   async endNodeSession(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc): Promise<void> {
     if (!node.sessionId) return;
-    await sessionService.close(node.sessionId.toString(), instance.userId.toString(), {
+    const sessionId = node.sessionId.toString();
+    await sessionService.close(sessionId, instance.userId.toString(), {
       suppressFallback: true,
       reason: 'workflow_node_done',
+      fence: {
+        mode: 'retire',
+        instanceId: instance._id.toString(),
+        nodeId: node.nodeId,
+        oldSessionId: sessionId,
+        expectedEpoch: normalizeExecutionEpoch(node),
+      },
     });
   }
 
@@ -483,6 +646,7 @@ class WorkflowOrchestrator {
     sessionId: string,
     instanceId: string,
     attempt: number,
+    expectedSnapshot?: { executionEpoch: number; sessionId: string },
   ): void {
     const nextAttempt = attempt + 1;
     if (nextAttempt > FALLBACK_RETRY_MAX) {
@@ -490,7 +654,6 @@ class WorkflowOrchestrator {
         { event: 'fallback-exhausted', kind, instanceId, sessionId },
         'fallback deferred retry exhausted, creating intervention todo',
       );
-      // 禁止静默丢链：超限必须留下人工介入待办
       void this.notifyFallbackExhausted(kind, sessionId, instanceId);
       return;
     }
@@ -498,17 +661,16 @@ class WorkflowOrchestrator {
     setTimeout(() => {
       void workflowEngine
         .runOutsideTransitionLock(instanceId, () => {
-          if (kind === 'ended') return this.handleSessionEnded(sessionId, nextAttempt);
-          if (kind === 'idled') return this.handleSessionIdled(sessionId, nextAttempt);
-          return this.handleSessionRemoved(sessionId, nextAttempt);
+          if (kind === 'ended') return this.handleSessionEnded(sessionId, nextAttempt, expectedSnapshot);
+          if (kind === 'idled') return this.handleSessionIdled(sessionId, nextAttempt, expectedSnapshot);
+          return this.handleSessionRemoved(sessionId, nextAttempt, expectedSnapshot);
         })
         .catch((err) => {
           logger.warn(
             { event: 'fallback-retry-failed', kind, instanceId, sessionId, attempt: nextAttempt, err },
             'fallback deferred retry failed, rescheduling',
           );
-          // N-10(b)：runDetached 超时/异常不能一次性丢弃兜底链，按同一 attempt 预算继续退避重排
-          this.deferSessionFallback(kind, sessionId, instanceId, nextAttempt);
+          this.deferSessionFallback(kind, sessionId, instanceId, nextAttempt, expectedSnapshot);
         });
     }, delay);
   }
@@ -520,34 +682,39 @@ class WorkflowOrchestrator {
     instanceId: string,
   ): Promise<void> {
     try {
-      const instance = (await WorkflowInstance.findOne({
-        _id: instanceId,
-        deletedAt: null,
-      })) as unknown as WorkflowInstanceDoc | null;
-      if (!instance) {
-        // N-14：超限链路最后一步也不得静默——实例已删除/不可查时留下可检索告警
-        logger.warn(
-          { event: 'fallback-todo-instance-missing', kind, instanceId, sessionId },
-          'fallback exhausted todo skipped: instance not found',
+      await runWithInstanceSystemWorkspace(instanceId, async () => {
+        const instance = await runWithWorkspace(undefined, async () =>
+          await resolveLean<WorkflowInstanceDoc>(
+            WorkflowInstance.findOne({
+              _id: instanceId,
+              deletedAt: null,
+            }),
+          ),
         );
-        return;
-      }
-      const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
-      if (!node) {
-        logger.warn(
-          { event: 'fallback-todo-node-missing', kind, instanceId, sessionId },
-          'fallback exhausted todo skipped: node not found',
-        );
-        return;
-      }
-      await todoService.createWorkflowInterventionTodo({
-        userId: instance.userId.toString(),
-        instanceId: instance._id.toString(),
-        instanceName: instance.name,
-        nodeId: node.nodeId,
-        nodeName: node.name,
-        sessionId,
-        reason: `会话兜底（${kind}）重试 ${FALLBACK_RETRY_MAX} 次后仍失败，请人工介入`,
+        if (!instance) {
+          logger.warn(
+            { event: 'fallback-todo-instance-missing', kind, instanceId, sessionId },
+            'fallback exhausted todo skipped: instance not found',
+          );
+          return;
+        }
+        const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
+        if (!node || node.sessionId?.toString() !== sessionId) {
+          logger.warn(
+            { event: 'fallback-todo-node-missing', kind, instanceId, sessionId },
+            'fallback exhausted todo skipped: session no longer bound to node',
+          );
+          return;
+        }
+        await todoService.createWorkflowInterventionTodo({
+          userId: instance.userId.toString(),
+          instanceId: instance._id.toString(),
+          instanceName: instance.name,
+          nodeId: node.nodeId,
+          nodeName: node.name,
+          sessionId,
+          reason: `会话兜底（${kind}）重试 ${FALLBACK_RETRY_MAX} 次后仍失败，请人工介入`,
+        });
       });
     } catch (err) {
       logger.warn(
@@ -558,8 +725,8 @@ class WorkflowOrchestrator {
   }
 
   /**
-   * 执行一次转移；若命中同实例锁的 re-entrant（锁内 hook 同步回环），
-   * 延迟到锁外重试并返回 false（调用方应中止本轮后续动作，由重试重新走完整逻辑）。
+   * 执行一次条件转移；若命中同实例锁的 re-entrant，延迟到锁外重试并返回 false。
+   * `{applied:false}` 表示围栏失配（已 abandon，不重试不抛错）。
    */
   private async transitionOrDefer(
     kind: 'ended' | 'idled' | 'removed',
@@ -569,42 +736,56 @@ class WorkflowOrchestrator {
     event: 'fail' | 'retryExhausted',
     payload: { reason: string; source: string },
     attempt: number,
+    expectedSnapshot: { executionEpoch: number; sessionId: string },
   ): Promise<boolean> {
     try {
-      await workflowEngine.transition(instance._id.toString(), node.nodeId, event, payload);
-      return true;
+      const result = await workflowEngine.transitionFenced(
+        instance._id.toString(),
+        node.nodeId,
+        event,
+        {
+          ...payload,
+          expectedEpoch: expectedSnapshot.executionEpoch,
+          expectedSessionId: expectedSnapshot.sessionId,
+        },
+      );
+      return result.applied;
     } catch (err) {
       if (!isReentrantLockError(err)) throw err;
-      this.deferSessionFallback(kind, sessionId, instance._id.toString(), attempt);
+      this.deferSessionFallback(
+        kind,
+        sessionId,
+        instance._id.toString(),
+        attempt,
+        expectedSnapshot,
+      );
       return false;
     }
   }
 
   /**
-   * 会话兜底：会话 ended 且绑定节点仍 RUNNING（存续期内未转移）时，
-   * 进入中断自动重试排期（close→resume→等待空闲→重发兜底提示词）。
-   * 第 N 次失败按退避重排；10 次用尽 → retryExhausted（RETRY_FAILED）+ 人工介入待办。
+   * 会话兜底：会话 ended 且绑定节点仍 RUNNING 时进入中断自动重试排期。
    */
-  async handleSessionEnded(sessionId: string, _attempt = 0): Promise<void> {
+  async handleSessionEnded(
+    sessionId: string,
+    _attempt = 0,
+    expectedSnapshot?: { executionEpoch: number; sessionId: string },
+  ): Promise<void> {
     if (sessionService.isControlledStop?.(sessionId) === true) {
       await this.cancelControlledSessionRetry(sessionId);
       return;
     }
-    const instance = (await WorkflowInstance.findOne({
-      'nodes.sessionId': sessionId,
-      deletedAt: null,
-    })) as unknown as WorkflowInstanceDoc | null;
-    if (!instance) return;
-    const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
-    // REWORK 与 RUNNING 同等对待：返工期间会话异常结束同样必须进入自动重试，
-    // 否则节点永久挂在返工态，既无重试也无人工介入待办（与 idled/removed 口径一致）。
-    if (!node || (node.status !== 'RUNNING' && node.status !== 'REWORK')) return;
+    await this.withSessionInstance(sessionId, async (instance, node) => {
+      // REWORK 与 RUNNING 同等对待：返工期间会话异常结束同样必须进入自动重试
+      if (node.status !== 'RUNNING' && node.status !== 'REWORK') return;
 
-    await scheduleInterruptionRetry({
-      instanceId: instance._id.toString(),
-      nodeId: node.nodeId,
-      sessionId,
-      trigger: 'ENDED',
+      await scheduleInterruptionRetry({
+        instanceId: instance._id.toString(),
+        nodeId: node.nodeId,
+        sessionId,
+        trigger: 'ENDED',
+        executionEpoch: expectedSnapshot?.executionEpoch ?? normalizeExecutionEpoch(node),
+      });
     });
   }
 

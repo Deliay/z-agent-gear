@@ -3,6 +3,8 @@ import { page } from 'vitest/browser';
 import {
   renderWithProviders,
   setViewport,
+  setAppViewportOverride,
+  expectElementWithinAppViewport,
   expectNoHorizontalOverflow,
 } from '@/test/browser';
 import McpAccessGuideDialog from '../McpAccessGuideDialog';
@@ -53,5 +55,20 @@ describe('T-WEBPAT8 MCP 接入配置弹窗（browser）', () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
     expectNoHorizontalOverflow(dialogElement());
     expectNoHorizontalOverflow(document.documentElement);
+  });
+  it('注入有效视口高度后内层滚动区 65% 等比缩放，固定代码块 max-h-64 保持', async () => {
+    await setViewport('MOBILE_NARROW');
+    setAppViewportOverride({ heightPx: 420, offsetTopPx: 40 });
+    await renderWithProviders(<McpAccessGuideDialog open onOpenChange={vi.fn()} />);
+    await expect.element(page.getByTestId('mcp-access-guide')).toBeVisible();
+    const dialog = dialogElement();
+    expectElementWithinAppViewport(dialog);
+    const scrollArea = dialog.querySelector('[class*="0.65"]') as HTMLElement;
+    expect(scrollArea).not.toBeNull();
+    expect(Number.parseFloat(getComputedStyle(scrollArea).maxHeight)).toBeCloseTo(273, 0);
+    const codeBlock = dialog.querySelector('.max-h-64') as HTMLElement;
+    expect(codeBlock).not.toBeNull();
+    expect(Number.parseFloat(getComputedStyle(codeBlock).maxHeight)).toBeCloseTo(256, 0);
+    expectNoHorizontalOverflow(dialog);
   });
 });

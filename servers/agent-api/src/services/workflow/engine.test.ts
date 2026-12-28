@@ -374,7 +374,7 @@ describe('WorkflowEngine.transition', () => {
     await workflowEngine.transition('inst-1', 'a', 'restart', {});
 
     expect(instance.nodes[0].status).toBe('REWORK');
-    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], {});
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], expect.objectContaining({ retiredSessionId: 'sess-a', newExecutionEpoch: 1 }));
 
     await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
     expect(instance.nodes[0].status).toBe('DONE');
@@ -457,7 +457,7 @@ describe('WorkflowEngine.transition', () => {
     await workflowEngine.transition('inst-1', 'a', 'restart', {});
 
     expect(instance.nodes[0].status).toBe('REWORK');
-    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], {});
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], expect.objectContaining({ retiredSessionId: 'sess-a', newExecutionEpoch: 1 }));
 
     await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
     expect(instance.nodes[0].status).toBe('DONE');
@@ -666,7 +666,7 @@ describe('WorkflowEngine.transition', () => {
     expect(node.retryPhase).toBeNull();
     expect(node.retryDeadlineAt).toBeNull();
     expect(node.retryTrigger).toBeNull();
-    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, node, {});
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, node, expect.objectContaining({ retiredSessionId: 'sess-2', newExecutionEpoch: 1 }));
     expect(instance.currentNodeNames).toEqual(['技术方案']);
   });
 
@@ -718,7 +718,7 @@ describe('WorkflowEngine.transition', () => {
     const node = instance.nodes[1];
     expect(node.status).toBe('RUNNING');
     expect(node.agentConfig).toEqual(newAgentConfig);
-    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, node, { agentConfig: newAgentConfig });
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, node, expect.objectContaining({ agentConfig: newAgentConfig }));
   });
 
   it('已删除实例（deletedAt 非空）拒绝一切转移', async () => {
@@ -1217,10 +1217,15 @@ describe('WorkflowEngine 落库原子性与孤儿会话', () => {
       node.sessionId = 'sess-new';
     });
     instance.save.mockRejectedValueOnce(new Error('mongo down'));
-    // 清理复核：DB 中只有既有会话（新建会话未落库）
-    vi.mocked(WorkflowInstance.findById).mockResolvedValueOnce(instance as never).mockResolvedValueOnce({
-      lean: async () => ({ nodes: [{ nodeId: 'n2', sessionId: 'sess-old' }] }),
-    } as never);
+    // 清理复核：DB 中只有既有会话（新建会话未落库）；前 2 次为级联预读 + 闸门内正式读取同一实例
+    let findCall = 0;
+    vi.mocked(WorkflowInstance.findById).mockImplementation((() => {
+      findCall += 1;
+      if (findCall <= 2) return Promise.resolve(instance);
+      return Promise.resolve({
+        lean: async () => ({ nodes: [{ nodeId: 'n2', sessionId: 'sess-old' }] }),
+      });
+    }) as never);
 
     await expect(workflowEngine.transition('inst-1', 'n2', 'start')).rejects.toThrow('mongo down');
 
@@ -1429,7 +1434,8 @@ describe('WorkflowEngine T-WCQ-ENG 并发门控 / 排队 / 继承 / 释放 / 回
     expect(instance.nodes[1].queueIntent).toBe('RESTART');
     expect(instance.nodes[1].queueTargetStatus).toBe('RUNNING');
     expect(instance.nodes[1].agentConfig).toEqual(cfg);
-    expect(instance.nodes[1].sessionId).toBe('old-session');
+    expect(instance.nodes[1].sessionId).toBeUndefined();
+    expect(instance.nodes[1].executionEpoch).toBe(1);
     expect(instance.nodes[1].reworkCount).toBe(0);
     expect(hooks.onNodeRestart).not.toHaveBeenCalled();
   });

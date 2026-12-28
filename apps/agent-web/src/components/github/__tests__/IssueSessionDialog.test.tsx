@@ -354,13 +354,14 @@ describe('IssueSessionDialog', () => {
     await waitFor(() => expect(controllerSelect).toHaveFocus())
     await waitFor(() => expect(screen.getByTestId('issue-session-submit')).not.toBeDisabled())
 
-    // Tab 陷阱：末尾控件 Tab 回到首个控件，首个控件 Shift+Tab 回到末尾控件
-    const submit = screen.getByTestId('issue-session-submit')
-    submit.focus()
+    // Tab 陷阱：末尾控件（关闭按钮）Tab 回到首个控件，首个控件 Shift+Tab 回到末尾控件
+    const closeButton = dialog.querySelector('[data-slot="dialog-close"]') as HTMLElement
+    expect(closeButton).not.toBeNull()
+    closeButton.focus()
     fireEvent.keyDown(document, { key: 'Tab' })
     expect(controllerSelect).toHaveFocus()
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
-    expect(submit).toHaveFocus()
+    expect(closeButton).toHaveFocus()
 
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('issue-session-dialog')).toBeNull())
@@ -402,12 +403,15 @@ describe('IssueSessionDialog', () => {
 
     const closeButton = screen.getByTestId('issue-session-context-failed-close')
     const enterButton = screen.getByTestId('issue-session-enter')
+    const dialog = screen.getByTestId('issue-session-dialog')
+    const xClose = dialog.querySelector('[data-slot="dialog-close"]') as HTMLElement
     await waitFor(() => expect(closeButton).toHaveFocus())
-    enterButton.focus()
+    xClose.focus()
     fireEvent.keyDown(document, { key: 'Tab' })
     expect(closeButton).toHaveFocus()
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
-    expect(enterButton).toHaveFocus()
+    expect(xClose).toHaveFocus()
+    enterButton.focus()
 
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('issue-session-dialog')).toBeNull())

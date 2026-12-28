@@ -71,14 +71,16 @@ export default function CommandSuggest({
 
   return (
     <div
-      className="absolute z-50 max-h-60 w-80 overflow-auto rounded-md border border-border bg-popover shadow-lg"
+      data-testid="command-suggest"
+      className="absolute z-50 max-h-60 w-80 max-w-full overflow-auto rounded-md border border-border bg-popover shadow-lg"
       style={{ bottom: '100%', left: position.left, marginBottom: position.top }}
     >
       <div ref={listRef} className="py-1">
         {filteredCommands.map((cmd, index) => (
           <div
             key={cmd.name}
-            className={`cursor-pointer px-3 py-2 text-sm ${
+            data-testid="command-suggest-item"
+            className={`flex min-h-11 cursor-pointer flex-col justify-center px-3 py-2 text-sm md:min-h-0 ${
               index === selectedIndex ? 'bg-accent' : 'hover:bg-accent/50'
             }`}
             onClick={() => onSelect(cmd)}

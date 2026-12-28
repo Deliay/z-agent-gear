@@ -50,6 +50,11 @@ vi.mock('./engine.js', () => ({
   },
 }));
 
+vi.mock('../session-idle-waiter.js', () => ({
+  cancelSessionIdleWaiters: vi.fn(),
+  armSessionIdleWaiter: vi.fn(),
+}));
+
 vi.mock('./workflow-concurrency-scheduler.js', () => ({
   workflowConcurrencyScheduler: {
     wake: vi.fn(),
@@ -69,6 +74,8 @@ import { workflowEngine } from './engine.js';
 import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import { CONTINUATION_MESSAGES, continueWorkflowInstance } from './continuation.js';
 import { runWithWorkspace } from '../workspace-context.js';
+import { cancelSessionIdleWaiters } from '../session-idle-waiter.js';
+import { nodeSessionGate } from './node-session-gate.js';
 
 vi.mocked(workflowEngine.withInstanceLock).mockImplementation((async (
   id: string,
@@ -216,21 +223,21 @@ describe('continueWorkflowInstance', () => {
     expect(set.workflowWorktreePath).toBe('/wt/new');
     expect(set.workflowWorktreeBranch).toBe('workflow/new-1');
     // 整组 agentConfig 物化（不做子路径 $set）；换 Harness 且缺省 Mode/Model 时清空
-    expect(set['nodes.$[h0].agentConfig']).toEqual({
+    expect(set['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'kimi_code',
       modeId: null,
       modelId: null,
       initNewWorktree: false,
     });
-    expect(set['nodes.$[h1].agentConfig']).toEqual({
+    expect(set['nodes.$[u1].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: null,
       modelId: null,
       initNewWorktree: false,
     });
-    expect(Object.keys(set).some((key) => key.startsWith('nodes.$[h0].agentConfig.'))).toBe(false);
-    expect(Object.keys(set).some((key) => key.startsWith('nodes.$[h1].agentConfig.'))).toBe(false);
-    expect(set['nodes.$[u].sessionId']).toBeNull();
+    expect(Object.keys(set).some((key) => key.startsWith('nodes.$[u0].agentConfig.'))).toBe(false);
+    expect(Object.keys(set).some((key) => key.startsWith('nodes.$[u1].agentConfig.'))).toBe(false);
+    expect(set['nodes.$[u0].sessionId']).toBeNull();
     const push = (update as { $push: { continuationHistory: Record<string, unknown> } }).$push;
     expect(push.continuationHistory).toMatchObject({
       fromControllerId: instance.controllerId,
@@ -239,9 +246,10 @@ describe('continueWorkflowInstance', () => {
       toWorkspaceId: 'new-ws',
     });
     const arrayFilters = (options as { arrayFilters: Record<string, unknown>[] }).arrayFilters;
-    expect(arrayFilters).toContainEqual({ 'u.status': { $ne: 'DONE' } });
-    expect(arrayFilters).toContainEqual({ 'h0.nodeId': 'n-ai-1' });
-    expect(arrayFilters).toContainEqual({ 'h1.nodeId': 'n-ai-2' });
+    expect(arrayFilters).toContainEqual({ 'u0.nodeId': 'n-ai-1' });
+    expect(arrayFilters).toContainEqual({ 'u1.nodeId': 'n-ai-2' });
+    expect(arrayFilters).toContainEqual({ 'u0.nodeId': 'n-ai-1' });
+    expect(arrayFilters).toContainEqual({ 'u1.nodeId': 'n-ai-2' });
     expect(invalidateWorkflowInstanceCache).toHaveBeenCalledWith('inst-1');
   });
 
@@ -442,7 +450,7 @@ describe('continueWorkflowInstance', () => {
     const set = (update as { $set: Record<string, unknown> }).$set;
     expect(set.workflowWorktreePath).toBeNull();
     expect(set.workflowWorktreeBranch).toBeNull();
-    expect(set['nodes.$[h0].agentConfig']).toEqual({
+    expect(set['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'kimi_code',
       modeId: null,
       modelId: null,
@@ -455,14 +463,15 @@ describe('continueWorkflowInstance', () => {
 
     const set = lastSet();
     expect(set).toMatchObject({
-      'nodes.$[u].sessionId': null,
-      'nodes.$[u].retryPhase': null,
-      'nodes.$[u].nextRetryAt': null,
-      'nodes.$[u].retryDeadlineAt': null,
-      'nodes.$[u].retryTrigger': null,
+      'nodes.$[u0].sessionId': null,
+      'nodes.$[u0].retryPhase': null,
+      'nodes.$[u0].nextRetryAt': null,
+      'nodes.$[u0].retryDeadlineAt': null,
+      'nodes.$[u0].retryTrigger': null,
     });
     const [, , options] = vi.mocked(WorkflowInstance.updateOne).mock.calls.at(-1)!;
-    expect((options as { arrayFilters: unknown[] }).arrayFilters).toContainEqual({ 'u.status': { $ne: 'DONE' } });
+    expect((options as { arrayFilters: unknown[] }).arrayFilters).toContainEqual({ 'u0.nodeId': 'n-ai-1' });
+    expect((options as { arrayFilters: unknown[] }).arrayFilters).toContainEqual({ 'u1.nodeId': 'n-ai-2' });
   });
 
   /** 读取最近一次整组写入的 agentConfig（测试辅助） */
@@ -494,14 +503,14 @@ describe('continueWorkflowInstance', () => {
     });
 
     const set = lastSet();
-    expect(set['nodes.$[h0].agentConfig']).toEqual({
+    expect(set['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: 'm1',
       modelId: 'x1',
       initNewWorktree: true,
     });
     // 原 Mode/Model 缺失（undefined）→ 归一 null，不残留
-    expect(set['nodes.$[h1].agentConfig']).toEqual({
+    expect(set['nodes.$[u1].agentConfig']).toEqual({
       acpServerType: 'kimi_code',
       modeId: null,
       modelId: null,
@@ -527,7 +536,7 @@ describe('continueWorkflowInstance', () => {
     });
 
     const set = lastSet();
-    expect(set['nodes.$[h0].agentConfig']).toEqual({
+    expect(set['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'kimi_code',
       modeId: null,
       modelId: null,
@@ -548,7 +557,7 @@ describe('continueWorkflowInstance', () => {
     });
 
     await continueWorkflowInstance('user-1', 'inst-1', withMapping(null, ''));
-    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+    expect(lastSet()['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: null,
       modelId: null,
@@ -556,7 +565,7 @@ describe('continueWorkflowInstance', () => {
     });
 
     await continueWorkflowInstance('user-1', 'inst-1', withMapping('  new-mode  ', ' new-model '));
-    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+    expect(lastSet()['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: 'new-mode',
       modelId: 'new-model',
@@ -564,7 +573,7 @@ describe('continueWorkflowInstance', () => {
     });
 
     await continueWorkflowInstance('user-1', 'inst-1', withMapping('   ', null));
-    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+    expect(lastSet()['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: null,
       modelId: null,
@@ -573,7 +582,7 @@ describe('continueWorkflowInstance', () => {
 
     // 独立三态：显式 modeId、缺省 modelId 且 Harness 不变 → 仅覆盖 modeId，modelId 保留
     await continueWorkflowInstance('user-1', 'inst-1', withMapping('only-mode', undefined));
-    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+    expect(lastSet()['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: 'only-mode',
       modelId: 'x1',
@@ -590,7 +599,7 @@ describe('continueWorkflowInstance', () => {
         { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
       ],
     });
-    expect(lastSet()['nodes.$[h0].agentConfig']).toMatchObject({
+    expect(lastSet()['nodes.$[u0].agentConfig']).toMatchObject({
       modeId: 'm'.repeat(128),
       modelId: 'm'.repeat(128),
     });
@@ -646,7 +655,7 @@ describe('continueWorkflowInstance', () => {
 
     expect(ConfiguredWorkflow.findById).toHaveBeenCalledWith('cfg-1');
     const set = lastSet();
-    expect(set['nodes.$[h0].agentConfig']).toEqual({
+    expect(set['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: 'cfg-mode',
       modelId: 'cfg-model',
@@ -665,7 +674,7 @@ describe('continueWorkflowInstance', () => {
         { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
       ],
     });
-    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+    expect(lastSet()['nodes.$[u0].agentConfig']).toEqual({
       acpServerType: 'opencode',
       modeId: null,
       modelId: null,
@@ -685,15 +694,16 @@ describe('continueWorkflowInstance', () => {
 
     const set = lastSet();
     const agentConfigKeys = Object.keys(set).filter((key) => key.includes('.agentConfig'));
-    expect(agentConfigKeys).toEqual(['nodes.$[h0].agentConfig', 'nodes.$[h1].agentConfig']);
-    expect(set['nodes.$[u].sessionId']).toBeNull();
+    expect(agentConfigKeys).toEqual(['nodes.$[u0].agentConfig', 'nodes.$[u1].agentConfig']);
+    expect(set['nodes.$[u0].sessionId']).toBeNull();
     // DONE 节点（n-ai-done）不在映射中，也没有任何针对它的写入
     expect(Object.keys(set).some((key) => key.includes('n-ai-done'))).toBe(false);
     const [filter, update, options] = vi.mocked(WorkflowInstance.updateOne).mock.calls.at(-1)!;
     expect(filter).toMatchObject({ deletedAt: null, finishedAt: null });
     expect((update as { $push: unknown }).$push).toBeDefined();
     const arrayFilters = (options as { arrayFilters: Record<string, unknown>[] }).arrayFilters;
-    expect(arrayFilters).toContainEqual({ 'u.status': { $ne: 'DONE' } });
+    expect(arrayFilters).toContainEqual({ 'u0.nodeId': 'n-ai-1' });
+    expect(arrayFilters).toContainEqual({ 'u1.nodeId': 'n-ai-2' });
   });
 });
 
@@ -817,5 +827,107 @@ describe('continueWorkflowInstance 并发队列/槽位处理（T-WCQ-CONT）', (
     expect(workflowConcurrencyScheduler.wake).not.toHaveBeenCalled();
     expect(workflowConcurrencyScheduler.rehangQueuedInstance).not.toHaveBeenCalled();
     expect(workflowEngine.transition).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('continueWorkflowInstance 代次推进与节点会话闸门', () => {
+  function setup(instance: any, updated: any, modifiedCount = 1) {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({ lean: () => Promise.resolve(instance) } as never);
+    vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({ modifiedCount } as never);
+    vi.mocked(WorkflowInstance.findById).mockReturnValue({ lean: () => Promise.resolve(updated) } as never);
+    mockControllerStatus('offline');
+    vi.mocked(WorkingDirectory.findOne).mockReturnValue({ lean: () => Promise.resolve(workspace) } as never);
+    vi.mocked(getAvailableServerTypes).mockResolvedValue(['opencode', 'kimi_code']);
+    vi.mocked(ConfiguredWorkflow.findById).mockReturnValue({ lean: () => Promise.resolve(null) } as never);
+    vi.mocked(createWorkflowWorktree).mockResolvedValue({ path: '/wt/new', branch: 'workflow/new-1' });
+    vi.mocked(removeWorkflowWorktree).mockResolvedValue(undefined);
+    vi.mocked(resolveWorkingDirectoryDefaultBranch).mockResolvedValue('main');
+    vi.mocked(invalidateWorkflowInstanceCache).mockResolvedValue(undefined);
+    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-CONT-EPOCH1: 换绑清空未完成节点时原子推进 executionEpoch；$and 叠加多节点快照条件 + 每节点复用 uN + 字面量 $set（无 pipeline/$inc）并取消旧等待器', async () => {
+    const instance = makeInstance();
+    delete (instance.nodes[1] as any).executionEpoch; // 存量缺失归一 0
+    const updated = { ...instance, controllerId: { toString: () => 'new-ctrl' } };
+    setup(instance, updated);
+
+    await continueWorkflowInstance('user-1', 'inst-1', mappingOf());
+
+    const [filter, update, options] = vi.mocked(WorkflowInstance.updateOne).mock.calls[0];
+    expect((filter as any).$and).toEqual([
+      { nodes: { $elemMatch: { nodeId: 'n-ai-1', executionEpoch: { $in: [0, null] } } } },
+      { nodes: { $elemMatch: { nodeId: 'n-ai-2', executionEpoch: { $in: [0, null] } } } },
+    ]);
+    const set = (update as any).$set;
+    expect(set['nodes.$[u0].executionEpoch']).toBe(1);
+    expect(set['nodes.$[u1].executionEpoch']).toBe(1);
+    expect(set['nodes.$[u0].sessionId']).toBeNull();
+    expect(set['nodes.$[u1].sessionId']).toBeNull();
+    expect(set['nodes.$[u0].retryPhase']).toBeNull();
+    expect(set['nodes.$[u1].retryTrigger']).toBeNull();
+    expect(set['nodes.$[u0].agentConfig']).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+    expect(set['nodes.$[u1].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+    expect((update as any).$inc).toBeUndefined();
+    expect((update as any).pipeline).toBeUndefined();
+    expect(Array.isArray(update)).toBe(false);
+    expect((options as any).arrayFilters).toEqual([
+      { 'u0.nodeId': 'n-ai-1' },
+      { 'u1.nodeId': 'n-ai-2' },
+    ]);
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 's-ai-1' });
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 's-ai-2' });
+    // DONE 节点不参与条件/集合
+    expect(JSON.stringify(filter)).not.toContain('n-ai-done');
+    expect(JSON.stringify(options)).not.toContain('n-ai-done');
+  });
+
+  it('T-CONT-EPOCH2: 快照代次变化 modifiedCount=0 不覆盖新状态、不取消旧等待器、不收敛节点且回滚 worktree', async () => {
+    const instance = makeInstance();
+    setup(instance, instance, 0);
+    await expect(continueWorkflowInstance('user-1', 'inst-1', mappingOf())).rejects.toThrow(
+      CONTINUATION_MESSAGES.concurrent,
+    );
+    expect(removeWorkflowWorktree).toHaveBeenCalled();
+    expect(cancelSessionIdleWaiters).not.toHaveBeenCalled();
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
+  });
+
+  it('T-CONT-EPOCH3: 实例锁内先按 nodeId 稳定排序获取受影响未完成节点闸门，与在途重试串行', async () => {
+    const instance = makeInstance();
+    const updated = { ...instance, controllerId: { toString: () => 'new-ctrl' } };
+    setup(instance, updated);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = false;
+    const holder = nodeSessionGate.runExclusive('inst-1', 'n-ai-1', async () => {
+      entered = true;
+      await held;
+    });
+    await vi.waitFor(() => expect(entered).toBe(true));
+    const promise = continueWorkflowInstance('user-1', 'inst-1', mappingOf());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(WorkflowInstance.updateOne).not.toHaveBeenCalled();
+    release();
+    await holder;
+    await promise;
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(1);
   });
 });

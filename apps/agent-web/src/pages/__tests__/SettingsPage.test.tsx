@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import SettingsPage from '../SettingsPage';
 import { resolveSettingsCategory } from '@/lib/settings-categories';
+import { IM_BINDING_REFRESH_EVENT } from '@/lib/im-events';
 
 const mocks = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
@@ -61,6 +62,9 @@ vi.mock('@/components/settings/WorkflowSection', () => ({
 }));
 vi.mock('@/components/settings/CloudStorageSection', () => ({
   default: () => <div data-testid="stub-storage" />,
+}));
+vi.mock('@/components/settings/ImIntegrationSection', () => ({
+  default: () => <div data-testid="stub-im-integration" />,
 }));
 vi.mock('../ControllerConfigPage', () => ({ default: () => <div data-testid="stub-config-page" /> }));
 vi.mock('../../components/MobileBackButton', () => ({ default: () => null }));
@@ -154,7 +158,7 @@ function mockQueries(options: boolean | QueryMockOptions = false) {
 
 const rail = () => screen.getByRole('navigation', { name: '设置导航' });
 
-describe('SettingsPage 8 分类主从工作室', () => {
+describe('SettingsPage 9 分类主从工作室', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -165,7 +169,7 @@ describe('SettingsPage 8 分类主从工作室', () => {
     mockHomeOverview.mockReturnValue({ data: null, loading: false, error: undefined, refetch: vi.fn() });
   });
 
-  it('左侧分类轨固定 8 类（云存储未开通时 7 类可见），默认账号分类', () => {
+  it('左侧分类轨固定 9 类（云存储未开通时 8 类可见），默认账号分类', () => {
     render(<SettingsPage />);
     const labels = within(rail()).getAllByRole('button').map((b) => b.textContent);
     expect(labels).toEqual([
@@ -176,15 +180,28 @@ describe('SettingsPage 8 分类主从工作室', () => {
       'MCP 与自定义工具',
       '工作流编排',
       '通知',
+      'IM 集成',
     ]);
     expect(screen.getByText('个人资料')).toBeInTheDocument();
     expect(screen.queryByTestId('stub-provider')).not.toBeInTheDocument();
   });
 
-  it('云存储能力开通后显示第 7 类', () => {
+  it('云存储能力开通后显示云存储分类', () => {
     mockQueries(true);
     render(<SettingsPage />);
     expect(within(rail()).getByRole('button', { name: '云存储' })).toBeInTheDocument();
+  });
+
+  it('?category=im 与 ?section=im-section 渲染 IM 集成区块', () => {
+    mocks.searchParams = new URLSearchParams('category=im');
+    const { unmount } = render(<SettingsPage />);
+    expect(screen.getByTestId('stub-im-integration')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'IM 集成' })).toBeInTheDocument();
+    unmount();
+
+    mocks.searchParams = new URLSearchParams('section=im-section');
+    render(<SettingsPage />);
+    expect(screen.getByTestId('stub-im-integration')).toBeInTheDocument();
   });
 
   it('点击分类仅渲染该分类并同步 ?category=', () => {
@@ -234,12 +251,47 @@ describe('SettingsPage 8 分类主从工作室', () => {
       workflows: 'workflows',
       'cloud-storage': 'storage',
       notification: 'notifications',
+      'im-section': 'im',
+      'im-integration': 'im',
     };
     for (const [section, cat] of Object.entries(map)) {
       expect(resolveSettingsCategory(new URLSearchParams(`section=${section}`))).toBe(cat);
     }
     expect(resolveSettingsCategory(new URLSearchParams('category=git&section=valut'))).toBe('git');
     expect(resolveSettingsCategory(new URLSearchParams('category=bogus'))).toBe('account');
+  });
+
+  it('IM OAuth 回调成功：展示 IM 绑定成功提示、清理 imBind 参数并通知成员绑定刷新', () => {
+    mocks.searchParams = new URLSearchParams('category=im&imBind=success');
+    const refreshListener = vi.fn();
+    window.addEventListener(IM_BINDING_REFRESH_EVENT, refreshListener);
+    try {
+      render(<SettingsPage />);
+      expect(screen.getByRole('status')).toHaveTextContent('IM 账号绑定成功');
+      const updated = mocks.setSearchParams.mock.calls[0]?.[0] as URLSearchParams;
+      expect(updated).toBeInstanceOf(URLSearchParams);
+      expect(updated.get('category')).toBe('im');
+      expect(updated.has('imBind')).toBe(false);
+      expect(updated.has('imError')).toBe(false);
+      expect(mocks.setSearchParams).toHaveBeenCalledWith(updated, { replace: true });
+      expect(refreshListener).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(IM_BINDING_REFRESH_EVENT, refreshListener);
+    }
+  });
+
+  it('IM OAuth 回调失败：imError 映射中文提示并清理 imBind/imError 参数', () => {
+    mocks.searchParams = new URLSearchParams(
+      'category=im&imBind=error&imError=IM_BINDING_CONFLICT',
+    );
+    render(<SettingsPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'IM 账号绑定失败：该 IM 账号已绑定其他用户',
+    );
+    const updated = mocks.setSearchParams.mock.calls[0]?.[0] as URLSearchParams;
+    expect(updated.get('category')).toBe('im');
+    expect(updated.has('imBind')).toBe(false);
+    expect(updated.has('imError')).toBe(false);
   });
 
   it('?section=valut 自动落到 MCP 分类', () => {
