@@ -101,7 +101,7 @@ export default function WorkloadFormDialog({
     setHarness((prev) =>
       next === 'ACP'
         ? { ...prev, protocolMode: 'ACP', ptyCliCommand: [], hookEnvName: '' }
-        : { ...prev, protocolMode: 'PTY_CLI' },
+        : { ...prev, protocolMode: 'PTY_CLI', acpArgsText: '', probeCommand: '' },
     );
   };
 

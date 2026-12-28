@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
@@ -159,7 +160,7 @@ export default function WorkflowInstancePage() {
     variables: { controllerId: instance?.controllerId ?? '' },
     skip: !instance?.controllerId,
   })
-  const availableServerTypes = (capabilitiesData?.acpCapabilities ?? [])
+  const availableServerTypes = filterAcpCapabilities(capabilitiesData?.acpCapabilities)
     .filter((c) => c.available && c.type)
     .map((c) => c.type)
 

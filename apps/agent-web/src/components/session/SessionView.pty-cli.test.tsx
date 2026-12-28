@@ -10,6 +10,7 @@ import { destroyPreviewStore } from '../../stores/preview';
 const mockUseQuery = vi.fn();
 const mocks = vi.hoisted(() => ({
   createToken: vi.fn(),
+  resume: vi.fn(),
   other: vi.fn(() => Promise.resolve({ data: {} })),
   sendInput: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock('@apollo/client/react', () => ({
   useMutation: (document: unknown) => {
     const name = (document as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value;
     if (name === 'CreateSessionPtyToken') return [mocks.createToken, { loading: false }];
+    if (name === 'ResumeSession') return [mocks.resume, { loading: false }];
     return [mocks.other, { loading: false }];
   },
   useApolloClient: () => ({ query: vi.fn(), cache: { updateQuery: vi.fn() } }),
@@ -147,6 +149,7 @@ describe('SessionView 轨道 B PTY_CLI 全屏终端', () => {
     window.history.replaceState({}, '', '/sessions/sess-cli');
     destroyPreviewStore('sess-cli');
     mocks.createToken.mockResolvedValue({ data: { createSessionPtyToken: cliToken } });
+    mocks.resume.mockResolvedValue({ data: { resumeSession: { success: true, status: 'connecting', error: null } } });
     installQueryMock();
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({ matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
@@ -232,5 +235,80 @@ describe('SessionView 轨道 B PTY_CLI 全屏终端', () => {
     await waitFor(() => expect(mocks.createToken).toHaveBeenCalledTimes(2));
     await new Promise((resolve) => setTimeout(resolve, 1150));
     expect(mocks.createToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('ended 后点击「继续」并 SSE connecting→idling：重新申请新 ptyId 令牌并恢复快捷栏', async () => {
+    const newToken = {
+      ...cliToken,
+      token: 'tk-cli-2',
+      ptyId: 'sess-cli:new-pty',
+      attach: true,
+    };
+    mocks.createToken.mockReset();
+    mocks.createToken
+      .mockResolvedValueOnce({ data: { createSessionPtyToken: cliToken } })
+      .mockResolvedValueOnce({ data: { createSessionPtyToken: newToken } });
+    render(<MemoryRouter><SessionView sessionId="sess-cli" /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toHaveAttribute('data-pty-id', 'sess-cli:active-pty'));
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'ended' } });
+    await waitFor(() => expect(screen.getByTestId('session-status-badge')).toHaveTextContent('已结束'));
+    expect(screen.getByTestId('mock-pty-cli-terminal')).toHaveAttribute('data-pty-id', 'sess-cli:active-pty');
+
+    fireEvent.click(screen.getByRole('button', { name: '继续' }));
+    await waitFor(() => expect(mocks.resume).toHaveBeenCalledTimes(1));
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'connecting' } });
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'idling' } });
+    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toHaveAttribute('data-pty-id', 'sess-cli:new-pty'));
+    fireEvent.click(screen.getByTestId('mock-pty-cli-ready'));
+    const input = screen.getByTestId('quick-prompt-input');
+    expect(input).not.toBeDisabled();
+    fireEvent.change(input, { target: { value: '恢复后发送' } });
+    fireEvent.click(screen.getByTestId('quick-prompt-send'));
+    expect(mocks.sendInput).toHaveBeenCalledWith('恢复后发送\r');
+  });
+
+  it('SSE 从 ended 直接进入 connecting→idling 时同样清理旧令牌并重新申请', async () => {
+    const newToken = { ...cliToken, token: 'tk-cli-sse', ptyId: 'sess-cli:sse-new', attach: true };
+    mocks.createToken.mockReset();
+    mocks.createToken
+      .mockResolvedValueOnce({ data: { createSessionPtyToken: cliToken } })
+      .mockResolvedValueOnce({ data: { createSessionPtyToken: newToken } });
+    render(<MemoryRouter><SessionView sessionId="sess-cli" /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toBeTruthy());
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'ended' } });
+    await waitFor(() => expect(screen.getByTestId('session-status-badge')).toHaveTextContent('已结束'));
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'connecting' } });
+    emitSse({ type: 'status', data: { sessionId: 'sess-cli', status: 'idling' } });
+    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toHaveAttribute('data-pty-id', 'sess-cli:sse-new'));
+  });
+
+  it('请求未返回时切换 sessionId：旧会话响应不写入新会话', async () => {
+    let resolveOld: (value: unknown) => void = () => {};
+    const oldPromise = new Promise((resolve) => { resolveOld = resolve; });
+    const newToken = { ...cliToken, token: 'tk-b', ptyId: 'sess-b:pty-new', sessionId: 'sess-b', attach: true };
+    mocks.createToken.mockReset();
+    mocks.createToken.mockReturnValueOnce(oldPromise).mockResolvedValueOnce({ data: { createSessionPtyToken: newToken } });
+    const sessionFor = (sessionId: string) => ({ ...ptyCliSession, id: sessionId, title: sessionId });
+    mockUseQuery.mockImplementation((query: unknown, options?: { variables?: { id?: string } }) => {
+      if (query === GET_SESSION) {
+        return { data: { session: sessionFor(options?.variables?.id ?? 'sess-a') }, loading: false, error: undefined, networkStatus: 7, refetch: vi.fn().mockResolvedValue({}) };
+      }
+      if (query === GET_CONTROLLERS) {
+        return { data: { controllers: [{ id: 'c1', name: 'ctrl', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true, ptyCliHook: true } }] }, loading: false };
+      }
+      if (query === GET_SESSION_REVIEWS) return { data: { sessionReviews: [] }, loading: false, refetch: vi.fn() };
+      return { data: undefined, loading: false, refetch: vi.fn() };
+    });
+    const view = render(<MemoryRouter><SessionView sessionId="sess-a" /></MemoryRouter>);
+    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledTimes(1));
+    view.rerender(<MemoryRouter><SessionView sessionId="sess-b" /></MemoryRouter>);
+    await waitFor(() => expect(mocks.createToken).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('mock-pty-cli-terminal')).toHaveAttribute('data-pty-id', 'sess-b:pty-new'));
+    resolveOld({ data: { createSessionPtyToken: { ...cliToken, sessionId: 'sess-a', ptyId: 'sess-a:pty-old', token: 'tk-old' } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId('mock-pty-cli-terminal')).toHaveAttribute('data-pty-id', 'sess-b:pty-new');
+    expect(screen.queryByText('sess-a:pty-old')).toBeNull();
   });
 });

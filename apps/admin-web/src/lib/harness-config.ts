@@ -189,6 +189,8 @@ const ERROR_MESSAGE_MAP: Array<[string, string]> = [
   ['harness key is immutable', 'Harness 标识创建后不可修改'],
   ['invalid harness protocol mode', '运行形态无效'],
   ['invalid acp command', 'ACP 启动命令格式无效'],
+  ['invalid acp args', 'ACP 参数格式无效：最多 20 项，单项最多 128 字符'],
+  ['invalid probe command', '探测命令格式无效或超过长度上限'],
   ['harness key is reserved', '该 Harness 标识为保留标识，不可使用'],
   ['harness key already exists', 'Harness 标识已存在'],
 ]

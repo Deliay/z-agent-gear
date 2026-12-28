@@ -141,7 +141,7 @@ export default function HarnessConfigsPage() {
       })
       setDrafts((prev) => ({ ...prev, [harnessKey]: compactCommand }))
       setTuiDrafts((prev) => ({ ...prev, [harnessKey]: tuiAttachCommand }))
-      toast.success(`${displayName} 压缩指令已保存`)
+      toast.success(`${displayName} 配置已保存`)
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err)
       const mapped = mapHarnessConfigError(raw)

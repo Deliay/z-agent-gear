@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { toast } from 'sonner'
@@ -197,7 +198,7 @@ export default function ContinueWorkflowDialog({
   )
   const availableServerTypes = useMemo(
     () =>
-      (capabilitiesData?.acpCapabilities ?? [])
+      filterAcpCapabilities(capabilitiesData?.acpCapabilities)
         .filter((c) => c.available && c.type)
         .map((c) => c.type),
     [capabilitiesData],

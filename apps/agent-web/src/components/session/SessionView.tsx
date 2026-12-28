@@ -445,7 +445,19 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [cliRetryTick, setCliRetryTick] = useState(0);
   const cliPermanentErrorRef = useRef(false);
   const cliInFlightRef = useRef<Promise<CliTokenAttempt> | null>(null);
+  const cliGenerationRef = useRef(0);
+  const activeSessionIdRef = useRef(id);
   const [cliTerminalHandle, setCliTerminalHandle] = useState<{ sendInput: (text: string) => void; connected: boolean } | null>(null);
+
+  /** 清理 PTY_CLI 令牌与附着状态（切换会话或恢复会话时调用；代次递增使在途响应失效） */
+  const resetCliTerminalState = useCallback(() => {
+    cliGenerationRef.current += 1;
+    cliInFlightRef.current = null;
+    cliPermanentErrorRef.current = false;
+    setCliToken(null);
+    setCliTokenError(null);
+    setCliTerminalHandle(null);
+  }, []);
 
   // 批注回传 → 提示词片段区（来源徽标 origin）；应用预览来源的状态化回传见下方 capabilities 之后的 handleAnnotation
 
@@ -870,13 +882,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     setTakeoverBusy(false);
     setTakeoverEnding(false);
     setTakeoverEndError(null);
-    setCliToken(null);
-    setCliTokenError(null);
-    setCliRetryTick(0);
-    cliPermanentErrorRef.current = false;
-    cliInFlightRef.current = null;
-    setCliTerminalHandle(null);
-  }, [id, updateResumeClearedReadOnly]);
+    activeSessionIdRef.current = id;
+    resetCliTerminalState();
+  }, [id, updateResumeClearedReadOnly, resetCliTerminalState]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
     // 断连场景：controller 重连后「继续」按钮依赖 controllerOnline 解锁，轮询保持新鲜
@@ -1023,12 +1031,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
   const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
 
-  // 轨道 B：申请 PTY_CLI 一次性令牌（同刻并发去重；区分启动中可重试与永久错误）
+  // 轨道 B：申请 PTY_CLI 一次性令牌（同刻并发去重；区分启动中可重试与永久错误；代次守卫防跨会话串写）
   const acquireCliPtyToken = useCallback(async (): Promise<CliTokenAttempt> => {
     if (cliInFlightRef.current) return cliInFlightRef.current;
+    const requestSessionId = id;
+    const requestGeneration = cliGenerationRef.current;
+    const isStale = (): boolean =>
+      requestGeneration !== cliGenerationRef.current || activeSessionIdRef.current !== requestSessionId;
     const request = (async (): Promise<CliTokenAttempt> => {
       try {
-        const { data } = await createSessionPtyToken({ variables: { sessionId: id } });
+        const { data } = await createSessionPtyToken({ variables: { sessionId: requestSessionId } });
+        if (isStale()) return { token: null, retryable: false };
         const payload = data?.createSessionPtyToken;
         if (!payload) return { token: null, retryable: true };
         setCliToken(payload);
@@ -1036,6 +1049,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         cliPermanentErrorRef.current = false;
         return { token: payload, retryable: false };
       } catch (error) {
+        if (isStale()) return { token: null, retryable: false };
         const message = error instanceof Error ? error.message : '';
         if (message.includes('cli session is not running')) {
           // 启动中：仅此场景允许退避重试，不向用户抛错锁死
@@ -1047,12 +1061,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         setCliTokenError(friendly);
         cliPermanentErrorRef.current = true;
         return { token: null, retryable: false };
-      } finally {
-        cliInFlightRef.current = null;
       }
     })();
     cliInFlightRef.current = request;
-    return request;
+    try {
+      return await request;
+    } finally {
+      if (cliInFlightRef.current === request) cliInFlightRef.current = null;
+    }
   }, [createSessionPtyToken, id]);
 
   /** 供 InteractiveTerminalPanel 令牌补签/重开复用（返回 null 时不自动循环） */
@@ -1650,6 +1666,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         }
         const previousStatus = lastSseStatusRef.current;
         lastSseStatusRef.current = nextStatus;
+        if (
+          isPtyCli &&
+          (previousStatus === 'ended' || previousStatus === 'error' || previousStatus === 'disconnected') &&
+          (nextStatus === 'connecting' || nextStatus === 'idling' || nextStatus === 'running')
+        ) {
+          // PTY_CLI 恢复：清理旧 token/ptyId 附着态，待进入可运行态后重新申请新 ptyId 令牌
+          resetCliTerminalState();
+        }
         setStatus(nextStatus);
         // 模型接入方式增量刷新（回退/恢复时同步更新）：写回 GET_SESSION 缓存，能力清单标识与提示共用同一来源
         const providerAccessMode = normalizeModelAccessMode(data.data.providerAccessMode);
@@ -1858,7 +1882,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot, applyCheckpointChanged]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot, applyCheckpointChanged, isPtyCli, resetCliTerminalState]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -2014,6 +2038,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   const handleResumeSession = async () => {
     if (!id) return;
+    if (isPtyCli) {
+      // 恢复会由后端重新 cli:start 并分配新 activePtyId：清空旧令牌附着态，idle/running 后重新申请
+      resetCliTerminalState();
+    }
     resumeRequestedRef.current = true;
     setResuming(true);
     setStatus('connecting');
@@ -2336,7 +2364,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
                 session: {
                   ...previous.session,
                   terminalTakeoverActive: false,
-                  tuiAttachAvailable: previous.session.tuiAttachAvailable ?? false,
+                  tuiAttachAvailable: payload.session?.tuiAttachAvailable ?? previous.session.tuiAttachAvailable ?? false,
                   status: payload.session?.status ?? previous.session.status,
                 },
               }
@@ -2814,6 +2842,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
                     launchMode="PTY_CLI"
                     attach={cliToken.attach}
                     onRequestToken={requestCliPtyToken}
+                    tokenRequestError={cliTokenError}
                     onExit={() => { /* 输出与退出态保留在当前面板，会话状态由 SSE 收敛 */ }}
                     onConnectionReady={setCliTerminalHandle}
                   />

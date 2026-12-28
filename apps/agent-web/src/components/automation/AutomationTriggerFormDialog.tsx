@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
@@ -327,7 +328,7 @@ export default function AutomationTriggerFormDialog({
     !sessionDirectoryBase.some((directory) => directory.id === selectedSessionDirectory.id)
       ? [...sessionDirectoryBase, selectedSessionDirectory]
       : sessionDirectoryBase;
-  const acpCapabilities = (acpData?.acpCapabilities ?? []).filter((capability) => capability.available);
+  const acpCapabilities = filterAcpCapabilities(acpData?.acpCapabilities).filter((capability) => capability.available);
   const acpOptions = Array.from(
     new Set([
       ...acpCapabilities.map((capability) => capability.type),
@@ -346,7 +347,7 @@ export default function AutomationTriggerFormDialog({
   // 控制器选中且 Harness 尚未填写时，自动带入第一个可用执行环境
   useEffect(() => {
     if (!open || form.targetKind !== 'SESSION' || form.sessionAcpServerType) return;
-    const firstAvailable = acpData?.acpCapabilities?.find((capability) => capability.available)?.type;
+    const firstAvailable = filterAcpCapabilities(acpData?.acpCapabilities).find((capability) => capability.available)?.type;
     if (firstAvailable) {
       setForm((prev) => ({ ...prev, sessionAcpServerType: firstAvailable }));
     }

@@ -48,6 +48,8 @@ export interface InteractiveTerminalPanelProps {
   onErrorCode?: (code: string) => void;
   /** 连接就绪句柄回调：供快捷提示词栏向终端写入文本 */
   onConnectionReady?: (handle: { sendInput: (text: string) => void; connected: boolean }) => void;
+  /** 令牌补签失败的父层可读错误（呈现到面板提示，避免静默失败） */
+  tokenRequestError?: string | null;
 }
 
 type TerminalStatus = 'connecting' | 'ready' | 'disconnected' | 'exited' | 'error';
@@ -94,6 +96,7 @@ export function InteractiveTerminalPanel({
   onExit,
   onErrorCode,
   onConnectionReady,
+  tokenRequestError = null,
 }: InteractiveTerminalPanelProps) {
   const isDark = useIsDark();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +119,7 @@ export function InteractiveTerminalPanel({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [reopening, setReopening] = useState(false);
+  const [reopenError, setReopenError] = useState<string | null>(null);
   // 重开令牌换新（ptyId/endpoint 同步更新），连接 effect 以它为唯一触发源
   const [connection, setConnection] = useState({ token, ptyId, endpoint });
 
@@ -276,6 +280,7 @@ export function InteractiveTerminalPanel({
     setExitReason(null);
     setStatusDetail(null);
     setWarning(null);
+    setReopenError(null);
 
     const socket = io(`${active.endpoint}/pty`, {
       auth: { token: active.token },
@@ -376,12 +381,18 @@ export function InteractiveTerminalPanel({
   const handleReopen = useCallback(async () => {
     if (!onRequestToken || reopening) return;
     setReopening(true);
+    setReopenError(null);
     try {
       const next = await onRequestToken();
-      if (!next) return;
+      if (!next) {
+        setReopenError('重新获取终端令牌失败，请重试');
+        return;
+      }
       terminalRef.current?.reset();
       onPtyIdChangeRef.current?.(next.ptyId);
       setConnection({ token: next.token, ptyId: next.ptyId, endpoint: next.endpoint });
+    } catch {
+      setReopenError('重新获取终端令牌失败，请重试');
     } finally {
       setReopening(false);
     }
@@ -390,7 +401,9 @@ export function InteractiveTerminalPanel({
   const theme = interactiveTerminalTheme(isDark);
   const noReopenCodes = new Set(['ATTACH_REPLACED', 'TAKEOVER_NOT_ACTIVE', 'CLI_SESSION_NOT_RUNNING']);
   const reopenBlocked = status === 'error' && errorCode ? noReopenCodes.has(errorCode) : false;
-  const showReopen = Boolean(onRequestToken) && status !== 'connecting' && !reopenBlocked;
+  const ptyCliExited = launchMode === 'PTY_CLI' && status === 'exited';
+  const showReopen = Boolean(onRequestToken) && status !== 'connecting' && !reopenBlocked && !ptyCliExited;
+  const tokenErrorText = tokenRequestError ?? reopenError;
   const disconnectMessage =
     errorCode && status === 'disconnected' ? ptyErrorMessage(errorCode) : '终端连接已断开，请重新开启';
   const reasonMessage = ptyExitReasonMessage(exitReason);
@@ -493,6 +506,16 @@ export function InteractiveTerminalPanel({
               重新开启
             </Button>
           )}
+        </div>
+      )}
+
+      {tokenErrorText && status !== 'connecting' && (
+        <div
+          role="alert"
+          className="shrink-0 border-t border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive-text wrap-anywhere"
+          data-testid="terminal-token-error"
+        >
+          {tokenErrorText}
         </div>
       )}
 

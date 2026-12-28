@@ -163,4 +163,28 @@ describe('HandoffSessionDialog（T-HOFW1）', () => {
     expect(screen.getByText('当前控制器没有可用的 Agent，暂无法交接。')).toBeInTheDocument();
     expect(screen.getByTestId('handoff-submit')).toBeDisabled();
   });
+
+  it('acpCapabilities 同时含 ACP 与 PTY_CLI 时仅展示 ACP 目标', async () => {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) {
+        return {
+          data: {
+            acpCapabilities: [
+              ...capabilities,
+              { type: 'aider_cli', available: true, version: null, checkedAt: null, protocolMode: 'PTY_CLI', displayName: 'Aider CLI', tuiAttachAvailable: false },
+            ],
+          },
+          loading: false,
+          refetch: mockRefetchCapabilities,
+        };
+      }
+      if (query === GET_ACP_SERVER_OPTIONS) {
+        return { data: { acpServerOptions: optionsFor('claude_code') }, loading: false };
+      }
+      return { data: undefined, loading: false };
+    });
+    renderDialog();
+    await waitFor(() => expect(screen.getByTestId('handoff-target')).toHaveValue('claude_code'));
+    expect(screen.queryByRole('option', { name: /Aider CLI/ })).not.toBeInTheDocument();
+  });
 });

@@ -918,8 +918,8 @@ export interface SessionPtyTokenData {
   controllerId: string
   cwd: string
   expiresAt: string
-  launchMode?: SessionPtyLaunchModeValue
-  attach?: boolean
+  launchMode: SessionPtyLaunchModeValue
+  attach: boolean
 }
 
 export interface BeginSessionTerminalTakeoverPayloadData {

@@ -156,6 +156,8 @@ const TOKEN_2 = {
   controllerId: 'c1',
   cwd: '/ws/project',
   expiresAt: '2026-12-09T00:01:00Z',
+  launchMode: 'SHELL' as const,
+  attach: false,
 };
 
 function setup(overrides: Partial<{ onRequestToken: () => Promise<typeof TOKEN_2 | null>; onPtyIdChange: (ptyId: string) => void }> = {}) {
@@ -528,5 +530,64 @@ describe('InteractiveTerminalPanel 原生 TUI 双轨扩展（attach 回放 / 新
     await waitFor(() => expect(harness.io).toHaveBeenCalledTimes(2));
     expect(harness.io.mock.calls[1][1]).toMatchObject({ auth: { token: 'tk-2' } });
     expect(onPtyIdChange).toHaveBeenCalledWith('s1:p1');
+  });
+
+  it('PTY_CLI exited 不再展示「重新开启」，保留退出提示与输出', () => {
+    render(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+        onRequestToken={vi.fn().mockResolvedValue(null)}
+      />,
+    );
+    const socket = harness.ioInstances[0].socket;
+    act(() => socket.fire('connect'));
+    act(() =>
+      socket.fire('pty:started', { ptyId: 's1:p1', shell: '/bin/zsh', cwd: '/ws/project', cols: 80, rows: 24, attached: true }),
+    );
+    act(() => socket.fire('pty:data', { ptyId: 's1:p1', data: btoa('last-output') }));
+    act(() => socket.fire('pty:exit', { ptyId: 's1:p1', exitCode: 0, signal: null, reason: 'cli_exit' }));
+    expect(screen.getByTestId('terminal-exit-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('terminal-reopen-exited')).toBeNull();
+  });
+
+  it('令牌补签失败时呈现可读错误（本地 null 与父层 tokenRequestError 均可）', async () => {
+    const onRequestToken = vi.fn().mockResolvedValue(null);
+    const { rerender } = render(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+        onRequestToken={onRequestToken}
+      />,
+    );
+    const socket = harness.ioInstances[0].socket;
+    act(() => socket.fire('connect'));
+    act(() => socket.fire('disconnect'));
+    fireEvent.click(screen.getByTestId('terminal-reopen'));
+    await waitFor(() => expect(screen.getByTestId('terminal-token-error')).toHaveTextContent('重新获取终端令牌失败'));
+    rerender(
+      <InteractiveTerminalPanel
+        sessionId="s1"
+        ptyId="s1:p1"
+        token="tk-1"
+        endpoint="http://ctrl"
+        cwd="/ws/project"
+        launchMode="PTY_CLI"
+        attach
+        onRequestToken={onRequestToken}
+        tokenRequestError="当前控制器不支持终端 CLI 托管，请升级控制器"
+      />,
+    );
+    expect(screen.getByTestId('terminal-token-error')).toHaveTextContent('当前控制器不支持终端 CLI 托管');
   });
 });
