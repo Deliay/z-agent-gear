@@ -881,7 +881,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(concurrency.workflowConcurrency.queuedWorkflowCount).toBe(0);
     expect(concurrency.workflowConcurrency.slotsAvailable).toBe(0);
     expect(concurrency.workflowConcurrency.queue).toEqual([]);
-    expect((await listWorkflowInterventionTodos(ctx.user.token, { instanceName: w1.instanceName })).length).toBeLessThanOrEqual(1);
+    expect(await listWorkflowInterventionTodos(ctx.user.token, { instanceName: w1.instanceName })).toHaveLength(0);
 
     // 再次重启 W1 成功（放宽并发上限避免 W2 占槽阻塞验证）
     await setControllerMaxConcurrentWorkflows(ctx.user.token, ctx.fake.controllerId, 100);

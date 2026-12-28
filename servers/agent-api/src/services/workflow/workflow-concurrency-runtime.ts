@@ -2,7 +2,12 @@ import { Controller } from '../../models/controller.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { runWithWorkspace } from '../workspace-context.js';
-import { workflowEngine, type WorkflowInstanceDoc } from './engine.js';
+import {
+  captureExecutionEpochSnapshot,
+  saveInstanceWithFence,
+  workflowEngine,
+  type WorkflowInstanceDoc,
+} from './engine.js';
 import { hasQueuedNode } from './concurrency-rules.js';
 import { loadSystemWorkspaceContextForInstance } from './workflow-system-workspace.js';
 import {
@@ -79,6 +84,8 @@ export async function drainSiblingQueued(instanceId: string): Promise<void> {
         | null;
       if (!instance || instance.deletedAt) return;
       if (instance.concurrencySlotHeld !== true) return;
+      // 捕获快照基线：后续仅做 top-level 队列字段精准条件写，不触碰 nodes（避免覆盖并发自动重试 epoch/retry）
+      const fenceSnapshot = captureExecutionEpochSnapshot(instance);
       // 控制器离线/不存在期间暂停兄弟排空：保留 QUEUED 与内部标记，待上线/对账恢复
       const controllerId = instance.controllerId ? String(instance.controllerId) : null;
       if (controllerId) {
@@ -91,7 +98,7 @@ export async function drainSiblingQueued(instanceId: string): Promise<void> {
         if (!controller || controller.status !== 'online') return;
       }
       if (!hasQueuedNode(instance.nodes)) {
-        // 无排队节点仍残留内部标记时清理（幂等）
+        // 无排队节点仍残留内部标记时清理（幂等）：仅 top-level 队列字段条件写，不写 nodes 快照
         if (instance.queueSeq != null || instance.queueControllerId) {
           instance.queueControllerId = null;
           instance.queueSeq = null;
@@ -99,7 +106,23 @@ export async function drainSiblingQueued(instanceId: string): Promise<void> {
           instance.queueClaimedAt = null;
           instance.queueClaimExpiresAt = null;
           instance.queueClaimToken = null;
-          await instance.save();
+          const saved = await saveInstanceWithFence(instance, fenceSnapshot, {
+            nodeIds: [],
+            topLevel: [
+              'queueControllerId',
+              'queueSeq',
+              'queueQueuedAt',
+              'queueClaimedAt',
+              'queueClaimExpiresAt',
+              'queueClaimToken',
+            ],
+          });
+          if (saved.modifiedCount === 0) {
+            log.warn(
+              { event: 'drain-sibling-queue-cleanup-conflict', workflowInstanceId: instanceId },
+              'sibling drain queue field cleanup conflicted, skipped',
+            );
+          }
         }
         return;
       }

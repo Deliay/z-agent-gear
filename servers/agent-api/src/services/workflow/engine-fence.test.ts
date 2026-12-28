@@ -17,6 +17,7 @@ import { workflowEngine, saveInstanceWithFence, captureExecutionEpochSnapshot, t
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { cancelSessionIdleWaiters } from '../session-idle-waiter.js';
 import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
+import { nodeSessionGate } from './node-session-gate.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -596,6 +597,45 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
     expect(queued.status).toBe('FAILED');
     expect(queued.executionEpoch).toBe(3);
     expect(queued.sessionId).toBeUndefined();
+  });
+
+  it('T-EF15: 普通转移全程持有目标节点 nodeSessionGate（读-改-存+hook），自动重试闸门任务必须等待转移完成', async () => {
+    const n1 = makeNode({ status: 'RUNNING', executionEpoch: 0, sessionId: 's1' });
+    const instance = makeInstance([n1]);
+    stubInstance(instance);
+    let hookSawHeld = false;
+    let saveSawHeld = false;
+    let releaseHook!: () => void;
+    const hookGate = new Promise<void>((resolve) => {
+      releaseHook = resolve;
+    });
+    hooks.onNodeRework.mockImplementation((async (_inst: WorkflowInstanceDoc, node: WorkflowNodeDoc) => {
+      hookSawHeld = nodeSessionGate.isHeld('inst-1', 'n1');
+      expect(node.executionEpoch).toBe(0);
+      await hookGate;
+    }) as never);
+    vi.mocked(WorkflowInstance.updateOne).mockImplementation((async () => {
+      saveSawHeld = nodeSessionGate.isHeld('inst-1', 'n1');
+      return { modifiedCount: 1, matchedCount: 1 };
+    }) as never);
+
+    const transitionPromise = workflowEngine.transition('inst-1', 'n1', 'rework', { reason: 'r' });
+    await vi.waitFor(() => expect(nodeSessionGate.isHeld('inst-1', 'n1')).toBe(true));
+    let competingRan = false;
+    const competing = nodeSessionGate.runExclusive('inst-1', 'n1', async () => {
+      competingRan = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(competingRan).toBe(false);
+    releaseHook();
+    await transitionPromise;
+    await competing;
+
+    expect(hookSawHeld).toBe(true);
+    expect(saveSawHeld).toBe(true);
+    expect(competingRan).toBe(true);
+    expect(n1.executionEpoch).toBe(1);
+    expect(nodeSessionGate.isHeld('inst-1', 'n1')).toBe(false);
   });
 
 });

@@ -73,6 +73,7 @@ import { todoService } from '../todo-service.js';
 import { armSessionIdleWaiter, cancelSessionIdleWaiters } from '../session-idle-waiter.js';
 import { workflowEngine } from './engine.js';
 import { runWithInstanceSystemWorkspace } from './workflow-system-workspace.js';
+import { nodeSessionGate } from './node-session-gate.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -750,6 +751,48 @@ describe('cancelInterruptionRetry', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('T-RETRY17: executeScheduledRetry claim CAS 与 success clear CAS 均在 nodeSessionGate 短临界区内执行', async () => {
+    const instance = makeInstance({ retryPhase: 'RECONNECTING', retryCount: 1, executionEpoch: 3, sessionId: SESSION_ID });
+    stubInstance(instance);
+    const gateHeldAtUpdate: boolean[] = [];
+    vi.mocked(WorkflowInstance.updateOne).mockImplementation((async () => {
+      gateHeldAtUpdate.push(nodeSessionGate.isHeld(INSTANCE_ID, NODE_ID));
+      return { modifiedCount: 1 };
+    }) as never);
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
+    vi.mocked(sessionService.getSessionStatusRaw).mockResolvedValue('idling');
+    vi.mocked(sessionService.close).mockResolvedValue(true);
+    vi.mocked(sessionService.resume).mockResolvedValue({ success: true, status: 'connecting' });
+    vi.mocked(sessionService.addMessage).mockResolvedValue({});
+    vi.mocked(armSessionIdleWaiter).mockReturnValue({ promise: Promise.resolve('idle'), cancel: vi.fn() });
+
+    await executeScheduledRetry(INSTANCE_ID, NODE_ID, { executionEpoch: 2, sessionId: SESSION_ID });
+
+    // 第 1 次为 claim CAS（2→3），第 2 次为 success clear CAS（3→4）；均在目标节点闸门内
+    expect(gateHeldAtUpdate).toEqual([true, true]);
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(2);
+  });
+
+  it('T-RETRY18: 节点会话闸门被外部持有时 executeScheduledRetry 的 claim 等待释放后才发 CAS', async () => {
+    stubInstance(makeInstance({ retryPhase: 'SCHEDULED', retryCount: 1, executionEpoch: 0, sessionId: SESSION_ID }));
+    stubClaim(1);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const holder = nodeSessionGate.runExclusive(INSTANCE_ID, NODE_ID, async () => {
+      await held;
+    });
+    await vi.waitFor(() => expect(nodeSessionGate.isHeld(INSTANCE_ID, NODE_ID)).toBe(true));
+    const p = executeScheduledRetry(INSTANCE_ID, NODE_ID, { executionEpoch: 0, sessionId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(WorkflowInstance.updateOne).not.toHaveBeenCalled();
+    release();
+    await holder;
+    await p;
+    expect(WorkflowInstance.updateOne).toHaveBeenCalled();
   });
 
 });

@@ -330,6 +330,14 @@ export class FenceConflictError extends Error {
   }
 }
 
+function isSessionCommandFencedError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.name === 'SessionCommandFencedError' &&
+    typeof (err as { reason?: unknown }).reason === 'string'
+  );
+}
+
 class FencedTransitionRejectedError extends Error {
   readonly reason: AbandonReason;
   constructor(reason: AbandonReason) {
@@ -947,6 +955,9 @@ class WorkflowEngine {
     if (event === 'restart') {
       return this.transitionRestartUnlocked(instanceId, nodeId, payload);
     }
+    // 整个读-改-存（读最新实例→fence→apply/级联/hook→finalize→条件保存）在目标节点闸门内完成，
+    // 串行化自动重试 schedule/claim/cancel 与人工转移，避免 TOCTOU；锁序 transitionMutex → nodeSessionGate。
+    return this.withNodeGate(instanceId, nodeId, async () => {
     let lastError: unknown;
     for (let attempt = 0; attempt < ENGINE_FENCE_RETRY_MAX; attempt += 1) {
       const instance = await findWorkflowInstanceUnscoped(instanceId);
@@ -1039,8 +1050,12 @@ class WorkflowEngine {
           await this.rollbackActivationAttempts(instance, ctx.attempts);
           await this.cleanupOrphanSessions(instance, sessionsBefore);
         }
-        if (err instanceof FenceConflictError && !ctx.committed && attempt < ENGINE_FENCE_RETRY_MAX - 1) {
-          lastError = err;
+        if (
+          (err instanceof FenceConflictError || isSessionCommandFencedError(err)) &&
+          !ctx.committed &&
+          attempt < ENGINE_FENCE_RETRY_MAX - 1
+        ) {
+          lastError = err instanceof FenceConflictError ? err : new FenceConflictError((err as Error).message);
           continue;
         }
         throw err;
@@ -1109,6 +1124,7 @@ class WorkflowEngine {
       return node;
     }
     throw lastError instanceof Error ? lastError : new FenceConflictError();
+    });
   }
 
   /** 两阶段手动重启（先持久化作废围栏，再关闭旧会话并绑定新会话） */

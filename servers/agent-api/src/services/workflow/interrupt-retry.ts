@@ -297,47 +297,53 @@ export async function executeScheduledRetry(
 ): Promise<void> {
   await runInInstanceWorkspace(instanceId, undefined as void, async () => {
     const startedAt = Date.now();
-    let expectedEpoch = expected ? normalizeEpochValue(expected.executionEpoch) : undefined;
-    let expectedSessionId = expected ? normalizeSessionId(expected.sessionId) : undefined;
-    if (expected === undefined) {
-      const pre = await loadInstance(instanceId);
-      const preNode = pre?.nodes?.find((item) => item.nodeId === nodeId);
-      if (!pre || pre.deletedAt || !preNode) return;
-      expectedEpoch = normalizeEpochValue(preNode.executionEpoch);
-      expectedSessionId = normalizeSessionId(preNode.sessionId);
-    }
-    if (expectedEpoch === undefined) return;
-    const now = new Date();
-    const claimed = await updateInstance(
-      {
-        _id: instanceId,
-        deletedAt: null,
-        nodes: {
-          $elemMatch: {
-            nodeId,
-            status: { $in: ['RUNNING', 'REWORK'] },
-            retryPhase: 'SCHEDULED',
-            nextRetryAt: { $lte: now },
-            ...(expectedSessionId !== undefined ? { sessionId: expectedSessionId } : {}),
-            executionEpoch: epochMatchFilter(expectedEpoch),
+    // claim CAS（含 expected 缺省时的预读/占位）与快照读取统一在节点会话闸门短临界区内完成
+    const claimResult = await nodeSessionGate.runExclusive(instanceId, nodeId, async () => {
+      let expectedEpoch = expected ? normalizeEpochValue(expected.executionEpoch) : undefined;
+      let expectedSessionId = expected ? normalizeSessionId(expected.sessionId) : undefined;
+      if (expected === undefined) {
+        const pre = await loadInstance(instanceId);
+        const preNode = pre?.nodes?.find((item) => item.nodeId === nodeId);
+        if (!pre || pre.deletedAt || !preNode) return null;
+        expectedEpoch = normalizeEpochValue(preNode.executionEpoch);
+        expectedSessionId = normalizeSessionId(preNode.sessionId);
+      }
+      if (expectedEpoch === undefined) return null;
+      const now = new Date();
+      const claimed = await updateInstance(
+        {
+          _id: instanceId,
+          deletedAt: null,
+          nodes: {
+            $elemMatch: {
+              nodeId,
+              status: { $in: ['RUNNING', 'REWORK'] },
+              retryPhase: 'SCHEDULED',
+              nextRetryAt: { $lte: now },
+              ...(expectedSessionId !== undefined ? { sessionId: expectedSessionId } : {}),
+              executionEpoch: epochMatchFilter(expectedEpoch),
+            },
           },
         },
-      },
-      {
-        $set: {
-          'nodes.$.retryPhase': 'RECONNECTING',
-          'nodes.$.retryDeadlineAt': new Date(now.getTime() + INTERRUPT_RETRY_IDLE_TIMEOUT_MS),
-          'nodes.$.executionEpoch': expectedEpoch + 1,
+        {
+          $set: {
+            'nodes.$.retryPhase': 'RECONNECTING',
+            'nodes.$.retryDeadlineAt': new Date(now.getTime() + INTERRUPT_RETRY_IDLE_TIMEOUT_MS),
+            'nodes.$.executionEpoch': expectedEpoch + 1,
+          },
         },
-      },
-    );
-    if (!claimed?.modifiedCount) return; // 单赢家
+      );
+      if (!claimed?.modifiedCount) return null; // 单赢家
 
-    const claimedEpoch = expectedEpoch + 1;
-    const instance = await loadInstance(instanceId);
-    if (!instance || instance.deletedAt) return;
-    const node = instance.nodes.find((item) => item.nodeId === nodeId);
-    if (!node) return;
+      const claimedEpoch = expectedEpoch + 1;
+      const instance = await loadInstance(instanceId);
+      if (!instance || instance.deletedAt) return null;
+      const node = instance.nodes.find((item) => item.nodeId === nodeId);
+      if (!node) return null;
+      return { instance, node, claimedEpoch };
+    });
+    if (!claimResult) return;
+    const { instance, node, claimedEpoch } = claimResult;
 
     const sessionId = normalizeSessionId(node.sessionId);
     const trigger = triggerOf(node);
@@ -392,38 +398,45 @@ export async function executeScheduledRetry(
 
     if (result.outcome === 'success' && sessionId) {
       const nextEpoch = claimedEpoch + 1;
-      const cleared = await updateInstance(
-        {
-          _id: instanceId,
-          deletedAt: null,
-          nodes: {
-            $elemMatch: {
-              nodeId,
-              sessionId,
-              status: { $in: ['RUNNING', 'REWORK'] },
-              retryPhase: 'RECONNECTING',
-              executionEpoch: epochMatchFilter(claimedEpoch),
+      // success 清理调度 CAS 同样置于节点会话闸门短临界区，避免与人工重启/转移交错
+      const clearedOutcome = await nodeSessionGate.runExclusive(instanceId, nodeId, async () => {
+        const cleared = await updateInstance(
+          {
+            _id: instanceId,
+            deletedAt: null,
+            nodes: {
+              $elemMatch: {
+                nodeId,
+                sessionId,
+                status: { $in: ['RUNNING', 'REWORK'] },
+                retryPhase: 'RECONNECTING',
+                executionEpoch: epochMatchFilter(claimedEpoch),
+              },
             },
           },
-        },
-        {
-          $set: {
-            'nodes.$.retryPhase': null,
-            'nodes.$.nextRetryAt': null,
-            'nodes.$.retryDeadlineAt': null,
-            'nodes.$.retryTrigger': null,
-            'nodes.$.executionEpoch': nextEpoch,
+          {
+            $set: {
+              'nodes.$.retryPhase': null,
+              'nodes.$.nextRetryAt': null,
+              'nodes.$.retryDeadlineAt': null,
+              'nodes.$.retryTrigger': null,
+              'nodes.$.executionEpoch': nextEpoch,
+            },
           },
-        },
-      );
-      if (!cleared?.modifiedCount) {
-        const reason = await classifyFenceReason({
-          instanceId,
-          nodeId,
-          sessionId,
-          executionEpoch: claimedEpoch,
-          retryPhase: 'RECONNECTING',
-        });
+        );
+        if (!cleared?.modifiedCount) {
+          const reason = await classifyFenceReason({
+            instanceId,
+            nodeId,
+            sessionId,
+            executionEpoch: claimedEpoch,
+            retryPhase: 'RECONNECTING',
+          });
+          return { cleared: false, reason };
+        }
+        return { cleared: true as const };
+      });
+      if (!clearedOutcome.cleared) {
         logger.info(
           {
             event: 'retry-abandoned-fenced',
@@ -432,7 +445,7 @@ export async function executeScheduledRetry(
             sessionId,
             executionEpoch: claimedEpoch,
             stage: 'clear',
-            reason,
+            reason: clearedOutcome.reason,
           },
           'interrupt retry clear schedule skipped by fence',
         );

@@ -16,6 +16,9 @@ import {
 import { runWithInstanceSystemWorkspace } from './workflow-system-workspace.js';
 import { getWorkspaceContext, runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
 import { clearAllSessionIdleWaiters } from '../session-idle-waiter.js';
+import { nodeSessionGate } from './node-session-gate.js';
+import { callWorkflowTool } from './tool-handlers.js';
+import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 
 let server: MongoMemoryServer;
 const oid = () => new mongoose.Types.ObjectId();
@@ -184,6 +187,7 @@ describe('workflow-system-workspace-access 真实模型+插件全链路（团队
     controlledSpy.mockRestore();
     onStatusSpy.mockRestore();
     todoSpy.mockRestore();
+    workflowEngine.clearHooks();
     clearAllSessionIdleWaiters();
     vi.restoreAllMocks();
   });
@@ -457,6 +461,234 @@ describe('workflow-system-workspace-access 真实模型+插件全链路（团队
     expect(raw!.node.failInfo?.source).toBe('SESSION_START_FAILED');
     expect(Number(raw!.node.executionEpoch)).toBe(1);
     expect(todoSpy).not.toHaveBeenCalled();
+  });
+
+  it('T-WSW-ACCESS5: 引擎普通转移（rework/resume）全程持节点闸门 → 并发自动重试 schedule 等待且 epoch/session 失配安全 skipped，人工操作不因 retire fence 失败，旧会话零操作', async () => {
+    vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation').mockResolvedValue({
+      outcome: 'INHERIT',
+    } as never);
+    for (const item of [
+      { event: 'rework' as const, fromStatus: 'RUNNING', hookKey: 'onNodeRework' as const },
+      { event: 'resume' as const, fromStatus: 'REJECT', hookKey: 'onNodeResume' as const },
+    ]) {
+      const sessionId = oid();
+      const seeded = await seedLegacyInstance({
+        userId: team.userId,
+        tenantId: team.tenantId,
+        controllerId: team.controllerId,
+        sessionId,
+        overrides: { 'nodes.0.status': item.fromStatus, 'nodes.0.executionEpoch': 0, 'nodes.0.retryPhase': null },
+      });
+      const instanceId = String(seeded._id);
+      let releaseHook!: () => void;
+      const hookGate = new Promise<void>((resolve) => {
+        releaseHook = resolve;
+      });
+      let enteredResolve!: () => void;
+      const hookEntered = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      let retireAllowed = false;
+      workflowEngine.clearHooks();
+      const hook = async (_inst: any, _node: any) => {
+        const rawDuringHook = await rawNode(instanceId);
+        // 引擎持闸门期间，并发自动重试无法推进 DB epoch
+        expect(Number(rawDuringHook!.node.executionEpoch)).toBe(0);
+        expect(rawDuringHook!.node.retryPhase).toBeNull();
+        const decision = await evaluateSessionCommandFence({
+          fence: {
+            mode: 'retire',
+            instanceId,
+            nodeId: 'n1',
+            oldSessionId: String(sessionId),
+            expectedEpoch: 0,
+          },
+          action: 'close',
+        });
+        retireAllowed = decision.allowed;
+        expect(decision.allowed).toBe(true);
+        enteredResolve();
+        await hookGate;
+      };
+      workflowEngine.registerHooks({ [item.hookKey]: hook } as never);
+
+      const transitionPromise = workflowEngine.transition(
+        instanceId,
+        'n1',
+        item.event,
+        item.event === 'rework' ? { reason: '并发验证' } : {},
+      );
+      await hookEntered;
+      // 在引擎 hook 阻塞期间，另一个异步上下文发起自动重试排期（期望旧 epoch 0）
+      const scheduledPromise = scheduleInterruptionRetry({
+        instanceId,
+        nodeId: 'n1',
+        sessionId: String(sessionId),
+        trigger: 'ENDED',
+        executionEpoch: 0,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const rawWhileBlocked = await rawNode(instanceId);
+      expect(Number(rawWhileBlocked!.node.executionEpoch)).toBe(0);
+      expect(rawWhileBlocked!.node.retryPhase).toBeNull();
+      expect(rawWhileBlocked!.node.retryCount).toBe(0);
+      releaseHook();
+      await transitionPromise;
+      const scheduled = await scheduledPromise;
+
+      expect(retireAllowed).toBe(true);
+      expect(scheduled).toEqual({ status: 'skipped' });
+      const after = await rawNode(instanceId);
+      expect(after!.node.status).toBe(item.event === 'rework' ? 'REWORK' : 'RUNNING');
+      expect(Number(after!.node.executionEpoch)).toBe(1);
+      expect(after!.node.retryPhase).toBeNull();
+      expect(after!.node.retryCount).toBe(0);
+      expect(String(after!.node.sessionId)).toBe(String(sessionId));
+      // 自动重试被闸门序列化后因 epoch 失配安全退出：无旧会话 close/resume/addMessage 操作
+      expect(closeSpy).not.toHaveBeenCalled();
+      expect(resumeSpy).not.toHaveBeenCalled();
+      expect(addMessageSpy).not.toHaveBeenCalled();
+      expect(todoSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-WSW-ACCESS6: 自动重试 claim 先入闸门推进 epoch 时，transitionFenced(fail/retryExhausted) applied:false 零写且不误建待办；execute claim/clear 均受闸门互斥', async () => {
+    controlledSpy.mockReturnValue(true);
+    for (const item of [
+      { event: 'fail' as const },
+      { event: 'retryExhausted' as const },
+    ]) {
+      const sessionId = oid();
+      const seeded = await seedLegacyInstance({
+        userId: team.userId,
+        tenantId: team.tenantId,
+        controllerId: team.controllerId,
+        sessionId,
+        overrides: {
+          'nodes.0.status': 'RUNNING',
+          'nodes.0.executionEpoch': 0,
+          'nodes.0.retryCount': 1,
+          'nodes.0.retryPhase': 'SCHEDULED',
+          'nodes.0.retryTrigger': 'ENDED',
+          'nodes.0.retryDeadlineAt': null,
+          'nodes.0.nextRetryAt': new Date(Date.now() - 1_000),
+        },
+      });
+      const instanceId = String(seeded._id);
+      let releaseHolder!: () => void;
+      const holderGate = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      const holder = nodeSessionGate.runExclusive(instanceId, 'n1', async () => {
+        await holderGate;
+      });
+      await vi.waitFor(() => expect(nodeSessionGate.isHeld(instanceId, 'n1')).toBe(true));
+
+      // FIFO：holder → execute claim（推进 epoch 0→1）→ transitionFenced/retryExhausted（期望 epoch0 失配）→ cancel 清理
+      const executePromise = executeScheduledRetry(instanceId, 'n1', {
+        executionEpoch: 0,
+        sessionId: String(sessionId),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const fencedPromise = item.event === 'fail'
+        ? workflowEngine.transitionFenced(instanceId, 'n1', 'fail', {
+            reason: 'removed',
+            source: 'SESSION_START_FAILED',
+            expectedEpoch: 0,
+            expectedSessionId: String(sessionId),
+          })
+        : exhaustInterruptionRetry({
+            instanceId,
+            nodeId: 'n1',
+            sessionId: String(sessionId),
+            retryCount: 10,
+            executionEpoch: 0,
+          });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releaseHolder();
+      await holder;
+      const [fenced, _executed] = await Promise.all([fencedPromise, executePromise]);
+
+      if (item.event === 'fail') {
+        expect(fenced).toEqual({ applied: false, reason: 'epoch_mismatch' });
+      } else {
+        expect(fenced).toEqual({ applied: false });
+      }
+      expect(todoSpy).not.toHaveBeenCalled();
+      const after = await rawNode(instanceId);
+      // 不得误写 FAILED/RETRY_FAILED；claim 推进 epoch → cancel 清理调度并再推进，节点仍 RUNNING
+      expect(after!.node.status).toBe('RUNNING');
+      expect(after!.node.failInfo ?? null).toBeNull();
+      expect(after!.node.retryPhase).toBeNull();
+      expect(after!.node.retryCount).toBe(0);
+      expect(Number(after!.node.executionEpoch)).toBe(2);
+      // execute 的 close/resume/addMessage 未发生（controlledStop abort）
+      expect(closeSpy).not.toHaveBeenCalled();
+      expect(resumeSpy).not.toHaveBeenCalled();
+      expect(addMessageSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-WSW-ACCESS7: removeBlackboardKey 字段级围栏保存不覆盖读取后并发推进的 nodes epoch/retry 字段', async () => {
+    const sessionId = oid();
+    const seeded = await seedLegacyInstance({
+      userId: team.userId,
+      tenantId: team.tenantId,
+      controllerId: team.controllerId,
+      sessionId,
+      overrides: {
+        'nodes.0.status': 'RUNNING',
+        'nodes.0.executionEpoch': 0,
+        blackboard: { 'bb-key': 'bb-value' },
+        blackboardTrash: {},
+        blackboardUpdatedAt: {},
+      },
+    });
+    const instanceId = String(seeded._id);
+    const originalFindById = WorkflowInstance.findById.bind(WorkflowInstance);
+    let findCall = 0;
+    const findSpy = vi.spyOn(WorkflowInstance, 'findById').mockImplementation(((id: any) => {
+      findCall += 1;
+      const query = originalFindById(id) as any;
+      if (findCall <= 1) return query;
+      // 第二次读取（withInstanceLock 内 fresh）完成后、字段级保存前，模拟自动重试把 nodes 推进到新状态；
+      // 返回的文档仍是旧快照，若整文档 save/写 nodes 会覆盖新字段
+      return {
+        then(resolve: any, reject: any) {
+          query.then(async (doc: any) => {
+            await mongoose.connection.db!.collection('workflowinstances').updateOne(
+              { _id: seeded._id },
+              {
+                $set: {
+                  'nodes.0.executionEpoch': 17,
+                  'nodes.0.retryCount': 5,
+                  'nodes.0.retryPhase': 'RECONNECTING',
+                  'nodes.0.nextRetryAt': new Date(Date.now() + 60_000),
+                },
+              },
+            );
+            resolve(doc);
+          }, reject);
+        },
+      };
+    }) as never);
+
+    await expect(
+      callWorkflowTool(
+        { instanceId, nodeId: 'n1', userId: String(team.userId) },
+        'removeBlackboardKey',
+        { key: 'bb-key' },
+      ),
+    ).resolves.toEqual({ removed: true, key: 'bb-key' });
+    findSpy.mockRestore();
+
+    const after = await rawNode(instanceId);
+    expect(Number(after!.node.executionEpoch)).toBe(17);
+    expect(after!.node.retryCount).toBe(5);
+    expect(after!.node.retryPhase).toBe('RECONNECTING');
+    expect(after!.node.nextRetryAt).toBeInstanceOf(Date);
+    expect(after!.raw.blackboard?.['bb-key']).toBeUndefined();
+    expect(after!.raw.blackboardTrash?.['bb-key'] ?? after!.raw.blackboardTrash?.get?.('bb-key')).toBe('bb-value');
   });
 
 });
