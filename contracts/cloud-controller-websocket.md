@@ -383,20 +383,20 @@ opencode / dsh 的模型配置文件。仅对 `/worker` 连接（`purpose=harnes
 |------|------|------|------|
 | `requestId` | `string` | 是 | 请求关联 ID（与 `harness:models` 同构） |
 | `harnessTypes` | `string[]` | 是 | 全量 harness key 集合（替换语义） |
-| `specs` | `object[]` | 是 | 运行期最小规格；元素 `{ key, displayName, command, args, probeCommand }` |
+| `specs` | `object[]` | 是 | 运行期最小规格；元素 `{ key, displayName, protocolMode, command, args, probeCommand, tuiAttachCommand, ptyCliCommand, hookEnvName }`（`protocolMode: 'ACP' \| 'PTY_CLI'` 缺省 `'ACP'`；`tuiAttachCommand: string[]` 缺省 `[]`；`ptyCliCommand: string[]` 缺省 `[]`；`hookEnvName: string \| null` 缺省 `null`；`protocolMode=PTY_CLI` 时 `command/args` 可为空串/`[]`，进入 agent-gear 动态注册表前按 PTY_CLI 规则校验） |
 
 **触发点（全量替换、幂等，不增量）：**
 
-1. worker `register` 成功后：按 `cloudcontainers.harnessTypes` 从 `cloudworkloads` 只读镜像实时装配并 emit（解决重启丢规格）；
+1. worker `register` 成功后：按 `cloudcontainers.harnessTypes` 合并 `cloudworkloads`（`protocolMode` / `acpCommand` / `acpArgs` / `probeCommand` / `ptyCliCommand` / `hookEnvName` / `displayName`）与 `harnessconfigs`（`tuiAttachCommand`）只读镜像实时装配并 emit（解决重启丢规格）；
 2. 运行期补装 Harness（`workload:result` success 回执、`appendInstalledWorkload` 完成 `$addToSet` 之后）：同一装配函数立刻 emit（解决补装断链，无需重建容器）；
-3. Harness 定义变更：`POST /internal/harness-specs/refresh`（见 A.2.16）对已安装该 key 的 online 容器逐个 emit。
+3. Harness 定义/配置变更：`POST /internal/harness-specs/refresh`（见 A.2.16）对已安装该 key 的 online 容器逐个 emit。
 
 **约束：**
 
-- 装配失败（镜像缺失/字段非法）→ 跳过该 key 并 `warn`，不阻断 register 与其他 key；
+- 装配失败（镜像缺失/字段非法）→ 跳过该 key 并 `warn`，不阻断 register 与其他 key；`specs` 元素与 `harnessTypes` 一一对应（缺失定义时不下发空规格，避免动态注册表被误清空）；
 - 等待 `harness:specs:result` ack ≤10s；超时/失败仅告警，不阻断 register 与安装回执，下次 register/补装/刷新自然收敛；
-- `ZAG_HARNESS_SPECS` env 仅为创建期引导快照；worker 以事件为准；
-- 单条 `probeCommand` 在 worker 侧执行超时 **5000ms**，所有探测并行，不阻塞其他项。
+- `ZAG_HARNESS_SPECS` env 仅为创建期引导快照，**其元素 schema 与 `specs[]` 完全一致**（`protocolMode` / `tuiAttachCommand` / `ptyCliCommand` / `hookEnvName`，缺省 `ACP`/`[]`/`[]`/`null`）；worker 以运行期事件为准；引导快照解析遇非法项整体回退 `[]` 不阻断启动；
+- 单条 `probeCommand` 在 worker 侧执行超时 **5000ms**，所有探测并行，不阻塞其他项；`PTY_CLI` 未配置 `probeCommand` 时由 worker 纯 Node 无 shell（不拼 `command -v`）解析 `ptyCliCommand[0]`。
 
 ### 2.16 `harness:specs:result`（Worker → Server）
 
@@ -405,11 +405,12 @@ opencode / dsh 的模型配置文件。仅对 `/worker` 连接（`purpose=harnes
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `requestId` | `string` | 是 | 对应 `harness:specs.requestId` |
-| `applied` | `boolean` | 是 | 是否成功原子替换动态注册表 |
-| `count` | `number` | 是 | 应用后的规格条数 |
+| `applied` | `boolean` | 是 | 是否成功原子替换动态注册表（**保持 `applied:boolean`，不得改为 `success`**；cloud-controller 严格校验 `typeof record.applied === 'boolean'`） |
+| `count` | `number` | 是 | 应用后的规格条数（合法项数，可 `0`） |
+| `skipped` | `Array<{ key: string, reason: string }>` | 否 | 逐项容错跳过摘要（单项非法/未知 `protocolMode` 跳过该项，其余合法项仍原子替换；顶层非法整包 `applied:false`） |
 | `error` | `string` | 否 | 失败原因（已脱敏） |
 
-**服务端行为：** 仅接受与 pending 请求 `requestId` 及同一 `containerId` 匹配的结果；同一容器新请求先收敛旧请求；断连/重连/关停时收敛 pending。
+**服务端行为：** 仅接受与 pending 请求 `requestId` 及同一 `containerId` 匹配的结果；同一容器新请求先收敛旧请求；断连/重连/关停时收敛 pending。`applied === true` 时保持当前行为并回调 agent-api 失效能力缓存（见 A.2.16 / A.2.17）；`applied === false` 记录 `harness_specs_worker_error` 告警且不回调。
 
 ---
 
@@ -993,11 +994,27 @@ Content-Type: application/json
 { "delivered": 2, "skipped": 1 }
 ```
 
-- 语义：按 key（缺省全部）从 `cloudworkloads` 只读镜像重新装配 specs，向所有 online 且 `harnessTypes` 命中的容器 emit `harness:specs` 并等待 ack；返回投递/跳过计数；
+- 语义：按 key（缺省全部）**合并 `cloudworkloads`（`protocolMode` / `acpCommand` / `acpArgs` / `probeCommand` / `ptyCliCommand` / `hookEnvName`）与 `harnessconfigs`（`tuiAttachCommand`）只读镜像**重新装配 specs，向所有 online 且 `harnessTypes` 命中的容器 emit `harness:specs` 并等待 ack；返回投递/跳过计数；
 - 无匹配容器返回 `{ "delivered": 0, "skipped": 0 }`（非错误）；
 - `harnessKey` 格式非法 → `400 INVALID_HARNESS_KEY`；未携带内部 token / 不匹配 → `401 UNAUTHORIZED`；
-- 装配失败/worker 版本不足/离线 → 计入 `skipped`，仅 warn，不阻塞其他容器。
-- 上游对应端点：agent-api `POST /internal/harness-registry/refresh`（admin-api 定义变更后 best-effort 转发）。
+- 装配失败/worker 版本不足/离线/缺失定义 → 计入 `skipped`，仅 warn，不阻塞其他容器；
+- **上游链路方向**：`admin-api` 在 Harness 配置/工作负载变更后 best-effort 调用 agent-api `POST /internal/harness-registry/refresh`（Bearer `INTERNAL_API_TOKEN`；body `{ harnessKey? }`，缺省刷新全部），**agent-api 再转发 cloud-controller** `POST /internal/harness-specs/refresh`（本端点），并同时同步本地/非云在线控制器（`agent-controller-websocket.md` §2.6.1）与失效能力缓存；cloud-controller 控制面不可达时 agent-api 返回 `503 CONTROL_PLANE_UNAVAILABLE`（调用方仍 best-effort 仅告警）；`harnessKey` 格式非法 agent-api 返回 `400 INVALID_HARNESS_KEY`。
+
+### A.2.17 能力缓存失效回调（cloud-controller → agent-api）
+
+云容器 `/worker` 连接上报 `harness:specs:result` 且 `applied === true` 成功后，cloud-controller 以 best-effort 回调 agent-api 内部端点：
+
+```
+POST /internal/harness-registry/cache-invalidate
+Authorization: Bearer <INTERNAL_API_TOKEN>
+Content-Type: application/json
+
+{ "controllerKeyId": "<ControllerKey ObjectId>" }
+```
+
+- 成功返回 `200 { "ok": true }`；无效 token → `401 UNAUTHORIZED`；`controllerKeyId` 缺失/非法 ObjectId → `400 INVALID_CONTROLLER_KEY_ID`；
+- agent-api 按 `controllerKeyId` 查找对应 `Controller` 并发送 `session:command acp:capability:invalidate`（或等价缓存失效链路）清除 `acp:capability:{controllerId}`；失败仅记录日志，不阻断 `harness:specs:result` 处理与 worker ack；
+- 该回调与 `agent-controller-websocket.md` §2.6.1 本地 `harness:specs:result applied===true` 后 controller-api 直接失效缓存互为双通道对应实现（管理后台保存后新建会话选择器即时反映新 `PTY_CLI` Harness / `tuiAttachAvailable`）。
 
 ### A.3 CloudContainer JSON 结构
 

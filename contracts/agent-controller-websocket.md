@@ -34,6 +34,8 @@
 | Server → Controller | `shutdown` | 服务器强制断开连接 |
 | Server → Controller | `acp:reconcile` | 重连后下发权威存活 sessionId 列表 |
 | 双向 | `pty:*` | 交互式 PTY 定向中继（`pty:open` / `pty:data` / `pty:resize` / `pty:close` / `pty:started` / `pty:exit` / `pty:error`；详见 `contracts/pty-websocket.md` §3） |
+| Server → Controller | `harness:specs` | 本地控制器运行期 Harness 动态规格全量替换下发（§2.6.1） |
+| Controller → Server | `harness:specs:result` | 本地控制器 Harness 规格应用回执（保持 `applied:boolean`，§2.6.1） |
 | Server → Controller | `scope:init` | 初始化资源进程域（`session:command` 中继，payload `{ type, requestId, controllerId, scopeId, generation }`） |
 | Server → Controller | `scope:release` | 释放资源进程域（payload `{ type, requestId, controllerId, scopeId, generation? }`，幂等） |
 | Server → Controller | `scope:reconcile` | 对账存量域（payload `{ type, requestId, controllerId, desired: [{ scopeId, generation, action: 'KEEP' \| 'RELEASE' }] }`） |
@@ -58,6 +60,7 @@
 | `homeDir` | `string` | 否 | 控制器本机 `os.homedir()`（用于 `~` 展开与路径归属校验；旧版本控制器可不上报） |
 | `platform` | `string` | 否 | 控制器本机 `os.platform()`（`linux`/`darwin`/`win32`，用于路径归一化比较；旧版本控制器可不上报） |
 | `ptyAvailable` | `boolean` | 否 | 交互式 PTY 终端能力（agent-gear 动态 import `node-pty` 探测结果；严格布尔归一化写入 `controllers.ptyAvailable`，未上报/旧版本缺省 false） |
+| `ptyFeatures` | `object` | 否 | 交互式 PTY 高级能力：`{ tuiAttach: boolean, ptyCliHook: boolean }`。**不可信白名单归一**：两个布尔字段均严格 `=== true` 才为 true；`ptyAvailable !== true` 时强制归一 `{ tuiAttach: false, ptyCliHook: false }`；旧控制器缺失/非法同样缺省双 false，写入 `controllers.ptyFeatures`。`tuiAttach` 门控轨道 A 接管，`ptyCliHook` 门控轨道 B PTY_CLI 创建/启动/Hook；任一为 false 平台按不支持降级 |
 | `resourceScopeCapabilities` | `object` | 否 | 资源进程域能力上报：`{ supported: boolean, cgroupV2: boolean, dockerProxy: boolean, platform?: 'linux' \| 'darwin' \| 'win32' }`；controller-api 白名单归一化（布尔严格 `=== true`、platform 仅枚举三值，非法/缺省/旧版归一 `null`）写入 `controllers.resourceScopeCapabilities`，不破坏既有握手 |
 | `gatewayCapabilities` | `object` | 否 | 端口网关连接级能力协商：`{ concurrentHttp?: boolean, wsProxy?: boolean }`；controller-api 仅保存在进程内存 `controllerSockets`（不落库，断连/注销/接管即清理），缺省/非法归一 `{ concurrentHttp: false, wsProxy: false }`（旧版 `agent-gear` 向后兼容，由 controller-api 走按需补建隧道 + per-tunnel FIFO 串行路径并即时回 `501 WS_PROXY_UNSUPPORTED`） |
 
@@ -112,11 +115,30 @@ controller-api 复用本默认命名空间向 agent-gear 定向下发交互式 P
 
 | 方向 | 事件名 | 载荷 |
 |------|--------|------|
-| Server → Controller | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows, resourceScopeId? }`（cwd 为令牌锁定值；`resourceScopeId` 仅 ACTIVE && controller 匹配时携带） |
-| Server → Controller | `pty:data` / `pty:resize` / `pty:close` | 同浏览器侧（`pty:data` 为 base64 字节块） |
-| Controller → Server | `pty:started` / `pty:data` / `pty:exit` / `pty:error` | 同浏览器侧（`ptyId` 关联） |
+| Server → Controller | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows, resourceScopeId?, launchMode?, command?, hookEnvName?, attach? }`（cwd 为令牌锁定值；`resourceScopeId` 仅 ACTIVE && controller 匹配时携带；`launchMode:'SHELL' \| 'TUI_ATTACH' \| 'PTY_CLI'`，`SHELL` 可缺省兼容旧版；`command` 仅 `TUI_ATTACH` 由令牌 claims 内部透传、浏览器不可控，`PTY_CLI` 不携带；`attach` 仅 `PTY_CLI` 附着已有进程时为 `true`） |
+| Server → Controller | `pty:data` / `pty:resize` | 同浏览器侧（`pty:data` 为 base64 字节块） |
+| Server → Controller | `pty:close` | `{ ptyId, launchMode?, reason?, ackIfMissing? }`。`TUI_ATTACH`：agent-gear 无对应运行条目且 `ackIfMissing:true` 时**立即**回 `pty:exit { ptyId, launchMode:'TUI_ATTACH', exitCode:null, signal:null, reason:'takeover_cancelled' }`；存在运行条目时异步终止进程组，**等待进程组完整退出后**才回执 `pty:exit`（严禁 kill 后同步提前 emit）；`PTY_CLI` 的 `pty:close` 仅 detach（清理走 `cli:stop`） |
+| Controller → Server | `pty:started` | `{ ptyId, shell, cwd, cols, rows, launchMode?, attached?, replayBytes? }`（同浏览器侧；`PTY_CLI` 附着 `attached:true` 并先回放 64 KiB 有界缓冲再发实时 `pty:data`） |
+| Controller → Server | `pty:data` | `{ ptyId, data }`（输出 base64；回放先于实时流） |
+| Controller → Server | `pty:exit` | `{ ptyId, exitCode, signal, reason?, launchMode? }`（仅进程组完整退出后上报；reason 含 `cli_exit` / `takeover_cancelled` / `client_disconnected` 等） |
+| Controller → Server | `pty:error` | `{ ptyId, code, message, launchMode? }`（新增错误码见 `pty-websocket.md` §4） |
 
-**断连语义：** agent-gear 与 controller-api 连接断开或收到 `acp:reconcile` 时，**全量回收全部 PTY 进程组**（与 ACP 进程重连恢复语义相反）。
+**断连语义：** agent-gear 与 controller-api 连接断开或收到 `acp:reconcile` 时，**全量回收全部 PTY 进程组**（与 ACP 进程重连恢复语义相反）；`PTY_CLI` 会话级进程在其控制器连接断开时由 controller-api 清理绑定并把会话收敛 `ended`（`error:'CONTROLLER_OFFLINE'`）。
+
+### 2.6.1 本地 Harness 规格同步
+
+本地/非云控制器（`Controller.type !== 'cloud'`）的 Harness 动态规格通过 controller-api 默认命名空间同步（云容器走 `cloud-controller-websocket.md` §2.15，不经此通道）：
+
+1. 控制器 `register` 成功后，controller-api 向 Redis 发布内部事件 `controller:registered`（`{ controllerId, type }`）；agent-api 订阅该事件并（去抖 1s）触发 `session:command` `harness:specs:sync { requestId, controllerId, specs }`。
+2. controller-api 收到 `harness:specs:sync` 后校验目标控制器在线/非云，向该控制器默认命名空间 emit：
+
+| 方向 | 事件名 | 载荷 |
+|------|--------|------|
+| Server → Controller | `harness:specs` | `{ requestId, harnessTypes: string[], specs: HarnessSpec[] }`；`specs` 元素字段见 `cloud-controller-websocket.md` §2.15（含 `protocolMode` / `tuiAttachCommand` / `ptyCliCommand` / `hookEnvName`），全量替换语义；装配范围为全部 `cloudworkloads(workloadKind='harness')` 行（内置 3 预设 + 自定义 harness；**不含 5 个保留内置 ACP key**），不按租户过滤；`harnessTypes` 与 `specs[].key` 集合一一对应 |
+| Controller → Server | `harness:specs:result` | `{ requestId, applied: boolean, count: number, skipped?: Array<{ key, reason }>, error?: string }`；**保持 `applied:boolean`（不得改为 `success`）**；顶层非法整包 `applied:false,error:'invalid harness:specs payload'`，单项非法跳过并计入 `skipped`、其余合法项原子替换后 `applied:true,count=合法项数` |
+
+3. controller-api 将结果写入 Redis 结果键 `harness:specs:{requestId}`（`EX 60`，JSON `{ requestId, success: applied, count, skipped?, error? }`——**Redis 结果键映射为 `success`**，供 agent-api 轮询消费）；`applied === true` 时顺带清除 `acp:capability:{controllerId}` 缓存。
+4. 触发点：控制器上线 `controller:registered`、`harnessconfigs`/Harness 工作负载保存或删除（admin-api → agent-api `/internal/harness-registry/refresh` 同步本地控制器并失效能力）、`refreshAcpCapabilities` 前同步；失败/超时仅告警不阻断（下次 register/刷新收敛）。
 
 ### 2.7 `unregister`（Controller → Server）
 
