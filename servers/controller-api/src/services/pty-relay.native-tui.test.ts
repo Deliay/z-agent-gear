@@ -77,6 +77,22 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(h.redis.set).not.toHaveBeenCalled();
   });
 
+  it('握手成功但控制器离线 pty:open 走 rejectOpen：报 SPAWN_FAILED、断开、清 bind、不下发', async () => {
+    const { relay, middleware, connect } = makeRelay();
+    h.redis.getdel.mockResolvedValue(JSON.stringify({ userId: 'u', tenantId: 't', workspaceId: 'w', sessionId: 'sess1', controllerId: 'ctrl-1', cwd: '/repo', ptyId: 'sess1:p1', launchMode: 'PTY_CLI' }));
+    h.session.findById.mockReturnValue(lean({ terminalTakeoverActive: false, controllerId: 'ctrl-1', protocolMode: 'PTY_CLI', status: 'idling', activePtyId: 'sess1:p1' }));
+    const socket = fakeSocket('b1', 'tok');
+    const err = await new Promise<Error | undefined>((resolve) => middleware[0](socket, (e?: Error) => resolve(e)));
+    expect(err).toBeUndefined();
+    connect(socket);
+    socket.trigger('pty:open', { ptyId: 'sess1:p1', cols: 80, rows: 24 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(socket.emit).toHaveBeenCalledWith('pty:error', expect.objectContaining({ code: 'SPAWN_FAILED' }));
+    expect(socket.disconnect).toHaveBeenCalledWith(true);
+    expect(h.redis.del).toHaveBeenCalledWith('pty:bind:sess1:p1');
+    expect(h.redis.set).toHaveBeenCalled();
+  });
+
   it('controller-api 共享 fixture 可解析且含 cliStop requestId/ptyId', () => {
     const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
     expect(fixture.acpSuspend.result).toMatchObject({ success: true });

@@ -343,7 +343,7 @@ export class PtyRelay {
           session &&
           controllerOk &&
           session.protocolMode === 'PTY_CLI' &&
-          session.status !== 'ended' &&
+          ['connecting', 'idling', 'running'].includes(String(session.status ?? '')) &&
           String(session.activePtyId ?? '') === claims.ptyId;
         if (!valid) {
           socket.data.ptyBindRejected = 'CLI_SESSION_NOT_RUNNING';
@@ -458,25 +458,19 @@ export class PtyRelay {
     this.emitError(binding, code, code);
     binding.active = false;
     const current = this.bindingsByPtyId.get(binding.claims.ptyId);
-    if (current?.socket.id === binding.socket.id) {
+    const owner = current?.socket.id === binding.socket.id;
+    if (owner) {
       this.bindingsByPtyId.delete(binding.claims.ptyId);
+      void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
     }
     this.bindingsBySocket.delete(binding.socket.id);
-    void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
     binding.socket.disconnect(true);
   }
 
   private async handleOpenV2(binding: PtyBinding, payload: PtyOpenPayload): Promise<void> {
     const ptyId = asNonEmptyString(payload?.ptyId);
     if (!ptyId || ptyId !== binding.claims.ptyId) {
-      this.emitError(binding, 'SESSION_MISMATCH', 'SESSION_MISMATCH');
-      binding.active = false;
-      this.bindingsBySocket.delete(binding.socket.id);
-      if (this.bindingsByPtyId.get(binding.claims.ptyId)?.socket.id === binding.socket.id) {
-        this.bindingsByPtyId.delete(binding.claims.ptyId);
-      }
-      void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
-      binding.socket.disconnect(true);
+      this.rejectOpen(binding, 'SESSION_MISMATCH');
       return;
     }
     if (!binding.active) {
@@ -537,7 +531,7 @@ export class PtyRelay {
     }
     const controller = this.controllerSocketFor(binding.claims);
     if (!controller) {
-      this.emitError(binding, 'SPAWN_FAILED', 'controller unavailable');
+      this.rejectOpen(binding, 'SPAWN_FAILED');
       return;
     }
     const { cols, rows } = clampResize(payload?.cols, payload?.rows);

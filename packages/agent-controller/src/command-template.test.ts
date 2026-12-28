@@ -4,8 +4,20 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 describe('agent-gear 执行期 argv 复核', () => {
-  it('共享 native-tui-protocol fixture 校验向量可读取', () => {
+  it('共享 native-tui-protocol fixture 校验向量实际通过/拒绝', () => {
     const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
+    for (const argv of fixture.validation.tuiAttach.valid) {
+      if (argv.some((item: string) => item.includes('{{'))) continue;
+      expect(validateControlledArgv(argv, 'tui_attach')).toEqual(argv);
+    }
+    for (const argv of fixture.validation.ptyCli.valid) {
+      if (argv.some((item: string) => item.includes('{{'))) continue;
+      expect(validateControlledArgv(argv, 'pty_cli')).toEqual(argv);
+    }
+    for (const key of ['metacharacter', 'interpreter', 'childInterpreter', 'unknownPlaceholder', 'malformedPlaceholder', 'emptyItem']) {
+      expect(() => validateControlledArgv(fixture.validation.tuiAttach[key], 'tui_attach')).toThrow('COMMAND_INVALID');
+    }
+    expect(() => validateControlledArgv(fixture.validation.ptyCli.unknownPlaceholder, 'pty_cli')).toThrow('COMMAND_INVALID');
     expect(fixture.ptyClose.serverCloseCommand.ackIfMissing).toBe(true);
     expect(fixture.harnessSpecs.result.applied).toBe(true);
   });

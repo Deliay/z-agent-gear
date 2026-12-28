@@ -17,6 +17,7 @@ vi.mock('./session.js', () => ({ sessionService: { assertSessionWritable: vi.fn(
 
 import { terminalTakeoverService, TAKEOVER_CLEANUP_TIMEOUT_ERROR, TAKEOVER_ACTIVE_ERROR } from './terminal-takeover.js';
 import { config } from '../config/index.js';
+import { sessionService } from './session.js';
 
 const SESSION = {
   _id: 'sess-1',
@@ -111,6 +112,10 @@ describe('terminal-takeover 服务（轨道 A）', () => {
       const res = await terminalTakeoverService.end('sess-1', 'u1');
       expect(res).toMatchObject({ success: false, resumed: false, error: TAKEOVER_CLEANUP_TIMEOUT_ERROR });
       expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+      expect(h.redis.del).not.toHaveBeenCalledWith('session:takeover:sess-1');
+      expect(h.session.findById).toHaveBeenCalled();
+      expect(h.publish).toHaveBeenCalledWith('session:command', expect.objectContaining({ type: 'pty:close', launchMode: 'TUI_ATTACH', ackIfMissing: true }));
     } finally {
       config.takeoverCleanupTimeoutMs = original;
     }

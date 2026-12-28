@@ -12,6 +12,9 @@ function trackTokens(value: unknown): void {
   const record = value as Record<string, unknown>;
   if (typeof record.token === 'string' && record.token && ('ptyId' in record || 'launchMode' in record || 'endpoint' in record)) {
     createdTracker.redisKeys.add(`pty:token:${record.token}`);
+    if (typeof record.ptyId === 'string' && record.ptyId) {
+      createdTracker.redisKeys.add(`pty:bind:${record.ptyId}`);
+    }
   }
   for (const nested of Object.values(record)) trackTokens(nested);
 }
@@ -358,6 +361,12 @@ export async function cleanupNativeTui(): Promise<void> {
         await db.collection('acpmessages').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
         await db.collection('todoitems').deleteMany({ 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(id) });
         await db.collection('sessionqueuedprompts').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
+        await db.collection('notificationoutbox').deleteMany({
+          $or: [
+            { 'payload.data.sessionId': id },
+            { 'payload.data.sessionId': new mongoose.Types.ObjectId(id) },
+          ],
+        });
       } catch (err) { errors.push(`mongo session ${id}: ${String(err)}`); }
     }
     for (const id of workspaceIds) {
@@ -366,7 +375,9 @@ export async function cleanupNativeTui(): Promise<void> {
     for (const userId of userIds) {
       try {
         await db.collection('todoitems').deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
-      } catch (err) { errors.push(`user todos ${userId}: ${String(err)}`); }
+        await db.collection('notificationoutbox').deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+        await db.collection('notificationpreferences').deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+      } catch (err) { errors.push(`user cleanup ${userId}: ${String(err)}`); }
     }
     for (const keyId of keyIds) {
       try {

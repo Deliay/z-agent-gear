@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Kind, parse, print } from 'graphql';
+import { Kind, buildASTSchema, parse, print } from 'graphql';
 import { controllerTypeDefs } from './controller.js';
 
 /**
@@ -121,5 +121,11 @@ describe('agent-controller 契约 SDL 合法性（防重复定义漏检）', () 
       (d) => (d.kind === Kind.OBJECT_TYPE_DEFINITION || d.kind === Kind.OBJECT_TYPE_EXTENSION) && (d as any).name?.value === 'ControllerPtyFeatures',
     );
     expect(ptyFeaturesDefs).toHaveLength(1);
+    const schema = buildASTSchema(parse(`${contract}\ntype ControllerResourceScopeCapabilities { supported: Boolean! cgroupV2: Boolean! dockerProxy: Boolean! platform: String }`));
+    expect(schema.getType('Controller')).toBeTruthy();
+    const contractExt = (extensions[0] as any).fields ?? [];
+    const schemaDoc = parse(controllerTypeDefs);
+    const schemaExt = schemaDoc.definitions.find((d) => d.kind === Kind.OBJECT_TYPE_EXTENSION && (d as any).name?.value === 'Controller') as any;
+    expect((schemaExt?.fields ?? []).map((f: any) => print(f))).toEqual(contractExt.map((f: any) => print(f)));
   });
 });
