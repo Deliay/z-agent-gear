@@ -1,5 +1,5 @@
 ---
-description: 会话底部编辑器默认折叠为单行输入框并聚焦展开（Issue #922）后端 API 集成测试 spec（零后端/契约/数据变更）：范围（L3 不适用，仅契约与后端零 diff 守卫 + 会话表面契约守卫 + 既有 tests/api 会话相关套件串行回归 + 构建门禁）、Aspire 环境与串行纪律、数据准备（无新增夹具）、用例清单与断言（API-CSC-G1~G4）、失败判定与执行纪律；不新增 tests/api 用例文件、不修改后端生产代码
+description: 会话底部编辑器默认折叠为单行输入框并聚焦展开（Issue #922）后端 API 集成测试 spec（零后端/契约/数据变更）：范围（L3 不适用，仅契约/后端/部署/领域模型零 diff 守卫 + 会话表面契约守卫 + 既有 tests/api 会话相关套件串行回归 + 构建门禁）、Aspire 环境与串行纪律、数据准备（无新增夹具）、用例清单与断言（API-CSC-G1~G4，允许 diff 清单含本 PR 合法 PRD/提案/计划与 5 个既有 E2E 基线同步）、失败判定与执行纪律；不新增 tests/api 用例文件、不修改后端生产代码
 type: Permanent
 tags: [会话, 输入区, API, 契约回归, 测试Spec]
 ---
@@ -40,7 +40,7 @@ tags: [会话, 输入区, API, 契约回归, 测试Spec]
 - **前端 UI/交互/布局/焦点/溢出/软键盘行为实现与测试**：状态机、交互守卫、折叠单行/草稿摘要/运行中停止、模态弹窗/原生选择器/命令建议/IME/语音防误收起、动态视口信号派生、共享入口与只读禁用呈现——由实现计划 §3.3/§5 的 L1/L2 测试覆盖；本 spec 不通过浏览器或 API 请求测试 CSS/布局/焦点。
 - **新增后端 API 集成测试文件**：本需求无新增/修改/删除任何接口、权限、计费、工作流/会话/云容器/工作负载/配置项语义、集合/字段/索引/迁移、Redis/Socket.IO/SSE 事件、错误码或查询语义；不为无变更的接口虚构 `tests/api` 用例文件。
 - **后端生产实现与单测**：不修改 `servers/**`、`packages/agent-controller/**`、`contracts/**` 或迁移；既有后端单元测试作为零改动回归，不在本 spec 重新枚举。
-- **前端 L4 全栈 E2E**：不新增 E2E 用例、不扩大 `@smoke`；纯前端交互/布局下沉 L2（`frontend-testing-architecture.md` §6 准入红线）。
+- **前端 L4 全栈 E2E**：不新增 E2E spec/用例、不扩大 `@smoke`；纯前端交互/布局下沉 L2（`frontend-testing-architecture.md` §6 准入红线）。受默认折叠影响的 5 个既有 E2E spec 基线断言同步（含 `session-mode-switch.spec.ts` connecting 禁用态语义演进）由实现计划 §3.5/F16/D13 负责，本 spec 的 API-CSC-G1 仅允许这 5 个文件的合法基线 diff 并保持「零新增 E2E spec/用例」负向守卫。
 - **真机/人工验收**：iOS Safari/Android Chrome 软键盘覆盖与 `resizes-content`、旋转、地址栏伸缩、安全区、360px/44px 触控与共享入口真机核对由实现计划 §5/§9 的人工验收执行，不属 API 集成测试。
 - **环境变量/部署/监控变更**：无新增/修改/删除环境变量、Secret、端口、镜像、K8s/Aspire manifest 或监控规则；不测试变更（无变更可测）。
 
@@ -55,11 +55,18 @@ tags: [会话, 输入区, API, 契约回归, 测试Spec]
 git fetch origin main
 git diff --stat origin/main -- contracts apps/agent-web/src/graphql/generated apps/admin-web/src/graphql/generated
 git diff --stat origin/main -- servers packages/agent-controller deploy aspire
-# 期望：以上两条输出为空（零 diff）；若本分支提交仅包含 agent-web 前端、docs/plan 与提案链接微调，不得出现上述路径
+git diff --stat origin/main -- docs/knowledges/domain
+# 期望：以上三条输出为空（零 diff）
 git diff --name-only origin/main
-# 允许范围：apps/agent-web/**、docs/engineering/plan/20261228-feat-collapsible-session-composer*.md、
-# docs/engineering/proposals/20261228-feat-collapsible-session-composer.md（仅 §11 链接修正，若实现分支已合入）；
-# 若出现 contracts/servers/generated/deploy/aspire/package 依赖等路径 diff，逐文件核对并判定越界
+# 允许的合法交付路径（完整清单）：
+#   apps/agent-web/**（前端实现与 L1/L2 测试）
+#   tests/e2e/src/{session,session-mode-switch,acp-baseline-fix,session-acp-server,session-preview}.spec.ts
+#     （仅默认折叠基线断言同步，含 session-mode-switch connecting 禁用态语义演进；不得新增 E2E spec/用例、不改其它 spec）
+#   docs/product/draft/20261228-collapsible-session-composer.md（PRD，本 PR 已提交）
+#   docs/engineering/proposals/20261228-feat-collapsible-session-composer.md（完整技术提案及 §11 链接修正，本 PR 已提交）
+#   docs/engineering/plan/20261228-feat-collapsible-session-composer*.md（实现方案与 API spec）
+# 负向守卫：若出现 contracts/**、apps/*/src/graphql/generated/**、servers/**、packages/agent-controller/**、
+# deploy/**、aspire/**、docs/knowledges/domain/**、新增 tests/e2e spec 或新增 tests/api 文件等路径 diff，判定越界失败
 
 # 2) 既有会话表面契约守卫（静态）
 grep -n "sendSessionMessage\|enqueueSessionPrompt\|steerSession\|cancelGeneration\|setSessionMode\|setSessionModel\|setSessionConfigOption\|readOnlyReason" contracts/agent-session.graphql
@@ -130,7 +137,7 @@ pnpm --dir tests/api test
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-CSC-G1 | 契约/生成物/后端/部署零 diff 守卫（无需 Aspire 服务） | ① `git fetch origin main`；② 执行 `git diff --stat origin/main -- contracts apps/agent-web/src/graphql/generated apps/admin-web/src/graphql/generated`；③ 执行 `git diff --stat origin/main -- servers packages/agent-controller deploy aspire`；④ 检查 `git diff --name-only origin/main` 仅包含允许范围（`apps/agent-web/**`、`docs/engineering/plan/20261228-feat-collapsible-session-composer*.md`、提案链接路径修正；若实现期有测试文件改动仍在 `apps/agent-web`）；⑤ 核对无迁移文件/schema/resolver/service/model/env/镜像/K8s/Aspire manifest 变更 | ① `contracts/**`、两应用 `src/graphql/generated/**` diff 为空；② `servers/**`、`packages/agent-controller/**`、`deploy/**`、`aspire/**` diff 为空；③ 无迁移/模型/schema/resolver/service/env/镜像/K8s/Aspire 变更；④ 若出现以上路径 diff 或新增后端测试文件冒充前端验收，判定失败并停止发布 |
+| API-CSC-G1 | 契约/生成物/后端/部署/领域模型零 diff 守卫与合法 diff 范围（无需 Aspire 服务） | ① `git fetch origin main`；② 执行 `git diff --stat origin/main -- contracts apps/agent-web/src/graphql/generated apps/admin-web/src/graphql/generated`；③ 执行 `git diff --stat origin/main -- servers packages/agent-controller deploy aspire`；④ 执行 `git diff --stat origin/main -- docs/knowledges/domain`；⑤ 检查 `git diff --name-only origin/main` 仅包含合法交付路径：`apps/agent-web/**`、受默认折叠影响的既有 `tests/e2e/src/{session,session-mode-switch,acp-baseline-fix,session-acp-server,session-preview}.spec.ts`（仅基线断言同步，含 `session-mode-switch.spec.ts` connecting 禁用态语义演进；不得新增 E2E spec/用例/扩大 `@smoke`、不改其它 spec）、`docs/product/draft/20261228-collapsible-session-composer.md`、`docs/engineering/proposals/20261228-feat-collapsible-session-composer.md`（完整技术提案及 §11 链接修正）、`docs/engineering/plan/20261228-feat-collapsible-session-composer*.md`；⑥ 核对无迁移文件/schema/resolver/service/model/env/镜像/K8s/Aspire manifest 变更、无新增 `tests/api` 文件 | ① `contracts/**`、两应用 `src/graphql/generated/**` diff 为空；② `servers/**`、`packages/agent-controller/**`、`deploy/**`、`aspire/**` diff 为空；③ `docs/knowledges/domain/**` diff 为空；④ 无迁移/模型/schema/resolver/service/env/镜像/K8s/Aspire 变更；⑤ allowed 清单之外的任何路径 diff（含新增 E2E spec/用例、新增 `tests/api` 文件冒充验收、后端/契约/领域模型变更）即判定失败并停止发布；⑥ 合法 PRD/提案/计划文档与 5 个既有 E2E 基线同步 diff 不得导致假红 |
 
 ### 4.2 会话表面契约守卫（API-CSC-G2）
 
@@ -157,7 +164,7 @@ pnpm --dir tests/api test
 ### 5.1 单用例失败判定（任一命中即失败）
 
 1. **契约/生成物漂移（API-CSC-G1/G2）**：`contracts/**`、`apps/*/src/graphql/generated/**` 或 `apps/agent-web/src/graphql/{mutations,queries}.ts` 出现任何 diff（新增/删除/改名字段、类型、入参、枚举、错误码、事件、文档口径）；既有会话 mutation/字段/只读/队列/纠偏/停止/配置项语义缺失或改名；或本需求未经上游方案评审擅自新增契约；或绕过 `graphql:check` 手改生成物。
-2. **后端生产/数据/部署越界（API-CSC-G1）**：`servers/**`、`packages/agent-controller/**`、`deploy/**`、`aspire/**` 出现生产代码、迁移、模型、schema、resolver、service、镜像、K8s manifest、环境变量或依赖变更（即使测试通过也判定失败——违反零后端/零数据/零环境变量范围）；新增 `tests/api` 文件冒充前端验收。
+2. **后端生产/数据/部署/领域越界或合法范围外 diff（API-CSC-G1）**：`servers/**`、`packages/agent-controller/**`、`deploy/**`、`aspire/**`、`docs/knowledges/domain/**` 出现任何 diff；出现生产代码、迁移、模型、schema、resolver、service、镜像、K8s manifest、环境变量或依赖变更（即使测试通过也判定失败——违反零后端/零数据/零领域/零环境变量范围）；新增 `tests/e2e/src/*.spec.ts`（新增 spec 文件）/新增 E2E 用例/扩大 `@smoke`；改动 5 个允许清单之外的既有 spec；新增 `tests/api` 文件冒充前端验收；或把本 PR 合法交付路径（PRD、完整技术提案、计划/API spec、5 个既有 E2E 基线同步）误判为越界导致假红。
 3. **既有 API 回归红灯（API-CSC-G3）**：既有 `tests/api` 会话相关套件出现新增失败/超时/断言放宽/新增 skip；发送/队列/纠偏/停止/模式/模型/配置项/只读六场景/鉴权与多租户语义回归；或未通过 Aspire 编排/直接使用 Docker 命令/与 `tests/e2e` 并行导致环境型失败未隔离重跑。
 4. **契约/构建/前端门禁失败（API-CSC-G4）**：`graphql:check` 失败、`lint` 失败、`build`/`tsc -b` 失败、前端 L1 守卫（唯一 `visualViewport` 消费者/无静态 `vh`/`h-screen` 或无直接 `console.*` 或 UI-UX 守卫）或 L2 unit/browser 失败、后端五子项目单测/构建失败；或为通过测试修改后端生产代码/契约、放宽守卫白名单/跳过失败用例/使用固定 `waitForTimeout` 冒充异步等待。
 5. **测试自身失败**：未使用 `git fetch origin main` 或基线过旧导致 diff 误判；把前端 L1/L2 失败强行归因于 L3；将本 spec 误执行为新增后端用例（要求不存在的 `tests/api/src/**composer*.test.ts`）；未记录执行命令/套件/通过数量；泄漏 token/连接串/敏感信息（含草稿/语音/附件内容）；在共享服务上并行 `tests/e2e` 造成假失败；修改后端生产行为迎合测试；与实现计划范围不一致（如声称新增 API/数据库/环境变量变更）。
