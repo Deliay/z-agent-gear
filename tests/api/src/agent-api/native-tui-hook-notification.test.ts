@@ -36,49 +36,61 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const ptyId = await activePty(sessionId);
     const db = await mongoDb();
     const initialSeq = (await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq ?? 0;
-    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
-    const running = await waitFor(async () => {
-      const r = await gql<any>(`query($id: ID!){ session(id:$id) { status statusSeq cliAttentionActive cliAttentionMessage protocolMode } }`, { id: sessionId }, user.token);
-      return r.data?.session?.status === 'running' ? r.data.session : null;
-    }, 5000, 'running');
-    expect(running).toMatchObject({ status: 'running', cliAttentionActive: false, cliAttentionMessage: null, protocolMode: 'PTY_CLI' });
-    expect(running.statusSeq).toBeGreaterThan(initialSeq);
-    const seqRunning = running.statusSeq;
-    // 重复同态同 seq 幂等：不写库/不推进 statusSeq
-    fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
-    await sleep(200);
-    expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqRunning);
-    fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
-    const attn = await waitFor(async () => {
-      const r = await gql<any>(`query($id: ID!){ session(id:$id) { status statusSeq cliAttentionActive cliAttentionMessage cliAttentionSeq protocolMode } }`, { id: sessionId }, user.token);
-      return r.data?.session?.cliAttentionActive === true ? r.data.session : null;
-    }, 5000, 'needs_attention projection');
-    expect(attn).toMatchObject({ status: 'running', cliAttentionActive: true, cliAttentionMessage: '请确认是否继续', cliAttentionSeq: 2, protocolMode: 'PTY_CLI' });
-    expect(attn.statusSeq).toBeGreaterThan(seqRunning);
-    const seqAttn = attn.statusSeq;
-    const todo2 = await waitFor(async () => await db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId), 'cliAttentionData.attentionSeq': 2 }), 8000, 'attention seq2 todo');
-    expect(todo2).toBeTruthy();
-    const outbox2 = await waitFor(async () => await db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String((todo2 as any)._id) }), 8000, 'attention seq2 outbox');
-    expect(outbox2).toBeTruthy();
-    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
-    fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
-    fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 3 });
-    await sleep(250);
-    expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
-    expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqAttn);
-    fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
-    const left = await waitFor(async () => {
-      const r = await gql<any>(`query($id: ID!){ session(id:$id) { status statusSeq cliAttentionActive cliAttentionMessage } }`, { id: sessionId }, user.token);
-      return r.data?.session?.cliAttentionActive === false ? r.data.session : null;
-    }, 5000, 'left attention');
-    expect(left).toMatchObject({ status: 'idling', cliAttentionActive: false, cliAttentionMessage: null });
-    expect(left.statusSeq).toBeGreaterThan(seqAttn);
-    const resolved2 = await waitFor(async () => {
-      const row = await db!.collection('todoitems').findOne({ _id: (todo2 as any)._id });
-      return row?.resolution === 'accepted' ? row : null;
-    }, 8000, 'attention seq2 resolved');
-    expect((resolved2 as any)?.resolvedAt).toBeTruthy();
-    expect(await db!.collection('notificationoutbox').countDocuments({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.sessionId': sessionId })).toBe(1);
+    const statusStream = await openSessionStream(user.token, sessionId);
+    try {
+      await statusStream.next((e) => e.type === 'status', 3000);
+      fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
+      const runningEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'running', 5000);
+      expect(runningEvent.data).toMatchObject({ sessionId, status: 'running' });
+      const running = await waitFor(async () => {
+        const r = await gql<any>(`query($id: ID!){ session(id:$id) { status statusSeq cliAttentionActive cliAttentionMessage protocolMode } }`, { id: sessionId }, user.token);
+        return r.data?.session?.status === 'running' ? r.data.session : null;
+      }, 5000, 'running');
+      expect(running).toMatchObject({ status: 'running', cliAttentionActive: false, cliAttentionMessage: null, protocolMode: 'PTY_CLI' });
+      expect(running.statusSeq).toBeGreaterThan(initialSeq);
+      const seqRunning = running.statusSeq;
+      // 同态重复同 seq（stale）不发布
+      fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
+      await sleep(200);
+      await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
+      expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqRunning);
+      fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
+      const attnEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.requiresAction === true, 5000);
+      expect(attnEvent.data).toMatchObject({ sessionId, status: 'running' });
+      const attn = await waitFor(async () => {
+        const r = await gql<any>(`query($id: ID!){ session(id:$id) { status statusSeq cliAttentionActive cliAttentionMessage cliAttentionSeq protocolMode } }`, { id: sessionId }, user.token);
+        return r.data?.session?.cliAttentionActive === true ? r.data.session : null;
+      }, 5000, 'needs_attention projection');
+      expect(attn).toMatchObject({ status: 'running', cliAttentionActive: true, cliAttentionMessage: '请确认是否继续', cliAttentionSeq: 2, protocolMode: 'PTY_CLI' });
+      expect(attn.statusSeq).toBeGreaterThan(seqRunning);
+      const seqAttn = attn.statusSeq;
+      const todo2 = await waitFor(async () => await db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId), 'cliAttentionData.attentionSeq': 2 }), 8000, 'attention seq2 todo');
+      expect(todo2).toBeTruthy();
+      const outbox2 = await waitFor(async () => await db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String((todo2 as any)._id) }), 8000, 'attention seq2 outbox');
+      expect(outbox2).toBeTruthy();
+      expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
+      // 同态重复（新 seq3 同 status/同关注态/同 message，duplicate_noop）：不写库、不推进 statusSeq、SSE 零发布
+      fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 3 });
+      await sleep(220);
+      await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
+      expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
+      expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqAttn);
+      fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
+      const idleEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'idling', 5000);
+      expect(idleEvent.data).toMatchObject({ sessionId, status: 'idling' });
+      const left = await waitFor(async () => {
+        const r = await gql<any>(`query($id: ID!){ session(id:$id) { status statusSeq cliAttentionActive cliAttentionMessage } }`, { id: sessionId }, user.token);
+        return r.data?.session?.cliAttentionActive === false ? r.data.session : null;
+      }, 5000, 'left attention');
+      expect(left).toMatchObject({ status: 'idling', cliAttentionActive: false, cliAttentionMessage: null });
+      expect(left.statusSeq).toBeGreaterThan(seqAttn);
+      const resolved2 = await waitFor(async () => {
+        const row = await db!.collection('todoitems').findOne({ _id: (todo2 as any)._id });
+        return row?.resolution === 'accepted' ? row : null;
+      }, 8000, 'attention seq2 resolved');
+      expect((resolved2 as any)?.resolvedAt).toBeTruthy();
+      expect(await db!.collection('notificationoutbox').countDocuments({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.sessionId': sessionId })).toBe(1);
+    } finally { statusStream.close(); }
   });
 
   it('API-NTUI27 非法/乱序/重复/旧 ptyId/缺能力位/非字符串 message/控制字符/ended 矩阵拒绝且零副作用', async () => {
@@ -178,11 +190,25 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': sessionObjectId })).toBe(2);
     expect(await db!.collection('notificationoutbox').countDocuments({ 'payload.data.sessionId': { $in: [sessionId, sessionObjectId] } })).toBe(2);
 
-    // ended 后拒绝：状态/seq/待办/outbox 不再变化
-    await db!.collection('sessions').updateOne({ _id: sessionObjectId }, { $set: { status: 'ended', cliAttentionActive: false } });
+    // 已接受高 seq5 后快速乱序低 seq4：拒绝且状态/seq/SSE 不倒退
+    fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
+    await sleep(220);
+    await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
+    const afterOutOfOrder = await db!.collection('sessions').findOne({ _id: sessionObjectId });
+    expect(afterOutOfOrder?.cliAttentionSeq).toBe(5);
+    expect(afterOutOfOrder?.status).toBe('running');
+    expect(afterOutOfOrder?.cliAttentionActive).toBe(true);
+
+    // 真实结束路径（closeSession -> cli:stop -> cli:stopped ended），非测试直写 Mongo
+    const closeRes = await gql<any>(`mutation($id: ID!){ closeSession(id:$id) }`, { id: sessionId }, user.token);
+    expect(closeRes.errors).toBeUndefined();
+    expect(closeRes.data.closeSession).toBe(true);
+    await waitFor(async () => (await db!.collection('sessions').findOne({ _id: sessionObjectId }))?.status === 'ended', 8000, 'close session ended');
+    const endedEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'ended', 5000);
+    expect(endedEvent.data).toMatchObject({ sessionId, status: 'ended' });
     const endedBefore = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 9 });
-    await sleep(250);
+    await sleep(220);
     await expect(statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId, 250)).rejects.toThrow('Timeout waiting for session SSE event');
     const endedAfter = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     expect(endedAfter?.statusSeq).toBe(endedBefore?.statusSeq);
