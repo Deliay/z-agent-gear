@@ -562,7 +562,10 @@ export class TerminalTakeoverService {
     fn: () => Promise<T>,
   ): Promise<T> {
     const workspace = await resolveSessionWorkspaceByDoc(session).catch(() => null);
-    return runWithWorkspace(workspace ?? undefined, fn);
+    if (workspace === null) {
+      throw new Error('workspace not accessible');
+    }
+    return runWithWorkspace(workspace, fn);
   }
 
   async handleTakeoverEvent(event: TakeoverEvent): Promise<void> {
@@ -816,6 +819,7 @@ export class TerminalTakeoverService {
     let processed = 0;
     const redis = getRedisClient();
     for (const session of candidates) {
+      try {
       await this.withSessionWorkspace(session as unknown as Record<string, unknown>, async () => {
       const sessionId = String(session._id);
       let lease: { ptyId?: string; expiresAt?: string; ptyStartedAt?: string } | null = null;
@@ -879,6 +883,9 @@ export class TerminalTakeoverService {
       });
       processed += 1;
       });
+      } catch (err) {
+        logger.warn({ component: 'terminal-takeover', sessionId: String(session._id), err }, 'takeover sweep candidate failed');
+      }
     }
     return processed;
   }

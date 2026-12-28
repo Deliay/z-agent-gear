@@ -403,6 +403,10 @@ export async function cleanupNativeTui(): Promise<void> {
         $or: [{ 'payload.data.sessionId': id }, { 'payload.data.sessionId': new mongoose.Types.ObjectId(id) }],
       });
       if (outboxLeft > 0) errors.push(`residual outbox ${id}`);
+      const msgsLeft = await db.collection('acpmessages').countDocuments({ sessionId: new mongoose.Types.ObjectId(id) });
+      if (msgsLeft > 0) errors.push(`residual acpmessages ${id}`);
+      const queueLeft = await db.collection('sessionqueuedprompts').countDocuments({ sessionId: new mongoose.Types.ObjectId(id) });
+      if (queueLeft > 0) errors.push(`residual queued prompts ${id}`);
     }
     for (const id of workspaceIds) {
       const left = await db.collection('controllerworkspaces').countDocuments({ _id: new mongoose.Types.ObjectId(id) });
@@ -418,8 +422,12 @@ export async function cleanupNativeTui(): Promise<void> {
     }
     for (let i = 0; i < 8; i += 1) {
       const left = await db.collection('controllers').countDocuments({ keyId: { $in: keyIds.map((id) => new mongoose.Types.ObjectId(id)) } });
-      if (left === 0) break;
-      if (i === 7) errors.push(`residual controllers ${left}`);
+      const keyLeft = await db.collection('controllerkeys').countDocuments({ _id: { $in: keyIds.map((id) => new mongoose.Types.ObjectId(id)) } });
+      if (left === 0 && keyLeft === 0) break;
+      if (i === 7) {
+        if (left > 0) errors.push(`residual controllers ${left}`);
+        if (keyLeft > 0) errors.push(`residual controllerkeys ${keyLeft}`);
+      }
     }
   }
   const keysToCheck = [...createdTracker.redisKeys];

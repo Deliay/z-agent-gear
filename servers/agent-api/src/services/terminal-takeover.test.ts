@@ -237,6 +237,15 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     expect(seen).toEqual(['teamT']);
   });
 
+  it('workspace=null（团队工作区不可访问）fail-closed：release/resume 不执行，无副作用', async () => {
+    h.resolveWorkspace.mockResolvedValue(null as never);
+    h.session.findById.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+    await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'sess-1:p', event: 'pty_exit', reason: 'cli_exit' });
+    expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+    expect(h.redis.del).not.toHaveBeenCalledWith('session:takeover:sess-1');
+  });
+
   it('controller offline 事件只清理不恢复、不写 Notice', async () => {
     h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
     h.session.findOneAndUpdate.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
