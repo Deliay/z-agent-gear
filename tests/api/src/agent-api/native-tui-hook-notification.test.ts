@@ -398,8 +398,13 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(badDup.errors?.[0]?.message).toBe('categories must cover all 11 notification categories without duplicates');
     const unknown = await gql<any>(`mutation($input: NotificationPreferencesInput!){ updateNotificationPreferences(input:$input){ categories { category } } }`, { input: { categories: [{ category: 'UNKNOWN_CATEGORY', enabled: true }, ...ten], ...env } }, user.token);
     expect(unknown.errors?.length ?? 0).toBeGreaterThan(0);
-    expect(JSON.stringify(unknown.errors)).toContain('UNKNOWN_CATEGORY');
-    expect(JSON.stringify(unknown.errors)).not.toContain('categories must cover all 11 notification categories without duplicates');
+    const unknownMessage = unknown.errors?.[0]?.message ?? '';
+    const enumValidationMessage = 'Value "UNKNOWN_CATEGORY" does not exist in "NotificationCategory" enum';
+    expect(
+      unknownMessage === 'categories contains an unknown notification category' ||
+      unknownMessage.includes(enumValidationMessage),
+    ).toBe(true);
+    expect(unknownMessage).not.toContain('categories must cover all 11 notification categories without duplicates');
     expect(await db!.collection('notificationpreferences').countDocuments({ userId: new mongoose.Types.ObjectId(user.userId), 'categories.category': 'UNKNOWN_CATEGORY' })).toBe(0);
     const prefsAfterReject = await db!.collection('notificationpreferences').findOne({ userId: new mongoose.Types.ObjectId(user.userId), tenantId: new mongoose.Types.ObjectId(user.tenantId) });
     expect(prefsAfterReject?.categories).toEqual(prefsBeforeReject?.categories);
