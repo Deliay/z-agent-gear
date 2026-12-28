@@ -238,6 +238,44 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
     expect(violations).toEqual([]);
   });
 
+  it('T-CSC-L1-3 CommandSuggest 具备 360px 防溢出宽度约束', () => {
+    const source = findSource('/components/session/CommandSuggest.tsx') ?? '';
+    expect(source).toContain('w-80');
+    expect(source).toContain('max-w-full');
+    expect(source).toContain('data-testid="command-suggest"');
+    expect(source).toContain('data-testid="command-suggest-item"');
+    expect(source).toContain('min-h-11');
+  });
+
+  it('T-CSC-L1-4 InputBox 折叠隐藏工具区使用 inert/aria-hidden 且无 dangerouslySetInnerHTML', () => {
+    const source = findSource('/components/session/InputBox.tsx') ?? '';
+    expect(source).toContain('inert=');
+    expect(source).toContain('aria-hidden=');
+    expect(source).not.toContain('dangerouslySetInnerHTML');
+    expect(source).toContain('motion-safe:transition-all');
+    expect(source).toContain('duration-200');
+    expect(source).toContain('composer-collapse');
+    expect(source).toContain('ComposerDraftSummary');
+  });
+
+  it('T-CSC-L1-5 ComposerDraftSummary 只读摘要无 HTML 注入与微字号，计数使用 tabular-nums', () => {
+    const source = findSource('/components/session/ComposerDraftSummary.tsx') ?? '';
+    expect(source).toContain('data-testid="composer-draft-summary"');
+    expect(source).toContain('tabular-nums');
+    expect(source).toContain('truncate');
+    expect(source).not.toContain('dangerouslySetInnerHTML');
+    expect(source).toContain('min-h-11');
+  });
+
+  it('T-CSC-L1-6 ViewportHeightSync 保持唯一 visualViewport 消费者并派生只读信号', () => {
+    const sync = findSource('/components/ViewportHeightSync.tsx') ?? '';
+    expect(sync).toContain('deriveSoftKeyboardSignal');
+    expect(sync).toContain('publishViewportKeyboardSnapshot');
+    const keyboardSignal = findSource('/lib/viewport-keyboard-signal.ts') ?? '';
+    expect(keyboardSignal).not.toContain('console.');
+    expect(keyboardSignal).toContain('useSyncExternalStore'.replace('useSyncExternalStore', 'subscribeViewportKeyboard'));
+  });
+
   it('T-UIUX-APOLLO-LOADING: 消费 Apollo / Overview 查询的组件禁止裸写 if (loading)（需配合 !data）', () => {
     const queryHookRegex = /\b(?:useQuery|useSettingsOverview|useHomeOverview)\b/;
     const bareIfLoadingRegex = /\bif\s*\(\s*loading\s*\)/g;

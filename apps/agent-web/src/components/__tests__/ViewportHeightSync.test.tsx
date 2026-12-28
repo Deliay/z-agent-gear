@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import ViewportHeightSync from '../ViewportHeightSync';
 import { clearViewportOverride } from '@/lib/viewport-height';
+import {
+  getViewportKeyboardSnapshot,
+  resetViewportKeyboardSignal,
+  subscribeViewportKeyboard,
+} from '@/lib/viewport-keyboard-signal';
 
 interface MockVisualViewport {
   height: number;
@@ -31,6 +36,7 @@ function setVisualViewport(mock: MockVisualViewport | undefined) {
 
 beforeEach(() => {
   clearViewportOverride();
+  resetViewportKeyboardSignal({ transitionSeq: 0 });
   Object.defineProperty(navigator, 'maxTouchPoints', { value: 2, configurable: true });
   Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true });
   const listeners = new Map<string, Set<EventListener>>();
@@ -73,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearViewportOverride();
+  resetViewportKeyboardSignal({ transitionSeq: 0 });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -186,6 +193,102 @@ describe('ViewportHeightSync', () => {
     }).not.toThrow();
     expect(document.documentElement.style.getPropertyValue('--app-viewport-height')).toBe('');
     unmount();
+  });
+
+  it('T-CSC-VHS11 同批 rAF compute 写入 CSS 变量并发布只读软键盘信号（open/dismissed）', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeViewportKeyboard(listener);
+    const { unmount } = render(<ViewportHeightSync />);
+    flushRaf();
+    expect(getViewportKeyboardSnapshot().phase).toBe('inactive');
+    expect(listener).toHaveBeenCalledTimes(0);
+
+    vv.height = 500;
+    vv.offsetTop = 40;
+    window.dispatchEvent(new Event('resize'));
+    flushRaf();
+    expect(document.documentElement.style.getPropertyValue('--app-viewport-height')).toBe('500px');
+    expect(document.documentElement.style.getPropertyValue('--app-viewport-offset-top')).toBe('40px');
+    expect(getViewportKeyboardSnapshot()).toEqual({
+      phase: 'open',
+      source: 'visual-overlay',
+      transitionSeq: 0,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // signal 未变化时不重复通知
+    vv.offsetTop = 48;
+    vv.trigger('scroll');
+    flushRaf();
+    expect(getViewportKeyboardSnapshot().phase).toBe('open');
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    vv.height = 844;
+    vv.offsetTop = 0;
+    window.dispatchEvent(new Event('resize'));
+    flushRaf();
+    expect(getViewportKeyboardSnapshot()).toEqual({
+      phase: 'dismissed',
+      source: 'visual-overlay',
+      transitionSeq: 1,
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    unmount();
+  });
+
+  it('T-CSC-VHS12 快照引用稳定：无变化不替换引用', () => {
+    render(<ViewportHeightSync />);
+    flushRaf();
+    const snapshotBefore = getViewportKeyboardSnapshot();
+    window.dispatchEvent(new Event('resize'));
+    flushRaf();
+    expect(getViewportKeyboardSnapshot()).toBe(snapshotBefore);
+  });
+
+  it('T-CSC-VHS13 orientationchange 复位覆盖与信号 inactive/none，不产生 dismissed、seq 不递增', () => {
+    const seenPhases: string[] = [];
+    subscribeViewportKeyboard(() => {
+      seenPhases.push(getViewportKeyboardSnapshot().phase);
+    });
+    render(<ViewportHeightSync />);
+    flushRaf();
+    vv.height = 500;
+    vv.offsetTop = 40;
+    window.dispatchEvent(new Event('resize'));
+    flushRaf();
+    expect(getViewportKeyboardSnapshot().phase).toBe('open');
+
+    window.dispatchEvent(new Event('orientationchange'));
+    expect(document.documentElement.style.getPropertyValue('--app-viewport-height')).toBe('');
+    expect(getViewportKeyboardSnapshot()).toEqual({
+      phase: 'inactive',
+      source: 'none',
+      transitionSeq: 0,
+    });
+    expect(seenPhases).not.toContain('dismissed');
+  });
+
+  it('T-CSC-VHS14 卸载复位信号 inactive/none 且不产 dismissed、seq 不递增', () => {
+    const seenPhases: string[] = [];
+    subscribeViewportKeyboard(() => {
+      seenPhases.push(getViewportKeyboardSnapshot().phase);
+    });
+    const { unmount } = render(<ViewportHeightSync />);
+    flushRaf();
+    vv.height = 500;
+    window.dispatchEvent(new Event('resize'));
+    flushRaf();
+    expect(getViewportKeyboardSnapshot().phase).toBe('open');
+
+    seenPhases.length = 0;
+    unmount();
+    expect(getViewportKeyboardSnapshot()).toEqual({
+      phase: 'inactive',
+      source: 'none',
+      transitionSeq: 0,
+    });
+    expect(seenPhases).not.toContain('dismissed');
   });
 
   it('同步器异常静默降级且不输出 console', () => {

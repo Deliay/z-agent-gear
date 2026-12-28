@@ -126,4 +126,49 @@ describe('viewport height static standards', () => {
     const lock = readFileSync(join(SRC_ROOT, 'hooks', 'useRootScrollLock.ts'), 'utf8');
     expect(lock).toContain('app-shell-scroll-locked');
   });
+
+  it('T-CSC-L1-1 仅 ViewportHeightSync.tsx 可读写 visualViewport（业务源码无第二消费者）', () => {
+    const files = collectSourceFiles(SRC_ROOT).filter(
+      (file) =>
+        /\.(ts|tsx)$/.test(file) &&
+        !file.includes(`${join('src', '__tests__')}`) &&
+        !file.includes(`${join('src', 'components', '__tests__')}`) &&
+        !file.includes(`${join('src', 'lib', '__tests__')}`) &&
+        !file.includes(`${join('src', 'hooks', '__tests__')}`) &&
+        !/\.(test|browser\.test)\.(ts|tsx)$/.test(file),
+    );
+    const violations: string[] = [];
+    for (const file of files) {
+      const rel = relative(APP_ROOT, file);
+      if (rel === join('src', 'components', 'ViewportHeightSync.tsx')) continue;
+      const content = readFileSync(file, 'utf8');
+      if (content.includes('visualViewport')) {
+        violations.push(rel);
+      }
+    }
+    expect(violations).toEqual([]);
+    const signalStore = readFileSync(join(SRC_ROOT, 'lib', 'viewport-keyboard-signal.ts'), 'utf8');
+    expect(signalStore).not.toContain('visualViewport');
+    const signalHook = readFileSync(join(SRC_ROOT, 'hooks', 'useSoftKeyboardSignal.ts'), 'utf8');
+    expect(signalHook).not.toContain('visualViewport');
+  });
+
+  it('T-CSC-L1-2 业务源码禁止直接 console.*（仅 lib/logger.ts 唯一出口）', () => {
+    const files = collectSourceFiles(SRC_ROOT).filter(
+      (file) =>
+        !/\.(test|browser\.test)\.(ts|tsx)$/.test(file) &&
+        !file.includes(`${join('src', '__tests__')}`) &&
+        !file.includes(`${join('src', 'test', 'browser')}`),
+    );
+    const violations: string[] = [];
+    for (const file of files) {
+      const rel = relative(APP_ROOT, file);
+      if (rel === join('src', 'lib', 'logger.ts')) continue;
+      const content = readFileSync(file, 'utf8');
+      if (/\bconsole\.(log|info|warn|error|debug|trace)\s*\(/.test(content)) {
+        violations.push(rel);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });

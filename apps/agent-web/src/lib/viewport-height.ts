@@ -79,3 +79,155 @@ export function clearViewportOverride(): void {
     // 视口同步异常静默降级
   }
 }
+
+export type ViewportKeyboardPhase = 'inactive' | 'open' | 'dismissed';
+export type ViewportKeyboardSource = 'visual-overlay' | 'resizes-content' | 'none';
+
+export interface ViewportKeyboardSnapshot {
+  phase: ViewportKeyboardPhase;
+  source: ViewportKeyboardSource;
+  /** 仅真实 open -> dismissed 边沿递增（旋转/缩放/卸载复位不递增） */
+  transitionSeq: number;
+}
+
+export interface SoftKeyboardSignalState {
+  snapshot: ViewportKeyboardSnapshot;
+  baselineHeight: number | null;
+}
+
+export interface SoftKeyboardSignalInput {
+  isMobile: boolean;
+  hasVisualViewport: boolean;
+  scale: number;
+  override: ViewportOverride | null;
+  /** override 生效时为 override.height，否则为布局视口高度 */
+  effectiveHeight: number;
+  layoutHeight: number;
+  orientationReset?: boolean;
+  thresholdPx?: number;
+}
+
+export const INITIAL_KEYBOARD_SNAPSHOT: ViewportKeyboardSnapshot = {
+  phase: 'inactive',
+  source: 'none',
+  transitionSeq: 0,
+};
+
+function resetKeyboardSignal(
+  prev: SoftKeyboardSignalState,
+): SoftKeyboardSignalState {
+  return {
+    snapshot: {
+      phase: 'inactive',
+      source: 'none',
+      transitionSeq: prev.snapshot.transitionSeq,
+    },
+    baselineHeight: null,
+  };
+}
+
+/**
+ * 软键盘生命周期只读信号派生（纯函数）。
+ *
+ * 仅由既有 ViewportHeightSync 在同一 rAF 合批中调用：
+ * - iOS 覆盖模式：override 生效 -> open；清除且前态为 open -> dismissed（仅此路径递增 seq）
+ * - Chromium resizes-content：有效高度相对方向内最大基线收缩超过阈值 -> open；恢复 -> dismissed
+ * - 缩放守卫优先于 open -> dismissed 判定；旋转/卸载/不适用环境复位 inactive 且不产生 dismissed
+ * - dismissed 保持稳定直到下一次真实 open 或显式复位
+ */
+export function deriveSoftKeyboardSignal(
+  prev: SoftKeyboardSignalState,
+  input: SoftKeyboardSignalInput,
+): SoftKeyboardSignalState {
+  const {
+    isMobile,
+    hasVisualViewport,
+    scale,
+    override,
+    effectiveHeight,
+    layoutHeight,
+    orientationReset,
+    thresholdPx,
+  } = input;
+
+  const threshold =
+    typeof thresholdPx === 'number' && Number.isFinite(thresholdPx) && thresholdPx >= 0
+      ? thresholdPx
+      : VIEWPORT_KEYBOARD_THRESHOLD_PX;
+
+  if (
+    orientationReset ||
+    !isMobile ||
+    !hasVisualViewport ||
+    !Number.isFinite(scale) ||
+    Math.abs(scale - 1) > VIEWPORT_SCALE_EPSILON ||
+    !Number.isFinite(effectiveHeight) ||
+    effectiveHeight <= 0 ||
+    !Number.isFinite(layoutHeight) ||
+    layoutHeight <= 0
+  ) {
+    return resetKeyboardSignal(prev);
+  }
+
+  const prevSnapshot = prev.snapshot;
+  const prevBaseline =
+    prev.baselineHeight !== null &&
+    Number.isFinite(prev.baselineHeight) &&
+    prev.baselineHeight > 0
+      ? prev.baselineHeight
+      : null;
+
+  if (override) {
+    const source: ViewportKeyboardSource = 'visual-overlay';
+    const baseline = Math.max(prevBaseline ?? layoutHeight, layoutHeight, effectiveHeight);
+    return {
+      snapshot: {
+        phase: 'open',
+        source,
+        transitionSeq: prevSnapshot.transitionSeq,
+      },
+      baselineHeight: baseline,
+    };
+  }
+
+  const baseline = Math.max(prevBaseline ?? effectiveHeight, effectiveHeight);
+  const contraction = baseline - effectiveHeight;
+
+  if (contraction > threshold) {
+    return {
+      snapshot: {
+        phase: 'open',
+        source: 'resizes-content',
+        transitionSeq: prevSnapshot.transitionSeq,
+      },
+      baselineHeight: baseline,
+    };
+  }
+
+  if (prevSnapshot.phase === 'open') {
+    return {
+      snapshot: {
+        phase: 'dismissed',
+        source: prevSnapshot.source === 'none' ? 'resizes-content' : prevSnapshot.source,
+        transitionSeq: prevSnapshot.transitionSeq + 1,
+      },
+      baselineHeight: baseline,
+    };
+  }
+
+  if (prevSnapshot.phase === 'dismissed') {
+    return {
+      snapshot: prevSnapshot,
+      baselineHeight: baseline,
+    };
+  }
+
+  return {
+    snapshot: {
+      phase: 'inactive',
+      source: 'none',
+      transitionSeq: prevSnapshot.transitionSeq,
+    },
+    baselineHeight: baseline,
+  };
+}
