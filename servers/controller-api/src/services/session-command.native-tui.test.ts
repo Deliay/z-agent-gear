@@ -84,6 +84,17 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it('handleCommand 拒绝 malformed/null 与空 type，不产生任何 Redis/emit/收敛副作用', async () => {
+    const socket = setupIoSocket(); setupController(); setupSession();
+    for (const bad of [null, undefined, {}, { type: '' }, { type: '   ' }, 'cli:stop', 42] as unknown[]) {
+      await expect(svc.handleCommand(bad as never)).resolves.toBeUndefined();
+    }
+    expect(socket.emit).not.toHaveBeenCalled();
+    expect(h.redis.set).not.toHaveBeenCalled();
+    expect(h.hook.onCliStopped).not.toHaveBeenCalled();
+    expect(h.hook.onCliStartSuccess).not.toHaveBeenCalled();
+  });
+
   it('acp:suspend 结果经公开入口：跨控制器/TTL 过期拒绝，匹配后写结果键并清理 pending', async () => {
     setupIoSocket(); setupController(); setupSession();
     await seedAcpSuspend('r1');
