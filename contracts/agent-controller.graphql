@@ -92,12 +92,7 @@ type ControllerWorkflowQueueEntry {
   position: Int!
 }
 
-extend type ControllerPtyFeatures {
-  tuiAttach: Boolean!
-  ptyCliHook: Boolean!
-}
-
-type Controller {
+extend type Controller {
   defaultMcp: ControllerDefaultMcp!
   # agent-gear 版本信息：仅 `type=local` 求值（云容器走 CloudHost.agentGearVersion，其它类型 null）。
   # 只读派生，不提供远程升级；本地控制器需按「复制升级命令」引导手动升级并重启。

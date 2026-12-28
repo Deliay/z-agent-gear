@@ -1,5 +1,6 @@
 import { Session } from '../models/session.js';
 import { Controller } from '../models/controller.js';
+import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 
@@ -281,6 +282,44 @@ export class CliHookStatusService {
       ...(input.error ? { error: input.error } : {}),
       requiresAction: false,
     });
+  }
+
+  async onControllerOffline(controllerId: string): Promise<number> {
+    const rows = (await Session.find({ controllerId, protocolMode: 'PTY_CLI', status: { $ne: 'ended' } })
+      .select('_id activePtyId')
+      .lean()) as Array<{ _id: unknown; activePtyId?: unknown }>;
+    let count = 0;
+    for (const row of rows) {
+      const updated = (await Session.findOneAndUpdate(
+        { _id: row._id, controllerId, protocolMode: 'PTY_CLI', status: { $ne: 'ended' } },
+        {
+          $set: {
+            status: 'ended',
+            endedAt: new Date(),
+            activePtyId: null,
+            cliAttentionActive: false,
+            cliAttentionMessage: null,
+          },
+          $inc: { statusSeq: 1 },
+        },
+        { new: true },
+      ).lean()) as Record<string, unknown> | null;
+      if (!updated) continue;
+      count += 1;
+      if (row.activePtyId) {
+        await getRedisClient().del(`pty:bind:${String(row.activePtyId)}`).catch(() => undefined);
+      }
+      const statusSeq = typeof updated.statusSeq === 'number' ? updated.statusSeq : undefined;
+      await publish('session:status', {
+        sessionId: String(row._id),
+        status: 'ended',
+        ...(statusSeq !== undefined ? { statusSeq } : {}),
+        protocolMode: 'PTY_CLI',
+        error: 'CONTROLLER_OFFLINE',
+        requiresAction: false,
+      });
+    }
+    return count;
   }
 
   async onPtyTerminated(input: {

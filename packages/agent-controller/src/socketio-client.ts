@@ -2009,9 +2009,11 @@ export function connectToServer(
   socket.on('cli:stop', async (data: { sessionId?: unknown; reason?: unknown; ackRequired?: unknown }) => {
     const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
     if (!sessionId) return;
+    const ptyId = ptyManager.hasSessionCli?.(sessionId) ?? null;
     const result = await ptyManager.stopCliSession(sessionId);
     socket.emit('cli:stopped', {
       sessionId,
+      ...(ptyId ? { ptyId } : {}),
       killed: result.killed,
       exitCode: result.exitCode ?? null,
       signal: result.signal ?? null,

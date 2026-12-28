@@ -1706,15 +1706,22 @@ export class SessionService {
       }
       if ((item as { protocolMode?: unknown }).protocolMode === 'PTY_CLI') {
         const activePtyId = (item as { activePtyId?: unknown }).activePtyId;
+        if (activePtyId) {
+          await publish('session:command', {
+            type: 'pty:close',
+            sessionId: endedId,
+            controllerId,
+            ptyId: String(activePtyId),
+            launchMode: 'PTY_CLI',
+            reason: 'controller_disconnected',
+          }).catch(() => undefined);
+        }
         await publish('session:command', {
-          type: 'pty:close',
+          type: 'cli:stop',
           sessionId: endedId,
-          controllerId,
-          ptyId: activePtyId ? String(activePtyId) : null,
-          launchMode: 'PTY_CLI',
+          ackRequired: false,
           reason: 'controller_disconnected',
         }).catch(() => undefined);
-        await publish('session:command', { type: 'cli:stop', sessionId: endedId, ackRequired: false, reason: 'controller_disconnected' }).catch(() => undefined);
       }
     }
     const result = await Session.updateMany(
@@ -2254,8 +2261,10 @@ export class SessionService {
       const { terminalTakeoverService } = await import('./terminal-takeover.js');
       await terminalTakeoverService.releaseForSessionEnd(id, opts.reason).catch(() => undefined);
     }
-    if (preCleanup?.protocolMode === 'PTY_CLI') {
+    const isPtyCli = preCleanup?.protocolMode === 'PTY_CLI';
+    if (isPtyCli) {
       await publish('session:command', { type: 'cli:stop', sessionId: id, ackRequired: true, reason: opts.reason }).catch(() => undefined);
+      await this.waitForCliStoppedAck(id);
       const { todoService } = await import('./todo-service.js');
       await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
     }
@@ -2281,12 +2290,14 @@ export class SessionService {
       // 丢弃陈旧回执，确保等待的是本次 acp:stop 的 ack（平台收尾严格先于 scope:release）
       await redis.del(`acp:stop:ack:${id}`);
     }
-    await publish('session:command', {
-      type: 'acp:stop',
-      sessionId: id,
-      reason: opts.reason,
-    });
-    if (opts.waitForStopAck && wasActive) {
+    if (!isPtyCli) {
+      await publish('session:command', {
+        type: 'acp:stop',
+        sessionId: id,
+        reason: opts.reason,
+      });
+    }
+    if (!isPtyCli && opts.waitForStopAck && wasActive) {
       const acked = await this.waitForStopAck(redis, id);
       if (!acked) {
         logger.warn(

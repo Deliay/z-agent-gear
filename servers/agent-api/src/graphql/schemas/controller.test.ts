@@ -101,3 +101,25 @@ describe('Controller.ptyAvailable 契约双写守卫（T-PTYSEQ1）', () => {
     expect(fieldType(schemaDocument)).toBe('Boolean!');
   });
 });
+
+
+describe('agent-controller 契约 SDL 合法性（防重复定义漏检）', () => {
+  it('contracts/agent-controller.graphql 无重复 type Controller 且保留 extend Controller 字段', () => {
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    const document = parse(contract);
+    const objectDefs = document.definitions.filter(
+      (d) => d.kind === Kind.OBJECT_TYPE_DEFINITION && (d as any).name?.value === 'Controller',
+    );
+    expect(objectDefs).toHaveLength(1);
+    const extensions = document.definitions.filter(
+      (d) => d.kind === Kind.OBJECT_TYPE_EXTENSION && (d as any).name?.value === 'Controller',
+    );
+    expect(extensions).toHaveLength(1);
+    const extFields = ((extensions[0] as any).fields ?? []).map((f: any) => f.name.value);
+    expect(extFields).toEqual(['defaultMcp', 'agentGearVersion', 'maxConcurrentWorkflows', 'workflowConcurrency']);
+    const ptyFeaturesDefs = document.definitions.filter(
+      (d) => (d.kind === Kind.OBJECT_TYPE_DEFINITION || d.kind === Kind.OBJECT_TYPE_EXTENSION) && (d as any).name?.value === 'ControllerPtyFeatures',
+    );
+    expect(ptyFeaturesDefs).toHaveLength(1);
+  });
+});

@@ -936,6 +936,7 @@ export class SessionCommandService {
       'cli:stop',
       withTraceMeta({
         sessionId: command.sessionId,
+        ...(active?.activePtyId ? { ptyId: String(active.activePtyId) } : {}),
         ...(command.ackRequired === true ? { ackRequired: true } : {}),
         ...(command.reason ? { reason: command.reason } : {}),
       }),
@@ -983,7 +984,12 @@ export class SessionCommandService {
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
     if (!requestId || !sessionId) return;
     const pending = this.pendingAcpSuspend.get(requestId);
-    if (!pending || pending.controllerId !== controllerId || pending.sessionId !== sessionId) {
+    if (
+      !pending ||
+      pending.at < Date.now() - 90_000 ||
+      pending.controllerId !== controllerId ||
+      pending.sessionId !== sessionId
+    ) {
       this.logger.warn({ controllerId, requestId, sessionId }, 'acp:suspend:result rejected: pending mismatch');
       return;
     }
@@ -1003,14 +1009,23 @@ export class SessionCommandService {
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
     if (!requestId || !sessionId) return;
     const pending = this.pendingCliStart.get(requestId);
-    if (!pending || pending.controllerId !== controllerId || pending.sessionId !== sessionId) {
+    if (
+      !pending ||
+      pending.at < Date.now() - 90_000 ||
+      pending.controllerId !== controllerId ||
+      pending.sessionId !== sessionId
+    ) {
       this.logger.warn({ controllerId, requestId, sessionId }, 'cli:start:result rejected: pending mismatch');
       return;
     }
     this.pendingCliStart.delete(requestId);
     const rawSuccess = payload.success === true;
     let ptyId = typeof payload.ptyId === 'string' ? payload.ptyId : '';
-    const ptyIdValid = Boolean(ptyId && ptyId.startsWith(`${sessionId}:`));
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const ptyIdValid = Boolean(
+      ptyId.startsWith(`${sessionId}:`) &&
+      uuidPattern.test(ptyId.slice(sessionId.length + 1)),
+    );
     const success = rawSuccess && ptyIdValid;
     const error =
       !rawSuccess
@@ -1055,6 +1070,7 @@ export class SessionCommandService {
     const pendingStop = this.pendingCliStop.get(sessionId);
     if (
       !pendingStop ||
+      pendingStop.at < Date.now() - 90_000 ||
       pendingStop.controllerId !== controllerId ||
       !session ||
       String(session.controllerId ?? '') !== controllerId ||
@@ -1064,8 +1080,8 @@ export class SessionCommandService {
       return;
     }
     const payloadPtyId = typeof payload.ptyId === 'string' && payload.ptyId ? payload.ptyId : null;
-    if (payloadPtyId && pendingStop.ptyId && payloadPtyId !== pendingStop.ptyId) {
-      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pty mismatch');
+    if (pendingStop.ptyId && payloadPtyId !== pendingStop.ptyId) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pty mismatch/missing');
       return;
     }
     this.pendingCliStop.delete(sessionId);
@@ -1085,7 +1101,11 @@ export class SessionCommandService {
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
     if (!requestId) return;
     const pending = this.pendingHarnessSpecs.get(requestId);
-    if (!pending || pending.controllerId !== controllerId) {
+    if (
+      !pending ||
+      pending.at < Date.now() - 90_000 ||
+      pending.controllerId !== controllerId
+    ) {
       this.logger.warn({ controllerId, requestId }, 'harness:specs:result rejected: pending mismatch');
       return;
     }

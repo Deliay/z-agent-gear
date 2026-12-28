@@ -114,13 +114,26 @@ export async function createNativeTuiFakeController(
       return;
     }
     const ptyId = `${p.sessionId}:${crypto.randomUUID()}`;
+    createdTracker.redisKeys.add(`pty:bind:${ptyId}`);
     activePty.set(ptyId, { ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: 'PTY_CLI' });
     client.emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: true, ptyId, cwd: p.cwd });
   });
   client.on('cli:stop', async (p: any) => {
-    client.emit('cli:stopped', { sessionId: p.sessionId, killed: true, exitCode: null, signal: 'SIGTERM', reason: 'session_ended' });
+    const stoppedPtyId = p.ptyId ?? null;
+    if (stoppedPtyId) activePty.delete(stoppedPtyId);
+    client.emit('cli:stopped', {
+      sessionId: p.sessionId,
+      ...(stoppedPtyId ? { ptyId: stoppedPtyId } : {}),
+      killed: true,
+      exitCode: null,
+      signal: 'SIGTERM',
+      reason: 'session_ended',
+    });
   });
   client.on('pty:open', (p: any) => {
+    // serverCloseRequests / pty:bind keys tracked for precise cleanup
+    if (p?.sessionId && p?.ptyId) createdTracker.redisKeys.add(`pty:bind:${p.ptyId}`);
+    void p;
     activePty.set(p.ptyId, { ptyId: p.ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: p.launchMode });
     const attached = p.launchMode === 'PTY_CLI' || p.attach === true;
     client.emit('pty:started', {
@@ -288,6 +301,7 @@ const createdTracker = {
   workspaceIds: [] as string[],
   adminTokens: [] as string[],
   controllerKeyIds: [] as string[],
+  userIds: [] as string[],
   redisKeys: new Set<string>(),
   cleanupErrors: [] as string[],
 };
@@ -313,6 +327,7 @@ export async function cleanupNativeTui(): Promise<void> {
   const sessionIds = createdTracker.sessionIds.splice(0);
   const workspaceIds = createdTracker.workspaceIds.splice(0);
   const keyIds = createdTracker.controllerKeyIds.splice(0);
+  const userIds = createdTracker.userIds.splice(0);
   const db = await mongoDb().catch((err) => { errors.push(`mongo: ${String(err)}`); return null; });
   if (db) {
     for (const id of sessionIds) {
@@ -326,6 +341,11 @@ export async function cleanupNativeTui(): Promise<void> {
     for (const id of workspaceIds) {
       try { await db.collection('controllerworkspaces').deleteOne({ _id: new mongoose.Types.ObjectId(id) }); } catch (err) { errors.push(`workspace ${id}: ${String(err)}`); }
     }
+    for (const userId of userIds) {
+      try {
+        await db.collection('todoitems').deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+      } catch (err) { errors.push(`user todos ${userId}: ${String(err)}`); }
+    }
     for (const keyId of keyIds) {
       try {
         const ctrl = await db.collection('controllers').findOne({ keyId: new mongoose.Types.ObjectId(keyId) });
@@ -336,9 +356,8 @@ export async function cleanupNativeTui(): Promise<void> {
   }
   try {
     for (const id of sessionIds) {
-      await redis().del(`session:takeover:${id}`);
-      const bindKeys = await redis().keys(`pty:bind:${id}:*`);
-      for (const key of bindKeys) await redis().del(key);
+      const leaseKey = `session:takeover:${id}`;
+      await redis().del(leaseKey);
     }
     for (const key of createdTracker.redisKeys) {
       await redis().del(key);
@@ -450,5 +469,7 @@ export async function assertNoticeMessages(
 }
 
 export async function createFreshUser(prefix = 'ntui'): Promise<Awaited<ReturnType<typeof createFrontUser>>> {
-  return createFrontUser(`${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 20));
+  const user = await createFrontUser(`${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 20));
+  createdTracker.userIds.push(user.userId);
+  return user;
 }

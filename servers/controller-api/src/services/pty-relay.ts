@@ -318,7 +318,11 @@ export class PtyRelay {
         }
       }
     }
-    if (claims.launchMode === 'TUI_ATTACH' && mongoose.connection.readyState === 1) {
+    if (claims.launchMode === 'TUI_ATTACH') {
+      if (mongoose.connection.readyState !== 1) {
+        socket.data.ptyBindRejected = 'TAKEOVER_NOT_ACTIVE';
+        return false;
+      }
       const session = (await Session.findById(claims.sessionId).lean().catch(() => null)) as
         | Record<string, unknown>
         | null;
@@ -455,32 +459,36 @@ export class PtyRelay {
         this.emitError(binding, 'LAUNCH_MODE_MISMATCH', 'LAUNCH_MODE_MISMATCH');
         return;
       }
-      if (mongoose.connection.readyState === 1) {
-        const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
-          | Record<string, unknown>
-          | null;
-        if (
-          !session ||
-          session.terminalTakeoverActive !== true ||
-          String(session.terminalTakeoverPtyId ?? '') !== ptyId
-        ) {
-          this.emitError(binding, 'TAKEOVER_NOT_ACTIVE', 'TAKEOVER_NOT_ACTIVE');
-          return;
-        }
+      if (mongoose.connection.readyState !== 1) {
+        this.emitError(binding, 'TAKEOVER_NOT_ACTIVE', 'TAKEOVER_NOT_ACTIVE');
+        return;
+      }
+      const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
+        | Record<string, unknown>
+        | null;
+      if (
+        !session ||
+        session.terminalTakeoverActive !== true ||
+        String(session.terminalTakeoverPtyId ?? '') !== ptyId
+      ) {
+        this.emitError(binding, 'TAKEOVER_NOT_ACTIVE', 'TAKEOVER_NOT_ACTIVE');
+        return;
       }
     } else if (mode === 'PTY_CLI') {
-      if (mongoose.connection.readyState === 1) {
-        const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
-          | Record<string, unknown>
-          | null;
-        if (!session || session.protocolMode !== 'PTY_CLI' || session.status === 'ended') {
-          this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
-          return;
-        }
-        if (String(session.activePtyId ?? '') !== ptyId) {
-          this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
-          return;
-        }
+      if (mongoose.connection.readyState !== 1) {
+        this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
+        return;
+      }
+      const session = (await Session.findById(binding.claims.sessionId).lean().catch(() => null)) as
+        | Record<string, unknown>
+        | null;
+      if (!session || session.protocolMode !== 'PTY_CLI' || session.status === 'ended') {
+        this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
+        return;
+      }
+      if (String(session.activePtyId ?? '') !== ptyId) {
+        this.emitError(binding, 'CLI_SESSION_NOT_RUNNING', 'CLI_SESSION_NOT_RUNNING');
+        return;
       }
     }
     if (mode === 'PTY_CLI') {
@@ -675,7 +683,7 @@ export class PtyRelay {
           })();
         }
       }
-      if (pendingClose && this.now() <= pendingClose.expiresAt && (event === 'pty:exit' || event === 'pty_error')) {
+      if (pendingClose && pendingClose.launchMode === 'TUI_ATTACH' && this.now() <= pendingClose.expiresAt && (event === 'pty:exit' || event === 'pty_error')) {
         this.serverCloseRequests.delete(pendingKey);
         const takeoverPayload: Record<string, unknown> = {
           sessionId: pendingClose.sessionId,
@@ -841,11 +849,13 @@ export class PtyRelay {
       });
       this.terminateBinding(binding, input.reason ?? 'user_close');
     }
-    this.serverCloseRequests.set(this.serverCloseKey(input.controllerId, input.ptyId), {
-      sessionId: input.sessionId,
-      launchMode: (input.launchMode as PtyLaunchMode | undefined) ?? 'TUI_ATTACH',
-      expiresAt: this.now() + 30_000,
-    });
+    if (input.launchMode === 'TUI_ATTACH') {
+      this.serverCloseRequests.set(this.serverCloseKey(input.controllerId, input.ptyId), {
+        sessionId: input.sessionId,
+        launchMode: 'TUI_ATTACH',
+        expiresAt: this.now() + 30_000,
+      });
+    }
     void this.redisDel(`${PTY_BIND_PREFIX}${input.ptyId}`);
   }
 
@@ -890,6 +900,51 @@ export class PtyRelay {
     this.bindingsBySocket.delete(socketId);
   }
 
+  async handleControllerOffline(controllerId: string): Promise<void> {
+    if (!controllerId) return;
+    this.controllerSockets.delete(controllerId);
+    for (const binding of this.bindingsForController(controllerId)) {
+      if (binding.launchMode === 'TUI_ATTACH') {
+        this.publishTakeover({
+          sessionId: binding.claims.sessionId,
+          ptyId: binding.claims.ptyId,
+          launchMode: 'TUI_ATTACH',
+          event: 'pty_error',
+          code: 'CONTROLLER_OFFLINE',
+          message: 'CONTROLLER_OFFLINE',
+          at: new Date(this.now()).toISOString(),
+        });
+      }
+      this.terminateBinding(binding, 'controller_disconnected');
+    }
+    for (const [key, req] of [...this.serverCloseRequests.entries()]) {
+      if (key.startsWith(`${controllerId}:`)) {
+        if (req.launchMode === 'TUI_ATTACH') {
+          this.publishTakeover({
+            sessionId: req.sessionId,
+            ptyId: key.slice(controllerId.length + 1),
+            launchMode: 'TUI_ATTACH',
+            event: 'pty_error',
+            code: 'CONTROLLER_OFFLINE',
+            message: 'CONTROLLER_OFFLINE',
+            at: new Date(this.now()).toISOString(),
+          });
+        }
+        this.serverCloseRequests.delete(key);
+      }
+    }
+    if (mongoose.connection.readyState === 1) {
+      const rows = (await Session.find({ controllerId, protocolMode: 'PTY_CLI', status: { $ne: 'ended' } })
+        .select('activePtyId')
+        .lean()
+        .catch(() => [])) as Array<{ activePtyId?: unknown }>;
+      for (const row of rows) {
+        if (row.activePtyId) await this.redisDel(`${PTY_BIND_PREFIX}${String(row.activePtyId)}`);
+      }
+    }
+    await cliHookStatusService.onControllerOffline(controllerId).catch(() => undefined);
+  }
+
   handleControllerDisconnect(socketId: string, controllerId?: string): void {
     let resolvedControllerId = controllerId;
     if (!resolvedControllerId) {
@@ -928,6 +983,20 @@ export class PtyRelay {
         void this.redisDel(`${PTY_BIND_PREFIX}${binding.claims.ptyId}`);
       }
       this.terminateBinding(binding, 'controller_disconnected');
+    }
+    if (resolvedControllerId) {
+      if (mongoose.connection.readyState === 1) {
+        void (async () => {
+          const rows = (await Session.find({ controllerId: resolvedControllerId, protocolMode: 'PTY_CLI', status: { $ne: 'ended' } })
+            .select('activePtyId')
+            .lean()
+            .catch(() => [])) as Array<{ activePtyId?: unknown }>;
+          for (const row of rows) {
+            if (row.activePtyId) await this.redisDel(`${PTY_BIND_PREFIX}${String(row.activePtyId)}`);
+          }
+          await cliHookStatusService.onControllerOffline(resolvedControllerId).catch(() => undefined);
+        })();
+      }
     }
     // 清理该控制器 pending serverClose requests
     for (const [key, req] of this.serverCloseRequests.entries()) {
@@ -1072,6 +1141,9 @@ export const ptyRelayService = {
   },
   handleControllerDisconnect(socketId: string, controllerId?: string): void {
     instance?.handleControllerDisconnect(socketId, controllerId);
+  },
+  handleControllerOffline(controllerId: string): void {
+    void instance?.handleControllerOffline(controllerId);
   },
   handleSessionEnded(sessionId: string): void {
     instance?.handleSessionEnded(sessionId);
