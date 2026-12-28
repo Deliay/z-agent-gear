@@ -115,6 +115,37 @@ describe('NotificationEventPublisher', () => {
     await expect(publisher.enqueueTodoCreated(todo(), { tenantId: 'tenant-1' })).resolves.toBeUndefined();
   });
 
+  it('workflow_intervention 待办映射 WORKFLOW_INTERVENTION（11 类偏好下保持）', async () => {
+    await publisher.enqueueTodoCreated(
+      todo({
+        _id: 'todo-wf-1',
+        type: 'workflow_intervention',
+        title: '工作流节点「节点A」需要人工介入',
+        description: '实例「实例A」：节点停滞',
+        data: undefined,
+      }),
+      { tenantId: 'tenant-1', deepLink: 'http://localhost:5173/workflows/instance-1' },
+    );
+    const created = vi.mocked(NotificationOutbox.create).mock.calls[0]![0] as Record<string, unknown>;
+    expect(created).toMatchObject({
+      eventId: 'todo:todo-wf-1',
+      category: 'WORKFLOW_INTERVENTION',
+      eventType: 'todo.created',
+      tenantId: 'tenant-1',
+    });
+    const payload = created.payload as Record<string, any>;
+    expect(payload).toMatchObject({
+      eventId: 'todo:todo-wf-1',
+      eventType: 'todo.created',
+      category: 'WORKFLOW_INTERVENTION',
+      title: '工作流需要人工介入',
+      summary: '工作流节点「节点A」需要人工介入',
+      deepLink: 'http://localhost:5173/workflows/instance-1',
+    });
+    expect(payload.data).toMatchObject({ todoId: 'todo-wf-1', sessionId: null });
+    expect(redis.xadd).toHaveBeenCalledTimes(1);
+  });
+
   it('T-NTESC1：workgroup.idle.escalated 信封（事件/类别/深链/元数据/幂等键）', async () => {
     await publisher.enqueueWorkgroupIdleEscalated({
       eventId: 'workgroup-idle:m-1:1765526400000',

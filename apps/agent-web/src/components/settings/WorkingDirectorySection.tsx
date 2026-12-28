@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -108,7 +109,7 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
     variables: { controllerId },
     skip: !controllerOnline,
   });
-  const availableAcpServers = (acpCapData?.acpCapabilities?.filter((c) => c.available) ?? []).map((c) => ({ type: c.type, version: c.version ?? undefined }));
+  const availableAcpServers = filterAcpCapabilities(acpCapData?.acpCapabilities).filter((c) => c.available).map((c) => ({ type: c.type, version: c.version ?? undefined }));
 
   const [createWorkingDirectory] = useMutation<CreateWorkingDirectoryMutation>(CREATE_WORKING_DIRECTORY);
   const [deleteWorkingDirectory] = useMutation(DELETE_WORKING_DIRECTORY);

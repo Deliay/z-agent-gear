@@ -106,6 +106,28 @@ describe('ControllerService', () => {
       expect(result[0].ptyAvailable).toBe(true);
     });
 
+    it('ptyFeatures 读侧映射真实能力位并归一缺省/非法值为 false', async () => {
+      vi.mocked(Controller.find).mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([
+          {
+            _id: { toString: () => 'ctrl1' }, name: 'Modern', hostname: 'm', type: 'local', status: 'online',
+            keyId: { toString: () => 'key1' }, version: '2.32.0', ptyAvailable: true,
+            ptyFeatures: { tuiAttach: true, ptyCliHook: true },
+            createdAt: new Date('2024-01-01'), updatedAt: new Date('2024-01-01'),
+          },
+          {
+            _id: { toString: () => 'ctrl2' }, name: 'Legacy', hostname: 'l', type: 'local', status: 'online',
+            keyId: { toString: () => 'key2' }, version: '2.0.0', ptyAvailable: true,
+            createdAt: new Date('2024-01-01'), updatedAt: new Date('2024-01-01'),
+          },
+        ]),
+      } as never);
+      const result = await controllerService.findAllByUser('user1');
+      expect(result[0].ptyFeatures).toEqual({ tuiAttach: true, ptyCliHook: true });
+      expect(result[1].ptyFeatures).toEqual({ tuiAttach: false, ptyCliHook: false });
+    });
+
     it('存量文档缺 ptyAvailable 时归一为 false（非空 GraphQL 字段防崩）', async () => {
       vi.mocked(Controller.find).mockReturnValue({
         sort: vi.fn().mockReturnThis(),

@@ -46,6 +46,15 @@ const sessionSchema = new mongoose.Schema({
     match: /^[a-z][a-z0-9_-]{0,31}$/,
   },
   status: { type: String, enum: ['creating', 'connecting', 'idling', 'running', 'disconnected', 'ended'], default: 'creating' },
+  protocolMode: { type: String, enum: ['ACP', 'PTY_CLI'], default: 'ACP' },
+  terminalTakeoverActive: { type: Boolean, default: false },
+  terminalTakeoverStartedAt: { type: Date, default: null },
+  terminalTakeoverLeaseExpiresAt: { type: Date, default: null },
+  terminalTakeoverPtyId: { type: String, default: null },
+  activePtyId: { type: String, default: null },
+  cliAttentionActive: { type: Boolean, default: false },
+  cliAttentionSeq: { type: Number, default: 0 },
+  cliAttentionMessage: { type: String, default: null },
   // 会话内单调状态迁移序号：仅 controller-api 在发布 session:status 前 `$inc` 分配，
   // agent-api 只读镜像。用于跨副本稳定拼装 `session:<id>:<status>:<statusSeq>` 幂等键。
   statusSeq: { type: Number, default: 0 },

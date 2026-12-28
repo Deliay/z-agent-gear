@@ -31,6 +31,7 @@ export const TODO_TYPE_TO_CATEGORY: Record<string, NotificationCategory> = {
   elicitation_request: 'ELICITATION_REQUEST',
   harness_login_request: 'HARNESS_LOGIN_REQUEST',
   workflow_intervention: 'WORKFLOW_INTERVENTION',
+  cli_attention_request: 'CLI_ATTENTION_REQUEST',
 };
 
 const CATEGORY_TITLES: Record<NotificationCategory, string> = {
@@ -44,6 +45,7 @@ const CATEGORY_TITLES: Record<NotificationCategory, string> = {
   SESSION_DISCONNECTED: '会话连接已断开',
   SESSION_REVIEW_REQUESTED: '评审请求待处理',
   AUTOMATION_FAILED: '自动化触发失败',
+  CLI_ATTENTION_REQUEST: '终端 CLI 需要关注',
 };
 
 const AUTOMATION_ERROR_DESCRIPTIONS: Record<string, string> = {
@@ -85,6 +87,7 @@ interface TodoLike {
   data?: { sessionId?: unknown; requestId?: string; toolCall?: { title?: string; toolCallId?: string } };
   elicitationData?: { sessionId?: unknown; requestId?: string };
   harnessLoginData?: { sessionId?: unknown; requestId?: string };
+  cliAttentionData?: { sessionId?: unknown; attentionSeq?: number; message?: string };
 }
 
 interface ReviewLike {
@@ -212,7 +215,8 @@ export class NotificationEventPublisher {
       const sessionId =
         stringifyId(todo.data?.sessionId) ??
         stringifyId(todo.elicitationData?.sessionId) ??
-        stringifyId(todo.harnessLoginData?.sessionId);
+        stringifyId(todo.harnessLoginData?.sessionId) ??
+        stringifyId(todo.cliAttentionData?.sessionId);
       const interactionId =
         todo.data?.requestId ??
         todo.elicitationData?.requestId ??
@@ -237,6 +241,13 @@ export class NotificationEventPublisher {
         case 'WORKFLOW_INTERVENTION':
           summary = todo.title ? truncate(todo.title, SUMMARY_MAX_LENGTH) : '工作流节点需要人工介入';
           break;
+        case 'CLI_ATTENTION_REQUEST': {
+          const clean = (todo.cliAttentionData?.message ?? '')
+            .replace(/[\u0000-\u001f\u007f]/g, ' ')
+            .trim();
+          summary = truncate(clean || CATEGORY_TITLES[category], SUMMARY_MAX_LENGTH);
+          break;
+        }
         default:
           summary = todo.title ? truncate(todo.title, SUMMARY_MAX_LENGTH) : CATEGORY_TITLES[category];
       }
@@ -244,9 +255,9 @@ export class NotificationEventPublisher {
       const deepLink =
         scope.deepLink ??
         (sessionId
-          ? interactionId
-            ? `${this.frontendBase()}/sessions/${sessionId}#interaction-${interactionId}`
-            : `${this.frontendBase()}/sessions/${sessionId}`
+          ? category === 'CLI_ATTENTION_REQUEST' || !interactionId
+            ? `${this.frontendBase()}/sessions/${sessionId}`
+            : `${this.frontendBase()}/sessions/${sessionId}#interaction-${interactionId}`
           : `${this.frontendBase()}/`);
 
       const needsYouKey =
@@ -266,20 +277,23 @@ export class NotificationEventPublisher {
         title: CATEGORY_TITLES[category],
         summary,
         deepLink,
-        data: {
-          sessionId,
-          todoId,
-          interactionId,
-          reviewId: null,
-          needsYouKey,
-          ...(scope.workflowInstanceId
-            ? {
-                workflowInstanceId: scope.workflowInstanceId,
-                nodeId: scope.nodeId ?? null,
-                workflowNodeType: scope.workflowNodeType ?? null,
-              }
-            : {}),
-        },
+        data:
+          category === 'CLI_ATTENTION_REQUEST'
+            ? { sessionId, todoId }
+            : {
+                sessionId,
+                todoId,
+                interactionId,
+                reviewId: null,
+                needsYouKey,
+                ...(scope.workflowInstanceId
+                  ? {
+                      workflowInstanceId: scope.workflowInstanceId,
+                      nodeId: scope.nodeId ?? null,
+                      workflowNodeType: scope.workflowNodeType ?? null,
+                    }
+                  : {}),
+              },
       });
     } catch (err) {
       log.error({ err }, 'enqueue todo notification failed');

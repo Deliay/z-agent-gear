@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@apollo/client/react';
@@ -36,6 +37,7 @@ export interface CreateWorkgroupDialogProps {
 interface AcpCapability {
   type: string;
   available: boolean;
+  protocolMode?: string | null;
 }
 
 const DEFAULT_OPTION_VALUE = '__default__';
@@ -124,7 +126,7 @@ export default function CreateWorkgroupDialog({
     GET_ACP_CAPABILITIES,
     { variables: { controllerId }, skip: !controllerId },
   );
-  const harnesses = (acpData?.acpCapabilities ?? []).filter((item) => item.available);
+  const harnesses = filterAcpCapabilities(acpData?.acpCapabilities).filter((item) => item.available);
 
   const { data: workingDirectoryData, loading: workingDirectoriesLoading } = useQuery<{
     workingDirectories: WorkingDirectoryData[];

@@ -5,7 +5,7 @@ import type {
   WebhookScopeValue,
 } from '@/graphql/types';
 
-/** 通知类别展示顺序（与契约/服务端 10 类常量保持一致）。 */
+/** 通知类别展示顺序（与契约/服务端 11 类常量保持一致）。 */
 export const NOTIFICATION_CATEGORY_ORDER: readonly NotificationCategoryValue[] = [
   'PERMISSION_REQUEST',
   'ELICITATION_REQUEST',
@@ -17,6 +17,7 @@ export const NOTIFICATION_CATEGORY_ORDER: readonly NotificationCategoryValue[] =
   'SESSION_DISCONNECTED',
   'SESSION_REVIEW_REQUESTED',
   'AUTOMATION_FAILED',
+  'CLI_ATTENTION_REQUEST',
 ];
 
 export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategoryValue, string> = {
@@ -30,6 +31,7 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategoryValue, str
   SESSION_DISCONNECTED: '会话断连',
   SESSION_REVIEW_REQUESTED: '评审挂起',
   AUTOMATION_FAILED: '自动化触发失败',
+  CLI_ATTENTION_REQUEST: '终端 CLI 需要关注',
 };
 
 export const NOTIFICATION_CATEGORY_HINTS: Record<NotificationCategoryValue, string> = {
@@ -43,6 +45,7 @@ export const NOTIFICATION_CATEGORY_HINTS: Record<NotificationCategoryValue, stri
   SESSION_DISCONNECTED: '会话与控制器断连时提醒',
   SESSION_REVIEW_REQUESTED: '有评审等待处理时提醒',
   AUTOMATION_FAILED: '定时或 Webhook 自动化执行失败时提醒',
+  CLI_ATTENTION_REQUEST: '终端 CLI 等待人工确认或输入时提醒',
 };
 
 export const SUPPRESSION_MODE_LABELS: Record<SuppressionModeValue, string> = {

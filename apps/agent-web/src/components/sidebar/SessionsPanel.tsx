@@ -6,7 +6,7 @@ import type {
   SessionData,
   TodoItemData,
 } from '@/graphql/types';
-import { sessionStatusVisual } from '@/lib/status-matrix';
+import { sessionListVisual } from '@/lib/status-matrix';
 import { getStatusDotColor } from '../session/status-colors';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
 import { formatRelativeTime } from '@/lib/format';
@@ -56,7 +56,7 @@ export function SessionListEntry({
     (session.runtimeKind === 'HOSTED_TOOL_LOOP' || !session.controllerId);
   const displayTitle = session.title || '未命名会话';
   const relativeTime = relativeTimeOf(session.updatedAt || session.createdAt);
-  const statusVisual = sessionStatusVisual(session.status);
+  const statusVisual = sessionListVisual(session.status, session.cliAttentionActive);
 
   return (
     <li>
@@ -71,7 +71,7 @@ export function SessionListEntry({
           }`
         }
       >
-        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${session.cliAttentionActive ? 'bg-warning' : getStatusDotColor(session.status)}`} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             {session.botId && (
@@ -93,10 +93,18 @@ export function SessionListEntry({
                 待介入
               </span>
             )}
+            {session.cliAttentionActive && !mobile && (
+              <span
+                data-testid="session-attention-badge"
+                className="shrink-0 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning-text"
+              >
+                需要关注
+              </span>
+            )}
             {mobile && statusVisual.label && (
               <span
                 data-testid="session-card-status-badge"
-                data-status={session.status}
+                data-status={session.cliAttentionActive ? 'needs_attention' : session.status}
                 className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${statusVisual.badge}`}
               >
                 {statusVisual.label}
@@ -108,6 +116,15 @@ export function SessionListEntry({
               </span>
             )}
           </div>
+          {session.cliAttentionActive && session.cliAttentionMessage && (
+            <div
+              data-testid="session-attention-summary"
+              title={session.cliAttentionMessage}
+              className="mt-0.5 truncate text-xs text-warning-text"
+            >
+              {session.cliAttentionMessage}
+            </div>
+          )}
           <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
             {isHostedBot ? (
               <span

@@ -267,6 +267,9 @@ const CLOUD_WORKLOAD_FIELDS = gql`
     displayName
     acpCommand
     acpArgs
+    protocolMode
+    ptyCliCommand
+    hookEnvName
     probeCommand
     visibility
     visibleTenantIds

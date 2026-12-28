@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import HarnessConfigsPage from '../HarnessConfigsPage'
+import {
+  COMMAND_SHELL_METACHARACTER_MESSAGE,
+  TUI_ATTACH_PLACEHOLDER_MESSAGE,
+} from '@/lib/harness-config'
 
 const mocks = vi.hoisted(() => ({
   useQuery: vi.fn(),
@@ -31,38 +35,43 @@ interface ConfigRow {
   displayName: string
   source: 'BUILTIN' | 'CUSTOM'
   compactCommand: string
+  protocolMode: 'ACP' | 'PTY_CLI'
+  tuiAttachCommand: string[]
+  ptyCliCommand: string[]
+  hookEnvName: string | null
   updatedAt: string
 }
 
 interface MutationArgs {
-  variables?: { harnessKey?: string; compactCommand?: string }
+  variables?: {
+    harnessKey?: string
+    compactCommand?: string
+    runtime?: { tuiAttachCommand?: string[] }
+  }
   refetchQueries?: unknown[]
 }
 
 const UPDATED_AT = '2026-11-15T08:00:00.000Z'
 
-const BUILTIN_ROWS: ConfigRow[] = [
-  {
+function configRow(overrides: Partial<ConfigRow> = {}): ConfigRow {
+  return {
     harnessKey: 'opencode',
     displayName: 'OpenCode',
     source: 'BUILTIN',
     compactCommand: '/compact',
+    protocolMode: 'ACP',
+    tuiAttachCommand: [],
+    ptyCliCommand: [],
+    hookEnvName: null,
     updatedAt: UPDATED_AT,
-  },
-  {
-    harnessKey: 'kimi_code',
-    displayName: 'Kimi Code',
-    source: 'BUILTIN',
-    compactCommand: '/compact',
-    updatedAt: UPDATED_AT,
-  },
-  {
-    harnessKey: 'deepseek_harness',
-    displayName: 'DeepSeek Harness',
-    source: 'BUILTIN',
-    compactCommand: '/compact',
-    updatedAt: UPDATED_AT,
-  },
+    ...overrides,
+  }
+}
+
+const BUILTIN_ROWS: ConfigRow[] = [
+  configRow(),
+  configRow({ harnessKey: 'kimi_code', displayName: 'Kimi Code' }),
+  configRow({ harnessKey: 'deepseek_harness', displayName: 'DeepSeek Harness' }),
 ]
 
 function mockQuery(configs?: ConfigRow[], overrides: Partial<{ loading: boolean; error?: Error }> = {}) {
@@ -92,13 +101,12 @@ describe('HarnessConfigsPage', () => {
   it('T-HC-PAGE1 动态渲染内置与自定义 Harness，回显压缩指令与来源徽标', () => {
     mockQuery([
       ...BUILTIN_ROWS.slice(0, 2),
-      {
+      configRow({
         harnessKey: 'my_agent',
         displayName: 'My Agent',
         source: 'CUSTOM',
         compactCommand: '/ctx-compact',
-        updatedAt: UPDATED_AT,
-      },
+      }),
     ])
     render(<HarnessConfigsPage />)
 
@@ -158,7 +166,11 @@ describe('HarnessConfigsPage', () => {
 
     const call = mutationCall((args) => args.variables?.harnessKey === 'kimi_code')
     expect(call).toBeDefined()
-    expect(call!.variables).toEqual({ harnessKey: 'kimi_code', compactCommand: '/summarize' })
+    expect(call!.variables).toEqual({
+      harnessKey: 'kimi_code',
+      compactCommand: '/summarize',
+      runtime: { tuiAttachCommand: [] },
+    })
     expect(call!.refetchQueries).toHaveLength(1)
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
     // 逐行保存：只提交当前行
@@ -225,5 +237,160 @@ describe('HarnessConfigsPage', () => {
     await waitFor(() => {
       expect(mocks.toastError).toHaveBeenCalledWith('Not authenticated')
     })
+  })
+
+  it('T-HC-PAGE3 展示内置+保留内置+自定义的运行形态徽标与接管支持标记', () => {
+    mockQuery([
+      configRow({
+        harnessKey: 'claude_code',
+        displayName: 'Claude Code',
+        source: 'BUILTIN',
+        tuiAttachCommand: ['claude-agent-acp', '--cwd={{cwd}}'],
+      }),
+      configRow({
+        harnessKey: 'fake_cli',
+        displayName: 'Fake CLI',
+        source: 'CUSTOM',
+        protocolMode: 'PTY_CLI',
+        ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+        hookEnvName: 'CLI_HOOK',
+      }),
+      configRow({ harnessKey: 'deepseek_harness', displayName: 'DeepSeek Harness' }),
+    ])
+    render(<HarnessConfigsPage />)
+
+    expect(screen.getByText('Claude Code')).toBeDefined()
+    expect(screen.getByText('Fake CLI')).toBeDefined()
+    expect(screen.getByText('DeepSeek Harness')).toBeDefined()
+    expect(screen.getAllByText('结构化会话')).toHaveLength(2)
+    expect(screen.getAllByText('终端 CLI')).toHaveLength(1)
+    expect(screen.getAllByText('支持终端接管')).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /^保存 / })).toHaveLength(3)
+  })
+
+  it('T-HC-PAGE3 编辑并保存原生终端接管命令（传 runtime.tuiAttachCommand）', async () => {
+    mockQuery([
+      configRow({
+        harnessKey: 'claude_code',
+        displayName: 'Claude Code',
+        tuiAttachCommand: ['claude-agent-acp', '--resume={{acpSessionId}}'],
+      }),
+    ])
+    render(<HarnessConfigsPage />)
+
+    expect(
+      (screen.getByLabelText('Claude Code 原生终端接管命令 第 1 项') as HTMLInputElement).value,
+    ).toBe('claude-agent-acp')
+    expect(
+      (screen.getByLabelText('Claude Code 原生终端接管命令 第 2 项') as HTMLInputElement).value,
+    ).toBe('--resume={{acpSessionId}}')
+
+    fireEvent.change(screen.getByLabelText('Claude Code 原生终端接管命令 第 2 项'), {
+      target: { value: '  --cwd={{cwd}}  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存 Claude Code' }))
+
+    await waitFor(() =>
+      expect(
+        mutationCall((args) => args.variables?.harnessKey === 'claude_code'),
+      ).toBeDefined(),
+    )
+    const call = mutationCall((args) => args.variables?.harnessKey === 'claude_code')
+    expect(call!.variables).toEqual({
+      harnessKey: 'claude_code',
+      compactCommand: '/compact',
+      runtime: { tuiAttachCommand: ['claude-agent-acp', '--cwd={{cwd}}'] },
+    })
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('T-HC-PAGE3 PTY_CLI 形态禁用接管命令编辑器并提交空数组', async () => {
+    mockQuery([
+      configRow({
+        harnessKey: 'fake_cli',
+        displayName: 'Fake CLI',
+        source: 'CUSTOM',
+        protocolMode: 'PTY_CLI',
+        tuiAttachCommand: ['stale-should-not-submit'],
+        ptyCliCommand: ['fake-cli'],
+        hookEnvName: 'CLI_HOOK',
+      }),
+    ])
+    render(<HarnessConfigsPage />)
+
+    expect(screen.getByText('终端 CLI 形态不支持接管命令')).toBeDefined()
+    const editor = screen.getByTestId('tui-attach-editor-fake_cli')
+    expect(editor.getAttribute('data-disabled')).toBe('true')
+    expect(editor.getAttribute('aria-disabled')).toBe('true')
+    const addButton = within(editor).getByRole('button', { name: '添加命令项' }) as HTMLButtonElement
+    expect(addButton.disabled).toBe(true)
+    expect(within(editor).queryByRole('textbox')).toBeNull()
+    expect(screen.queryByText('支持终端接管')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存 Fake CLI' }))
+    await waitFor(() =>
+      expect(mutationCall((args) => args.variables?.harnessKey === 'fake_cli')).toBeDefined(),
+    )
+    const call = mutationCall((args) => args.variables?.harnessKey === 'fake_cli')
+    expect(call!.variables).toEqual({
+      harnessKey: 'fake_cli',
+      compactCommand: '/compact',
+      runtime: { tuiAttachCommand: [] },
+    })
+  })
+
+  it('T-HC-PAGE3 接管命令本地校验：空项/元字符/未知占位符行内提示并禁用保存', () => {
+    mockQuery([configRow({ harnessKey: 'opencode', displayName: 'OpenCode' })])
+    render(<HarnessConfigsPage />)
+
+    const save = screen.getByRole('button', { name: '保存 OpenCode' })
+    expect(save).not.toBeDisabled()
+
+    fireEvent.click(within(screen.getByTestId('tui-attach-editor-opencode')).getByRole('button', {
+      name: '添加命令项',
+    }))
+    expect(screen.getByText(/第 1 项为空/)).toBeDefined()
+    expect(save).toBeDisabled()
+
+    const firstInput = screen.getByLabelText('OpenCode 原生终端接管命令 第 1 项')
+    fireEvent.change(firstInput, { target: { value: 'a;b' } })
+    expect(screen.getByText(COMMAND_SHELL_METACHARACTER_MESSAGE)).toBeDefined()
+    expect(save).toBeDisabled()
+
+    fireEvent.change(firstInput, { target: { value: 'node' } })
+    fireEvent.click(within(screen.getByTestId('tui-attach-editor-opencode')).getByRole('button', {
+      name: '添加命令项',
+    }))
+    fireEvent.change(screen.getByLabelText('OpenCode 原生终端接管命令 第 2 项'), {
+      target: { value: '{{shell}}' },
+    })
+    expect(screen.getByText(TUI_ATTACH_PLACEHOLDER_MESSAGE)).toBeDefined()
+    expect(save).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('OpenCode 原生终端接管命令 第 2 项'), {
+      target: { value: '--cwd={{cwd}}' },
+    })
+    expect(save).not.toBeDisabled()
+  })
+
+  it('T-HC-PAGE3 服务端接管命令错误映射中文并就地展示', async () => {
+    mockQuery([
+      configRow({
+        harnessKey: 'opencode',
+        displayName: 'OpenCode',
+        tuiAttachCommand: ['claude-agent-acp'],
+      }),
+    ])
+    render(<HarnessConfigsPage />)
+
+    mocks.mutationImpl = () => Promise.reject(new Error('command contains shell metacharacters'))
+    fireEvent.click(screen.getByRole('button', { name: '保存 OpenCode' }))
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith(COMMAND_SHELL_METACHARACTER_MESSAGE)
+    })
+    expect(screen.getByTestId('tui-attach-editor-opencode-error').textContent).toBe(
+      COMMAND_SHELL_METACHARACTER_MESSAGE,
+    )
   })
 })

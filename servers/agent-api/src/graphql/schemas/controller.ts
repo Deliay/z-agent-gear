@@ -30,6 +30,11 @@ export const controllerTypeDefs = `#graphql
     updatedAt: String!
   }
 
+  type ControllerPtyFeatures {
+    tuiAttach: Boolean!
+    ptyCliHook: Boolean!
+  }
+
   type Controller {
     id: ID!
     name: String!
@@ -42,6 +47,8 @@ export const controllerTypeDefs = `#graphql
     lastHeartbeatAt: String
     # 交互式终端能力（agent-gear register 上报，白名单归一化写入；未上报/旧版本缺省 false）
     ptyAvailable: Boolean!
+    # 细粒度终端能力（TUI 接管 / PTY_CLI Hook 托管；缺省双 false）
+    ptyFeatures: ControllerPtyFeatures!
     # 资源进程域能力（agent-gear register 上报，白名单归一化写入；旧版未上报为 null）
     resourceScopeCapabilities: ControllerResourceScopeCapabilities
     createdAt: String!

@@ -58,6 +58,12 @@ interface InputBoxProps {
   configOptionError?: { configId: string; error: string } | null;
   /** 会话能力门控（缺省 = 未知能力，全部放行） */
   capabilities?: AgentCapabilitiesController;
+  /** 锁定态（轨道 A 终端接管中）：禁用全部写控件并展示提示 */
+  locked?: boolean;
+  /** 锁定提示文案 */
+  lockedReason?: string;
+  /** 隐藏发送按钮（PTY_CLI 等不参与 Chat 写路径场景） */
+  hideSend?: boolean;
 }
 
 const STORAGE_PREFIX = 'session_input_';
@@ -65,7 +71,9 @@ const PARTS_STORAGE_PREFIX = 'session_input_parts_';
 
 const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
-export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
+export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled: disabledProp, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities, locked = false, lockedReason, hideSend = false }: InputBoxProps) {
+  const disabled = disabledProp || locked;
+  const lockNotice = locked ? (lockedReason ?? '终端接管中，返回 Chat 后可继续对话') : null;
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [stopping, setStopping] = useState(false);
@@ -118,7 +126,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const commandSuggestOpen = showSuggest && filteredCommands.length > 0;
   const presentation = useComposerPresentation({
     sessionId,
-    disabled,
+    disabled: disabledProp,
     text: input,
     parts: composerParts,
     containerRef,
@@ -131,6 +139,12 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const hasDraft = presentation.draftSummary.hasText || presentation.draftSummary.partCount > 0;
   const isCollapsed = presentationMode === 'collapsed';
   const notifyRefillOrPartInjected = presentation.notifyRefillOrPartInjected;
+  const expandPresentation = presentation.expand;
+
+  // 终端接管锁定态：保持展开以展示锁定提示与全部禁用控件（disabled 仍固定折叠）
+  useEffect(() => {
+    if (locked) expandPresentation();
+  }, [locked, expandPresentation]);
 
   useEffect(() => {
     if (!refill) return;
@@ -204,6 +218,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
 
   /** 图片添加（粘贴 / 文件选择）：单图 ≤5MB、合计 ≤10MB（裁决 8） */
   const addImageFiles = useCallback((files: FileList | File[]) => {
+    if (disabled) return;
     const list = Array.from(files).filter((file) => file.type.startsWith('image/'));
     for (const file of list) {
       if (file.size > MAX_IMAGE_BYTES) {
@@ -223,7 +238,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
       };
       reader.readAsDataURL(file);
     }
-  }, [composer, composerParts]);
+  }, [composer, composerParts, disabled]);
 
   const getCommandTrigger = useCallback((value: string) => {
     if (!value.startsWith('/')) return null;
@@ -387,7 +402,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   };
 
   const handleStop = () => {
-    if (!onStop || stopInFlightRef.current) return;
+    if (disabled || !onStop || stopInFlightRef.current) return;
     stopInFlightRef.current = true;
     setStopping(true);
     const releaseStop = () => {
@@ -406,6 +421,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   };
 
   const handleCommandSelect = (command: Command) => {
+    if (disabled) return;
     setInput(`/${command.name} `);
     setShowSuggest(false);
     setCommandQuery('');
@@ -448,6 +464,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (locked || disabled) return;
     const value = e.target.value;
     dictation.handleManualChange(inputRef.current, value, e.target.selectionStart ?? value.length);
     inputRef.current = value;
@@ -477,6 +494,15 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
         data-presentation={presentationMode}
         className="mx-auto flex w-full max-w-[780px] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-lg focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/20"
       >
+        {lockNotice && (
+          <div
+            role="status"
+            data-testid="input-locked-notice"
+            className="min-w-0 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-text wrap-anywhere"
+          >
+            {lockNotice}
+          </div>
+        )}
         {/* 展开态顶部区域：配置项 / 语音状态条 / 提示词片段区（折叠时保持挂载但不可见不可交互） */}
         <div
           data-testid="input-island-top"
@@ -492,6 +518,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   status={status}
                   onSetConfigOption={onSetConfigOption}
                   booleanBlocked={capabilities?.isBlocked('config.boolean') ?? false}
+                  disabled={disabled}
                   configOptionError={configOptionError}
                   onPickerActiveChange={presentation.setNativePickerActive}
                 />
@@ -542,8 +569,11 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                       )}
                       <button
                         type="button"
-                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-1 text-muted-foreground hover:text-destructive-text md:min-h-0 md:min-w-0"
-                        onClick={() => composer.removePart(part.id)}
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-1 text-muted-foreground hover:text-destructive-text disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
+                        disabled={disabled}
+                        onClick={() => {
+                          if (!disabled) composer.removePart(part.id);
+                        }}
                         data-testid="prompt-part-remove"
                       >
                         删除
@@ -593,7 +623,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
               onCompositionStart={() => presentation.setComposing(true)}
               onCompositionEnd={() => presentation.setComposing(false)}
               onPaste={(event) => {
-                if (imageBlocked) return;
+                if (disabled || imageBlocked) return;
                 const files = event.clipboardData?.files;
                 if (files && files.length > 0) {
                   event.preventDefault();
@@ -604,7 +634,9 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
               tabIndex={isCollapsed && hasDraft ? -1 : undefined}
               aria-hidden={isCollapsed && hasDraft ? true : undefined}
               placeholder={
-                disabled
+                locked
+                  ? lockNotice ?? '终端接管中，返回 Chat 后可继续对话'
+                  : disabled
                   ? '会话未激活，暂不可发送'
                   : isWorking
                     ? `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 加入队列`
@@ -650,7 +682,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 <button
                   type="button"
                   data-testid="composer-collapsed-stop"
-                  disabled={stopping}
+                  disabled={disabled || stopping}
                   aria-busy={stopping || undefined}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
@@ -693,7 +725,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   modes={modes}
                   status={status}
                   onSetMode={onSetMode}
-                  disabled={isWorking}
+                  disabled={isWorking || disabled}
                   blocked={capabilities?.isBlocked('config.mode') ?? false}
                   blockedReason={capabilities?.detail('config.mode')}
                   onDialogOpenChange={(open) => presentation.setOverlayOpen('mode', open)}
@@ -705,7 +737,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   availableModels={availableModels}
                   status={status}
                   onSetModel={onSetModel}
-                  disabled={isWorking}
+                  disabled={isWorking || disabled}
                   blocked={capabilities?.isBlocked('config.model') ?? false}
                   blockedReason={capabilities?.detail('config.model')}
                   onDialogOpenChange={(open) => presentation.setOverlayOpen('model', open)}
@@ -732,6 +764,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                       type="file"
                       accept="image/*"
                       className="hidden"
+                      disabled={disabled}
                       data-testid="prompt-image-input"
                       onChange={(event) => {
                         presentation.setNativePickerActive(false);
@@ -741,11 +774,13 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     />
                     <button
                       type="button"
-                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-0 md:min-w-0 md:p-1.5"
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0 md:p-1.5"
                       title="添加图片"
                       aria-label="添加图片"
                       data-testid="prompt-image-add"
+                      disabled={disabled}
                       onClick={() => {
+                        if (disabled) return;
                         presentation.setNativePickerActive(true);
                         fileInputRef.current?.click();
                       }}
@@ -757,11 +792,13 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 {availableCommands.length > 0 && (
                   <button
                     type="button"
-                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-0 md:min-w-0 md:p-1.5"
+                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0 md:p-1.5"
                     title="斜杠命令"
                     aria-label="斜杠命令"
                     data-testid="prompt-slash-trigger"
+                    disabled={disabled}
                     onClick={() => {
+                      if (disabled) return;
                       const next = input.startsWith('/') ? input : `/${input}`;
                       setInput(next);
                       updateCommandSuggest(next);
@@ -807,7 +844,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="submit"
                         data-testid="input-enqueue"
                         disabled={disabled || submitting || !hasContent}
-                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0"
+                        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0 ${hideSend ? 'hidden' : ''}`}
                       >
                         <span>加入队列</span>
                         <ListPlus className="size-3.5" aria-hidden="true" />
@@ -817,7 +854,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="submit"
                         data-testid="input-send"
                         disabled={disabled || submitting || !hasContent}
-                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0"
+                        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0 ${hideSend ? 'hidden' : ''}`}
                       >
                         <span>发送</span>
                         <Send className="size-3.5" aria-hidden="true" />
@@ -828,7 +865,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="button"
                         onClick={handleStop}
                         data-testid="input-stop"
-                        disabled={stopping}
+                        disabled={disabled || stopping}
                         aria-busy={stopping || undefined}
                         className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
                       >
@@ -843,7 +880,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                       type="submit"
                       data-testid="input-send"
                       disabled={disabled || sending || submitting || !hasContent}
-                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0"
+                      className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0 md:min-w-0 ${hideSend ? 'hidden' : ''}`}
                     >
                       <span>发送</span>
                       <Send className="size-3.5" aria-hidden="true" />
@@ -853,7 +890,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                         type="button"
                         onClick={handleStop}
                         data-testid="input-stop"
-                        disabled={stopping}
+                        disabled={disabled || stopping}
                         aria-busy={stopping || undefined}
                         className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0 md:min-w-0"
                       >

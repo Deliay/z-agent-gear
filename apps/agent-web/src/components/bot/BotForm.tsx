@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Bot as BotIcon, ChevronDown, Eye, Pencil } from 'lucide-react';
@@ -282,7 +283,7 @@ export default function BotForm({
 
   const resolvedHarnessOptions = useMemo(() => {
     if (harnessOptions) return harnessOptions;
-    const capabilities = capabilitiesData?.acpCapabilities ?? [];
+    const capabilities = filterAcpCapabilities(capabilitiesData?.acpCapabilities);
     return capabilities.filter((item) => item.available).map((item) => item.type);
   }, [capabilitiesData, harnessOptions]);
 

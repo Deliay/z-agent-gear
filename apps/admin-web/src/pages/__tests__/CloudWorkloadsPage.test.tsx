@@ -45,12 +45,26 @@ function workload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setupWorkloads(workloads: unknown[], tenants: unknown[] = []) {
-  mocks.useQuery.mockReturnValue({
-    data: { adminCloudWorkloads: workloads, adminTenants: tenants },
-    loading: false,
-    error: undefined,
-    refetch: mocks.refetch,
+function setupWorkloads(
+  workloads: unknown[],
+  tenants: unknown[] = [],
+  harnessConfigs: unknown[] = [],
+) {
+  mocks.useQuery.mockImplementation((doc: unknown) => {
+    if (String(doc).includes('AdminHarnessConfigs')) {
+      return {
+        data: { adminHarnessConfigs: harnessConfigs },
+        loading: false,
+        error: undefined,
+        refetch: mocks.refetch,
+      };
+    }
+    return {
+      data: { adminCloudWorkloads: workloads, adminTenants: tenants },
+      loading: false,
+      error: undefined,
+      refetch: mocks.refetch,
+    };
   });
 }
 
@@ -432,8 +446,11 @@ describe('CloudWorkloadsPage', () => {
               workloadKind: 'HARNESS',
               harnessKey: 'my_agent',
               displayName: 'My Agent',
+              protocolMode: 'ACP',
               acpCommand: 'my-agent',
               acpArgs: ['--acp', '--stdio'],
+              ptyCliCommand: [],
+              hookEnvName: null,
               probeCommand: 'my-agent --version',
               compactCommand: '/compact',
               visibility: 'PUBLIC',
@@ -563,6 +580,9 @@ describe('CloudWorkloadsPage', () => {
     expect(input).not.toHaveProperty('acpCommand');
     expect(input).not.toHaveProperty('acpArgs');
     expect(input).not.toHaveProperty('probeCommand');
+    expect(input).not.toHaveProperty('protocolMode');
+    expect(input).not.toHaveProperty('ptyCliCommand');
+    expect(input).not.toHaveProperty('hookEnvName');
   });
 
   it('T-WL-FORM6: 从隐藏切回公开保存时清空可见租户名单', async () => {
@@ -620,5 +640,132 @@ describe('CloudWorkloadsPage', () => {
     expect(screen.getByText('my_agent')).toBeDefined();
     expect(screen.getByText('隐藏 · 2 个租户')).toBeDefined();
     expect(screen.getByText('公开')).toBeDefined();
+  });
+
+  it('T-WL-TABLE2: 通过 ADMIN_HARNESS_CONFIGS 映射 ACP Harness 的「支持终端接管」标记且不暴露命令原文', () => {
+    setupWorkloads(
+      [
+        workload({
+          id: 'w-acp',
+          name: 'acp-workload',
+          workloadKind: 'HARNESS',
+          harnessKey: 'acp_harness',
+          displayName: 'ACP Harness',
+          protocolMode: 'ACP',
+          ptyCliCommand: [],
+          hookEnvName: null,
+        }),
+        workload({
+          id: 'w-pty',
+          name: 'pty-workload',
+          workloadKind: 'HARNESS',
+          harnessKey: 'pty_harness',
+          displayName: 'PTY Harness',
+          protocolMode: 'PTY_CLI',
+          ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+          hookEnvName: 'CLI_HOOK',
+        }),
+        workload({ id: 'w-std', name: 'std-workload' }),
+      ],
+      [],
+      [
+        {
+          harnessKey: 'acp_harness',
+          displayName: 'ACP Harness',
+          source: 'CUSTOM',
+          compactCommand: '/compact',
+          protocolMode: 'ACP',
+          tuiAttachCommand: ['claude-agent-acp', '--resume={{acpSessionId}}'],
+          ptyCliCommand: [],
+          hookEnvName: null,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          harnessKey: 'pty_harness',
+          displayName: 'PTY Harness',
+          source: 'CUSTOM',
+          compactCommand: '/compact',
+          protocolMode: 'PTY_CLI',
+          tuiAttachCommand: ['should-not-show-marker'],
+          ptyCliCommand: ['fake-cli'],
+          hookEnvName: 'CLI_HOOK',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+    );
+    render(<CloudWorkloadsPage />);
+
+    expect(screen.getAllByText('结构化会话')).toHaveLength(1);
+    expect(screen.getAllByText('终端 CLI')).toHaveLength(1);
+    expect(screen.getAllByText('支持终端接管')).toHaveLength(1);
+    expect(screen.queryByText(/claude-agent-acp/)).toBeNull();
+    expect(screen.queryByText(/should-not-show-marker/)).toBeNull();
+  });
+
+  it('T-WL-FORM7: 页面透传 PTY_CLI Harness 表单并刷新工作负载与 Harness 配置', async () => {
+    setupWorkloads([]);
+    mocks.create.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建工作负载' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Harness' }));
+    fireEvent.change(screen.getByLabelText('名称', { exact: true }), {
+      target: { value: 'Fake CLI Workload' },
+    });
+    fireEvent.change(screen.getByLabelText('初始化脚本', { exact: true }), {
+      target: { value: 'echo init' },
+    });
+    fireEvent.change(screen.getByLabelText('Harness 标识'), {
+      target: { value: 'fake_cli' },
+    });
+    fireEvent.change(screen.getByLabelText('显示名称'), {
+      target: { value: 'Fake CLI' },
+    });
+    fireEvent.click(screen.getByRole('radio', { name: '终端 CLI（PTY_CLI）' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加命令行' }));
+    fireEvent.change(screen.getByLabelText('终端 CLI 启动命令 第 1 项'), {
+      target: { value: 'fake-cli' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '添加命令行' }));
+    fireEvent.change(screen.getByLabelText('终端 CLI 启动命令 第 2 项'), {
+      target: { value: '--cwd={{cwd}}' },
+    });
+    fireEvent.change(screen.getByLabelText('Hook 环境变量名'), {
+      target: { value: 'CLI_HOOK' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: expect.objectContaining({
+            input: expect.objectContaining({
+              workloadKind: 'HARNESS',
+              harnessKey: 'fake_cli',
+              protocolMode: 'PTY_CLI',
+              acpCommand: '',
+              ptyCliCommand: ['fake-cli', '--cwd={{cwd}}'],
+              hookEnvName: 'CLI_HOOK',
+            }),
+          }),
+        }),
+      ),
+    );
+    expect(mocks.create.mock.calls[0][0].refetchQueries).toHaveLength(2);
+  });
+
+  it('T-WL-ERR1: 刷新错误 toast 映射已知服务端错误为中文', () => {
+    mocks.useQuery.mockReturnValue({
+      data: { adminCloudWorkloads: [workload()] },
+      loading: false,
+      error: new Error('command contains shell metacharacters'),
+      refetch: mocks.refetch,
+    });
+    render(<CloudWorkloadsPage />);
+
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      '命令不能包含 shell 元字符（; | & $ ` > <）',
+    );
   });
 });

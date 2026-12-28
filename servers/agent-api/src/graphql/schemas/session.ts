@@ -9,6 +9,17 @@ export const sessionTypeDefs = `#graphql
     ended
   }
 
+  enum HarnessProtocolMode {
+    ACP
+    PTY_CLI
+  }
+
+  enum SessionPtyLaunchMode {
+    SHELL
+    TUI_ATTACH
+    PTY_CLI
+  }
+
   enum AcpServerType {
     opencode
     github_copilot
@@ -290,6 +301,18 @@ export const sessionTypeDefs = `#graphql
   # token 为一次性短时效令牌（Redis GETDEL 消费，TTL 60s）；
   # cwd 由服务端按 worktreePath ?? cwd 锁定，客户端不可自选；
   # ptyId 为平台预分配 PTY 标识（{sessionId}:{uuid}）。
+  type SessionTerminalTakeoverPayload {
+    session: Session!
+    ptyToken: SessionPtyToken!
+  }
+
+  type EndSessionTerminalTakeoverPayload {
+    success: Boolean!
+    resumed: Boolean!
+    error: String
+    session: Session
+  }
+
   type SessionPtyToken {
     # 一次性令牌（携带即凭据，只返回一次）
     token: String!
@@ -303,6 +326,8 @@ export const sessionTypeDefs = `#graphql
     cwd: String!
     # ISO 8601，60s
     expiresAt: String!
+    launchMode: SessionPtyLaunchMode!
+    attach: Boolean!
   }
 
   enum SessionRuntimeKind {
@@ -375,6 +400,11 @@ export const sessionTypeDefs = `#graphql
     # 会话所属控制器是否支持交互式 PTY 终端
     # （派生读模型：Controller.ptyAvailable 且部署已配置 endpoint；不落库）
     ptyAvailable: Boolean!
+    protocolMode: HarnessProtocolMode!
+    terminalTakeoverActive: Boolean!
+    tuiAttachAvailable: Boolean!
+    cliAttentionActive: Boolean!
+    cliAttentionMessage: String
     createdAt: String!
     updatedAt: String!
     endedAt: String
@@ -567,6 +597,9 @@ export const sessionTypeDefs = `#graphql
     available: Boolean!
     version: String
     checkedAt: String
+    protocolMode: HarnessProtocolMode!
+    displayName: String!
+    tuiAttachAvailable: Boolean!
   }
 
   type AcpModeOption {
@@ -1021,6 +1054,8 @@ export const sessionTypeDefs = `#graphql
     # 控制器 ptyAvailable=false 抛 pty is not available；部署缺 CONTROLLER_API_PUBLIC_WS_ENDPOINT
     # 抛 pty endpoint is not configured。cwd 服务端锁定 worktreePath ?? cwd。
     createSessionPtyToken(sessionId: ID!): SessionPtyToken!
+  beginSessionTerminalTakeover(sessionId: ID!): SessionTerminalTakeoverPayload!
+  endSessionTerminalTakeover(sessionId: ID!): EndSessionTerminalTakeoverPayload!
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）。
     # 载荷校验失败抛 BAD_USER_INPUT（结构 / 键域 / 数量 / 正文长度 / 总字节），且不改变评审状态。
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!

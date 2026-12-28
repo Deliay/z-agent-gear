@@ -84,6 +84,7 @@ import * as migration050CloudHostSetupGithubRunningIndex from './migrations/050-
 import * as migration051WorkflowConcurrencyIndexes from './migrations/051-workflow-concurrency-indexes.js';
 import * as migration052AutomationIndexes from './migrations/052-automation-indexes.js';
 import * as migration052BotIndexes from './migrations/052-bot-indexes.js';
+import * as migration053NativeTuiIndexes from './migrations/053-native-tui-dual-track-indexes.js';
 import * as migration053ImIndexes from './migrations/053-im-indexes.js';
 import * as migration053SessionInteractionInboxIndex from './migrations/053-session-interaction-inbox-index.js';
 import { imCallbacksRouter } from './routes/im-callbacks.js';
@@ -113,6 +114,9 @@ import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.
 import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
+import { terminalTakeoverSubscriber } from './services/terminal-takeover-subscriber.js';
+import { terminalTakeoverSweeper } from './services/terminal-takeover-sweeper.js';
+import { harnessSpecsSyncService } from './services/harness-specs-sync.js';
 import { notificationWorker } from './services/notification/worker.js';
 import { sessionService } from './services/session.js';
 import { sessionReviewService } from './services/session-review-service.js';
@@ -333,6 +337,7 @@ async function start() {
       migration051WorkflowConcurrencyIndexes,
       migration052AutomationIndexes,
       migration052BotIndexes,
+      migration053NativeTuiIndexes,
       migration053ImIndexes,
       migration053SessionInteractionInboxIndex,
     ], migration046WorkingDirectoryExpand, migration047WorkingDirectoryMigrate, config.workgroupMemberWorktreeModeWriteCanonical));
@@ -439,6 +444,12 @@ async function start() {
     // Workflow session lifecycle events (removed / prompt-completed idling)
     sessionLifecycleSubscriber.start();
     logger.info({ component: 'session-lifecycle-subscriber' }, 'session lifecycle subscriber started');
+
+    // 原生 TUI 双轨：接管事件订阅 / 超时扫描 / 本地 Harness 规格同步
+    terminalTakeoverSubscriber.start();
+    terminalTakeoverSweeper.start();
+    harnessSpecsSyncService.start();
+    logger.info({ component: 'terminal-takeover' }, 'native tui dual-track runtimes started');
 
     // 控制器资源进程域接管对账 / 状态事件（scope:status）
     void scopeStatusSubscriber.start().catch((err: unknown) => {

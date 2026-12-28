@@ -191,6 +191,11 @@ describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
         state: 'running',
         protocolVersion: 1,
       });
+      const runningEnvelope = await watcher.waitFor(
+        (event) => event.sessionId === sessionId && event.status === 'running' && typeof event.statusSeq === 'number',
+        PERMISSION_TIMEOUT_MS,
+      );
+      expect(runningEnvelope.statusSeq).toBeGreaterThan(seqBefore);
       controller.client.emit('acp:session:state', {
         sessionId,
         state: 'idle',
@@ -414,7 +419,7 @@ describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
     });
     const connection = await connectDb();
     await connection.connection.db!.collection('notificationoutbox').updateOne(
-      { _id: seeded._id },
+      { _id: seeded._id as never },
       { $set: { claimedAt: new Date(), claimedBy: 'other-worker' } },
     );
     await wakeWorker(String(seeded._id), String(seeded.eventId));

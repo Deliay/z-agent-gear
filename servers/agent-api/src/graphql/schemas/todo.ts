@@ -18,6 +18,7 @@ export const todoTypeDefs = `#graphql
     elicitation_request
     harness_login_request
     workflow_intervention
+    cli_attention_request
   }
 
   enum PermissionTimeoutAction {
@@ -103,6 +104,12 @@ export const todoTypeDefs = `#graphql
     cancel
   }
 
+  type CliAttentionRequestData {
+    sessionId: ID!
+    attentionSeq: Int!
+    message: String!
+  }
+
   type TodoItem {
     id: ID!
     type: TodoType!
@@ -114,6 +121,7 @@ export const todoTypeDefs = `#graphql
     elicitationData: ElicitationRequestData
     # Kimi Code（Harness）登录引导；type=harness_login_request 时存在
     harnessLoginData: HarnessLoginRequestData
+    cliAttentionData: CliAttentionRequestData
     # 问询终态：null = 仍待处理；expired = 超时未响应；failed = 链路不支持
     resolution: ElicitationResolution
     resolvedAt: String

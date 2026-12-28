@@ -9,9 +9,13 @@ import {
 const SPEC = {
   key: 'my_agent',
   displayName: 'My Agent',
+  protocolMode: 'ACP' as const,
   command: 'my-agent',
   args: ['--acp'],
   probeCommand: 'my-agent --version',
+  tuiAttachCommand: [],
+  ptyCliCommand: [],
+  hookEnvName: null,
 };
 
 describe('agent-gear dynamic harness specs (T-WORKER)', () => {
@@ -24,9 +28,16 @@ describe('agent-gear dynamic harness specs (T-WORKER)', () => {
   });
 
   it('normalizeHarnessSpecs: 去重/字段校验（事件 payload）', () => {
-    expect(normalizeHarnessSpecs([SPEC])).toEqual([SPEC]);
-    expect(normalizeHarnessSpecs([SPEC, { ...SPEC }])).toBeNull();
-    expect(normalizeHarnessSpecs([{ ...SPEC, command: '' }])).toBeNull();
+    expect(normalizeHarnessSpecs([SPEC])).toEqual({ specs: [SPEC], skipped: [] });
+    expect(normalizeHarnessSpecs([SPEC, { ...SPEC }])).toEqual({
+      specs: [SPEC],
+      skipped: [{ key: 'my_agent', reason: 'duplicate_key' }],
+    });
+    expect(normalizeHarnessSpecs([{ ...SPEC, command: '' }])).toEqual({
+      specs: [],
+      skipped: [{ key: 'my_agent', reason: 'invalid_spec' }],
+    });
+    expect(normalizeHarnessSpecs('bad')).toBeNull();
   });
 
   it('DynamicHarnessRegistry: 全量原子替换 + list/get', () => {
@@ -53,16 +64,24 @@ describe('AcpDetector dynamic registry (T-WORKER-DYN)', () => {
       {
         key: 'my_agent',
         displayName: 'My Agent',
+        protocolMode: 'ACP' as const,
         command: 'echo',
         args: ['custom-arg'],
         probeCommand: null,
+        tuiAttachCommand: [],
+        ptyCliCommand: [],
+        hookEnvName: null,
       },
       {
         key: 'probe_agent',
         displayName: 'Probe Agent',
+        protocolMode: 'ACP' as const,
         command: 'echo',
         args: [],
         probeCommand: 'echo 9.9.9',
+        tuiAttachCommand: [],
+        ptyCliCommand: [],
+        hookEnvName: null,
       },
     ]);
     const detector = new AcpDetector(registry);

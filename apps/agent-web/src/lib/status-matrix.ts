@@ -92,6 +92,18 @@ export const SESSION_STATUS_MATRIX: Record<SessionStatusValue, StatusVisual> = {
   },
 }
 
+/** 轨道 B：终端 CLI 需要关注的警示视觉（复用 --warning 语义，不新增 SessionStatus） */
+export const CLI_ATTENTION_VISUAL: StatusVisual = {
+  dot: 'bg-warning',
+  badge: 'bg-warning/15 text-warning-text',
+  label: '需要关注',
+};
+
+/** 会话状态视觉派生：cliAttentionActive 优先切警示语义务 */
+export function sessionListVisual(status: string, cliAttentionActive?: boolean): StatusVisual {
+  return cliAttentionActive ? CLI_ATTENTION_VISUAL : sessionStatusVisual(status);
+}
+
 export type TerminalStatusValue = 'running' | 'completed' | 'failed' | 'canceled'
 
 /**

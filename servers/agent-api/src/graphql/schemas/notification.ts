@@ -11,6 +11,7 @@ export const notificationTypeDefs = `#graphql
     SESSION_DISCONNECTED
     SESSION_REVIEW_REQUESTED
     AUTOMATION_FAILED
+    CLI_ATTENTION_REQUEST
   }
 
   enum NotificationChannelKind {

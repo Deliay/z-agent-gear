@@ -53,6 +53,15 @@ const sessionSchema = new mongoose.Schema({
     match: /^[a-z][a-z0-9_-]{0,31}$/,
   },
   status: { type: String, enum: ['creating', 'connecting', 'idling', 'running', 'disconnected', 'ended'], default: 'creating' },
+  protocolMode: { type: String, enum: ['ACP', 'PTY_CLI'], default: 'ACP' },
+  terminalTakeoverActive: { type: Boolean, default: false },
+  terminalTakeoverStartedAt: { type: Date, default: null },
+  terminalTakeoverLeaseExpiresAt: { type: Date, default: null },
+  terminalTakeoverPtyId: { type: String, default: null },
+  activePtyId: { type: String, default: null },
+  cliAttentionActive: { type: Boolean, default: false },
+  cliAttentionSeq: { type: Number, default: 0 },
+  cliAttentionMessage: { type: String, default: null },
   // 会话内单调状态迁移序号（controller-api 唯一写方，本服务只读镜像）；
   // 随 `session:status` 信封下发，用于跨副本稳定拼装通知幂等键。
   statusSeq: { type: Number, default: 0 },
@@ -137,6 +146,11 @@ sessionSchema.index(
   { userId: 1, workspaceId: 1, botId: 1, createdAt: -1 },
   { name: 'session_user_workspace_bot_created' },
 );
+sessionSchema.index(
+  { terminalTakeoverActive: 1, terminalTakeoverLeaseExpiresAt: 1 },
+  { name: 'session_takeover_sweep', partialFilterExpression: { terminalTakeoverActive: true } },
+);
+sessionSchema.index({ protocolMode: 1, status: 1 }, { name: 'session_protocol_mode' });
 
 applyTenantScope(sessionSchema);
 applyWorkspaceScope(sessionSchema);

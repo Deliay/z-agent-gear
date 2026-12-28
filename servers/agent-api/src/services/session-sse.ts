@@ -415,6 +415,11 @@ export class SessionSSEService {
             if (parsed.configOptionError) extra.configOptionError = parsed.configOptionError;
             if (typeof parsed.requiresAction === 'boolean') extra.requiresAction = parsed.requiresAction;
             if (typeof parsed.providerAccessMode === 'string' && parsed.providerAccessMode) extra.providerAccessMode = parsed.providerAccessMode;
+            if (typeof parsed.protocolMode === 'string' && parsed.protocolMode) extra.protocolMode = parsed.protocolMode;
+            if ('cliAttention' in parsed) extra.cliAttention = parsed.cliAttention;
+            if (typeof parsed.cliAttentionEdge === 'string' && parsed.cliAttentionEdge) extra.cliAttentionEdge = parsed.cliAttentionEdge;
+            if (typeof parsed.promptStarted === 'boolean') extra.promptStarted = parsed.promptStarted;
+            if (typeof parsed.promptCompleted === 'boolean') extra.promptCompleted = parsed.promptCompleted;
             this.dispatchStatus(sessionId, status, error, extra);
           }
           this.broadcastModeChanged(sessionId, parsed);
@@ -476,6 +481,11 @@ export class SessionSSEService {
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
       if (typeof extra.requiresAction === 'boolean') payload.requiresAction = extra.requiresAction;
       if (typeof extra.providerAccessMode === 'string' && extra.providerAccessMode) payload.providerAccessMode = extra.providerAccessMode;
+      if (typeof extra.protocolMode === 'string' && extra.protocolMode) payload.protocolMode = extra.protocolMode;
+      if ('cliAttention' in extra) payload.cliAttention = extra.cliAttention;
+      if (typeof extra.cliAttentionEdge === 'string' && extra.cliAttentionEdge) payload.cliAttentionEdge = extra.cliAttentionEdge;
+      if (typeof extra.promptStarted === 'boolean') payload.promptStarted = extra.promptStarted;
+      if (typeof extra.promptCompleted === 'boolean') payload.promptCompleted = extra.promptCompleted;
     }
     const data = JSON.stringify({ type: 'status', data: payload });
     for (const [key, connection] of connections) {

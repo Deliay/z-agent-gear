@@ -624,6 +624,44 @@ export class AcpSessionBridge extends EventEmitter {
   }
 
   /**
+   * 轨道 A 专用挂起：停止 ACP 进程组但不关闭会话、不 emit acp:stopped、不吊销 MCP 端点。
+   * 进程已不存在视为幂等成功。
+   */
+  async suspend(): Promise<void> {
+    const pid = this.spawner.pid;
+    if (!pid && !this.spawner.isRunning()) {
+      return;
+    }
+    if (this.promptDispatching && this.acpSessionId && this.adapter) {
+      try {
+        await this.adapter.cancelSession(this.acpSessionId);
+      } catch {
+        // 挂起仍继续清理进程组
+      }
+    }
+    this.promptDispatching = false;
+    this.inputQueue = [];
+    this.clearConfigApplyGate();
+    this.settlePendingRequests('session suspended');
+    this.clearPendingInitialConfig();
+    const closed = this.spawner.closed;
+    this.spawner.stop();
+    const timedOut = await Promise.race([
+      closed.then(() => false),
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(true), 6000);
+        timer.unref?.();
+      }),
+    ]);
+    if (timedOut && this.spawner.isRunning()) {
+      throw new Error('spawn cleanup timeout');
+    }
+    this.adapter?.close();
+    this.adapter = null;
+    this.stopped = true;
+  }
+
+  /**
    * 清空 pending 请求：clearTimeout + resolve(cancel) + delete。
    * 问询额外回发 resolved(cancelled)，让服务端待办收敛为 cancelled 而不是等 1805s 超时误标 expired。
    * 同时发出 settled 事件，供 socketio-client 清理 requestId → bridge 映射（避免 Map 单调增长/阻止 GC）。

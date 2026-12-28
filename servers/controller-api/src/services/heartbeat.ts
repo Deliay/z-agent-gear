@@ -5,6 +5,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
+import { ptyRelayService } from './pty-relay.js';
 
 const SCAN_INTERVAL_MS = 15_000;
 const TIMEOUT_THRESHOLD_MS = 60_000;
@@ -59,6 +60,7 @@ export class HeartbeatService {
           { returnDocument: 'after' },
         );
         if (!markedOffline) continue;
+        ptyRelayService.handleControllerOffline(String(candidate._id));
 
         if (socketId && this.io) {
           this.io.to(socketId).emit('shutdown', withTraceMeta({ reason: 'heartbeat_timeout' }));

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
+import { GET_GITHUB_ACCOUNTS } from '../../../../graphql/queries';
 import { PreviewPane } from '../PreviewPane';
 import { destroyPreviewStore, getPreviewStore } from '../../../../stores/preview';
-import { GET_GITHUB_ACCOUNTS } from '../../../../graphql/queries';
 
 describe('PreviewPane 托管会话评审可见性（L2 browser）', () => {
   beforeEach(async () => {
@@ -26,6 +26,7 @@ describe('PreviewPane 托管会话评审可见性（L2 browser）', () => {
         />
       </div>,
       {
+        withToaster: false,
         mocks: [
           {
             request: { query: GET_GITHUB_ACCOUNTS },

@@ -71,7 +71,7 @@ const workingDirectories = [
   { id: 'wd-disabled', name: '禁用目录', path: '/repo/b', isEnabled: false },
 ]
 
-function mockQueries(options: { harnesses?: Array<{ type: string; available: boolean }>; dirs?: typeof workingDirectories } = {}) {
+function mockQueries(options: { harnesses?: Array<{ type: string; available: boolean; protocolMode?: string }>; dirs?: typeof workingDirectories } = {}) {
   mockUseQuery.mockImplementation((query: unknown, queryOptions?: { skip?: boolean }) => {
     if (queryOptions?.skip) return { data: undefined, loading: false }
     if (query === GET_CONTROLLERS) return { data: { controllers }, loading: false }
@@ -418,3 +418,25 @@ describe('IssueSessionDialog', () => {
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 })
+
+describe('IssueSessionDialog ACP-only Harness 过滤', () => {
+  it('acpCapabilities 同时含 ACP 与 PTY_CLI 时 Harness 选择器仅展示 ACP', async () => {
+    mockQueries({
+      harnesses: [
+        { type: 'aider_cli', available: true, protocolMode: 'PTY_CLI' },
+        { type: 'opencode', available: true, protocolMode: 'ACP' },
+      ],
+    })
+    render(
+      <IssueSessionDialog
+        open
+        onClose={vi.fn()}
+        detail={makeDetail()}
+        defaultControllerId="ctrl-online"
+        defaultWorkingDirectoryId="wd-1"
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId('issue-session-harness')).toHaveValue('opencode'))
+    expect(screen.getByTestId('issue-session-harness').textContent).not.toContain('aider_cli')
+  });
+});

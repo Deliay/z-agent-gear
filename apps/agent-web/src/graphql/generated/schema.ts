@@ -21,6 +21,9 @@ export type AcpCapability = {
   __typename?: 'AcpCapability';
   available: Scalars['Boolean']['output'];
   checkedAt?: Maybe<Scalars['String']['output']>;
+  displayName: Scalars['String']['output'];
+  protocolMode: HarnessProtocolMode;
+  tuiAttachAvailable: Scalars['Boolean']['output'];
   type: Scalars['String']['output'];
   version?: Maybe<Scalars['String']['output']>;
 };
@@ -644,6 +647,13 @@ export type CheckpointRevertPreview = {
   skippedPaths: Array<Scalars['String']['output']>;
 };
 
+export type CliAttentionRequestData = {
+  __typename?: 'CliAttentionRequestData';
+  attentionSeq: Scalars['Int']['output'];
+  message: Scalars['String']['output'];
+  sessionId: Scalars['ID']['output'];
+};
+
 export type CloudHost = {
   __typename?: 'CloudHost';
   activeSessionCount: Scalars['Int']['output'];
@@ -1101,6 +1111,7 @@ export type Controller = {
   maxConcurrentWorkflows: Scalars['Int']['output'];
   name: Scalars['String']['output'];
   ptyAvailable: Scalars['Boolean']['output'];
+  ptyFeatures: ControllerPtyFeatures;
   resourceScopeCapabilities?: Maybe<ControllerResourceScopeCapabilities>;
   status: ControllerStatus;
   type: ControllerType;
@@ -1134,6 +1145,12 @@ export type ControllerKeyStatus =
   | 'active'
   | 'expired'
   | 'revoked';
+
+export type ControllerPtyFeatures = {
+  __typename?: 'ControllerPtyFeatures';
+  ptyCliHook: Scalars['Boolean']['output'];
+  tuiAttach: Scalars['Boolean']['output'];
+};
 
 export type ControllerResourceScopeCapabilities = {
   __typename?: 'ControllerResourceScopeCapabilities';
@@ -1601,6 +1618,14 @@ export type ElicitationResolution =
   | 'expired'
   | 'failed';
 
+export type EndSessionTerminalTakeoverPayload = {
+  __typename?: 'EndSessionTerminalTakeoverPayload';
+  error?: Maybe<Scalars['String']['output']>;
+  resumed: Scalars['Boolean']['output'];
+  session?: Maybe<Session>;
+  success: Scalars['Boolean']['output'];
+};
+
 export type ExternalLoginInfo = {
   __typename?: 'ExternalLoginInfo';
   createdAt: Scalars['String']['output'];
@@ -1860,6 +1885,10 @@ export type HarnessLoginStatus =
   | 'LOGGED_IN'
   | 'LOGGED_OUT'
   | 'UNKNOWN';
+
+export type HarnessProtocolMode =
+  | 'ACP'
+  | 'PTY_CLI';
 
 export type HarnessType =
   | 'DEEPSEEK_HARNESS'
@@ -2271,6 +2300,7 @@ export type Mutation = {
   batchDeleteProviders: ProviderBatchPayload;
   batchDisableProviders: ProviderBatchPayload;
   batchEnableProviders: ProviderBatchPayload;
+  beginSessionTerminalTakeover: SessionTerminalTakeoverPayload;
   bindExternalLoginWithPassword: AuthPayload;
   bindRemoteMcpServer: BindRemoteMcpServerResult;
   cancelGeneration: Scalars['Boolean']['output'];
@@ -2361,6 +2391,7 @@ export type Mutation = {
   dispatchPrFeedbackToSession: QueuedPrompt;
   dispatchQueuedPrompt?: Maybe<QueuedPrompt>;
   distillBotMemory: DistillBotMemoryPayload;
+  endSessionTerminalTakeover: EndSessionTerminalTakeoverPayload;
   enqueueSessionPrompt: QueuedPrompt;
   exchangeLoginTicket: AuthPayload;
   failNode: WorkflowNode;
@@ -2561,6 +2592,11 @@ export type MutationBatchDisableProvidersArgs = {
 
 export type MutationBatchEnableProvidersArgs = {
   ids: Array<Scalars['ID']['input']>;
+};
+
+
+export type MutationBeginSessionTerminalTakeoverArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -2999,6 +3035,11 @@ export type MutationDistillBotMemoryArgs = {
   proposalId?: InputMaybe<Scalars['ID']['input']>;
   sessionId: Scalars['ID']['input'];
   summary?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type MutationEndSessionTerminalTakeoverArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3791,6 +3832,7 @@ export type NodeHarnessMappingInput = {
 
 export type NotificationCategory =
   | 'AUTOMATION_FAILED'
+  | 'CLI_ATTENTION_REQUEST'
   | 'ELICITATION_REQUEST'
   | 'HARNESS_LOGIN_REQUEST'
   | 'PERMISSION_REQUEST'
@@ -5162,6 +5204,8 @@ export type Session = {
   authRequired: Scalars['Boolean']['output'];
   availableModels?: Maybe<Array<AgentModelInfo>>;
   botId?: Maybe<Scalars['ID']['output']>;
+  cliAttentionActive: Scalars['Boolean']['output'];
+  cliAttentionMessage?: Maybe<Scalars['String']['output']>;
   cloudHost?: Maybe<CloudHost>;
   configOptions?: Maybe<Array<SessionConfigOption>>;
   controllerId?: Maybe<Scalars['ID']['output']>;
@@ -5183,6 +5227,7 @@ export type Session = {
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
   plans: Array<SessionPlan>;
   promptCapabilities?: Maybe<PromptCapabilities>;
+  protocolMode: HarnessProtocolMode;
   ptyAvailable: Scalars['Boolean']['output'];
   queuedPrompts: Array<QueuedPrompt>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
@@ -5190,7 +5235,9 @@ export type Session = {
   status: SessionStatus;
   supportsAdditionalDirectories: Scalars['Boolean']['output'];
   systemPrompt?: Maybe<Scalars['String']['output']>;
+  terminalTakeoverActive: Scalars['Boolean']['output'];
   title?: Maybe<Scalars['String']['output']>;
+  tuiAttachAvailable: Scalars['Boolean']['output'];
   updatedAt: Scalars['String']['output'];
   userId: Scalars['ID']['output'];
   workflowInstanceId?: Maybe<Scalars['ID']['output']>;
@@ -5346,6 +5393,11 @@ export type SessionPlanType =
   | 'MARKDOWN'
   | 'UNKNOWN';
 
+export type SessionPtyLaunchMode =
+  | 'PTY_CLI'
+  | 'SHELL'
+  | 'TUI_ATTACH';
+
 /**
  * 交互式 PTY 终端一次性接入令牌（Issue #725）。
  * token 为一次性短时效令牌（Redis GETDEL 消费，TTL 60s）；
@@ -5354,10 +5406,12 @@ export type SessionPlanType =
  */
 export type SessionPtyToken = {
   __typename?: 'SessionPtyToken';
+  attach: Scalars['Boolean']['output'];
   controllerId: Scalars['ID']['output'];
   cwd: Scalars['String']['output'];
   endpoint: Scalars['String']['output'];
   expiresAt: Scalars['String']['output'];
+  launchMode: SessionPtyLaunchMode;
   ptyId: Scalars['String']['output'];
   sessionId: Scalars['ID']['output'];
   token: Scalars['String']['output'];
@@ -5462,6 +5516,12 @@ export type SessionTerminalCancelState =
 export type SessionTerminalStatus =
   | 'EXITED'
   | 'RUNNING';
+
+export type SessionTerminalTakeoverPayload = {
+  __typename?: 'SessionTerminalTakeoverPayload';
+  ptyToken: SessionPtyToken;
+  session: Session;
+};
 
 export type SettingsOverview = {
   __typename?: 'SettingsOverview';
@@ -5584,6 +5644,7 @@ export type TestAutomationTriggerPayload = {
 
 export type TodoItem = {
   __typename?: 'TodoItem';
+  cliAttentionData?: Maybe<CliAttentionRequestData>;
   createdAt: Scalars['String']['output'];
   data?: Maybe<PermissionRequestData>;
   description?: Maybe<Scalars['String']['output']>;
@@ -5606,9 +5667,11 @@ export type TodoPriority =
   | 'urgent';
 
 export type TodoType =
+  | 'cli_attention_request'
   | 'elicitation_request'
   | 'harness_login_request'
-  | 'permission_request';
+  | 'permission_request'
+  | 'workflow_intervention';
 
 export type UpdateAutomationTriggerInput = {
   authMode?: InputMaybe<AutomationWebhookAuthMode>;

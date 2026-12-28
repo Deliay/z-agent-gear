@@ -8,6 +8,8 @@ interface ConfigOptionsPanelProps {
   onSetConfigOption: (configId: string, value: string) => Promise<void>;
   /** 能力门控：仅布尔配置项受 config.boolean 影响（明确 unsupported 时禁用） */
   booleanBlocked?: boolean;
+  /** 外部锁定/禁用（例如终端接管中）：禁用全部配置项写控件 */
+  disabled?: boolean;
   /** 配置项设置失败提示（SSE session_error：configId + 文案）；状态修正随 configOptions 快照回读 */
   configOptionError?: { configId: string; error: string } | null;
   /** 原生 <select> 系统选择器生命周期上报（移动端打开/取消/返回期间锁定展开态） */
@@ -29,7 +31,7 @@ function normalizeCategory(category?: string | null): string {
   return KNOWN_CATEGORIES.has(category) ? category : UNCATEGORIZED;
 }
 
-export default function ConfigOptionsPanel({ configOptions, status, onSetConfigOption, booleanBlocked, configOptionError, onPickerActiveChange }: ConfigOptionsPanelProps) {
+export default function ConfigOptionsPanel({ configOptions, status, onSetConfigOption, booleanBlocked, disabled: disabledProp, configOptionError, onPickerActiveChange }: ConfigOptionsPanelProps) {
   const [savingId, setSavingId] = useState<string | null>(null);
   const pickerActiveRef = useRef(false);
   const onPickerActiveChangeRef = useRef(onPickerActiveChange);
@@ -79,10 +81,10 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
   // 速度档位独立分组置顶（其余类别保持原有展示顺序；比较器对非 speed/同 speed 返回 0）
   groups.sort((a, b) => Number(b.category === 'speed') - Number(a.category === 'speed'));
 
-  const disabled = status !== 'idling';
+  const disabled = Boolean(disabledProp) || status !== 'idling';
 
   const handleSelect = async (opt: SessionConfigOptionData, value: string) => {
-    if (!value || value === opt.currentValue) return;
+    if (disabled || !value || value === opt.currentValue) return;
     // 布尔配置项提交前显式校验（T-CFG8）：仅 true/false 合法，非法值不发请求
     if (opt.type === 'boolean' && value !== 'true' && value !== 'false') return;
     setSavingId(opt.id);

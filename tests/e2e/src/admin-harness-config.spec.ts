@@ -10,15 +10,15 @@ import { ADMIN_WEB_URL, adminGqlRequest, adminLoginViaUI } from './helpers.js';
 
 const HARNESS_CONFIGS_QUERY = `
   query AdminHarnessConfigs {
-    adminHarnessConfigs { harnessType compactCommand updatedAt }
+    adminHarnessConfigs { harnessKey compactCommand updatedAt }
   }
 `;
 
 async function readConfigs(page: Page, token: string): Promise<Record<string, string>> {
   const res = await adminGqlRequest(page, HARNESS_CONFIGS_QUERY, undefined, token);
   const body = await res.json();
-  const configs = (body.data?.adminHarnessConfigs ?? []) as { harnessType: string; compactCommand: string }[];
-  return Object.fromEntries(configs.map((c) => [c.harnessType, c.compactCommand]));
+  const configs = (body.data?.adminHarnessConfigs ?? []) as { harnessKey: string; compactCommand: string }[];
+  return Object.fromEntries(configs.map((c) => [c.harnessKey, c.compactCommand]));
 }
 
 test.describe('Harness 平台配置页', () => {
@@ -41,18 +41,18 @@ test.describe('Harness 平台配置页', () => {
     const configs = await readConfigs(page, token);
     expect(configs).toEqual(
       expect.objectContaining({
-        OPENCODE: expect.any(String),
-        KIMI_CODE: expect.any(String),
-        DEEPSEEK_HARNESS: expect.any(String),
+        opencode: expect.any(String),
+        kimi_code: expect.any(String),
+        deepseek_harness: expect.any(String),
       }),
     );
     for (const command of Object.values(configs)) {
       expect(command.startsWith('/')).toBe(true);
     }
     // 三行输入框回显服务端值（默认 /compact）
-    await expect(opencodeInput).toHaveValue(configs.OPENCODE);
-    await expect(kimiInput).toHaveValue(configs.KIMI_CODE);
-    await expect(dshInput).toHaveValue(configs.DEEPSEEK_HARNESS);
+    await expect(opencodeInput).toHaveValue(configs.opencode);
+    await expect(kimiInput).toHaveValue(configs.kimi_code);
+    await expect(dshInput).toHaveValue(configs.deepseek_harness);
 
     // 非法输入：保存禁用 + 规则提示
     const saveButton = page.getByLabel('保存 OpenCode');
@@ -65,7 +65,7 @@ test.describe('Harness 平台配置页', () => {
     await opencodeInput.fill(nextCommand);
     await expect(saveButton).toBeEnabled();
     await saveButton.click();
-    await expect(page.getByText('OpenCode 压缩指令已保存')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('OpenCode 配置已保存')).toBeVisible({ timeout: 10000 });
 
     await page.reload();
     await expect(page.getByLabel('OpenCode 压缩指令')).toHaveValue(nextCommand, { timeout: 10000 });
@@ -73,6 +73,6 @@ test.describe('Harness 平台配置页', () => {
     // 还原默认值，避免污染其他用例
     await page.getByLabel('OpenCode 压缩指令').fill('/compact');
     await page.getByLabel('保存 OpenCode').click();
-    await expect(page.getByText('OpenCode 压缩指令已保存')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('OpenCode 配置已保存')).toBeVisible({ timeout: 10000 });
   });
 });

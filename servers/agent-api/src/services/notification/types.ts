@@ -56,6 +56,7 @@ export const INTERACTION_WINDOWS_MS: Record<NotificationCategory, number> = {
   SESSION_DISCONNECTED: 5 * 60 * 1000,
   SESSION_REVIEW_REQUESTED: 30 * 60 * 1000,
   AUTOMATION_FAILED: 5 * 60 * 1000,
+  CLI_ATTENTION_REQUEST: 5 * 60 * 1000,
 };
 
 /** 交互类事件（Push urgency=high） */
@@ -66,6 +67,7 @@ export const INTERACTIVE_CATEGORIES: ReadonlySet<NotificationCategory> = new Set
   'WORKFLOW_INTERVENTION',
   'WORKGROUP_INTERVENTION',
   'SESSION_REVIEW_REQUESTED',
+  'CLI_ATTENTION_REQUEST',
 ]);
 
 export const NOTIFICATION_EVENT_TYPES = {

@@ -68,6 +68,11 @@ enum CloudWorkloadVisibility {
   HIDDEN
 }
 
+enum HarnessProtocolMode {
+  ACP
+  PTY_CLI
+}
+
 # 单个参数定义
 type CloudWorkloadParamField {
   key: String! # 参数标识，工作负载内唯一，用于脚本中引用（WORKLOAD_PARAM_<KEY_UPPER>）
@@ -102,6 +107,10 @@ type CloudWorkload {
   # ACP 启动命令与参数（仅 HARNESS 有值）
   acpCommand: String
   acpArgs: [String!]!
+  # 运行形态（HARNESS 缺省 ACP；STANDARD 恒 ACP）
+  protocolMode: HarnessProtocolMode!
+  ptyCliCommand: [String!]!
+  hookEnvName: String
   # 可用性探测命令（仅 HARNESS 有值；空 = 检测 acpCommand 可执行）
   probeCommand: String
   # 可见性（缺省 PUBLIC；存量缺省按 PUBLIC 处理）
@@ -125,6 +134,9 @@ input CreateCloudWorkloadInput {
   displayName: String
   acpCommand: String
   acpArgs: [String!]
+  protocolMode: HarnessProtocolMode
+  ptyCliCommand: [String!]
+  hookEnvName: String
   probeCommand: String
   # 新建时可选种子压缩指令；缺省不写 harnessconfigs（读取侧回退 /compact）
   compactCommand: String
@@ -143,6 +155,9 @@ input UpdateCloudWorkloadInput {
   displayName: String
   acpCommand: String
   acpArgs: [String!]
+  protocolMode: HarnessProtocolMode
+  ptyCliCommand: [String!]
+  hookEnvName: String
   probeCommand: String
   # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）；
   # 缺省/null = 不修改；写入值必须 trim 后 1~64 且以 / 开头（不可用 null 清空）

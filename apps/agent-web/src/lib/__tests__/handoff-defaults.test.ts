@@ -21,6 +21,16 @@ describe('handoff-defaults（T-HOFW5）', () => {
     expect(result.defaultTarget).toBe('claude_code');
   });
 
+  it('过滤 PTY_CLI 条目（仅支持 ACP 目标），缺省 protocolMode 按 ACP 兼容', () => {
+    const result = selectHandoffTargets([
+      { type: 'opencode', available: true },
+      { type: 'aider_cli', available: true, protocolMode: 'PTY_CLI' },
+      { type: 'codex', available: true, protocolMode: 'ACP' },
+    ], 'opencode');
+    expect(result.targets.map((item) => item.type)).toEqual(['opencode', 'codex']);
+    expect(result.defaultTarget).toBe('codex');
+  });
+
   it('没有其它 Harness 可用时回退源 Harness', () => {
     const result = selectHandoffTargets([{ type: 'opencode', available: true }], 'opencode');
 

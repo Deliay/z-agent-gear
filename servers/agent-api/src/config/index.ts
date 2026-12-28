@@ -172,6 +172,42 @@ export const config = {
   ),
   // 操作 RUNNING 超过该时长视为中断（查询时标记 FAILED，默认 30 分钟）
   cloudHostSetupStaleMs: toPositiveInt(process.env.CLOUD_HOST_SETUP_STALE_MS, 1_800_000),
+  // 原生 TUI 双轨（Issue #893）接管/PTY_CLI 可调参数（全部有安全默认值）
+  takeoverCleanupTimeoutMs: toPositiveIntStrict(
+    process.env.TAKEOVER_CLEANUP_TIMEOUT_MS,
+    'TAKEOVER_CLEANUP_TIMEOUT_MS',
+    8000,
+  ),
+  takeoverLeaseTtlSeconds: toPositiveIntStrict(
+    process.env.TAKEOVER_LEASE_TTL_SECONDS,
+    'TAKEOVER_LEASE_TTL_SECONDS',
+    1800,
+  ),
+  takeoverSweepIntervalMs: toPositiveIntStrict(
+    process.env.TAKEOVER_SWEEP_INTERVAL_MS,
+    'TAKEOVER_SWEEP_INTERVAL_MS',
+    30000,
+  ),
+  takeoverSweepBatchSize: toPositiveIntStrict(
+    process.env.TAKEOVER_SWEEP_BATCH_SIZE,
+    'TAKEOVER_SWEEP_BATCH_SIZE',
+    100,
+  ),
+  takeoverPendingStartedTimeoutMs: toPositiveIntStrict(
+    process.env.TAKEOVER_PENDING_STARTED_TIMEOUT_MS,
+    'TAKEOVER_PENDING_STARTED_TIMEOUT_MS',
+    120000,
+  ),
+  takeoverLeaseRenewThrottleMs: toPositiveIntStrict(
+    process.env.TAKEOVER_LEASE_RENEW_THROTTLE_MS,
+    'TAKEOVER_LEASE_RENEW_THROTTLE_MS',
+    60000,
+  ),
+  harnessSpecsSyncTimeoutMs: toPositiveIntStrict(
+    process.env.HARNESS_SPECS_SYNC_TIMEOUT_MS,
+    'HARNESS_SPECS_SYNC_TIMEOUT_MS',
+    60000,
+  ),
   // Issues 联动：首个人类节点自动完成等待上限（默认 24 小时）
   issuesTriggerHumanNodeTimeoutMs: toPositiveInt(
     process.env.ISSUES_TRIGGER_HUMAN_NODE_TIMEOUT_MS,

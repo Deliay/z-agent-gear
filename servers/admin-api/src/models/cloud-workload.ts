@@ -61,6 +61,10 @@ const cloudWorkloadSchema = new mongoose.Schema(
     // ACP 启动命令与参数（仅 harness）
     acpCommand: { type: String, default: null },
     acpArgs: { type: [String], default: [] },
+    // 原生 TUI 双轨（Issue #893）：运行形态与 PTY_CLI 命令模板（仅 harness）
+    protocolMode: { type: String, enum: ['ACP', 'PTY_CLI'], default: 'ACP' },
+    ptyCliCommand: { type: [String], default: [] },
+    hookEnvName: { type: String, default: null },
     // 可用性探测命令（仅 harness；空 = 检测 acpCommand 可执行）
     probeCommand: { type: String, default: null },
     // 可见性：public（默认）/ hidden；存量缺省按 public 处理

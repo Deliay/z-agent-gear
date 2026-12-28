@@ -56,6 +56,11 @@ export const HOME_OVERVIEW = gql`
         keyId
         version
         lastHeartbeatAt
+        ptyAvailable
+        ptyFeatures {
+          tuiAttach
+          ptyCliHook
+        }
         createdAt
         updatedAt
         resourceScopeCapabilities {
@@ -94,6 +99,11 @@ export const HOME_OVERVIEW = gql`
         acpServerType
         runtimeKind
         botId
+        protocolMode
+        terminalTakeoverActive
+        tuiAttachAvailable
+        cliAttentionActive
+        cliAttentionMessage
         status
         title
         workingDirectoryId
@@ -130,6 +140,9 @@ export const HOME_OVERVIEW = gql`
             title
             status
             worktreePath
+            protocolMode
+            cliAttentionActive
+            cliAttentionMessage
           }
         }
       }
@@ -178,6 +191,11 @@ export const HOME_OVERVIEW = gql`
           url
           userCode
           expiresAt
+        }
+        cliAttentionData {
+          sessionId
+          attentionSeq
+          message
         }
         resolution
         resolvedAt

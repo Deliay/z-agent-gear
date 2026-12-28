@@ -180,6 +180,9 @@ export const ADMIN_CLOUD_WORKLOADS = gql`
       displayName
       acpCommand
       acpArgs
+      protocolMode
+      ptyCliCommand
+      hookEnvName
       probeCommand
       visibility
       visibleTenantIds

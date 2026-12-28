@@ -1,16 +1,17 @@
 import { defineConfig } from '@playwright/test';
 
 /**
- * 必须强制串行（workers=1）的 spec 清单（共 20 个）：
+ * 必须强制串行（workers=1）的 spec 清单（共 22 个）：
  * - 全部 12 个 `admin-*.spec.ts`：共用管理员凭据、轮换管理员密码或修改全局后台资源；
  * - `auth-oauth.spec.ts` / `auth-oidc-binding.spec.ts`：绑定固定 mock OIDC/GitHub 端口并修改全局 OAuth 配置；
  * - `cloud-host.spec.ts`：创建/删除全局云电脑规格（`adminCreateCloudSpec`/`adminDeleteCloudSpec`）；
  * - `model-config-sync.spec.ts` / `settings-llm.spec.ts`：修改全局模型供应商与系统模型；
  * - `observability.spec.ts`：改写管理员密码并检索共享服务日志；
  * - `session-capabilities.spec.ts`：向共享 `models` 集合写入 `scope: 'global'` 记录；
+ * - `session-terminal-takeover.spec.ts` / `session-pty-cli.spec.ts`：修改管理员全局 Harness 配置/工作负载定义（原生 TUI 双轨 L4 黄金路径）；
  * - `settings-cloud-host-upgrade.spec.ts`：改写全局 Redis 键 `agent-gear:latest-version`。
  *
- * 其余所有 `src/*.spec.ts`（53 个）均按随机用户/租户隔离，归入 `isolated` project 并行执行。
+ * 其余所有 `src/*.spec.ts`（43 个）均按随机用户/租户隔离，归入 `isolated` project 并行执行。
  */
 export const SERIAL_SPECS = [
   'admin-auth-oauth.spec.ts',
@@ -31,6 +32,8 @@ export const SERIAL_SPECS = [
   'model-config-sync.spec.ts',
   'observability.spec.ts',
   'session-capabilities.spec.ts',
+  'session-pty-cli.spec.ts',
+  'session-terminal-takeover.spec.ts',
   'settings-cloud-host-upgrade.spec.ts',
   'settings-llm.spec.ts',
 ] as const;

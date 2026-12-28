@@ -247,3 +247,38 @@ describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）'
   });
 
 });
+
+describe('SessionsPanel cliAttentionActive 警示状态', () => {
+  it('桌面端展示需要关注徽标与摘要，圆点切 warning 语义', () => {
+    renderPanel({
+      sessions: [makeSession({
+        id: 'sess-cli',
+        status: 'running',
+        protocolMode: 'PTY_CLI',
+        cliAttentionActive: true,
+        cliAttentionMessage: '需要确认继续部署',
+      })],
+    });
+    const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
+    expect(within(card).getByTestId('session-attention-badge')).toHaveTextContent('需要关注');
+    expect(within(card).getByTestId('session-attention-summary')).toHaveTextContent('需要确认继续部署');
+    expect(card.querySelector('.bg-warning')).not.toBeNull();
+    expect(card.querySelector('a')).toHaveAttribute('href', '/sessions/sess-cli');
+  });
+
+  it('移动端状态徽标文案切「需要关注」', () => {
+    renderPanel({
+      mobile: true,
+      sessions: [makeSession({
+        id: 'sess-cli',
+        status: 'running',
+        protocolMode: 'PTY_CLI',
+        cliAttentionActive: true,
+        cliAttentionMessage: '等待处理',
+      })],
+    });
+    const badge = screen.getByTestId('session-card-status-badge');
+    expect(badge).toHaveTextContent('需要关注');
+    expect(badge).toHaveAttribute('data-status', 'needs_attention');
+  });
+});

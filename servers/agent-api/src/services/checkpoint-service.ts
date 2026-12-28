@@ -3,6 +3,7 @@ import { Session, normalizeSessionRuntimeKind } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { sessionService } from './session.js';
+import { assertSessionChatWritable } from './session-write-guard.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { gatewayProviderAssemblyService } from './gateway-provider-assembly.js';
 import { config } from '../config/index.js';
@@ -150,7 +151,7 @@ export class CheckpointService {
     error: string | null;
   }> {
     const session = await this.requireSession(sessionId, userId);
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
     if (session.status !== 'idling') {
       throw new CheckpointError('session is not idling', 'SESSION_NOT_IDLING');
     }
@@ -293,7 +294,7 @@ export class CheckpointService {
 
   async undo(sessionId: string, preRevertCheckpointId: string, userId: string): Promise<boolean> {
     const session = await this.requireSession(sessionId, userId);
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
     if (session.status !== 'idling') {
       throw new CheckpointError('session is not idling', 'SESSION_NOT_IDLING');
     }

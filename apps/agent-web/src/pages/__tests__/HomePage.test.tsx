@@ -147,3 +147,22 @@ describe('HomePage（场景 B：概览与多租户）', () => {
     expect(navigateMock).toHaveBeenCalledWith('/sessions/sess-1?review=review-1');
   });
 });
+
+describe('HomePage cliAttentionActive 状态灯与摘要', () => {
+  it('终端 CLI 需要关注：状态灯切警示并展示截断摘要', () => {
+    const base = makeHome();
+    const attentionSession = {
+      ...base.sessions[0],
+      id: 'sess-cli',
+      title: '终端 CLI 会话',
+      protocolMode: 'PTY_CLI' as const,
+      cliAttentionActive: true,
+      cliAttentionMessage: 'CLI 等待输入确认',
+    };
+    homeState.data = makeHome({ sessions: [attentionSession] });
+    render(<HomePage />);
+    expect(screen.getByTestId('home-session-attention-dot').className).toContain('bg-warning');
+    expect(screen.getByText('需要关注')).toBeDefined();
+    expect(screen.getByTestId('home-session-attention-message')).toHaveTextContent('CLI 等待输入确认');
+  });
+});
