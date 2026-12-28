@@ -24,6 +24,11 @@ import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
 import { isValidTerminalCancelCommand } from './terminal-payload.js';
+import { withTraceMeta } from '../middleware/trace-meta.js';
+import { ptyRelayService } from './pty-relay.js';
+import { cliHookStatusService } from './cli-hook-status-service.js';
+import { config } from '../config/index.js';
+import crypto from 'node:crypto';
 
 const SESSION_COMMAND_CHANNEL = 'session:command';
 const SESSION_MESSAGE_CHANNEL = 'session:message';
@@ -32,7 +37,28 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-interface SessionCommandPayload {
+
+const NATIVE_TUI_COMMAND_FIELDS: Record<string, { allowed: ReadonlySet<string>; required: readonly string[] }> = {
+  'cli:start': {
+    allowed: new Set(['_meta', 'type', 'requestId', 'sessionId', 'controllerId', 'cwd', 'command', 'hookEnvName', 'resourceScopeId', 'cols', 'rows']),
+    required: ['requestId', 'sessionId', 'controllerId'],
+  },
+  'cli:stop': {
+    allowed: new Set(['_meta', 'type', 'requestId', 'sessionId', 'controllerId', 'ackRequired', 'reason', 'ptyId']),
+    required: ['sessionId'],
+  },
+  'pty:close': {
+    allowed: new Set(['_meta', 'type', 'sessionId', 'controllerId', 'ptyId', 'reason', 'launchMode', 'ackIfMissing']),
+    required: ['sessionId', 'controllerId', 'ptyId'],
+  },
+  'harness:specs:sync': {
+    allowed: new Set(['_meta', 'type', 'requestId', 'controllerId', 'specs']),
+    required: ['requestId', 'controllerId'],
+  },
+};
+const NATIVE_LAUNCH_MODES = new Set(['SHELL', 'TUI_ATTACH', 'PTY_CLI']);
+
+export interface SessionCommandPayload {
   type: string;
   requestId?: string;
   sessionId?: string;
@@ -48,6 +74,17 @@ interface SessionCommandPayload {
   acpSessionId?: string;
   /** 资源进程域：acp:start/resume/fork/rebuild 可选透传（仅非空字符串） */
   resourceScopeId?: string;
+  /** 原生 TUI 双轨：cli:start / pty:close / harness:specs:sync 字段 */
+  ptyId?: string;
+  launchMode?: string;
+  command?: string[];
+  hookEnvName?: string | null;
+  ackIfMissing?: boolean;
+  ackRequired?: boolean;
+  cols?: number;
+  rows?: number;
+  specs?: Array<Record<string, unknown>>;
+  controllerKeyId?: string;
   /** scope:init / scope:release 命令字段（白名单，由 relay 校验 scopeId ObjectId hex） */
   scopeId?: string;
   /** scope:init / scope:release 命令字段（代） */
@@ -155,6 +192,25 @@ export class SessionCommandService {
   // Redis 订阅回调不等待 async handler，stop 与在途 start 并发处理时，
   // acpSessionManager 的 sessions Map 尚未写入，stop 会被误判为离线而吞掉（进程泄漏）。
   private sessionLifecycleChains = new Map<string, Promise<void>>();
+  private pendingAcpSuspend = new Map<string, { sessionId: string; controllerId: string; at: number }>();
+  private pendingCliStart = new Map<string, { sessionId: string; controllerId: string; at: number }>();
+  private pendingHarnessSpecs = new Map<string, { controllerId: string; at: number }>();
+  private pendingCliStop = new Map<string, { controllerId: string; ptyId: string | null; requestId: string; at: number }>();
+
+  private prunePending(): void {
+    const cutoff = Date.now() - 90_000;
+    for (const [key, value] of this.pendingAcpSuspend) if (value.at < cutoff) this.pendingAcpSuspend.delete(key);
+    for (const [key, value] of this.pendingCliStart) if (value.at < cutoff) this.pendingCliStart.delete(key);
+    for (const [key, value] of this.pendingHarnessSpecs) if (value.at < cutoff) this.pendingHarnessSpecs.delete(key);
+    for (const [key, value] of this.pendingCliStop) if (value.at < cutoff) this.pendingCliStop.delete(key);
+  }
+
+  clearPendingForController(controllerId: string): void {
+    for (const [key, value] of this.pendingAcpSuspend) if (value.controllerId === controllerId) this.pendingAcpSuspend.delete(key);
+    for (const [key, value] of this.pendingCliStart) if (value.controllerId === controllerId) this.pendingCliStart.delete(key);
+    for (const [key, value] of this.pendingHarnessSpecs) if (value.controllerId === controllerId) this.pendingHarnessSpecs.delete(key);
+    for (const [key, value] of this.pendingCliStop) if (value.controllerId === controllerId) this.pendingCliStop.delete(key);
+  }
 
   constructor(logger: ObservationLogger = rootLogger.child({ component: 'session-command' })) {
     this.logger = logger;
@@ -163,6 +219,86 @@ export class SessionCommandService {
   start(io: SocketIOServer): void {
     this.io = io;
     this.subscribe();
+  }
+
+  /** 公共命令入口（Redis 订阅与内部测试共用；native-tui 四类命令做严格字段白名单校验，其余命令保持既有透传语义）。 */
+  async handleCommand(command: SessionCommandPayload): Promise<void> {
+    if (!command || typeof command !== 'object' || typeof command.type !== 'string' || command.type.trim() === '') {
+      this.logger.warn({ op: 'handleCommand', reason: 'invalid_command' }, 'invalid session command ignored');
+      return;
+    }
+    const whitelist = NATIVE_TUI_COMMAND_FIELDS[command.type];
+    if (!whitelist) {
+      // 既有非 native 命令（acp:* / git:* / fs:* 等）对未知额外字段保持“忽略不转发”语义
+      await this.dispatchCommand(command);
+      return;
+    }
+    const record: Record<string, unknown> = { ...command };
+    const reject = (key: string, reason: string): void => {
+      this.logger.warn({ op: 'handleCommand', type: command.type, key, reason }, 'invalid session command field ignored');
+    };
+    for (const key of Object.keys(record)) {
+      if (!whitelist.allowed.has(key)) {
+        reject(key, 'unexpected_field');
+        return;
+      }
+    }
+    const stringKeys = ['requestId', 'sessionId', 'controllerId', 'ptyId', 'reason', 'launchMode', 'cwd', 'externalSessionId', 'resourceScopeId'] as const;
+    for (const key of stringKeys) {
+      const value = record[key];
+      if (value !== undefined && typeof value !== 'string') {
+        reject(key, 'invalid_field_type');
+        return;
+      }
+    }
+    for (const key of whitelist.required) {
+      if (typeof record[key] !== 'string' || String(record[key]).trim() === '') {
+        reject(key, 'missing_required_field');
+        return;
+      }
+    }
+    if (record.hookEnvName !== undefined && record.hookEnvName !== null && typeof record.hookEnvName !== 'string') {
+      reject('hookEnvName', 'invalid_field_type');
+      return;
+    }
+    for (const key of ['ackRequired', 'ackIfMissing'] as const) {
+      const value = record[key];
+      if (value !== undefined && typeof value !== 'boolean') {
+        reject(key, 'invalid_field_type');
+        return;
+      }
+    }
+    for (const key of ['cols', 'rows'] as const) {
+      const value = record[key];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value <= 0)) {
+        reject(key, 'invalid_dimension');
+        return;
+      }
+    }
+    if (record.launchMode !== undefined && !NATIVE_LAUNCH_MODES.has(String(record.launchMode))) {
+      reject('launchMode', 'invalid_launch_mode');
+      return;
+    }
+    if (command.command !== undefined && (!Array.isArray(command.command) || !command.command.every((item) => typeof item === 'string' && item.trim() !== ''))) {
+      reject('command', 'invalid_field_type');
+      return;
+    }
+    if (record.specs !== undefined) {
+      const specs = record.specs;
+      if (!Array.isArray(specs) || !specs.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))) {
+        reject('specs', 'invalid_specs_item');
+        return;
+      }
+    }
+    if (command.type === 'cli:start' && (!Array.isArray(record.command) || record.command.length === 0)) {
+      reject('command', 'missing_required_field');
+      return;
+    }
+    if (command.type === 'harness:specs:sync' && !Array.isArray(record.specs)) {
+      reject('specs', 'missing_required_field');
+      return;
+    }
+    await this.dispatchCommand(command);
   }
 
   private enqueueSessionLifecycle(sessionId: string, task: () => Promise<void>): Promise<void> {
@@ -215,7 +351,7 @@ export class SessionCommandService {
             async () => {
               await runWithLogContext(
                 { sessionId: command.sessionId, controllerId: command.controllerId },
-                () => this.dispatchCommand(command),
+                () => this.handleCommand(command),
               );
             },
             { parent },
@@ -307,7 +443,24 @@ export class SessionCommandService {
     } else if (command.type === 'git:init' && command.requestId && command.controllerId && command.path) {
       await this.handleGitInit(command.requestId, command.controllerId, command.path);
     } else if (command.type === 'acp:cache:invalidate' && command.controllerId) {
-      acpCapabilityDetector.invalidateCache(command.controllerId);
+      await acpCapabilityDetector.invalidateCache(command.controllerId);
+    } else if (command.type === 'acp:suspend' && command.requestId && command.sessionId) {
+      await this.handleAcpSuspend(command.requestId, command.sessionId);
+    } else if (command.type === 'cli:start' && command.requestId && command.sessionId && command.controllerId) {
+      await this.handleCliStart(command as never);
+    } else if (command.type === 'cli:stop' && command.sessionId) {
+      await this.handleCliStop(command as never);
+    } else if (command.type === 'harness:specs:sync' && command.requestId && command.controllerId) {
+      await this.handleHarnessSpecsSync(command.requestId, command.controllerId, command.specs ?? []);
+    } else if (command.type === 'pty:close' && command.sessionId && command.controllerId && command.ptyId) {
+      ptyRelayService.handleServerClose({
+        sessionId: command.sessionId,
+        controllerId: command.controllerId,
+        ptyId: command.ptyId,
+        reason: command.reason,
+        launchMode: command.launchMode,
+        ackIfMissing: command.ackIfMissing === true,
+      });
     } else if (command.type === 'acp:capability:query' && command.requestId && command.controllerId) {
       await this.handleAcpCapabilityQuery(command.requestId, command.controllerId);
     } else if (command.type === 'acp:list-sessions' && command.requestId && command.controllerId && command.cwd) {
@@ -776,6 +929,327 @@ export class SessionCommandService {
     const result = await acpSessionManager.cancelGeneration(sessionId);
     if (!result) {
       this.logger.error({ sessionId, op: 'acp:cancel' }, 'ACP cancel failed: session not found in active sessions');
+    }
+  }
+
+
+  private async controllerSocket(controllerId: string): Promise<{ socket: import('socket.io').Socket; controller: Record<string, unknown> } | null> {
+    if (!this.io) return null;
+    const controller = (await Controller.findById(controllerId).lean()) as Record<string, unknown> | null;
+    if (!controller) return null;
+    const keyId = controller.keyId instanceof Object ? String(controller.keyId) : String(controller.keyId ?? '');
+    if (!keyId) return null;
+    const socketId = await sessionService.getSocketId(keyId);
+    if (!socketId) return null;
+    const socket = this.io.sockets.sockets.get(socketId);
+    if (!socket) return null;
+    return { socket, controller };
+  }
+
+  private async handleAcpSuspend(requestId: string, sessionId: string): Promise<void> {
+    const session = (await Session.findById(sessionId).select('controllerId').lean()) as
+      | { controllerId?: unknown }
+      | null;
+    const redis = getRedisClient();
+    const writeFailure = async (error: string): Promise<void> => {
+      await redis.set(
+        `acp:suspend:${requestId}`,
+        JSON.stringify({ requestId, sessionId, success: false, error }),
+        'EX',
+        60,
+      );
+    };
+    if (!session?.controllerId) {
+      await writeFailure('Session not found');
+      return;
+    }
+    const resolved = await this.controllerSocket(String(session.controllerId));
+    if (!resolved) {
+      await writeFailure('Controller offline');
+      return;
+    }
+    this.prunePending();
+    this.pendingAcpSuspend.set(requestId, { sessionId, controllerId: String(session.controllerId), at: Date.now() });
+    resolved.socket.emit('acp:suspend', withTraceMeta({ requestId, sessionId }));
+  }
+
+  private async handleCliStart(command: {
+    requestId: string;
+    sessionId: string;
+    controllerId: string;
+    cwd?: string;
+    command?: string[];
+    hookEnvName?: string | null;
+    resourceScopeId?: string;
+    cols?: number;
+    rows?: number;
+  }): Promise<void> {
+    const redis = getRedisClient();
+    const writeFailure = async (error: string): Promise<void> => {
+      await redis.set(
+        `cli:start:${command.requestId}`,
+        JSON.stringify({ requestId: command.requestId, sessionId: command.sessionId, success: false, error }),
+        'EX',
+        60,
+      );
+      await cliHookStatusService.onCliStartFailed({ sessionId: command.sessionId, error }).catch(() => undefined);
+    };
+    const resolved = await this.controllerSocket(command.controllerId);
+    if (!resolved) {
+      await writeFailure('Controller offline');
+      return;
+    }
+    this.prunePending();
+    this.pendingCliStart.set(command.requestId, { sessionId: command.sessionId, controllerId: command.controllerId, at: Date.now() });
+    resolved.socket.emit(
+      'cli:start',
+      withTraceMeta({
+        requestId: command.requestId,
+        sessionId: command.sessionId,
+        cwd: command.cwd ?? '',
+        command: Array.isArray(command.command) ? command.command : [],
+        ...(command.hookEnvName !== undefined ? { hookEnvName: command.hookEnvName } : {}),
+        ...(command.resourceScopeId ? { resourceScopeId: command.resourceScopeId } : {}),
+        ...(typeof command.cols === 'number' ? { cols: command.cols } : {}),
+        ...(typeof command.rows === 'number' ? { rows: command.rows } : {}),
+      }),
+    );
+  }
+
+  private async handleCliStop(command: { sessionId: string; ackRequired?: boolean; reason?: string; controllerId?: string }): Promise<void> {
+    const session = (await Session.findById(command.sessionId).select('controllerId').lean()) as
+      | { controllerId?: unknown }
+      | null;
+    const controllerId = command.controllerId ?? (session?.controllerId ? String(session.controllerId) : '');
+    if (!controllerId) return;
+    const resolved = await this.controllerSocket(controllerId);
+    if (!resolved) return;
+    const active = (await Session.findById(command.sessionId).select('activePtyId').lean()) as
+      | { activePtyId?: unknown }
+      | null;
+    const requestId =
+      nonEmptyString((command as { requestId?: unknown }).requestId) ??
+      `cli_stop_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    this.prunePending();
+    this.pendingCliStop.set(command.sessionId, {
+      controllerId,
+      ptyId: active?.activePtyId ? String(active.activePtyId) : null,
+      requestId,
+      at: Date.now(),
+    });
+    resolved.socket.emit(
+      'cli:stop',
+      withTraceMeta({
+        requestId,
+        sessionId: command.sessionId,
+        ptyId: active?.activePtyId ? String(active.activePtyId) : null,
+        ...(command.ackRequired === true ? { ackRequired: true } : {}),
+        ...(command.reason ? { reason: command.reason } : {}),
+      }),
+    );
+  }
+
+  private async handleHarnessSpecsSync(
+    requestId: string,
+    controllerId: string,
+    specs: Array<Record<string, unknown>>,
+  ): Promise<void> {
+    const redis = getRedisClient();
+    const writeResult = async (payload: Record<string, unknown>): Promise<void> => {
+      await redis.set(
+        `harness:specs:${requestId}`,
+        JSON.stringify(payload),
+        'EX',
+        config.harnessSpecsResultTtlSeconds,
+      );
+    };
+    const resolved = await this.controllerSocket(controllerId);
+    if (!resolved) {
+      await writeResult({ requestId, success: false, count: 0, error: 'Controller unavailable' });
+      return;
+    }
+    if (resolved.controller.type === 'cloud') {
+      await writeResult({ requestId, success: false, count: 0, error: 'Cloud controller not synced via standard channel' });
+      return;
+    }
+    this.prunePending();
+    this.pendingHarnessSpecs.set(requestId, { controllerId, at: Date.now() });
+    const normalizedSpecs = Array.isArray(specs) ? specs : [];
+    resolved.socket.emit(
+      'harness:specs',
+      withTraceMeta({
+        requestId,
+        harnessTypes: normalizedSpecs.map((spec) => String((spec as { key?: unknown }).key ?? '')),
+        specs: normalizedSpecs,
+      }),
+    );
+  }
+
+  async handleAcpSuspendResult(controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+    if (!requestId || !sessionId) return;
+    const pending = this.pendingAcpSuspend.get(requestId);
+    if (
+      !pending ||
+      pending.at < Date.now() - 90_000 ||
+      pending.controllerId !== controllerId ||
+      pending.sessionId !== sessionId
+    ) {
+      this.logger.warn({ controllerId, requestId, sessionId }, 'acp:suspend:result rejected: pending mismatch');
+      return;
+    }
+    this.pendingAcpSuspend.delete(requestId);
+    const success = payload.success === true;
+    const error = typeof payload.error === 'string' ? payload.error.slice(0, 200) : undefined;
+    await getRedisClient().set(
+      `acp:suspend:${requestId}`,
+      JSON.stringify({ requestId, sessionId, success, ...(error ? { error } : {}) }),
+      'EX',
+      60,
+    );
+  }
+
+  async handleCliStartResult(controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+    if (!requestId || !sessionId) return;
+    const pending = this.pendingCliStart.get(requestId);
+    if (
+      !pending ||
+      pending.at < Date.now() - 90_000 ||
+      pending.controllerId !== controllerId ||
+      pending.sessionId !== sessionId
+    ) {
+      this.logger.warn({ controllerId, requestId, sessionId }, 'cli:start:result rejected: pending mismatch');
+      return;
+    }
+    this.pendingCliStart.delete(requestId);
+    const rawSuccess = payload.success === true;
+    let ptyId = typeof payload.ptyId === 'string' ? payload.ptyId : '';
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const ptyIdValid = Boolean(
+      ptyId.startsWith(`${sessionId}:`) &&
+      uuidPattern.test(ptyId.slice(sessionId.length + 1)),
+    );
+    const success = rawSuccess && ptyIdValid;
+    const error =
+      !rawSuccess
+        ? typeof payload.error === 'string' && payload.error
+          ? payload.error.slice(0, 200)
+          : undefined
+        : !ptyIdValid
+          ? 'invalid ptyId'
+          : undefined;
+    if (!ptyIdValid) ptyId = '';
+    const cwd = typeof payload.cwd === 'string' ? payload.cwd : undefined;
+    await getRedisClient().set(
+      `cli:start:${requestId}`,
+      JSON.stringify({
+        requestId,
+        sessionId,
+        success,
+        ...(ptyId ? { ptyId } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(error ? { error } : {}),
+      }),
+      'EX',
+      60,
+    );
+    if (success) {
+      await cliHookStatusService
+        .onCliStartSuccess({ sessionId, ptyId, cwd })
+        .catch((err) => this.logger.warn({ err, sessionId }, 'cli start success convergence failed'));
+    } else {
+      await cliHookStatusService
+        .onCliStartFailed({ sessionId, error: error ?? 'PTY_CLI_START_FAILED' })
+        .catch((err) => this.logger.warn({ err, sessionId }, 'cli start failure convergence failed'));
+    }
+  }
+
+  async handleCliStopped(controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+    if (!sessionId) return;
+    const session = (await Session.findById(sessionId).select('controllerId protocolMode').lean()) as
+      | { controllerId?: unknown; protocolMode?: unknown }
+      | null;
+    const pendingStop = this.pendingCliStop.get(sessionId);
+    if (
+      !pendingStop ||
+      pendingStop.at < Date.now() - 90_000 ||
+      pendingStop.controllerId !== controllerId ||
+      !session ||
+      String(session.controllerId ?? '') !== controllerId ||
+      session.protocolMode !== 'PTY_CLI'
+    ) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pending/controller mismatch');
+      return;
+    }
+    const payloadRequestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+    if (!payloadRequestId || payloadRequestId !== pendingStop.requestId) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: requestId mismatch');
+      return;
+    }
+    const payloadPtyId = typeof payload.ptyId === 'string' && payload.ptyId ? payload.ptyId : null;
+    if (pendingStop.ptyId ? payloadPtyId !== pendingStop.ptyId : payloadPtyId !== null) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pty mismatch/missing');
+      return;
+    }
+    this.pendingCliStop.delete(sessionId);
+    const error = typeof payload.error === 'string' && payload.error ? payload.error.slice(0, 200) : undefined;
+    await cliHookStatusService
+      .onCliStopped({
+        sessionId,
+        expectedPtyId: pendingStop.ptyId,
+        error,
+        exitCode: typeof payload.exitCode === 'number' ? payload.exitCode : null,
+        signal: typeof payload.signal === 'string' ? payload.signal : null,
+      })
+      .catch((err) => this.logger.warn({ err, sessionId }, 'cli stopped convergence failed'));
+  }
+
+  async handleHarnessSpecsResult(controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+    if (!requestId) return;
+    const pending = this.pendingHarnessSpecs.get(requestId);
+    if (
+      !pending ||
+      pending.at < Date.now() - 90_000 ||
+      pending.controllerId !== controllerId
+    ) {
+      this.logger.warn({ controllerId, requestId }, 'harness:specs:result rejected: pending mismatch');
+      return;
+    }
+    this.pendingHarnessSpecs.delete(requestId);
+    if (typeof payload.applied !== 'boolean') {
+      this.logger.warn({ controllerId, requestId }, 'harness:specs:result missing boolean applied; ignored');
+      return;
+    }
+    const applied = payload.applied;
+    const count = typeof payload.count === 'number' && Number.isFinite(payload.count) ? payload.count : 0;
+    const result: Record<string, unknown> = {
+      requestId,
+      success: applied,
+      count,
+    };
+    if (Array.isArray(payload.skipped)) {
+      result.skipped = payload.skipped
+        .filter((entry) => entry && typeof entry === 'object')
+        .map((entry) => ({
+          key: String((entry as { key?: unknown }).key ?? ''),
+          reason: String((entry as { reason?: unknown }).reason ?? ''),
+        }))
+        .slice(0, 100);
+    }
+    if (typeof payload.error === 'string' && payload.error) result.error = payload.error.slice(0, 200);
+    await getRedisClient().set(
+      `harness:specs:${requestId}`,
+      JSON.stringify(result),
+      'EX',
+      config.harnessSpecsResultTtlSeconds,
+    );
+    if (applied === true) {
+      await acpCapabilityDetector.invalidateCache(controllerId).catch(() => undefined);
     }
   }
 

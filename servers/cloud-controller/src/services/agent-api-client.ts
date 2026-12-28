@@ -85,6 +85,30 @@ export class AgentApiClient {
     return this.baseUrl.length > 0;
   }
 
+  /** 云容器 harness:specs:result applied===true 成功后回调 agent-api 失效能力缓存（失败不抛）。 */
+  async notifyHarnessRegistryCacheInvalidate(input: { controllerKeyId: string }): Promise<void> {
+    if (!this.configured) return;
+    if (!input?.controllerKeyId) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    try {
+      await this.fetchImpl(`${this.baseUrl}/internal/harness-registry/cache-invalidate`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ controllerKeyId: input.controllerKeyId }),
+        signal: controller.signal,
+      });
+    } catch {
+      // best-effort，不阻断 ack 路径
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async notifyReady(hostId: string): Promise<void> {
     await this.post(hostId, 'ready');
   }

@@ -1,5 +1,6 @@
 import { checkpointService } from './checkpoint-service.js';
 import { sessionService } from './session.js';
+import { assertSessionChatWritable } from './session-write-guard.js';
 import { normalizeSessionRuntimeKind } from '../models/session.js';
 import { hostedRunner } from './bot/hosted-runner.js';
 
@@ -63,7 +64,7 @@ export class SessionMessageService {
       await this.ensureControllerReadyFn(botId, userId);
     }
 
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
     if (await checkpointService.isRevertInProgress(sessionId)) {
       throw new Error(SESSION_MESSAGE_ERRORS.revertInProgress);
     }

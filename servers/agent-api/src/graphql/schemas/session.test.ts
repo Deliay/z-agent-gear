@@ -961,10 +961,12 @@ describe('交互式 PTY 令牌契约双写守卫（T-PTYSEQ1）', () => {
     const schemaFields = objectFields(parse(sessionTypeDefs), 'SessionPtyToken');
     expect([...schemaFields.keys()].sort()).toEqual([...contractFields.keys()].sort());
     expect([...schemaFields.keys()].sort()).toEqual([
+      'attach',
       'controllerId',
       'cwd',
       'endpoint',
       'expiresAt',
+      'launchMode',
       'ptyId',
       'sessionId',
       'token',

@@ -7,6 +7,9 @@ import {
   CloudControllerUnavailableError,
 } from '../services/cloud-controller-client.js';
 import { HARNESS_KEY_PATTERN } from '../services/workload-visibility.js';
+import { harnessSpecsSyncService } from '../services/harness-specs-sync.js';
+import { Controller } from '../models/controller.js';
+import mongoose from 'mongoose';
 
 const logger = rootLogger.child({ component: 'harness-registry' });
 
@@ -42,6 +45,14 @@ internalHarnessRegistryRouter.post('/refresh', async (req: Request, res: Respons
     }
   }
 
+  // 本地/非云在线控制器同步 + 能力缓存失效（尽力而为，不阻断响应；云不可达仍 503）
+  try {
+    await harnessSpecsSyncService.syncHarnessSpecsToLocalControllers({ timeoutMs: 2000, pollIntervalMs: 200 });
+    await harnessSpecsSyncService.invalidateWarmCapabilities();
+  } catch (err) {
+    logger.warn({ err, harnessKey: rawKey ?? null }, 'local harness sync failed (non-fatal)');
+  }
+
   try {
     const result = await cloudControllerClient.refreshHarnessSpecs(
       typeof rawKey === 'string' ? { harnessKey: rawKey } : {},
@@ -56,4 +67,21 @@ internalHarnessRegistryRouter.post('/refresh', async (req: Request, res: Respons
     logger.warn({ err, harnessKey: rawKey ?? null }, 'harness specs refresh failed');
     res.status(503).json({ error: 'CONTROL_PLANE_UNAVAILABLE' });
   }
+});
+
+internalHarnessRegistryRouter.post('/cache-invalidate', async (req: Request, res: Response) => {
+  if (!authorized(req)) {
+    res.status(401).json({ error: 'UNAUTHORIZED' });
+    return;
+  }
+  const raw = (req.body as { controllerKeyId?: unknown } | undefined)?.controllerKeyId;
+  if (typeof raw !== 'string' || raw.trim().length === 0 || !mongoose.isValidObjectId(raw.trim())) {
+    res.status(400).json({ error: 'INVALID_CONTROLLER_KEY_ID' });
+    return;
+  }
+  const keyId = raw.trim();
+  const controllers = (await Controller.find({ keyId }).select('_id').lean()) as Array<{ _id: unknown }>;
+  const ids = controllers.map((row) => String(row._id));
+  await harnessSpecsSyncService.invalidateWarmCapabilities(ids);
+  res.status(200).json({ ok: true });
 });

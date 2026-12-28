@@ -1,0 +1,177 @@
+{
+  "register": {
+    "withPtyFeatures": {
+      "key": "zag_example_key",
+      "hostname": "devbox",
+      "version": "2.0.0",
+      "ptyAvailable": true,
+      "ptyFeatures": { "tuiAttach": true, "ptyCliHook": true }
+    },
+    "withoutPtyFeatures": {
+      "key": "zag_example_key",
+      "hostname": "devbox",
+      "version": "2.0.0",
+      "ptyAvailable": true
+    }
+  },
+  "acpSuspend": {
+    "command": { "requestId": "req_suspend_1", "sessionId": "session_1" },
+    "result": { "requestId": "req_suspend_1", "sessionId": "session_1", "success": true }
+  },
+  "cliStart": {
+    "command": {
+      "requestId": "req_cli_1",
+      "sessionId": "session_1",
+      "cwd": "/workspace/demo",
+      "command": ["fake-cli", "--cwd=/workspace/demo"],
+      "hookEnvName": "MY_CLI_HOOK",
+      "cols": 120,
+      "rows": 30
+    },
+    "result": {
+      "requestId": "req_cli_1",
+      "sessionId": "session_1",
+      "success": true,
+      "ptyId": "session_1:11111111-1111-4111-8111-111111111111",
+      "cwd": "/workspace/demo"
+    }
+  },
+  "cliStop": {
+    "command": { "requestId": "req_stop_1", "sessionId": "session_1", "ptyId": "session_1:1111", "ackRequired": true },
+    "result": {
+      "requestId": "req_stop_1",
+      "sessionId": "session_1",
+      "ptyId": "session_1:1111",
+      "killed": true,
+      "exitCode": null,
+      "signal": "SIGTERM",
+      "reason": "session_ended"
+    }
+  },
+  "cliHookStatus": {
+    "running": { "sessionId": "session_1", "ptyId": "session_1:1111", "status": "running", "seq": 1 },
+    "idle": { "sessionId": "session_1", "ptyId": "session_1:1111", "status": "idle", "seq": 4 },
+    "needsAttention": {
+      "sessionId": "session_1",
+      "ptyId": "session_1:1111",
+      "status": "needs_attention",
+      "message": "请确认是否继续",
+      "seq": 2
+    }
+  },
+  "sessionTakeover": {
+    "ptyStarted": {
+      "sessionId": "session_1",
+      "ptyId": "session_1:1111",
+      "launchMode": "TUI_ATTACH",
+      "event": "pty_started"
+    },
+    "ptyExit": {
+      "sessionId": "session_1",
+      "ptyId": "session_1:1111",
+      "launchMode": "TUI_ATTACH",
+      "event": "pty_exit",
+      "exitCode": 0,
+      "signal": null,
+      "reason": "cli_exit"
+    },
+    "ptyError": {
+      "sessionId": "session_1",
+      "ptyId": "session_1:1111",
+      "launchMode": "TUI_ATTACH",
+      "event": "pty_error",
+      "code": "COMMAND_INVALID",
+      "message": "COMMAND_INVALID"
+    }
+  },
+  "ptyClose": {
+    "serverCloseCommand": {
+      "type": "pty:close",
+      "sessionId": "session_1",
+      "controllerId": "controller_1",
+      "ptyId": "session_1:1111",
+      "launchMode": "TUI_ATTACH",
+      "reason": "user_close",
+      "ackIfMissing": true
+    },
+    "gearClose": {
+      "ptyId": "session_1:1111",
+      "launchMode": "TUI_ATTACH",
+      "ackIfMissing": true
+    },
+    "missingExit": {
+      "ptyId": "session_1:1111",
+      "launchMode": "TUI_ATTACH",
+      "exitCode": null,
+      "signal": null,
+      "reason": "takeover_cancelled"
+    }
+  },
+  "harnessSpecs": {
+    "acpSpec": {
+      "key": "opencode",
+      "displayName": "OpenCode",
+      "protocolMode": "ACP",
+      "command": "opencode",
+      "args": ["acp"],
+      "probeCommand": "opencode -v",
+      "tuiAttachCommand": ["claude-agent-acp", "--resume={{acpSessionId}}"],
+      "ptyCliCommand": [],
+      "hookEnvName": null
+    },
+    "ptyCliSpec": {
+      "key": "qa_pty_cli",
+      "displayName": "QA PTY CLI",
+      "protocolMode": "PTY_CLI",
+      "command": "",
+      "args": [],
+      "probeCommand": null,
+      "tuiAttachCommand": [],
+      "ptyCliCommand": ["fake-cli", "--cwd={{cwd}}"],
+      "hookEnvName": "MY_CLI_HOOK"
+    },
+    "result": {
+      "requestId": "req_specs_1",
+      "applied": true,
+      "count": 2,
+      "skipped": []
+    },
+    "redisResult": {
+      "requestId": "req_specs_1",
+      "success": true,
+      "count": 2,
+      "skipped": []
+    }
+  },
+  "ptyBind": {
+    "ptyId": "session_1:11111111-1111-4111-8111-111111111111",
+    "sessionId": "session_1",
+    "controllerId": "controller_1",
+    "launchMode": "PTY_CLI",
+    "attach": true,
+    "userId": "user_1",
+    "tenantId": "tenant_1",
+    "socketId": "socket_1",
+    "attachedAt": "2026-12-25T00:00:00.000Z",
+    "updatedAt": "2026-12-25T00:00:00.000Z"
+  },
+  "validation": {
+    "tuiAttach": {
+      "valid": [
+        ["claude-agent-acp", "--resume={{acpSessionId}}", "--cwd={{cwd}}"],
+        ["node", "--eval", "process.exit(0)"]
+      ],
+      "metacharacter": ["sh", "x;y"],
+      "interpreter": ["bash", "-c", "echo hi"],
+      "childInterpreter": ["cmd", "/c", "echo hi"],
+      "unknownPlaceholder": ["node", "{{shell}}"],
+      "malformedPlaceholder": ["node", "{{acpSessionId"],
+      "emptyItem": [""]
+    },
+    "ptyCli": {
+      "valid": [["fake-cli", "--cwd={{cwd}}"]],
+      "unknownPlaceholder": ["fake-cli", "{{acpSessionId}}"],
+      "metacharacter": ["fake-cli", "a|b"]
+    }
+  }
+}

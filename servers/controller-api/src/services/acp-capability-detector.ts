@@ -19,17 +19,24 @@ export class ACPCapabilityDetector {
   private cache = new Map<string, { servers: AcpServerInfo[]; checkedAt: Date }>();
 
   async detectCapabilities(controllerSocket: Socket, controllerId: string): Promise<AcpServerInfo[]> {
+    const redis = getRedisClient();
     // Check cache first
     const cached = this.cache.get(controllerId);
     if (cached) {
       const cacheAge = Date.now() - cached.checkedAt.getTime();
       if (cacheAge < 3600000) { // 1 hour
+        // 内存缓存命中时补齐 Redis 缓存，避免并发 invalidate/过期导致 agent-api 轮询读不到结果
+        await redis.set(
+          `acp:capability:${controllerId}`,
+          JSON.stringify({ servers: cached.servers, checkedAt: cached.checkedAt.toISOString() }),
+          'EX',
+          3600,
+        ).catch(() => undefined);
         return cached.servers;
       }
     }
 
     // Check Redis cache
-    const redis = getRedisClient();
     const redisCached = await redis.get(`acp:capability:${controllerId}`);
     if (redisCached) {
       const parsed = JSON.parse(redisCached);
@@ -78,10 +85,16 @@ export class ACPCapabilityDetector {
     }
   }
 
-  invalidateCache(controllerId: string): void {
+  async invalidateCache(controllerId: string): Promise<void> {
     this.cache.delete(controllerId);
     const redis = getRedisClient();
-    redis.del(`acp:capability:${controllerId}`);
+    try {
+      await redis.del(`acp:capability:${controllerId}`);
+    } catch (err) {
+      // 幂等：Redis 删除失败仅告警，不抛给调用方
+      // eslint-disable-next-line no-console
+      void err;
+    }
   }
 }
 

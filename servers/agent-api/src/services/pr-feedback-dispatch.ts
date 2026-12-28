@@ -39,7 +39,7 @@ export interface DispatchPrFeedbackInput {
 
 export interface PrFeedbackDispatchDeps {
   trackerService?: Pick<typeof githubTrackerService, 'getLatestPullRequestDetailForSession' | 'fetchCheckLogTailForSession'>;
-  sessionService?: Pick<typeof sessionService, 'assertSessionWritable'>;
+  sessionService?: Pick<typeof sessionService, 'assertSessionWritable'> & { assertSessionChatWritable?: typeof sessionService.assertSessionChatWritable };
   queueService?: Pick<typeof sessionQueueService, 'enqueue'>;
   dispatcher?: Pick<typeof sessionQueueDispatcher, 'settleAfterMutation'>;
   steeringService?: Pick<typeof sessionQueueSteeringService, 'steer'>;
@@ -93,7 +93,7 @@ function sessionPathOf(session: Record<string, unknown>): string {
 
 export class PrFeedbackDispatchService {
   private readonly tracker: Pick<typeof githubTrackerService, 'getLatestPullRequestDetailForSession' | 'fetchCheckLogTailForSession'>;
-  private readonly sessions: Pick<typeof sessionService, 'assertSessionWritable'>;
+  private readonly sessions: Pick<typeof sessionService, 'assertSessionWritable'> & { assertSessionChatWritable?: typeof sessionService.assertSessionChatWritable };
   private readonly queue: Pick<typeof sessionQueueService, 'enqueue'>;
   private readonly dispatcher: Pick<typeof sessionQueueDispatcher, 'settleAfterMutation'>;
   private readonly steering: Pick<typeof sessionQueueSteeringService, 'steer'>;
@@ -124,7 +124,7 @@ export class PrFeedbackDispatchService {
     if (session.status === 'ended') throw new GraphQLError('session is ended');
     // ③ 全局/工作区只读 + 会话只读六场景
     assertWorkspaceWritable(getWorkspaceContext());
-    await this.sessions.assertSessionWritable(sessionId, userId);
+    await (this.sessions.assertSessionChatWritable ?? this.sessions.assertSessionWritable).call(this.sessions, sessionId, userId);
 
     // 输入归一/校验
     const repoFullName = validateRepoFullName(input.repoFullName);

@@ -27,4 +27,19 @@ export const config = {
     'GATEWAY_MAX_RESPONSE_BYTES',
     20 * 1024 * 1024,
   ),
+  ptyBindTtlSeconds: toPositiveIntStrict(
+    process.env.PTY_BIND_TTL_SECONDS,
+    'PTY_BIND_TTL_SECONDS',
+    86400,
+  ),
+  harnessSpecsResultTtlSeconds: toPositiveIntStrict(
+    process.env.HARNESS_SPECS_RESULT_TTL_SECONDS,
+    'HARNESS_SPECS_RESULT_TTL_SECONDS',
+    60,
+  ),
+  harnessSpecsSyncTimeoutMs: toPositiveIntStrict(
+    process.env.HARNESS_SPECS_SYNC_TIMEOUT_MS,
+    'HARNESS_SPECS_SYNC_TIMEOUT_MS',
+    60000,
+  ),
 };

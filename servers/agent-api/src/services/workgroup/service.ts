@@ -18,6 +18,7 @@ import {
   WORKSPACE_READ_ONLY_MESSAGE,
 } from '../workspace-context.js';
 import { sessionService } from '../session.js';
+import { assertSessionChatWritable } from '../session-write-guard.js';
 import { workingDirectoryService } from '../working-directory.js';
 import { legacyFindOneWorkingDirectory } from '../working-directory-compat.js';
 import { logger as rootLogger } from '../../observability/logger.js';
@@ -591,6 +592,7 @@ export class WorkgroupService {
           },
         },
       );
+      await assertSessionChatWritable(sessionId, String((session as unknown as { userId?: unknown }).userId ?? ''));
       await sessionService.addMessage(sessionId, {
         direction: 'input',
         type: 'text',
@@ -2121,6 +2123,7 @@ export class WorkgroupService {
 
     // 目标已强校验 idling：直接 addMessage，不下发 acp:cancel（避免多余命令与噪声事件）。
     try {
+      await assertSessionChatWritable(String(member.sessionId), String((session as { userId?: unknown }).userId ?? ''));
       await sessionService.addMessage(String(member.sessionId), {
         direction: 'input',
         type: 'text',
@@ -2331,7 +2334,7 @@ export class WorkgroupService {
         try {
           // 写前统一只读校验（running / idling 两条路径都必须做：idling 会跳过 cancel 的内置校验）
           try {
-            await sessionService.assertSessionWritable(sessionId, userId);
+            await assertSessionChatWritable(sessionId, userId);
           } catch {
             // 普通 Error（session is ended / Session not found）显式转译，避免被 wrap() 吞成 internal error
             throw new WorkgroupError('INVALID_STATE', '会话不可写');
@@ -2339,7 +2342,7 @@ export class WorkgroupService {
 
           // 锁内重读：外部并发（会话页操作 / 消息调度）以最新状态为准
           const fresh = await Session.findById(sessionId)
-            .select('status currentModelId currentModeId')
+            .select('status currentModelId currentModeId userId')
             .lean();
           if (!fresh) {
             throw new WorkgroupError('INVALID_STATE', '成员会话不存在，无法更换模型');
@@ -2502,6 +2505,7 @@ export class WorkgroupService {
             continuePrompt,
           });
           try {
+            await assertSessionChatWritable(sessionId, String((fresh as { userId?: unknown }).userId ?? ''));
             await sessionService.addMessage(sessionId, {
               direction: 'input',
               type: 'text',
@@ -3344,6 +3348,8 @@ async function handleMemberSessionResumed(sessionId: string): Promise<void> {
   );
 
   try {
+    const guardSession = (await Session.findById(sessionId).select('userId').lean()) as { userId?: unknown } | null;
+    await assertSessionChatWritable(sessionId, String(guardSession?.userId ?? ''));
     await sessionService.addMessage(sessionId, {
       direction: 'input',
       type: 'text',

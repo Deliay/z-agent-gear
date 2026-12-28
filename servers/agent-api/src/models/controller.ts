@@ -44,6 +44,16 @@ const controllerSchema = new mongoose.Schema({
   platform: { type: String },
   // 交互式 PTY 终端能力（agent-gear register 上报，controller-api 白名单归一化写入；缺省 false）
   ptyAvailable: { type: Boolean, default: false },
+  ptyFeatures: {
+    type: new mongoose.Schema(
+      {
+        tuiAttach: { type: Boolean, default: false },
+        ptyCliHook: { type: Boolean, default: false },
+      },
+      { _id: false },
+    ),
+    default: () => ({ tuiAttach: false, ptyCliHook: false }),
+  },
   // 资源进程域能力（agent-gear register 上报，controller-api 白名单归一化写入；旧版/缺省 null）
   resourceScopeCapabilities: {
     type: new mongoose.Schema(

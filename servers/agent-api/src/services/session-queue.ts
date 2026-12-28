@@ -14,6 +14,7 @@ import {
   type PromptPartInput,
 } from './prompt-content.js';
 import { sessionService } from './session.js';
+import { assertSessionChatWritable } from './session-write-guard.js';
 import { isBotSessionOwnedBy } from './bot/session-store-context.js';
 
 const logger = rootLogger.child({ component: 'session-queue' });
@@ -163,7 +164,7 @@ export class SessionQueueService {
   /** 写入口统一只读判定（只读六场景 → 逐字 `session is ended`，与 sendSessionMessage 同源） */
   private async assertWritable(sessionId: string, userId: string): Promise<void> {
     await this.assertOwnedSession(sessionId, userId);
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
   }
 
   /** 入队（mode 仅 QUEUE；STEER 走 steerSession 语义化入口） */

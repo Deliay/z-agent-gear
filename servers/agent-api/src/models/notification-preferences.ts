@@ -20,6 +20,7 @@ export const NOTIFICATION_CATEGORIES = [
   'SESSION_DISCONNECTED',
   'SESSION_REVIEW_REQUESTED',
   'AUTOMATION_FAILED',
+  'CLI_ATTENTION_REQUEST',
 ] as const;
 
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];

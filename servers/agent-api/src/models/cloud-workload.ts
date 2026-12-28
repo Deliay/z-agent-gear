@@ -17,6 +17,9 @@ const cloudWorkloadSchema = new mongoose.Schema(
     acpCommand: { type: String, default: null },
     acpArgs: { type: [String], default: [] },
     probeCommand: { type: String, default: null },
+    protocolMode: { type: String, enum: ['ACP', 'PTY_CLI'], default: 'ACP' },
+    ptyCliCommand: { type: [String], default: [] },
+    hookEnvName: { type: String, default: null },
     // 可见性（public/hidden）+ 可见租户名单；存量缺省按 public
     visibility: { type: String, default: 'public' },
     visibleTenantIds: { type: [String], default: [] },

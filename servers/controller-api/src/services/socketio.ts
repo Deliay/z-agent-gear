@@ -32,9 +32,12 @@ import { harnessLoginManager } from './harness-login-manager.js';
 import { mcpRelayService } from './mcp-relay.js';
 import { connectionFields, disconnectFields } from './socket-diagnostics.js';
 import { ptyRelayService } from './pty-relay.js';
+import { sessionCommandService } from './session-command.js';
 import { normalizeResourceScopeCapabilities } from './resource-scope-capabilities.js';
 import { normalizeGatewayCapabilities } from './gateway-capabilities.js';
 import { resourceScopeRelayService } from './resource-scope-relay.js';
+import { normalizePtyFeatures } from './pty-features.js';
+import { cliHookStatusService } from './cli-hook-status-service.js';
 
 const CURRENT_MAJOR_VERSION = '2';
 
@@ -47,6 +50,8 @@ interface RegisterPayload {
   platform?: string;
   /** 交互式 PTY 能力（agent-gear 探测上报；缺省/非 true 归一为 false）。 */
   ptyAvailable?: unknown;
+  /** 细粒度终端能力（tuiAttach / ptyCliHook；白名单归一化）。 */
+  ptyFeatures?: unknown;
   /** 资源进程域能力（不可信载荷，白名单归一化；缺省/非法为 null）。 */
   resourceScopeCapabilities?: unknown;
   /** 端口网关连接级能力（不可信载荷，白名单归一化；缺省/旧版为双 false，仅内存保存）。 */
@@ -261,6 +266,7 @@ export function createSocketIOServer(
             platform: payload.platform,
             // 不可信载荷白名单：严格 === true 才落 true；缺省/字符串/对象一律 false
             ptyAvailable: payload.ptyAvailable === true,
+            ptyFeatures: normalizePtyFeatures(payload.ptyFeatures, payload.ptyAvailable),
             // 资源进程域能力：白名单归一化；缺省/旧版/非法归一 null
             resourceScopeCapabilities: normalizeResourceScopeCapabilities(payload.resourceScopeCapabilities),
             lastIp: socket.handshake.address,
@@ -303,6 +309,18 @@ export function createSocketIOServer(
 
         // 交互式 PTY 定向中继：登记控制器 socket（pty:* 上行按 controllerId 路由）
         ptyRelayService.registerControllerSocket(controller._id.toString(), socket);
+        // 内部控制事件：通知 agent-api 触发本地 Harness 目录同步（云容器不走该通道）
+        try {
+          const published = publish('controller:registered', {
+            controllerId: controller._id.toString(),
+            type: keyType,
+          });
+          if (published && typeof (published as Promise<number>).catch === 'function') {
+            void (published as Promise<number>).catch(() => undefined);
+          }
+        } catch {
+          // ignore
+        }
         // 资源进程域中继：登记控制器 socket（scope:* 下行定向 emit；scope:* 上行按 controllerId 路由）
         resourceScopeRelayService.registerControllerSocket(controller._id.toString(), socket);
         // 端口网关中继：登记控制器 socket 与连接级能力（仅内存保存，断连即清理）
@@ -1194,6 +1212,35 @@ export function createSocketIOServer(
       }
     });
 
+    // 原生 TUI 双轨入站事件（Issue #893）
+    onEvent(socket, 'acp:suspend:result', async (payload: Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleAcpSuspendResult(socket.data.controllerId, payload ?? {});
+    });
+
+    onEvent(socket, 'cli:start:result', async (payload: Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleCliStartResult(socket.data.controllerId, payload ?? {});
+    });
+
+    onEvent(socket, 'cli:stopped', async (payload: Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleCliStopped(socket.data.controllerId, payload ?? {});
+    });
+
+    onEvent(socket, 'cli:hook:status', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await cliHookStatusService.handleStatus(socket.data.controllerId, payload as never);
+    });
+
+    onEvent(socket, 'harness:specs:result', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await sessionCommandService.handleHarnessSpecsResult(socket.data.controllerId, payload ?? {});
+    });
+
     // 交互式 PTY 定向中继（Issue #725）：agent-gear 上行事件按 ptyId 转发到绑定浏览器 socket。
     onEvent(socket, 'pty:started', async (payload: Record<string, unknown>) => {
       if (!authenticated || !socket.data.controllerId) return;
@@ -1249,6 +1296,9 @@ export function createSocketIOServer(
       try {
         // 交互式 PTY：断连即回收（关闭该控制器全部 /pty 绑定连接 + 审计收口）
         ptyRelayService.handleControllerDisconnect(socket.id, socket.data.controllerId);
+        if (socket.data.controllerId) {
+          sessionCommandService.clearPendingForController(socket.data.controllerId);
+        }
         // 资源进程域 socket map 注销（仅当映射仍指向本连接；被接管的旧连接不得删除新连接映射）
         if (socket.data.controllerId) {
           resourceScopeRelayService.unregisterControllerSocket(socket.data.controllerId, socket);

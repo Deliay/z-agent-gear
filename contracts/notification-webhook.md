@@ -99,3 +99,11 @@ User-Agent: zag-notification/1
 1. 先按 `X-ZAG-Delivery` 去重（建议保留 7 天）。
 2. 用共享密钥对**原始请求体字节**计算 HMAC-SHA256 并与 `X-ZAG-Signature-256` 常量时间比较。
 3. 验签通过后再解析 JSON 并信任载荷。
+
+
+## CLI_ATTENTION_REQUEST
+
+- `category` 取值新增 `CLI_ATTENTION_REQUEST`（共 11 值）。
+- `CATEGORY_TITLES.CLI_ATTENTION_REQUEST = '终端 CLI 需要关注'`。
+- 摘要 ≤200 字符，由 `cliAttentionMessage` 剥离控制字符后截断生成，不含终端原文/击键。
+- 深链 `/sessions/<sessionId>`；`data` 仅 `{ sessionId, todoId }`；`eventType = 'todo.created'`。

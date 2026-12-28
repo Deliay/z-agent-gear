@@ -13,14 +13,20 @@ const log = rootLogger.child({ component: 'notification-outbox' });
 
 async function safeEnqueueTodoCreated(
   todo: unknown,
-  context: { sessionId?: string | null; tenantId?: string | null; deepLink?: string },
+  context: {
+    sessionId?: string | null;
+    tenantId?: string | null;
+    workspaceId?: string | null;
+    sessionTitle?: string | null;
+    deepLink?: string;
+  },
 ): Promise<void> {
   try {
     const scope = context.sessionId ? await resolveSessionScope(context.sessionId) : null;
     await notificationEventPublisher.enqueueTodoCreated(todo as never, {
       tenantId: context.tenantId ?? scope?.tenantId ?? null,
-      workspaceId: scope?.workspaceId ?? null,
-      sessionTitle: scope?.title ?? null,
+      workspaceId: context.workspaceId ?? scope?.workspaceId ?? null,
+      sessionTitle: context.sessionTitle ?? scope?.title ?? null,
       ...(context.deepLink ? { deepLink: context.deepLink } : {}),
     });
   } catch (err) {
@@ -266,6 +272,89 @@ export class TodoService {
       created: !result.lastErrorObject?.updatedExisting,
     };
   }
+
+
+  private sanitizeCliAttentionMessage(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    return raw
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .trim()
+      .slice(0, 500);
+  }
+
+  /** 轨道 B：首次 needs_attention 创建强类型待办（不设 expiresAt；幂等唯一索引）。 */
+  async createCliAttentionTodo(data: {
+    userId: string;
+    sessionId: string;
+    attentionSeq: number;
+    message?: string | null;
+  }): Promise<{ todo: InstanceType<typeof TodoItem>; created: boolean }> {
+    const tenantId = await this.resolveSessionTenantId(data.sessionId);
+    const sessionRow = (await Session.findById(data.sessionId).select('workspaceId title').lean().catch(() => null)) as
+      | { workspaceId?: unknown; title?: unknown }
+      | null;
+    const message = this.sanitizeCliAttentionMessage(data.message);
+    try {
+      const todo = await TodoItem.create({
+        userId: data.userId,
+        ...(tenantId ? { tenantId } : {}),
+        type: 'cli_attention_request',
+        priority: 'urgent',
+        title: '终端 CLI 需要关注',
+        description: message || '终端 CLI 需要关注',
+        isRead: false,
+        cliAttentionData: {
+          sessionId: data.sessionId,
+          attentionSeq: data.attentionSeq,
+          message,
+        },
+      });
+      await safeEnqueueTodoCreated(todo, {
+        sessionId: data.sessionId,
+        tenantId,
+        ...(sessionRow?.workspaceId ? { workspaceId: String(sessionRow.workspaceId) } : {}),
+        ...(sessionRow?.title ? { sessionTitle: String(sessionRow.title) } : {}),
+      });
+      return { todo, created: true };
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        const existing = await TodoItem.findOne({
+          userId: data.userId,
+          type: 'cli_attention_request',
+          'cliAttentionData.sessionId': data.sessionId,
+          'cliAttentionData.attentionSeq': data.attentionSeq,
+        });
+        if (existing) return { todo: existing, created: false };
+      }
+      throw err;
+    }
+  }
+
+  /** 轨道 B：离开关注/会话结束收敛该会话未终结关注待办（仅实际迁移计数）。 */
+  async resolveCliAttentionTodos(filter: {
+    userId?: string;
+    tenantId?: string | null;
+    sessionId: string;
+  }): Promise<number> {
+    const query: Record<string, unknown> = {
+      type: 'cli_attention_request',
+      'cliAttentionData.sessionId': filter.sessionId,
+      resolution: null,
+    };
+    if (filter.userId) query.userId = filter.userId;
+    if (filter.tenantId) query.tenantId = filter.tenantId;
+    const pending = await TodoItem.find(query).select('_id').lean();
+    let resolved = 0;
+    for (const row of pending) {
+      const result = await TodoItem.updateOne(
+        { _id: (row as { _id: unknown })._id, resolution: null },
+        { $set: { resolution: 'accepted', resolvedAt: new Date(), isRead: true } },
+      );
+      resolved += result.modifiedCount ?? 0;
+    }
+    return resolved;
+  }
+
   async getTodoList(userId: string): Promise<InstanceType<typeof TodoItem>[]> {
     return TodoItem.find({ userId })
       .sort({ priority: 1, createdAt: -1 })

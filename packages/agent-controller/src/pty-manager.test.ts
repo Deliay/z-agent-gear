@@ -197,7 +197,7 @@ describe('PtyManager（T-PTYH）', () => {
   });
 
   it('T-PTYH4: 30 分钟无输入 → idle_timeout 退出并回收；有输入重置计时', async () => {
-    const { manager, process, killTree } = createHarness();
+    const { manager, process, killTree } = createHarness({ closeTimeoutMs: 5 * 60 * 1000 });
     await manager.probeAvailability();
     const sink = createSink();
     await manager.open(OPEN, sink);
@@ -211,6 +211,9 @@ describe('PtyManager（T-PTYH）', () => {
     vi.advanceTimersByTime(29 * 60 * 1000);
     expect(sink.exit).not.toHaveBeenCalled();
     vi.advanceTimersByTime(2 * 60 * 1000);
+    process.emitExit(0, 'SIGTERM');
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(sink.exit).toHaveBeenCalledWith(
       expect.objectContaining({ ptyId: OPEN.ptyId, reason: 'idle_timeout' }),
@@ -238,20 +241,27 @@ describe('PtyManager（T-PTYH）', () => {
   });
 
   it('T-PTYH7: close/closeAll 统一进程树回收并上报 exit', async () => {
-    const { manager, process, killTree } = createHarness();
+    const { manager, process, module, killTree } = createHarness();
     await manager.probeAvailability();
     const sink = createSink();
     await manager.open(OPEN, sink);
 
-    manager.close(OPEN.ptyId);
+    const closing = manager.close(OPEN.ptyId);
     expect(killTree).toHaveBeenCalledWith(process.pid);
+    expect(sink.exit).not.toHaveBeenCalled();
+    process.emitExit(0, 'SIGTERM');
+    await expect(closing).resolves.toBe(true);
     expect(sink.exit).toHaveBeenCalledWith(
-      expect.objectContaining({ ptyId: OPEN.ptyId, exitCode: null, signal: null }),
+      expect.objectContaining({ ptyId: OPEN.ptyId, exitCode: 0, signal: 'SIGTERM' }),
     );
 
     const sink2 = createSink();
+    const process2 = createFakePty(1001);
+    vi.mocked(module.spawn).mockReturnValueOnce(process2);
     await manager.open({ ...OPEN, ptyId: 'p2' }, sink2);
-    manager.closeAll('socket_disconnected');
+    const closingAll = manager.closeAll('socket_disconnected');
+    process2.emitExit(0, 'SIGTERM');
+    await closingAll;
     expect(sink2.exit).toHaveBeenCalledWith(
       expect.objectContaining({ ptyId: 'p2', reason: 'socket_disconnected' }),
     );

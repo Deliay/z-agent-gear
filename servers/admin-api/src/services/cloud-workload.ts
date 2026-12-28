@@ -8,6 +8,7 @@ import {
   isBuiltinHarnessKey,
 } from '../models/harness-config.js';
 import { validateCompactCommand, harnessConfigService } from './harness-config.js';
+import { validateCommandTemplate, validateHookEnvName } from './command-template.js';
 import { logger as rootLogger } from '../observability/logger.js';
 
 const logger = rootLogger.child({ component: 'workload-visibility' });
@@ -41,6 +42,9 @@ export interface CloudWorkloadDTO {
   /** ACP 启动命令与参数（仅 HARNESS） */
   acpCommand: string | null;
   acpArgs: string[];
+  protocolMode: 'ACP' | 'PTY_CLI';
+  ptyCliCommand: string[];
+  hookEnvName: string | null;
   probeCommand: string | null;
   /** PUBLIC / HIDDEN */
   visibility: string;
@@ -91,6 +95,9 @@ export interface CreateCloudWorkloadInput {
   displayName?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[] | null;
+  protocolMode?: string | null;
+  ptyCliCommand?: string[] | null;
+  hookEnvName?: string | null;
   probeCommand?: string | null;
   compactCommand?: string | null;
   visibility?: string | null;
@@ -109,6 +116,9 @@ export interface UpdateCloudWorkloadInput {
   displayName?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[] | null;
+  protocolMode?: string | null;
+  ptyCliCommand?: string[] | null;
+  hookEnvName?: string | null;
   probeCommand?: string | null;
   /** 服务层防御性字段（GraphQL 不暴露；更新走 Harness 配置页） */
   compactCommand?: string | null;
@@ -392,6 +402,61 @@ function assertAcpCommand(raw: unknown): string {
   return value;
 }
 
+function normalizeProtocolMode(raw: unknown, fallback: 'ACP' | 'PTY_CLI'): 'ACP' | 'PTY_CLI' {
+  if (raw === undefined || raw === null) return fallback;
+  const value = String(raw).toUpperCase();
+  if (value === 'ACP' || value === 'PTY_CLI') return value;
+  throw new Error('invalid harness protocol mode');
+}
+
+function normalizePtyCliCommand(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error('invalid pty cli command');
+  return raw.map((item) => String(item));
+}
+
+/** 按最终形态校验 Harness 命令/形态字段（创建与更新共用）。 */
+function validateHarnessRuntimeFields(input: {
+  protocolMode: 'ACP' | 'PTY_CLI';
+  acpCommand: string | null;
+  acpArgs: string[];
+  ptyCliCommandRaw: unknown;
+  ptyCliCommandProvided: boolean;
+  hookEnvNameRaw: unknown;
+  hookEnvNameProvided: boolean;
+  currentMode?: 'ACP' | 'PTY_CLI';
+}): { acpCommand: string | null; acpArgs: string[]; ptyCliCommand: string[]; hookEnvName: string | null } {
+  if (input.protocolMode === 'ACP') {
+    const providedPty = normalizePtyCliCommand(input.ptyCliCommandRaw);
+    const providedHook = input.hookEnvNameRaw;
+    if (input.ptyCliCommandProvided && providedPty.length > 0) {
+      throw new Error('pty cli command is not allowed for acp mode');
+    }
+    if (
+      input.hookEnvNameProvided &&
+      providedHook !== undefined &&
+      providedHook !== null &&
+      String(providedHook).trim().length > 0
+    ) {
+      throw new Error('hook env name is only allowed for pty cli mode');
+    }
+    const acpCommand = optionalString(input.acpCommand);
+    if (!acpCommand) throw new Error('acp command is required');
+    if (acpCommand.length > ACP_COMMAND_MAX_LENGTH) throw new Error('invalid acp command');
+    const acpArgs = normalizeAcpArgs(input.acpArgs);
+    return { acpCommand, acpArgs, ptyCliCommand: [], hookEnvName: null };
+  }
+
+  const ptyCliRaw = normalizePtyCliCommand(input.ptyCliCommandRaw);
+  if (ptyCliRaw.length === 0) throw new Error('pty cli command is required');
+  const ptyCliCommand = validateCommandTemplate(ptyCliRaw, 'pty_cli');
+  const hookEnvName = validateHookEnvName(input.hookEnvNameRaw ?? null);
+  const acpCommand = optionalString(input.acpCommand);
+  if (acpCommand && acpCommand.length > ACP_COMMAND_MAX_LENGTH) throw new Error('invalid acp command');
+  const acpArgs = acpCommand ? normalizeAcpArgs(input.acpArgs) : [];
+  return { acpCommand, acpArgs, ptyCliCommand, hookEnvName };
+}
+
 /** 探测命令：可空、≤512。 */
 function normalizeProbeCommand(raw: unknown): string | null {
   const value = optionalString(raw);
@@ -485,7 +550,10 @@ function assertStandardHasNoHarnessConfig(input: CreateCloudWorkloadInput | Upda
     optionalString(input.acpCommand) !== null ||
     optionalString(input.probeCommand) !== null ||
     (Array.isArray(input.acpArgs) && input.acpArgs.length > 0) ||
-    optionalString(input.compactCommand) !== null;
+    optionalString(input.compactCommand) !== null ||
+    (input.protocolMode !== undefined && input.protocolMode !== null) ||
+    (input.ptyCliCommand !== undefined && input.ptyCliCommand !== null) ||
+    (input.hookEnvName !== undefined && input.hookEnvName !== null);
   if (hasHarnessField) {
     throw new Error('harness config is only allowed for harness workload');
   }
@@ -625,6 +693,9 @@ export class CloudWorkloadService {
     let displayName: string | null = null;
     let acpCommand: string | null = null;
     let acpArgs: string[] = [];
+    let protocolMode: 'ACP' | 'PTY_CLI' = 'ACP';
+    let ptyCliCommand: string[] = [];
+    let hookEnvName: string | null = null;
     let probeCommand: string | null = null;
     let compactCommand: string | null = null;
 
@@ -635,8 +706,20 @@ export class CloudWorkloadService {
       const conflict = await CloudWorkload.findOne({ harnessKey }).select('_id').lean();
       if (conflict) throw new Error('harness key already exists');
       displayName = normalizeDisplayName(input.displayName);
-      acpCommand = assertAcpCommand(input.acpCommand);
-      acpArgs = normalizeAcpArgs(input.acpArgs);
+      protocolMode = normalizeProtocolMode(input.protocolMode, 'ACP');
+      const validated = validateHarnessRuntimeFields({
+        protocolMode,
+        acpCommand: input.acpCommand ?? null,
+        acpArgs: input.acpArgs ?? [],
+        ptyCliCommandRaw: input.ptyCliCommand,
+        ptyCliCommandProvided: input.ptyCliCommand !== undefined,
+        hookEnvNameRaw: input.hookEnvName,
+        hookEnvNameProvided: input.hookEnvName !== undefined,
+      });
+      acpCommand = validated.acpCommand;
+      acpArgs = validated.acpArgs;
+      ptyCliCommand = validated.ptyCliCommand;
+      hookEnvName = validated.hookEnvName;
       probeCommand = normalizeProbeCommand(input.probeCommand);
       compactCommand =
         input.compactCommand === undefined || input.compactCommand === null
@@ -660,6 +743,7 @@ export class CloudWorkloadService {
       displayName,
       acpCommand,
       acpArgs,
+      ...(kind === 'harness' ? { protocolMode, ptyCliCommand, hookEnvName } : {}),
       probeCommand,
       visibility,
       visibleTenantIds,
@@ -709,6 +793,14 @@ export class CloudWorkloadService {
       assertStandardHasNoHarnessConfig(input);
     } else {
       assertPresetHarnessCommandImmutable(Boolean(current.isPreset), current, input);
+      if (
+        current.isPreset === true &&
+        input.protocolMode !== undefined &&
+        input.protocolMode !== null &&
+        normalizeProtocolMode(input.protocolMode, 'ACP') !== 'ACP'
+      ) {
+        throw new Error('preset harness protocol mode is immutable');
+      }
     }
 
     const compactCommand =
@@ -743,18 +835,56 @@ export class CloudWorkloadService {
       input.displayName === undefined
         ? optionalString(current.displayName)
         : normalizeDisplayName(input.displayName);
-    const acpCommand =
+    const currentProtocolMode: 'ACP' | 'PTY_CLI' =
+      currentKind === 'harness' && current.isPreset !== true && current.protocolMode === 'PTY_CLI'
+        ? 'PTY_CLI'
+        : 'ACP';
+    const protocolMode =
+      currentKind === 'harness'
+        ? normalizeProtocolMode(input.protocolMode, currentProtocolMode)
+        : 'ACP';
+    let acpCommand: string | null =
       currentKind === 'harness'
         ? input.acpCommand === undefined
           ? optionalString(current.acpCommand)
-          : assertAcpCommand(input.acpCommand)
+          : optionalString(input.acpCommand)
         : null;
-    const acpArgs =
+    let acpArgs: string[] =
       currentKind === 'harness'
         ? input.acpArgs === undefined
           ? (Array.isArray(current.acpArgs) ? (current.acpArgs as unknown[]).map(String) : [])
-          : normalizeAcpArgs(input.acpArgs)
+          : input.acpArgs ?? []
         : [];
+    let ptyCliCommand: string[] = [];
+    let hookEnvName: string | null = null;
+    if (currentKind === 'harness') {
+      const validated = validateHarnessRuntimeFields({
+        protocolMode,
+        acpCommand,
+        acpArgs,
+        ptyCliCommandRaw:
+          input.ptyCliCommand === undefined
+            ? (protocolMode === 'ACP' ? [] : (current.ptyCliCommand ?? []))
+            : input.ptyCliCommand,
+        ptyCliCommandProvided: input.ptyCliCommand !== undefined,
+        hookEnvNameRaw:
+          input.hookEnvName === undefined
+            ? (protocolMode === 'ACP' ? null : (current.hookEnvName ?? null))
+            : input.hookEnvName,
+        hookEnvNameProvided: input.hookEnvName !== undefined,
+        currentMode: currentProtocolMode,
+      });
+      acpCommand = validated.acpCommand;
+      acpArgs = validated.acpArgs;
+      ptyCliCommand = validated.ptyCliCommand;
+      hookEnvName = validated.hookEnvName;
+      if (protocolMode === 'PTY_CLI' && currentKey) {
+        const tuiAttach = await harnessConfigService.getTuiAttachCommand(currentKey);
+        if (tuiAttach.length > 0) {
+          throw new Error('tui attach command is not allowed for pty cli mode');
+        }
+      }
+    }
     const probeCommand =
       currentKind === 'harness'
         ? input.probeCommand === undefined
@@ -790,6 +920,7 @@ export class CloudWorkloadService {
           displayName,
           acpCommand,
           acpArgs,
+          ...(currentKind === 'harness' ? { protocolMode, ptyCliCommand, hookEnvName } : {}),
           probeCommand,
           visibility,
           visibleTenantIds,
@@ -891,6 +1022,18 @@ export class CloudWorkloadService {
       acpArgs: Array.isArray(doc.acpArgs)
         ? (doc.acpArgs as unknown[]).map(String).filter(Boolean)
         : [],
+      protocolMode: doc.workloadKind === 'harness' && doc.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP',
+      ptyCliCommand:
+        doc.workloadKind === 'harness' && doc.protocolMode === 'PTY_CLI' && Array.isArray(doc.ptyCliCommand)
+          ? (doc.ptyCliCommand as unknown[]).map(String)
+          : [],
+      hookEnvName:
+        doc.workloadKind === 'harness' &&
+        doc.protocolMode === 'PTY_CLI' &&
+        typeof doc.hookEnvName === 'string' &&
+        doc.hookEnvName.trim().length > 0
+          ? doc.hookEnvName
+          : null,
       probeCommand:
         typeof doc.probeCommand === 'string' && doc.probeCommand.trim().length > 0
           ? doc.probeCommand

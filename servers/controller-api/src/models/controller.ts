@@ -8,6 +8,11 @@ const resourceScopeCapabilitiesSchema = new mongoose.Schema({
   platform: { type: String, default: null },
 }, { _id: false });
 
+const ptyFeaturesSchema = new mongoose.Schema({
+  tuiAttach: { type: Boolean, default: false },
+  ptyCliHook: { type: Boolean, default: false },
+}, { _id: false });
+
 const controllerSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
@@ -23,6 +28,7 @@ const controllerSchema = new mongoose.Schema({
   platform: { type: String },
   // 交互式 PTY 终端能力（agent-gear register 上报，白名单归一化写入；缺省 false）
   ptyAvailable: { type: Boolean, default: false },
+  ptyFeatures: { type: ptyFeaturesSchema, default: () => ({ tuiAttach: false, ptyCliHook: false }) },
   // 资源进程域能力（agent-gear register 上报，白名单归一化写入；旧版/非法为 null）
   resourceScopeCapabilities: { type: resourceScopeCapabilitiesSchema, default: null },
   lastHeartbeatAt: { type: Date },
