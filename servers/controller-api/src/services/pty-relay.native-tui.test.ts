@@ -141,7 +141,7 @@ describe('pty-relay 原生 TUI 返工修复', () => {
   });
 
   it('handleControllerOffline 对无 binding PTY_CLI 会话调用 onControllerOffline 收敛', async () => {
-    h.session.find = vi.fn(() => ({ select: () => ({ lean: async () => [{ activePtyId: 's1:p1' }] }) })) as never;
+    (h.session as Record<string, unknown>).find = vi.fn(() => ({ select: () => ({ lean: async () => [{ activePtyId: 's1:p1' }] }) }));
     const { relay } = makeRelay();
     await relay.handleControllerOffline('ctrl-1');
     expect(h.onTerminated).toBeDefined();

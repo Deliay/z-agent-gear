@@ -14,7 +14,6 @@ vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
 vi.mock('./harness-runtime.js', () => ({ getTuiAttachCommand: h.getTui, getHarnessRuntimeDefinition: vi.fn(async () => null) }));
 vi.mock('./resource-scope/session-gate.js', () => ({ resolveSessionScopeForPty: vi.fn(async () => ({})) }));
-vi.mock('./session.js', () => ({ sessionService: { assertSessionWritable: vi.fn(async () => undefined), resumeForTakeover: vi.fn(async () => ({ success: true, status: 'connecting' })), addMessage: vi.fn(async () => ({})), mapSession: vi.fn((s: Record<string, unknown>) => ({ id: 'sess-1', ...s })) } }));
 
 import { terminalTakeoverService, TAKEOVER_CLEANUP_TIMEOUT_ERROR, TAKEOVER_ACTIVE_ERROR } from './terminal-takeover.js';
 import { config } from '../config/index.js';
@@ -39,6 +38,11 @@ function lean(v: unknown) { return { lean: vi.fn(async () => v) }; }
 describe('terminal-takeover 服务（轨道 A）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(sessionService, 'assertSessionWritable').mockResolvedValue(undefined);
+    vi.spyOn(sessionService, 'resumeForTakeover').mockResolvedValue({ success: true, status: 'connecting' });
+    vi.spyOn(sessionService, 'addMessage').mockResolvedValue({} as never);
+    vi.spyOn(sessionService, 'mapSession').mockImplementation((s: Record<string, unknown>) => ({ id: 'sess-1', ...s }));
+    vi.spyOn(sessionService, 'resolveSessionReadOnlyReason').mockResolvedValue(null);
     h.redis.set.mockResolvedValue('OK');
     h.redis.del.mockResolvedValue(1);
     h.redis.get.mockResolvedValue(null);
