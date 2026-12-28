@@ -587,13 +587,16 @@ export class TerminalTakeoverService {
     }
     if (event.event !== 'pty_exit' && event.event !== 'pty_error') return;
     this.events.emit(`confirm:${event.sessionId}`, event);
+    const offline =
+      event.event === 'pty_error' &&
+      (event.code === 'CONTROLLER_OFFLINE' || event.reason === 'controller_disconnected');
     const exitReason =
       event.reason ?? (event.event === 'pty_error' ? event.code ?? 'pty_error' : 'pty_exit');
     await this.release(event.sessionId, {
       ptyId: event.ptyId,
       exitReason: String(exitReason),
-      resume: true,
-      writeNotice: true,
+      resume: !offline,
+      writeNotice: !offline,
     }).catch((err) => {
       logger.warn({ component: 'terminal-takeover', sessionId: event.sessionId, err }, 'takeover event release failed');
     });
@@ -649,7 +652,8 @@ export class TerminalTakeoverService {
     const redis = getRedisClient();
     await redis.del(keyFor(sessionId)).catch(() => undefined);
 
-    const doc = updated.toObject() as unknown as TakeoverSession;
+    const rawDoc = (updated as { toObject?: () => unknown }).toObject;
+    const doc = (typeof rawDoc === 'function' ? rawDoc.call(updated) : updated) as unknown as TakeoverSession;
     let resumed = false;
     let error: string | null = null;
     let success = true;

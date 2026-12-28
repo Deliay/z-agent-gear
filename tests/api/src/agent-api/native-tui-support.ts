@@ -50,6 +50,7 @@ export async function createNativeTuiFakeController(
   if (keyRes.errors?.length) throw new Error(keyRes.errors[0]!.message);
   const rawKey = keyRes.data!.createControllerKey.rawKey;
   const keyId = keyRes.data!.createControllerKey.key.id;
+  createdTracker.controllerKeyIds.push(keyId);
   let ptyFeatures = opts.ptyFeatures === undefined ? { tuiAttach: true, ptyCliHook: true } : opts.ptyFeatures;
   const client = SocketIOClient(CONTROLLER_API_URL, { transports: ['websocket'], reconnection: false, forceNew: true });
   const events: Array<{ name: string; payload: any; at: number }> = [];
@@ -221,6 +222,7 @@ export interface OpenedPtySocket {
 }
 
 export async function openPtySocket(token: string, opts: { waitConnect?: boolean } = {}): Promise<OpenedPtySocket> {
+  createdTracker.redisKeys.add(`pty:token:${token}`);
   const socket = SocketIOClient(`${CONTROLLER_API_URL}/pty`, {
     transports: ['websocket'], reconnection: false, forceNew: true, auth: { token },
   });
@@ -270,6 +272,11 @@ export async function createNativeTuiFakeControllerWithWorkspace(
     token,
   );
   if (ws.errors?.length) { fake.stop(); throw new Error(ws.errors[0]!.message); }
+  trackCleanup(async () => {
+    const db = await mongoDb();
+    if (!db) return;
+    await db.collection('controllerworkspaces').deleteOne({ _id: new mongoose.Types.ObjectId(ws.data!.createWorkspace.id) }).catch(() => undefined);
+  });
   return { ...fake, workspaceId: ws.data!.createWorkspace.id, cwd: ws.data!.createWorkspace.path };
 }
 
@@ -280,6 +287,9 @@ const createdTracker = {
   sessionIds: [] as string[],
   workspaceIds: [] as string[],
   adminTokens: [] as string[],
+  controllerKeyIds: [] as string[],
+  redisKeys: new Set<string>(),
+  cleanupErrors: [] as string[],
 };
 
 export function trackNativeTuiFakeController(fake: NativeTuiFakeController): void {
@@ -296,34 +306,46 @@ export function trackSession(sessionId: string): void {
 }
 
 export async function cleanupNativeTui(): Promise<void> {
-  for (const s of createdTracker.ptySockets.splice(0)) { try { s.close(); } catch {} }
-  for (const fake of createdTracker.fakeControllers.splice(0)) { try { fake.stop(); } catch {} }
-  for (const fn of createdTracker.cleanupFns.splice(0).reverse()) { try { await fn(); } catch {} }
-  const db = await mongoDb().catch(() => null);
+  const errors: string[] = [];
+  for (const s of createdTracker.ptySockets.splice(0)) { try { s.close(); } catch (err) { errors.push(`pty socket: ${String(err)}`); } }
+  for (const fake of createdTracker.fakeControllers.splice(0)) { try { fake.stop(); } catch (err) { errors.push(`fake controller: ${String(err)}`); } }
+  for (const fn of createdTracker.cleanupFns.splice(0).reverse()) { try { await fn(); } catch (err) { errors.push(`cleanup fn: ${String(err)}`); } }
+  const sessionIds = createdTracker.sessionIds.splice(0);
+  const workspaceIds = createdTracker.workspaceIds.splice(0);
+  const keyIds = createdTracker.controllerKeyIds.splice(0);
+  const db = await mongoDb().catch((err) => { errors.push(`mongo: ${String(err)}`); return null; });
   if (db) {
-    for (const id of createdTracker.sessionIds.splice(0)) {
-      try { await db.collection('sessions').deleteOne({ _id: new mongoose.Types.ObjectId(id) }); } catch {}
-      try { await db.collection('acpmessages').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) }); } catch {}
-      try { await db.collection('todoitems').deleteMany({ 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(id) }); } catch {}
+    for (const id of sessionIds) {
+      try {
+        await db.collection('sessions').deleteOne({ _id: new mongoose.Types.ObjectId(id) });
+        await db.collection('acpmessages').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
+        await db.collection('todoitems').deleteMany({ 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(id) });
+        await db.collection('sessionqueuedprompts').deleteMany({ sessionId: new mongoose.Types.ObjectId(id) });
+      } catch (err) { errors.push(`mongo session ${id}: ${String(err)}`); }
     }
-    for (const id of createdTracker.workspaceIds.splice(0)) {
-      try { await db.collection('controllerworkspaces').deleteOne({ _id: new mongoose.Types.ObjectId(id) }); } catch {}
+    for (const id of workspaceIds) {
+      try { await db.collection('controllerworkspaces').deleteOne({ _id: new mongoose.Types.ObjectId(id) }); } catch (err) { errors.push(`workspace ${id}: ${String(err)}`); }
+    }
+    for (const keyId of keyIds) {
+      try {
+        const ctrl = await db.collection('controllers').findOne({ keyId: new mongoose.Types.ObjectId(keyId) });
+        if (ctrl) await db.collection('controllers').deleteOne({ _id: ctrl._id });
+        await db.collection('controllerkeys').deleteOne({ _id: new mongoose.Types.ObjectId(keyId) });
+      } catch (err) { errors.push(`controller ${keyId}: ${String(err)}`); }
     }
   }
-  for (const id of createdTracker.sessionIds) {
-    try { await redis().del(`session:takeover:${id}`); } catch {}
-    try {
+  try {
+    for (const id of sessionIds) {
+      await redis().del(`session:takeover:${id}`);
       const bindKeys = await redis().keys(`pty:bind:${id}:*`);
       for (const key of bindKeys) await redis().del(key);
-      const tokenKeys = await redis().keys('pty:token:*');
-      for (const key of tokenKeys) {
-        try {
-          const raw = await redis().get(key);
-          if (raw && raw.includes(`"sessionId":"${id}"`)) await redis().del(key);
-        } catch {}
-      }
-    } catch {}
-  }
+    }
+    for (const key of createdTracker.redisKeys) {
+      await redis().del(key);
+    }
+    createdTracker.redisKeys.clear();
+  } catch (err) { errors.push(`redis cleanup: ${String(err)}`); }
+  if (errors.length > 0) throw new Error(`cleanupNativeTui failed: ${errors.join('; ')}`);
 }
 
 export async function readRedisJson<T = any>(key: string): Promise<T | null> {

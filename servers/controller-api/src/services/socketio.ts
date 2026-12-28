@@ -1296,6 +1296,9 @@ export function createSocketIOServer(
       try {
         // 交互式 PTY：断连即回收（关闭该控制器全部 /pty 绑定连接 + 审计收口）
         ptyRelayService.handleControllerDisconnect(socket.id, socket.data.controllerId);
+        if (socket.data.controllerId) {
+          sessionCommandService.clearPendingForController(socket.data.controllerId);
+        }
         // 资源进程域 socket map 注销（仅当映射仍指向本连接；被接管的旧连接不得删除新连接映射）
         if (socket.data.controllerId) {
           resourceScopeRelayService.unregisterControllerSocket(socket.data.controllerId, socket);

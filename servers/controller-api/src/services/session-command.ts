@@ -171,9 +171,25 @@ export class SessionCommandService {
   // Redis 订阅回调不等待 async handler，stop 与在途 start 并发处理时，
   // acpSessionManager 的 sessions Map 尚未写入，stop 会被误判为离线而吞掉（进程泄漏）。
   private sessionLifecycleChains = new Map<string, Promise<void>>();
-  private pendingAcpSuspend = new Map<string, { sessionId: string; controllerId: string }>();
-  private pendingCliStart = new Map<string, { sessionId: string; controllerId: string }>();
-  private pendingHarnessSpecs = new Map<string, { controllerId: string }>();
+  private pendingAcpSuspend = new Map<string, { sessionId: string; controllerId: string; at: number }>();
+  private pendingCliStart = new Map<string, { sessionId: string; controllerId: string; at: number }>();
+  private pendingHarnessSpecs = new Map<string, { controllerId: string; at: number }>();
+  private pendingCliStop = new Map<string, { controllerId: string; ptyId: string | null; at: number }>();
+
+  private prunePending(): void {
+    const cutoff = Date.now() - 90_000;
+    for (const [key, value] of this.pendingAcpSuspend) if (value.at < cutoff) this.pendingAcpSuspend.delete(key);
+    for (const [key, value] of this.pendingCliStart) if (value.at < cutoff) this.pendingCliStart.delete(key);
+    for (const [key, value] of this.pendingHarnessSpecs) if (value.at < cutoff) this.pendingHarnessSpecs.delete(key);
+    for (const [key, value] of this.pendingCliStop) if (value.at < cutoff) this.pendingCliStop.delete(key);
+  }
+
+  clearPendingForController(controllerId: string): void {
+    for (const [key, value] of this.pendingAcpSuspend) if (value.controllerId === controllerId) this.pendingAcpSuspend.delete(key);
+    for (const [key, value] of this.pendingCliStart) if (value.controllerId === controllerId) this.pendingCliStart.delete(key);
+    for (const [key, value] of this.pendingHarnessSpecs) if (value.controllerId === controllerId) this.pendingHarnessSpecs.delete(key);
+    for (const [key, value] of this.pendingCliStop) if (value.controllerId === controllerId) this.pendingCliStop.delete(key);
+  }
 
   constructor(logger: ObservationLogger = rootLogger.child({ component: 'session-command' })) {
     this.logger = logger;
@@ -851,7 +867,8 @@ export class SessionCommandService {
       await writeFailure('Controller offline');
       return;
     }
-    this.pendingAcpSuspend.set(requestId, { sessionId, controllerId: String(session.controllerId) });
+    this.prunePending();
+    this.pendingAcpSuspend.set(requestId, { sessionId, controllerId: String(session.controllerId), at: Date.now() });
     resolved.socket.emit('acp:suspend', withTraceMeta({ requestId, sessionId }));
   }
 
@@ -881,7 +898,8 @@ export class SessionCommandService {
       await writeFailure('Controller offline');
       return;
     }
-    this.pendingCliStart.set(command.requestId, { sessionId: command.sessionId, controllerId: command.controllerId });
+    this.prunePending();
+    this.pendingCliStart.set(command.requestId, { sessionId: command.sessionId, controllerId: command.controllerId, at: Date.now() });
     resolved.socket.emit(
       'cli:start',
       withTraceMeta({
@@ -905,6 +923,15 @@ export class SessionCommandService {
     if (!controllerId) return;
     const resolved = await this.controllerSocket(controllerId);
     if (!resolved) return;
+    const active = (await Session.findById(command.sessionId).select('activePtyId').lean()) as
+      | { activePtyId?: unknown }
+      | null;
+    this.prunePending();
+    this.pendingCliStop.set(command.sessionId, {
+      controllerId,
+      ptyId: active?.activePtyId ? String(active.activePtyId) : null,
+      at: Date.now(),
+    });
     resolved.socket.emit(
       'cli:stop',
       withTraceMeta({
@@ -938,7 +965,8 @@ export class SessionCommandService {
       await writeResult({ requestId, success: false, count: 0, error: 'Cloud controller not synced via standard channel' });
       return;
     }
-    this.pendingHarnessSpecs.set(requestId, { controllerId });
+    this.prunePending();
+    this.pendingHarnessSpecs.set(requestId, { controllerId, at: Date.now() });
     const normalizedSpecs = Array.isArray(specs) ? specs : [];
     resolved.socket.emit(
       'harness:specs',
@@ -980,11 +1008,20 @@ export class SessionCommandService {
       return;
     }
     this.pendingCliStart.delete(requestId);
-    const success = payload.success === true;
-    const error = typeof payload.error === 'string' && payload.error ? payload.error.slice(0, 200) : undefined;
-    let ptyId = typeof payload.ptyId === 'string' && payload.ptyId ? payload.ptyId : '';
+    const rawSuccess = payload.success === true;
+    let ptyId = typeof payload.ptyId === 'string' ? payload.ptyId : '';
+    const ptyIdValid = Boolean(ptyId && ptyId.startsWith(`${sessionId}:`));
+    const success = rawSuccess && ptyIdValid;
+    const error =
+      !rawSuccess
+        ? typeof payload.error === 'string' && payload.error
+          ? payload.error.slice(0, 200)
+          : undefined
+        : !ptyIdValid
+          ? 'invalid ptyId'
+          : undefined;
+    if (!ptyIdValid) ptyId = '';
     const cwd = typeof payload.cwd === 'string' ? payload.cwd : undefined;
-    if (success && !ptyId) ptyId = `${sessionId}:${crypto.randomUUID()}`;
     await getRedisClient().set(
       `cli:start:${requestId}`,
       JSON.stringify({
@@ -1015,14 +1052,28 @@ export class SessionCommandService {
     const session = (await Session.findById(sessionId).select('controllerId protocolMode').lean()) as
       | { controllerId?: unknown; protocolMode?: unknown }
       | null;
-    if (!session || String(session.controllerId ?? '') !== controllerId || session.protocolMode !== 'PTY_CLI') {
-      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: controller/session mismatch');
+    const pendingStop = this.pendingCliStop.get(sessionId);
+    if (
+      !pendingStop ||
+      pendingStop.controllerId !== controllerId ||
+      !session ||
+      String(session.controllerId ?? '') !== controllerId ||
+      session.protocolMode !== 'PTY_CLI'
+    ) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pending/controller mismatch');
       return;
     }
+    const payloadPtyId = typeof payload.ptyId === 'string' && payload.ptyId ? payload.ptyId : null;
+    if (payloadPtyId && pendingStop.ptyId && payloadPtyId !== pendingStop.ptyId) {
+      this.logger.warn({ controllerId, sessionId }, 'cli:stopped rejected: pty mismatch');
+      return;
+    }
+    this.pendingCliStop.delete(sessionId);
     const error = typeof payload.error === 'string' && payload.error ? payload.error.slice(0, 200) : undefined;
     await cliHookStatusService
       .onCliStopped({
         sessionId,
+        expectedPtyId: pendingStop.ptyId,
         error,
         exitCode: typeof payload.exitCode === 'number' ? payload.exitCode : null,
         signal: typeof payload.signal === 'string' ? payload.signal : null,

@@ -256,7 +256,10 @@ export class NotificationEventPublisher {
         title: CATEGORY_TITLES[category],
         summary,
         deepLink,
-        data: { sessionId, todoId, interactionId, reviewId: null },
+        data:
+          category === 'CLI_ATTENTION_REQUEST'
+            ? { sessionId, todoId }
+            : { sessionId, todoId, interactionId, reviewId: null },
       });
     } catch (err) {
       log.error({ err }, 'enqueue todo notification failed');

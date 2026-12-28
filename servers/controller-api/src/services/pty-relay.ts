@@ -318,6 +318,24 @@ export class PtyRelay {
         }
       }
     }
+    if (claims.launchMode === 'TUI_ATTACH' && mongoose.connection.readyState === 1) {
+      const session = (await Session.findById(claims.sessionId).lean().catch(() => null)) as
+        | Record<string, unknown>
+        | null;
+      if (
+        !session ||
+        session.terminalTakeoverActive !== true ||
+        String(session.terminalTakeoverPtyId ?? '') !== claims.ptyId ||
+        String(session.controllerId ?? '') !== claims.controllerId
+      ) {
+        socket.data.ptyBindRejected = 'TAKEOVER_NOT_ACTIVE';
+        this.log.warn(
+          { component: 'pty', event: 'token_rejected', reason: 'takeover_not_active' },
+          'pty token rejected',
+        );
+        return false;
+      }
+    }
     socket.data.pty = claims;
     const traceparent = asNonEmptyString(socket.handshake.auth?.traceparent);
     if (traceparent) socket.data.traceparent = traceparent;
@@ -626,7 +644,38 @@ export class PtyRelay {
       this.serverCloseRequests.delete(pendingKey);
     }
     if (!binding || !binding.active || binding.claims.controllerId !== controllerId) {
-      if (pendingClose && Date.now() <= pendingClose.expiresAt && (event === 'pty:exit' || event === 'pty_error')) {
+      if (event === 'pty:exit' || event === 'pty_error') {
+        // PTY_CLI 控制器事件不依赖浏览器 binding：按 ptyId 推导 sessionId 并校验 controllerId 后收敛
+        const sessionIdFromPty = ptyId.includes(':') ? ptyId.slice(0, ptyId.lastIndexOf(':')) : '';
+        if (sessionIdFromPty && mongoose.connection.readyState === 1) {
+          void (async () => {
+            const session = (await Session.findById(sessionIdFromPty)
+              .select('controllerId protocolMode activePtyId')
+              .lean()
+              .catch(() => null)) as Record<string, unknown> | null;
+            if (
+              session &&
+              String(session.controllerId ?? '') === controllerId &&
+              session.protocolMode === 'PTY_CLI'
+            ) {
+              const exitCode = typeof payload?.exitCode === 'number' ? payload.exitCode : null;
+              await cliHookStatusService.onPtyTerminated({
+                sessionId: sessionIdFromPty,
+                ptyId,
+                reason: typeof payload?.reason === 'string' ? payload.reason : null,
+                error:
+                  event === 'pty_error'
+                    ? String(payload?.code ?? 'SPAWN_FAILED')
+                    : exitCode !== null && exitCode !== 0
+                      ? `exit code ${exitCode}`
+                      : null,
+              });
+              await this.redisDel(`${PTY_BIND_PREFIX}${ptyId}`);
+            }
+          })();
+        }
+      }
+      if (pendingClose && this.now() <= pendingClose.expiresAt && (event === 'pty:exit' || event === 'pty_error')) {
         this.serverCloseRequests.delete(pendingKey);
         const takeoverPayload: Record<string, unknown> = {
           sessionId: pendingClose.sessionId,
@@ -818,6 +867,14 @@ export class PtyRelay {
       const controller = this.controllerSocketFor(binding.claims);
       if (controller) {
         if (binding.launchMode === 'TUI_ATTACH') {
+          this.serverCloseRequests.set(
+            this.serverCloseKey(binding.claims.controllerId, binding.claims.ptyId),
+            {
+              sessionId: binding.claims.sessionId,
+              launchMode: 'TUI_ATTACH',
+              expiresAt: this.now() + 30_000,
+            },
+          );
           controller.emit('pty:close', {
             ptyId: binding.claims.ptyId,
             launchMode: 'TUI_ATTACH',

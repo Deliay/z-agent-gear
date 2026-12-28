@@ -36,7 +36,7 @@ describe('API-NTUI1~4 管理端 Harness/Workload 配置与目录', () => {
   });
 
   it('API-NTUI2 upsertHarnessConfig 字段级语义与校验矩阵', async () => {
-    const wl = await createPtyCliHarnessWorkload(adminToken);
+    const wl = await createPtyCliHarnessWorkload(adminToken, { acpCommand: 'qa-acp' });
     cleanupWorkloads.push(wl.cleanup);
     await configureHarnessTuiAttachCommand(adminToken, 'claude_code', ['claude-agent-acp', '--resume={{acpSessionId}}', '--cwd={{cwd}}']);
     let res = await adminGql<any>(CONFIGS, undefined, adminToken);

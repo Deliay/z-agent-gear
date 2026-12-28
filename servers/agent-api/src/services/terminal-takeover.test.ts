@@ -98,6 +98,16 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
     await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'wrong', event: 'pty_exit' });
     expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
-    expect(terminalTakeoverService.releaseForSessionEnd).toBeTypeOf('function');
+  });
+
+  it('controller offline 事件只清理不恢复、不写 Notice', async () => {
+    h.session.findById.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...SESSION, terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
+    await terminalTakeoverService.handleTakeoverEvent({
+      sessionId: 'sess-1', ptyId: 'sess-1:p', event: 'pty_error', code: 'CONTROLLER_OFFLINE',
+    });
+    const { sessionService } = await import('./session.js');
+    expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
+    expect(h.redis.del).toHaveBeenCalledWith('session:takeover:sess-1');
   });
 });

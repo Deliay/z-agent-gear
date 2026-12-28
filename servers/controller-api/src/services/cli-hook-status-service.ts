@@ -245,6 +245,7 @@ export class CliHookStatusService {
 
   async onCliStopped(input: {
     sessionId: string;
+    expectedPtyId?: string | null;
     error?: string | null;
     exitCode?: number | null;
     signal?: string | null;
@@ -254,6 +255,7 @@ export class CliHookStatusService {
         _id: input.sessionId,
         protocolMode: 'PTY_CLI',
         status: { $in: ['connecting', 'creating', 'idling', 'running'] },
+        ...(input.expectedPtyId ? { activePtyId: input.expectedPtyId } : {}),
       },
       {
         $set: {

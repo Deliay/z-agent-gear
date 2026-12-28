@@ -275,6 +275,9 @@ export class HarnessConfigService {
         throw new Error('hook env name is only allowed for pty cli mode');
       }
       effectiveHook = null;
+      if (workloadIsCustom && currentMode === 'PTY_CLI' && !currentAcpCommand) {
+        throw new Error('acp command is required');
+      }
     } else {
       if (effectiveTuiAttach.length > 0) {
         throw new Error('tui attach command is not allowed for pty cli mode');

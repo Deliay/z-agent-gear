@@ -13,14 +13,20 @@ const log = rootLogger.child({ component: 'notification-outbox' });
 
 async function safeEnqueueTodoCreated(
   todo: unknown,
-  context: { sessionId?: string | null; tenantId?: string | null; deepLink?: string },
+  context: {
+    sessionId?: string | null;
+    tenantId?: string | null;
+    workspaceId?: string | null;
+    sessionTitle?: string | null;
+    deepLink?: string;
+  },
 ): Promise<void> {
   try {
     const scope = context.sessionId ? await resolveSessionScope(context.sessionId) : null;
     await notificationEventPublisher.enqueueTodoCreated(todo as never, {
       tenantId: context.tenantId ?? scope?.tenantId ?? null,
-      workspaceId: scope?.workspaceId ?? null,
-      sessionTitle: scope?.title ?? null,
+      workspaceId: context.workspaceId ?? scope?.workspaceId ?? null,
+      sessionTitle: context.sessionTitle ?? scope?.title ?? null,
       ...(context.deepLink ? { deepLink: context.deepLink } : {}),
     });
   } catch (err) {
@@ -284,6 +290,9 @@ export class TodoService {
     message?: string | null;
   }): Promise<{ todo: InstanceType<typeof TodoItem>; created: boolean }> {
     const tenantId = await this.resolveSessionTenantId(data.sessionId);
+    const sessionRow = (await Session.findById(data.sessionId).select('workspaceId title').lean().catch(() => null)) as
+      | { workspaceId?: unknown; title?: unknown }
+      | null;
     const message = this.sanitizeCliAttentionMessage(data.message);
     try {
       const todo = await TodoItem.create({
@@ -300,7 +309,12 @@ export class TodoService {
           message,
         },
       });
-      await safeEnqueueTodoCreated(todo, { sessionId: data.sessionId, tenantId });
+      await safeEnqueueTodoCreated(todo, {
+        sessionId: data.sessionId,
+        tenantId,
+        ...(sessionRow?.workspaceId ? { workspaceId: String(sessionRow.workspaceId) } : {}),
+        ...(sessionRow?.title ? { sessionTitle: String(sessionRow.title) } : {}),
+      });
       return { todo, created: true };
     } catch (err) {
       if ((err as { code?: number }).code === 11000) {
