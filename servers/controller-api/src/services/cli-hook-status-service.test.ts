@@ -3,11 +3,12 @@ const h = vi.hoisted(() => ({
   session: { findById: vi.fn(), findOneAndUpdate: vi.fn(), updateOne: vi.fn() },
   controller: { findById: vi.fn() },
   publish: vi.fn(),
+  warn: vi.fn(),
 }));
 vi.mock('../models/session.js', () => ({ Session: h.session }));
 vi.mock('../models/controller.js', () => ({ Controller: h.controller }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
-vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ warn: vi.fn(), info: vi.fn() }) } }));
+vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ warn: h.warn, info: vi.fn() }) } }));
 import { cliHookStatusService, sanitizeCliAttentionMessage } from './cli-hook-status-service.js';
 
 const baseSession = {
@@ -22,6 +23,19 @@ describe('cli-hook-status-service', () => {
     h.controller.findById.mockReturnValue(lean({ ptyAvailable: true, ptyFeatures: { ptyCliHook: true } }));
     h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'running', cliAttentionActive: true, cliAttentionMessage: '请确认 继续', cliAttentionSeq: 2, statusSeq: 3 }));
   });
+  it('非法/乱序/旧 pty 拒绝仅记录 reason，不输出 token/body 原文', async () => {
+    h.session.findById.mockReturnValue(lean({ ...baseSession, cliAttentionSeq: 5, activePtyId: 's1:p' }));
+    const secret = 'BEARER_SECRET_TOKEN_123';
+    const r = await cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'running', seq: 2, message: secret });
+    expect(r).toEqual({ accepted: false, reason: 'stale_seq' });
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.warn).toHaveBeenCalled();
+    const logged = JSON.stringify(h.warn.mock.calls);
+    expect(logged).toContain('stale_seq');
+    expect(logged).not.toContain(secret);
+    expect(logged).not.toContain('token');
+  });
+
   it('needs_attention 进入：原子写状态/statusSeq/cliAttention* 并发布 entered 边沿', async () => {
     h.session.findById.mockReturnValue(lean(baseSession));
     const res = await cliHookStatusService.handleStatus('c1', { sessionId: 's1', ptyId: 's1:p', status: 'needs_attention', message: '请确认\u0007继续', seq: 2 });
@@ -48,6 +62,13 @@ describe('cli-hook-status-service', () => {
       else h.controller.findById.mockReturnValue(lean({ ptyAvailable: true, ptyFeatures: { ptyCliHook: true } }));
       const r = await cliHookStatusService.handleStatus(cid, { sessionId: 's1', ptyId, status: 'running', seq: 1 });
       expect(r.accepted).toBe(false);
+    }
+    expect(h.warn).toHaveBeenCalled();
+    for (const call of h.warn.mock.calls) {
+      const meta = call[0] as Record<string, unknown>;
+      expect(meta.reason).toEqual(expect.any(String));
+      expect(JSON.stringify(call)).not.toContain('running');
+      expect(JSON.stringify(call)).not.toContain('token');
     }
   });
   it('同态重复只更新最大 seq，不发布事件；message 清洗截断 ≤500', async () => {
