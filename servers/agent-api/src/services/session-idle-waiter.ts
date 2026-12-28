@@ -1,30 +1,23 @@
 import { sessionService, type SessionStatusEvent } from './session.js';
+
 /**
  * 会话空闲等待器（中断自动重试管线的「等会话可用」判据）。
  *
- * 背景（F9/F10/F11）：
- * - `resume` 成功路径发布裸 `idling`（不带 `promptCompleted`），失败路径发布 `ended + error`；
- * - 控制器离线时 `acp:resume` 直接发布 `ended + error='CONTROLLER_OFFLINE'`，不经过 `connecting`；
- * - 我们主动 `close` 也会引起一次 `ended`（无 error），它会晚于/早于 `resume` 到达。
- *
- * 因此判据不能是「看到 ended 就失败」：
- * - `idling` → 以 DB 复核一次后成功；
- * - `ended + error` → 立即失败（控制器离线 / resume 失败）；
- * - `ended`（无 error）且已见过 `connecting`/`running` → 本次重试失败；
- * - `ended`（无 error）且未见过 connecting → 视为 close 引起的噪音，忽略；
- * - `removed` → 失败。
- *
- * pub/sub 至多一次，事件可能丢失：15s DB 心跳兜底（idling→成功，ended/缺失→失败）。
- * 总截止时间由调用方给定（重试管线固定 5 分钟）。
+ * 按 `(sessionId, executionEpoch)` 作用域登记；取消必须立即以 `'cancelled'` settle，
+ * 避免永久挂起占用调度器节点锁；发送前仍由调用方在闸门内复核代次/会话/阶段。
  */
 
 export const SESSION_IDLE_HEARTBEAT_MS = 15_000;
 
+export type SessionIdleWaitResult = 'idle' | 'failed' | 'timeout' | 'cancelled';
+
 interface IdleWaiter {
   sessionId: string;
+  scopeKey: string;
+  executionEpoch: number;
   sawConnecting: boolean;
   settled: boolean;
-  resolve: (value: boolean) => void;
+  resolve: (value: SessionIdleWaitResult) => void;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
   /** 布防时刻与截止时刻（心跳判失败用：临近 deadline 才把 ended 视为失败） */
@@ -32,11 +25,14 @@ interface IdleWaiter {
   deadline: number;
 }
 
-/** 心跳把 ended 判为失败前，至少已接近该截止（避免 close→resume 间隙误判） */
 const HEARTBEAT_ENDED_FAIL_MARGIN_MS = 30_000;
 
 const waiters = new Map<string, IdleWaiter>();
 let unsubscribeStatus: (() => void) | null = null;
+
+function scopeKeyOf(sessionId: string, executionEpoch: number): string {
+  return `${sessionId}:${executionEpoch}`;
+}
 
 function ensureStatusListener(): void {
   if (unsubscribeStatus) return;
@@ -52,75 +48,84 @@ function releaseStatusListenerIfIdle(): void {
   }
 }
 
-function settle(waiter: IdleWaiter, value: boolean): void {
+function settle(waiter: IdleWaiter, result: SessionIdleWaitResult): void {
   if (waiter.settled) return;
   waiter.settled = true;
   if (waiter.timeoutTimer) clearTimeout(waiter.timeoutTimer);
   if (waiter.heartbeatTimer) clearInterval(waiter.heartbeatTimer);
-  if (waiters.get(waiter.sessionId) === waiter) {
-    waiters.delete(waiter.sessionId);
+  if (waiters.get(waiter.scopeKey) === waiter) {
+    waiters.delete(waiter.scopeKey);
   }
-  waiter.resolve(value);
+  waiter.resolve(result);
   releaseStatusListenerIfIdle();
 }
 
 function handleSessionStatus(event: SessionStatusEvent): void {
-  const waiter = waiters.get(event.sessionId);
-  if (!waiter || waiter.settled) return;
+  for (const waiter of [...waiters.values()]) {
+    if (waiter.sessionId !== event.sessionId || waiter.settled) continue;
 
-  if (event.status === 'removed') {
-    settle(waiter, false);
-    return;
-  }
-  if (event.status === 'idling') {
-    // 防「上一轮残留 idling」误判：以 DB 会话状态复核一次
-    void sessionService
-      .getSessionStatusRaw(event.sessionId)
-      .then((status) => {
-        if (status === 'idling') settle(waiter, true);
-      })
-      .catch(() => undefined);
-    return;
-  }
-  if (event.status === 'ended') {
-    if (event.error) {
-      settle(waiter, false);
-      return;
+    if (event.status === 'removed') {
+      settle(waiter, 'failed');
+      continue;
     }
-    if (waiter.sawConnecting) {
-      settle(waiter, false);
+    if (event.status === 'idling') {
+      // 防「上一轮残留 idling」误判：以 DB 会话状态复核一次
+      void sessionService
+        .getSessionStatusRaw(event.sessionId)
+        .then((status) => {
+          if (status === 'idling') settle(waiter, 'idle');
+        })
+        .catch(() => undefined);
+      continue;
     }
-    // close 引起的 ended：忽略
-    return;
-  }
-  if (event.status === 'connecting' || event.status === 'running') {
-    waiter.sawConnecting = true;
+    if (event.status === 'ended') {
+      if (event.error) {
+        settle(waiter, 'failed');
+        continue;
+      }
+      if (waiter.sawConnecting) {
+        settle(waiter, 'failed');
+      }
+      continue;
+    }
+    if (event.status === 'connecting' || event.status === 'running') {
+      waiter.sawConnecting = true;
+    }
   }
 }
 
 /**
  * 布防一个一次性空闲等待器。必须在 `resume` **之前**调用，以覆盖 close 侧 ended 与事件早到。
  */
-export function armSessionIdleWaiter(
-  sessionId: string,
-  timeoutMs: number,
-  options: { heartbeatMs?: number } = {},
-): { promise: Promise<boolean>; cancel: () => void } {
-  // 同会话重复布防：先 settle 旧 waiter（false），避免旧协程永久挂起并泄漏互斥锁
-  const existing = waiters.get(sessionId);
+export function armSessionIdleWaiter(args: {
+  sessionId: string;
+  executionEpoch: number;
+  timeoutMs: number;
+  heartbeatMs?: number;
+}): { promise: Promise<SessionIdleWaitResult>; cancel: () => void } {
+  const { sessionId, timeoutMs } = args;
+  const executionEpoch = Number.isInteger(args.executionEpoch) && args.executionEpoch >= 0
+    ? args.executionEpoch
+    : 0;
+  const scopeKey = scopeKeyOf(sessionId, executionEpoch);
+
+  // 同作用域重复布防：先以 cancelled settle 旧 waiter，避免旧协程永久挂起并泄漏锁
+  const existing = waiters.get(scopeKey);
   if (existing && !existing.settled) {
-    settle(existing, false);
+    settle(existing, 'cancelled');
   }
 
-  let resolveFn!: (value: boolean) => void;
-  const promise = new Promise<boolean>((resolve) => {
+  let resolveFn!: (value: SessionIdleWaitResult) => void;
+  const promise = new Promise<SessionIdleWaitResult>((resolve) => {
     resolveFn = resolve;
   });
 
-  const heartbeatMs = options.heartbeatMs ?? SESSION_IDLE_HEARTBEAT_MS;
+  const heartbeatMs = args.heartbeatMs ?? SESSION_IDLE_HEARTBEAT_MS;
   const now = Date.now();
   const waiter: IdleWaiter = {
     sessionId,
+    scopeKey,
+    executionEpoch,
     sawConnecting: false,
     settled: false,
     resolve: resolveFn,
@@ -130,7 +135,7 @@ export function armSessionIdleWaiter(
     deadline: now + timeoutMs,
   };
 
-  waiter.timeoutTimer = setTimeout(() => settle(waiter, false), timeoutMs);
+  waiter.timeoutTimer = setTimeout(() => settle(waiter, 'timeout'), timeoutMs);
   waiter.timeoutTimer.unref?.();
   waiter.heartbeatTimer = setInterval(() => {
     if (waiter.settled) return;
@@ -138,51 +143,54 @@ export function armSessionIdleWaiter(
       .getSessionStatusRaw(sessionId)
       .then((status) => {
         if (status === 'idling') {
-          settle(waiter, true);
+          settle(waiter, 'idle');
           return;
         }
         if (!status || status === 'removed') {
-          settle(waiter, false);
+          settle(waiter, 'failed');
           return;
         }
         if (status === 'ended' || status === 'disconnected') {
-          // 事件路径：「close 引起的 ended 未见 connecting」忽略；心跳同口径——
-          // 只有已见 connecting/running，或临近 deadline（慢控制器/事件丢失兜底）才判失败，
-          // 避免 close→resume 间隙 DB 仍为 ended 时白耗一次重试预算。
           const nearDeadline = Date.now() >= waiter.deadline - HEARTBEAT_ENDED_FAIL_MARGIN_MS;
-          if (waiter.sawConnecting || nearDeadline) settle(waiter, false);
+          if (waiter.sawConnecting || nearDeadline) settle(waiter, 'failed');
         }
       })
       .catch(() => undefined);
   }, heartbeatMs);
   waiter.heartbeatTimer.unref?.();
 
-  waiters.set(sessionId, waiter);
+  waiters.set(scopeKey, waiter);
   ensureStatusListener();
 
   return {
     promise,
     cancel: () => {
-      if (waiter.settled) return;
-      waiter.settled = true;
-      if (waiter.timeoutTimer) clearTimeout(waiter.timeoutTimer);
-      if (waiter.heartbeatTimer) clearInterval(waiter.heartbeatTimer);
-      if (waiters.get(sessionId) === waiter) {
-        waiters.delete(sessionId);
-      }
-      releaseStatusListenerIfIdle();
+      settle(waiter, 'cancelled');
     },
   };
 }
 
-/** 清理全部等待器（仅测试与进程退出使用） */
+/**
+ * 按作用域取消等待器：不传 executionEpoch 取消该会话全部代次；传则仅取消该代次。
+ * 每个 waiter 均立即以 `'cancelled'` settle。
+ */
+export function cancelSessionIdleWaiters(scope: {
+  sessionId: string;
+  executionEpoch?: number;
+}): void {
+  const { sessionId, executionEpoch } = scope;
+  for (const waiter of [...waiters.values()]) {
+    if (waiter.sessionId !== sessionId) continue;
+    if (executionEpoch !== undefined && waiter.executionEpoch !== executionEpoch) continue;
+    settle(waiter, 'cancelled');
+  }
+}
+
+/** 清理全部等待器（仅测试与进程退出使用）：所有 waiter 以 `'cancelled'` settle */
 export function clearAllSessionIdleWaiters(): void {
   for (const waiter of [...waiters.values()]) {
-    waiter.settled = true;
-    if (waiter.timeoutTimer) clearTimeout(waiter.timeoutTimer);
-    if (waiter.heartbeatTimer) clearInterval(waiter.heartbeatTimer);
+    settle(waiter, 'cancelled');
   }
   waiters.clear();
   releaseStatusListenerIfIdle();
 }
-

@@ -50,6 +50,8 @@ import {
 import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
+import { assertSessionCommandAdmitted, type SessionCommandFence, type SessionCommandFenceDecision } from './workflow/session-command-fence.js';
+import { cancelSessionIdleWaiters } from './session-idle-waiter.js';
 import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
@@ -253,6 +255,34 @@ export interface WorkspaceMatchTarget {
   name?: unknown;
 }
 
+export interface SessionCommandFenceResult {
+  success: boolean;
+  status: string;
+  error?: string;
+  fenced?: boolean;
+}
+
+/** 显式会话命令围栏拒绝错误（内部错误类，不暴露 GraphQL 新错误码） */
+export class SessionCommandFencedError extends Error {
+  readonly reason: string;
+  readonly fenceMode: string;
+
+  constructor(reason: string, fenceMode: string, message = 'session is ended') {
+    super(message);
+    this.name = 'SessionCommandFencedError';
+    this.reason = reason;
+    this.fenceMode = fenceMode;
+  }
+}
+
+const CONTROLLED_STOP_CLOSE_REASONS = new Set([
+  'workflow_node_restart',
+  'workflow_node_done',
+  'workflow_node_rework',
+  'workflow_node_resume',
+  'workflow_transition_rolled_back',
+]);
+
 export class SessionService {
   /** 会话进入 ended 时的回调（由工作流 Orchestrator 注册用于兜底检查，避免循环依赖） */
   private sessionEndedCallback?: (sessionId: string) => void | Promise<void>;
@@ -265,8 +295,8 @@ export class SessionService {
    * 多监听者集合：中断自动重试的空闲等待器按会话订阅，注册即返回注销函数。
    */
   private sessionStatusListeners = new Set<(event: SessionStatusEvent) => void | Promise<void>>();
-  /** resume 按 sessionId 串行（进程内 KeyedMutex；单实例部署约束同 `keyed-mutex.ts`） */
-  private readonly resumeMutex = new KeyedMutex();
+  /** 会话命令按 sessionId 串行（close/resume/addMessage/closeByResourceScope 共用；单实例部署约束） */
+  private readonly sessionCommandMutex = new KeyedMutex();
   /**
    * resume 在途门槛（sessionId → 失效时间戳）。
    *
@@ -1758,14 +1788,80 @@ export class SessionService {
     return true;
   }
 
-  async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }, additionalDirectories?: string[]): Promise<{ success: boolean; status: string; error?: string }> {
-    return this.resumeMutex.runExclusive(id, () =>
-      this.resumeLocked(id, userId, initial, additionalDirectories),
+  private async admitSessionCommand(args: {
+    fence?: SessionCommandFence;
+    action: 'resume' | 'addMessage' | 'close';
+    sessionId: string;
+    session?: Record<string, unknown> | null;
+    trustedWorkflowHook?: boolean;
+  }): Promise<SessionCommandFenceDecision> {
+    const { fence, action, sessionId, session, trustedWorkflowHook } = args;
+    const hasWorkflowBinding =
+      Boolean(session?.workflowInstanceId) && Boolean(session?.workflowNodeId);
+    if (!fence && (trustedWorkflowHook || !hasWorkflowBinding || action === 'close')) {
+      return { allowed: true };
+    }
+    const decision = await assertSessionCommandAdmitted(fence, action, {
+      sessionId,
+      ...(!fence && hasWorkflowBinding
+        ? {
+            workflowBound: {
+              instanceId: session?.workflowInstanceId,
+              nodeId: session?.workflowNodeId,
+            },
+          }
+        : {}),
+    });
+    if (!decision.allowed) {
+      logger.info(
+        {
+          event: 'session-command-fenced',
+          action,
+          sessionId,
+          fenceMode: fence?.mode ?? 'workflow-bound',
+          reason: decision.reason,
+        },
+        'session command rejected by execution fence',
+      );
+    }
+    return decision;
+  }
+
+  private reportStaleFenceBreach(
+    action: string,
+    sessionId: string,
+    fence: SessionCommandFence | undefined,
+    decision: SessionCommandFenceDecision,
+  ): void {
+    logger.error(
+      {
+        event: 'stale-session-command-rejected-fence-broken',
+        action,
+        sessionId,
+        fenceMode: fence?.mode ?? 'workflow-bound',
+        reason: decision.reason,
+        executionEpoch: decision.currentEpoch,
+        nodeId: fence && 'nodeId' in fence ? fence.nodeId : undefined,
+        stage: action,
+      },
+      'fenced session command admitted then became stale before dispatch',
+    );
+  }
+
+  async resume(
+    id: string,
+    userId: string,
+    initial?: { modeId?: string; modelId?: string },
+    additionalDirectories?: string[],
+    options?: { fence?: SessionCommandFence },
+  ): Promise<SessionCommandFenceResult> {
+    return this.sessionCommandMutex.runExclusive(id, () =>
+      this.resumeLocked(id, userId, initial, additionalDirectories, options?.fence),
     );
   }
 
   /**
-   * resume 主体（在 `resumeMutex` 内执行，按 sessionId 串行）。
+   * resume 主体（在 `sessionCommandMutex` 内执行，按 sessionId 串行）。
    *
    * 幂等门槛：`acp:resume` 下发后、controller 回写 `session:status` 前，DB 状态仍是
    * `ended`；此窗口内的重复/并发 resume 不再二次下发（返回同一受理结果）。
@@ -1776,7 +1872,8 @@ export class SessionService {
     userId: string,
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
-  ): Promise<{ success: boolean; status: string; error?: string }> {
+    fence?: SessionCommandFence,
+  ): Promise<SessionCommandFenceResult> {
     const gateExpiry = this.resumingSessions.get(id);
     // 已在途：幂等受理，不重复下发 acp:resume / 不重复 reissue endpoint
     const resumeInFlight = gateExpiry !== undefined && gateExpiry > Date.now();
@@ -1785,6 +1882,34 @@ export class SessionService {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session || !isBotSessionOwnedBy(session, userId)) {
       return { success: false, status: 'ended', error: 'Session not found' };
+    }
+    const sessionRecord = session as unknown as Record<string, unknown>;
+    // 准入先于 clearControlledStop/状态门槛/幂等门槛/任何 publish
+    const admission = await this.admitSessionCommand({
+      fence,
+      action: 'resume',
+      sessionId: id,
+      session: sessionRecord,
+    });
+    if (!admission.allowed) {
+      return {
+        success: false,
+        status: session.status ?? 'ended',
+        error: 'session is ended',
+        ...(fence ? { fenced: true } : {}),
+      };
+    }
+    if (fence?.mode === 'active-retry' && this.isControlledStop(id)) {
+      logger.info(
+        { event: 'session-command-fenced', action: 'resume', sessionId: id, fenceMode: fence.mode, reason: 'controlled_stop' },
+        'session command rejected: session under controlled stop',
+      );
+      return {
+        success: false,
+        status: session.status ?? 'ended',
+        error: 'session is ended',
+        fenced: true,
+      };
     }
     if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' || !session.controllerId) {
       return { success: false, status: session.status, error: 'session is ended' };
@@ -1849,6 +1974,22 @@ export class SessionService {
 
     // 占位先于 publish：并发调用在锁内看到门槛后直接幂等返回
     this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
+    const finalAdmission = await this.admitSessionCommand({
+      fence,
+      action: 'resume',
+      sessionId: id,
+      session: sessionRecord,
+    });
+    if (!finalAdmission.allowed) {
+      this.resumingSessions.delete(id);
+      this.reportStaleFenceBreach('resume', id, fence, finalAdmission);
+      return { success: false, status: 'ended', error: 'session is ended', fenced: true };
+    }
+    if (fence?.mode === 'active-retry' && this.isControlledStop(id)) {
+      this.resumingSessions.delete(id);
+      this.reportStaleFenceBreach('resume', id, fence, { allowed: false, reason: 'controlled_stop' });
+      return { success: false, status: 'ended', error: 'session is ended', fenced: true };
+    }
     try {
       await publish('session:command', {
         type: 'acp:resume',
@@ -1896,10 +2037,45 @@ export class SessionService {
   async close(
     id: string,
     userId: string,
-    opts?: { suppressFallback?: boolean; reason?: string; waitForStopAck?: boolean },
+    opts?: {
+      suppressFallback?: boolean;
+      reason?: string;
+      waitForStopAck?: boolean;
+      markControlledStop?: boolean;
+      fence?: SessionCommandFence;
+    },
+  ): Promise<boolean> {
+    return this.sessionCommandMutex.runExclusive(id, () => this.closeLocked(id, userId, opts));
+  }
+
+  private async closeLocked(
+    id: string,
+    userId: string,
+    opts?: {
+      suppressFallback?: boolean;
+      reason?: string;
+      waitForStopAck?: boolean;
+      markControlledStop?: boolean;
+      fence?: SessionCommandFence;
+    },
   ): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    const admission = await this.admitSessionCommand({
+      fence: opts?.fence,
+      action: 'close',
+      sessionId: id,
+      session: session as unknown as Record<string, unknown>,
+    });
+    if (!admission.allowed) {
+      throw new SessionCommandFencedError(
+        admission.reason ?? 'session_changed',
+        opts?.fence?.mode ?? 'workflow-bound',
+      );
+    }
+    const shouldMarkControlledStop =
+      opts?.markControlledStop === true ||
+      (opts?.reason !== undefined && CONTROLLED_STOP_CLOSE_REASONS.has(opts.reason));
 
     if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
       const wsId = session.workspaceId ? String(session.workspaceId) : '';
@@ -1910,6 +2086,11 @@ export class SessionService {
         );
       const updated = wsId ? await runWithSessionStoreContext(wsId, doClose) : await doClose();
       if (updated) {
+        this.resumingSessions.delete(id);
+        if (shouldMarkControlledStop) {
+          this.markControlledStop(id);
+          cancelSessionIdleWaiters({ sessionId: id });
+        }
         await hostedRunner.publishCancel(id, 'session_closed');
         billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
           logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
@@ -1931,6 +2112,11 @@ export class SessionService {
     if (result) {
       const redis = getRedisClient();
       await redis.del(`session:${id}:status`);
+      this.resumingSessions.delete(id);
+      if (shouldMarkControlledStop) {
+        this.markControlledStop(id);
+        cancelSessionIdleWaiters({ sessionId: id });
+      }
       // 工作流节点会话：MCP endpoint 有效性跟随工作流实例（不因会话关闭而失效）；
       // 普通会话：关闭即撤销 endpoint（token 立即失效）
       if (!session?.workflowInstanceId) {
@@ -1987,6 +2173,22 @@ export class SessionService {
     },
   ): Promise<boolean> {
     const id = String(sessionDoc._id ?? '');
+    if (!id) return false;
+    return this.sessionCommandMutex.runExclusive(id, () =>
+      this.closeByResourceScopeLocked(sessionDoc, opts),
+    );
+  }
+
+  private async closeByResourceScopeLocked(
+    sessionDoc: Record<string, unknown>,
+    opts: {
+      tenantId: string;
+      workspaceId: string | null;
+      reason: string;
+      waitForStopAck?: boolean;
+    },
+  ): Promise<boolean> {
+    const id = String(sessionDoc._id ?? '');
     const scopeId = sessionDoc.resourceScopeId;
     if (!id || !scopeId) return false;
     const wasActive = ['creating', 'connecting', 'running', 'idling'].includes(
@@ -2010,6 +2212,8 @@ export class SessionService {
     if (!updated) {
       return false;
     }
+    this.resumingSessions.delete(id);
+    cancelSessionIdleWaiters({ sessionId: id });
     await redis.del(`session:${id}:status`);
     if (!sessionDoc.workflowInstanceId) {
       await mcpEndpointService.revokeEndpoint(id).catch((err: unknown) => {
@@ -2564,6 +2768,18 @@ export class SessionService {
     sessionId: string,
     message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string },
     sessionStoreContext?: { workspaceId?: string | null; runtimeKind?: string | null },
+    options?: { fence?: SessionCommandFence; trustedWorkflowHook?: boolean },
+  ): Promise<Record<string, unknown>> {
+    return this.sessionCommandMutex.runExclusive(sessionId, () =>
+      this.addMessageLocked(sessionId, message, sessionStoreContext, options),
+    );
+  }
+
+  private async addMessageLocked(
+    sessionId: string,
+    message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string },
+    sessionStoreContext?: { workspaceId?: string | null; runtimeKind?: string | null },
+    options?: { fence?: SessionCommandFence; trustedWorkflowHook?: boolean },
   ): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
@@ -2583,6 +2799,36 @@ export class SessionService {
     } else if (message.queuedPromptId) {
       // 纯文本队列派发：仅携带幂等键（防「addMessage 成功但 deleteOne 前崩溃」重复派发）
       metadata = JSON.stringify({ queuedPromptId: message.queuedPromptId });
+    }
+    const rawSessionQuery = (Session as unknown as { findById?: (id: string) => any }).findById?.(sessionId);
+    const sessionForFence: Record<string, unknown> | null =
+      rawSessionQuery && typeof rawSessionQuery.select === 'function'
+        ? await rawSessionQuery.select('workflowInstanceId workflowNodeId status').lean()
+        : rawSessionQuery && typeof rawSessionQuery.lean === 'function'
+          ? await rawSessionQuery.lean()
+          : null;
+    const admission = await this.admitSessionCommand({
+      fence: options?.fence,
+      action: 'addMessage',
+      sessionId,
+      session: sessionForFence,
+      trustedWorkflowHook: options?.trustedWorkflowHook,
+    });
+    if (!admission.allowed) {
+      if (options?.fence) {
+        throw new SessionCommandFencedError(
+          admission.reason ?? 'session_changed',
+          options.fence.mode,
+        );
+      }
+      throw new Error('session is ended');
+    }
+    if (options?.fence?.mode === 'active-retry' && this.isControlledStop(sessionId)) {
+      logger.info(
+        { event: 'session-command-fenced', action: 'addMessage', sessionId, fenceMode: options.fence.mode, reason: 'controlled_stop' },
+        'session command rejected: session under controlled stop',
+      );
+      throw new SessionCommandFencedError('controlled_stop', options.fence.mode);
     }
     const acpMessage = await AcpMessage.create({
       sessionId,
@@ -2645,6 +2891,32 @@ export class SessionService {
     }
 
     const mappedMessage = this.mapMessage(acpMessage.toObject());
+
+    // 发送前最终准入复核：若在写消息期间代次/绑定发生变化则拒绝并告警围栏击穿
+    const finalAdmission = await this.admitSessionCommand({
+      fence: options?.fence,
+      action: 'addMessage',
+      sessionId,
+      session: sessionForFence,
+      trustedWorkflowHook: options?.trustedWorkflowHook,
+    });
+    if (!finalAdmission.allowed) {
+      this.reportStaleFenceBreach('addMessage', sessionId, options?.fence, finalAdmission);
+      if (options?.fence) {
+        throw new SessionCommandFencedError(
+          finalAdmission.reason ?? 'session_changed',
+          options.fence.mode,
+        );
+      }
+      throw new Error('session is ended');
+    }
+    if (options?.fence?.mode === 'active-retry' && this.isControlledStop(sessionId)) {
+      this.reportStaleFenceBreach('addMessage', sessionId, options.fence, {
+        allowed: false,
+        reason: 'controlled_stop',
+      });
+      throw new SessionCommandFencedError('controlled_stop', options.fence.mode);
+    }
 
     // Publish to Redis for SSE（多片段输入时载荷携带 parts，controller-api 透传 acp:message）
     const redis = getRedisClient();

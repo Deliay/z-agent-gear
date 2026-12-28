@@ -2258,7 +2258,63 @@ describe('WorkflowInstanceService 全局工作区只读守卫（#894 API-WB-26�
       await expect(
         workflowInstanceService.rejectNode('user-1', 'inst-1', 'node-1', 'x'),
       ).rejects.toThrow('global workspace is read-only');
+      await expect(
+        workflowInstanceService.restartNode('user-1', 'inst-1', 'node-1'),
+      ).rejects.toThrow('global workspace is read-only');
     });
     expect(WorkflowInstance.findOne).not.toHaveBeenCalled();
+    expect(Controller.findById).not.toHaveBeenCalled();
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('WorkflowInstanceService.restartNode 阶段二错误冒泡', () => {
+  it('引擎阶段二抛错原样冒泡（不吞成节点成功）', async () => {
+    vi.clearAllMocks();
+    mockControllerStatus('online');
+    const instance = {
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      deletedAt: null,
+      nodes: [
+        {
+          nodeId: 'node-1',
+          nodeKey: 'ai',
+          type: 'AI',
+          name: '执行',
+          stage: '阶段',
+          status: 'RUNNING',
+          dependsOn: [],
+          reworkCount: 0,
+          agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+        },
+      ],
+    };
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
+    vi.mocked(workflowEngine.transition).mockRejectedValueOnce(new Error('节点会话启动失败'));
+
+    await expect(
+      workflowInstanceService.restartNode('user-1', 'inst-1', 'node-1'),
+    ).rejects.toThrow('节点会话启动失败');
+    expect(workflowEngine.transition).toHaveBeenCalledWith('inst-1', 'node-1', 'restart', { agentConfig: undefined });
+  });
+
+  it('不可用实例在读取/能力探测前拒绝且错误文案不变', async () => {
+    vi.clearAllMocks();
+    mockControllerStatus('offline');
+    const instance = {
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      deletedAt: null,
+      nodes: [{ nodeId: 'node-1', nodeKey: 'ai', type: 'AI', name: '执行', stage: '阶段', status: 'RUNNING', dependsOn: [], reworkCount: 0 }],
+    };
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
+    await expect(
+      workflowInstanceService.restartNode('user-1', 'inst-1', 'node-1'),
+    ).rejects.toThrow('工作流实例不可用（控制器离线或已删除），请先接续后再操作');
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
   });
 });

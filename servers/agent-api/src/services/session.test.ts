@@ -19,6 +19,12 @@ vi.mock('../models/session.js', () => ({
   },
 }));
 
+vi.mock('../models/workflow-instance.js', () => ({
+  WorkflowInstance: {
+    findById: vi.fn(),
+  },
+}));
+
 vi.mock('../models/session-interaction.js', () => ({
   SessionInteraction: {
     deleteMany: vi.fn(),
@@ -219,9 +225,10 @@ const testLog = createTestLogger();
 const childSpy = vi
   .spyOn(rootLogger, 'child')
   .mockImplementation((bindings) => testLog.logger.child(bindings));
-const { sessionService, resolveInitialMcpServerIds, resolveInitialCustomMcpServerIds } =
+const { sessionService, resolveInitialMcpServerIds, resolveInitialCustomMcpServerIds, SessionCommandFencedError } =
   await import('./session.js');
 childSpy.mockRestore();
+const { armSessionIdleWaiter, clearAllSessionIdleWaiters } = await import('./session-idle-waiter.js');
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionTerminal } from '../models/session-terminal.js';
@@ -242,6 +249,7 @@ import { commitSettingsService } from './commit-settings-service.js';
 import { sessionReviewService } from './session-review-service.js';
 import { runWithWorkspace, getWorkspaceContext } from './workspace-context.js';
 import { workspaceService } from './workspace-service.js';
+import { WorkflowInstance } from '../models/workflow-instance.js';
 
 const mockRedis = {
   set: vi.fn(),
@@ -5536,5 +5544,280 @@ describe('SessionService 全局只读工作区入口保护（#482）', () => {
     expect(Session.findOne).not.toHaveBeenCalled();
     expect(Session.create).not.toHaveBeenCalled();
     expect(mockRedis.publish).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('SessionService 执行围栏与命令准入', () => {
+  function stubSession(doc: Record<string, unknown> | null) {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(doc) } as never);
+  }
+  function stubSessionById(doc: Record<string, unknown> | null) {
+    vi.mocked(Session.findById).mockReturnValue({
+      select: () => ({ lean: async () => doc }),
+      lean: async () => doc,
+    } as never);
+  }
+  function stubWorkflowInstance(nodes: Array<Record<string, unknown>>, deletedAt: unknown = null) {
+    vi.mocked(WorkflowInstance.findById).mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: 'inst-1', nodes, deletedAt }) }),
+      lean: async () => ({ _id: 'inst-1', nodes, deletedAt }),
+    } as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearAllSessionIdleWaiters();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    sessionService.clearControlledStop('sess-1');
+    sessionService.clearControlledStop('sess-2');
+    vi.mocked(Session.findById).mockReset();
+    vi.mocked(WorkflowInstance.findById).mockReset();
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue(mockSessionDoc({ status: 'ended' }) as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue(mockMessageDoc() as never);
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(1 as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(Controller.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', type: 'local' }),
+    } as never);
+    vi.mocked(WorkingDirectory.find).mockReturnValue({
+      lean: vi.fn().mockResolvedValue([{ path: '/home/user/project' }]),
+    } as never);
+  });
+
+  it('T-SF1: 受控退场 close 清理 resuming 门槛、标记 controlled stop 并立即取消 idle waiter', async () => {
+    stubSession(mockSessionDoc({ status: 'running' }));
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue(mockSessionDoc({ status: 'ended' }) as never);
+    const waiter = armSessionIdleWaiter({ sessionId: 'sess-1', executionEpoch: 2, timeoutMs: 60_000 });
+    const result = await sessionService.close('sess-1', 'user-1', {
+      suppressFallback: true,
+      reason: 'workflow_node_restart',
+    });
+    expect(result).toBe(true);
+    expect(sessionService.isControlledStop('sess-1')).toBe(true);
+    await expect(waiter.promise).resolves.toBe('cancelled');
+  });
+
+  it('T-SF2: workflow_interruption_retry 的 close 不标记 controlled stop、不取消其等待器', async () => {
+    stubSession(mockSessionDoc({ status: 'running' }));
+    const waiter = armSessionIdleWaiter({ sessionId: 'sess-1', executionEpoch: 2, timeoutMs: 60_000 });
+    let settled = false;
+    void waiter.promise.then(() => { settled = true; });
+    const result = await sessionService.close('sess-1', 'user-1', {
+      suppressFallback: true,
+      reason: 'workflow_interruption_retry',
+    });
+    expect(result).toBe(true);
+    expect(sessionService.isControlledStop('sess-1')).toBe(false);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    clearAllSessionIdleWaiters();
+    await expect(waiter.promise).resolves.toBe('cancelled');
+  });
+
+  it('T-SF3: active-retry fenced resume 拒绝时零 publish 且不清除 controlled stop', async () => {
+    stubSession(mockSessionDoc({ status: 'ended', workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1' }));
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-1', executionEpoch: 2, retryPhase: 'RECONNECTING' }]);
+    sessionService.markControlledStop('sess-1');
+    const result = await sessionService.resume('sess-1', 'user-1', undefined, undefined, {
+      fence: {
+        mode: 'active-retry',
+        instanceId: 'inst-1',
+        nodeId: 'n1',
+        sessionId: 'sess-1',
+        executionEpoch: 1,
+        requireRetryPhase: 'RECONNECTING',
+      },
+    });
+    expect(result).toMatchObject({ success: false, status: 'ended', error: 'session is ended', fenced: true });
+    expect(sessionService.isControlledStop('sess-1')).toBe(true);
+    expect(mockRedis.publish).not.toHaveBeenCalledWith('session:command', expect.stringContaining('acp:resume'));
+    // 准入通过路径正常清除并下发（先解除受控停止，模拟正常活动会话）
+    sessionService.clearControlledStop('sess-1');
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-1', executionEpoch: 1, retryPhase: 'RECONNECTING' }]);
+    // 保留同一 FENCE epoch1 与 DB epoch1 匹配
+    const ok = await sessionService.resume('sess-1', 'user-1', undefined, undefined, {
+      fence: {
+        mode: 'active-retry',
+        instanceId: 'inst-1',
+        nodeId: 'n1',
+        sessionId: 'sess-1',
+        executionEpoch: 1,
+        requireRetryPhase: 'RECONNECTING',
+      },
+    });
+    expect(ok).toEqual({ success: true, status: 'connecting' });
+    expect(sessionService.isControlledStop('sess-1')).toBe(false);
+    expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"type":"acp:resume"'));
+  });
+
+  it('T-SF4: active-retry fenced addMessage 拒绝抛 SessionCommandFencedError，零 AcpMessage 零 publish', async () => {
+    stubSessionById(mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }));
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-1', executionEpoch: 5, retryPhase: 'RECONNECTING' }]);
+    await expect(
+      sessionService.addMessage(
+        'sess-1',
+        { direction: 'input', type: 'text', content: 'hi' },
+        undefined,
+        {
+          fence: {
+            mode: 'active-retry',
+            instanceId: 'inst-1',
+            nodeId: 'n1',
+            sessionId: 'sess-1',
+            executionEpoch: 2,
+            requireRetryPhase: 'RECONNECTING',
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(SessionCommandFencedError);
+    expect(AcpMessage.create).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+  });
+
+  it('T-SF5: workflow-bound 普通 resume 拒绝已退场旧会话，放行当前绑定 FAILED/RETRY_FAILED/DONE/REJECT 会话', async () => {
+    stubSession(mockSessionDoc({
+      status: 'ended',
+      workflowInstanceId: oid('inst-1'),
+      workflowNodeId: 'n1',
+    }));
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-new', executionEpoch: 1 }]);
+    const denied = await sessionService.resume('sess-1', 'user-1');
+    expect(denied).toEqual({ success: false, status: 'ended', error: 'session is ended' });
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    for (const status of ['FAILED', 'RETRY_FAILED', 'DONE', 'REJECT']) {
+      vi.clearAllMocks();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      stubSession(mockSessionDoc({
+        status: 'ended',
+        workflowInstanceId: oid('inst-1'),
+        workflowNodeId: 'n1',
+      }));
+      stubWorkflowInstance([{ nodeId: 'n1', status, sessionId: 'sess-1', executionEpoch: 3 }]);
+      const ok = await sessionService.resume('sess-1', 'user-1');
+      expect(ok).toEqual({ success: true, status: 'connecting' });
+    }
+  });
+
+  it('T-SF6: workflow-bound addMessage 拒绝旧会话（普通 Error session is ended），trustedWorkflowHook 仅跳过 workflow-bound', async () => {
+    stubSessionById(mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }));
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'DONE', sessionId: 'sess-1', executionEpoch: 3 }]);
+    await expect(
+      sessionService.addMessage('sess-1', { direction: 'input', type: 'text', content: 'ok on bound done' }),
+    ).resolves.toBeTruthy();
+    expect(AcpMessage.create).toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    stubSessionById(mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }));
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'DONE', sessionId: 'sess-old', executionEpoch: 3 }]);
+    await expect(
+      sessionService.addMessage('sess-1', { direction: 'input', type: 'text', content: 'stale' }),
+    ).rejects.toThrow('session is ended');
+    expect(AcpMessage.create).not.toHaveBeenCalled();
+
+    // 新会话尚未落库绑定：trustedWorkflowHook 允许首条 prompt
+    vi.mocked(AcpMessage.create).mockResolvedValue(mockMessageDoc() as never);
+    await expect(
+      sessionService.addMessage(
+        'sess-1',
+        { direction: 'input', type: 'text', content: 'first prompt' },
+        undefined,
+        { trustedWorkflowHook: true },
+      ),
+    ).resolves.toBeTruthy();
+  });
+
+  it('T-SF7: close 永不被 workflow-bound 拒绝，允许旧会话幂等收尾', async () => {
+    stubSession(mockSessionDoc({ status: 'ended', workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1' }));
+    stubWorkflowInstance([{ nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-new', executionEpoch: 4 }]);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue(mockSessionDoc({ status: 'ended' }) as never);
+    await expect(sessionService.close('sess-1', 'user-1', { suppressFallback: true })).resolves.toBe(true);
+  });
+});
+
+
+describe('SessionService controlledStop 围栏', () => {
+  it('T-SF9: active-retry fenced resume/addMessage 在 clearControlledStop/写库/publish 前校验 isControlledStop', async () => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', type: 'local' }) } as never);
+    vi.mocked(WorkingDirectory.find).mockReturnValue({ lean: vi.fn().mockResolvedValue([{ path: '/home/user/project' }]) } as never);
+    const node = { nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-1', executionEpoch: 2, retryPhase: 'RECONNECTING' };
+    vi.mocked(WorkflowInstance.findById).mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: 'inst-1', nodes: [node], deletedAt: null }) }),
+      lean: async () => ({ _id: 'inst-1', nodes: [node], deletedAt: null }),
+    } as never);
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(mockSessionDoc({ status: 'ended', workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1' })),
+    } as never);
+    vi.mocked(Session.findById).mockReturnValue({
+      select: () => ({ lean: async () => mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }) }),
+      lean: async () => mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }),
+    } as never);
+    sessionService.markControlledStop('sess-1');
+    const fence = {
+      mode: 'active-retry' as const,
+      instanceId: 'inst-1',
+      nodeId: 'n1',
+      sessionId: 'sess-1',
+      executionEpoch: 2,
+      requireRetryPhase: 'RECONNECTING' as const,
+    };
+    const resumed = await sessionService.resume('sess-1', 'user-1', undefined, undefined, { fence });
+    expect(resumed).toMatchObject({ success: false, error: 'session is ended', fenced: true });
+    expect(sessionService.isControlledStop('sess-1')).toBe(true);
+    expect(mockRedis.publish).not.toHaveBeenCalledWith('session:command', expect.stringContaining('acp:resume'));
+    await expect(
+      sessionService.addMessage('sess-1', { direction: 'input', type: 'text', content: 'x' }, undefined, { fence }),
+    ).rejects.toBeInstanceOf(SessionCommandFencedError);
+    expect(AcpMessage.create).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+    // 普通显式 resume 仍按既有语义清除受控停止
+    const normal = await sessionService.resume('sess-1', 'user-1');
+    expect(normal).toEqual({ success: true, status: 'connecting' });
+    expect(sessionService.isControlledStop('sess-1')).toBe(false);
+  });
+});
+
+describe('SessionService 围栏击穿告警日志', () => {
+  it('T-SF8: 准入通过后到下发前代次变化 → 拒绝下发并记录 error stale-session-command-rejected-fence-broken', async () => {
+    vi.clearAllMocks();
+    testLog.reset();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const allowedNode = { nodeId: 'n1', status: 'RUNNING', sessionId: 'sess-1', executionEpoch: 2, retryPhase: 'RECONNECTING' };
+    const staleNode = { ...allowedNode, executionEpoch: 3 };
+    vi.mocked(WorkflowInstance.findById)
+      .mockImplementationOnce((() => ({ lean: async () => ({ _id: 'inst-1', nodes: [allowedNode], deletedAt: null }) })) as never)
+      .mockImplementationOnce((() => ({ lean: async () => ({ _id: 'inst-1', nodes: [staleNode], deletedAt: null }) })) as never);
+    vi.mocked(Session.findById).mockReturnValue({
+      select: () => ({ lean: async () => mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }) }),
+      lean: async () => mockSessionDoc({ workflowInstanceId: oid('inst-1'), workflowNodeId: 'n1', status: 'idling' }),
+    } as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue(mockMessageDoc() as never);
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(1 as never);
+
+    await expect(
+      sessionService.addMessage(
+        'sess-1',
+        { direction: 'input', type: 'text', content: 'stale' },
+        undefined,
+        {
+          fence: {
+            mode: 'active-retry',
+            instanceId: 'inst-1',
+            nodeId: 'n1',
+            sessionId: 'sess-1',
+            executionEpoch: 2,
+            requireRetryPhase: 'RECONNECTING',
+          },
+        },
+      ),
+    ).rejects.toThrow('session is ended');
+    expect(
+      testLog.records.some((r) => r.event === 'stale-session-command-rejected-fence-broken'),
+    ).toBe(true);
+    expect(mockRedis.publish).not.toHaveBeenCalledWith('session:message', expect.anything());
   });
 });

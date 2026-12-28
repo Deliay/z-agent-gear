@@ -1,11 +1,10 @@
 import { Controller } from '../../models/controller.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
-import { Workspace } from '../../models/workspace.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { runWithWorkspace } from '../workspace-context.js';
-import { workspaceService } from '../workspace-service.js';
 import { workflowEngine, type WorkflowInstanceDoc } from './engine.js';
 import { hasQueuedNode } from './concurrency-rules.js';
+import { loadSystemWorkspaceContextForInstance } from './workflow-system-workspace.js';
 import {
   workflowConcurrencyScheduler,
   type ActivationAdapterInput,
@@ -14,71 +13,6 @@ import {
 const log = rootLogger.child({ component: 'workflow-concurrency-runtime' });
 
 let registered = false;
-
-async function loadSystemWorkspaceContextForInstance(instanceId: string): Promise<{
-  exists: boolean;
-  workspace?: Awaited<ReturnType<typeof workspaceService.systemWorkspaceContext>>;
-}> {
-  const pre = (await runWithWorkspace(undefined, async () =>
-    await (WorkflowInstance as any)
-      .findById(instanceId)
-      .select('resourceWorkspaceId tenantId userId controllerId deletedAt')
-      .lean(),
-  )) as {
-    resourceWorkspaceId?: unknown;
-    tenantId?: unknown;
-    userId?: unknown;
-    controllerId?: unknown;
-    deletedAt?: Date | null;
-  } | null;
-  if (!pre || pre.deletedAt) return { exists: false };
-
-  let workspaceId = pre.resourceWorkspaceId ? String(pre.resourceWorkspaceId) : null;
-  let tenantId = pre.tenantId ? String(pre.tenantId) : null;
-  const userId = pre.userId ? String(pre.userId) : null;
-
-  // 存量/异常实例缺 resourceWorkspaceId 时回退控制器持久化归属，避免团队租户错配 tenantId=userId
-  if (!workspaceId && pre.controllerId) {
-    const controller = (await runWithWorkspace(undefined, async () =>
-      await (Controller as any)
-        .findById(String(pre.controllerId))
-        .select('workspaceId tenantId userId')
-        .lean(),
-    )) as { workspaceId?: unknown; tenantId?: unknown; userId?: unknown } | null;
-    if (controller?.workspaceId) workspaceId = String(controller.workspaceId);
-    if (!tenantId && controller?.tenantId) tenantId = String(controller.tenantId);
-  }
-
-  if (workspaceId) {
-    const ctx = await workspaceService.systemWorkspaceContext(workspaceId);
-    if (ctx) {
-      // 以实例/控制器持久化租户归属为准，避免跨租户/默认 tenantId=userId 错配
-      return { exists: true, workspace: tenantId ? { ...ctx, tenantId } : ctx };
-    }
-  }
-
-  // 无可用工作区上下文且为团队租户（tenantId != userId）：回退该租户全局工作区构造系统上下文
-  if (tenantId && userId && tenantId !== userId) {
-    const global = (await runWithWorkspace(undefined, async () =>
-      await (Workspace as any).findOne({ tenantId, type: 'global' }).select('_id').lean(),
-    )) as { _id?: unknown } | null;
-    if (global?._id) {
-      const id = String(global._id);
-      return {
-        exists: true,
-        workspace: {
-          id,
-          tenantId,
-          type: 'global',
-          role: 'admin',
-          readOnly: false,
-          globalWorkspaceId: id,
-        },
-      };
-    }
-  }
-  return { exists: true, workspace: undefined };
-}
 
 /** 调度器出队适配器：校验 claim → 还原实例持久化系统工作区 → 实例锁内激活 QUEUED 节点。 */
 export async function activateClaimedInstance(input: ActivationAdapterInput): Promise<void> {

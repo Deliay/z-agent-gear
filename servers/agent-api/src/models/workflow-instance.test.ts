@@ -3,6 +3,7 @@ import {
   WORKFLOW_NODE_STATUSES,
   WORKFLOW_NODE_QUEUE_INTENTS,
   WORKFLOW_NODE_QUEUE_TARGET_STATUSES,
+  WORKFLOW_NODE_DEFAULT_EXECUTION_EPOCH,
   WorkflowInstance,
 } from './workflow-instance.js';
 import { WORKFLOW_CONCURRENCY_STATE_CONTROLLER_UNIQUE_INDEX } from './workflow-concurrency-state.js';
@@ -57,5 +58,27 @@ describe('WorkflowInstance concurrency fields, enums and indexes (Issue #882)', 
     expect(WORKFLOW_CONCURRENCY_STATE_CONTROLLER_UNIQUE_INDEX.name).toBe(
       'workflow_concurrency_state_controller_unique',
     );
+  });
+
+  it('declares node executionEpoch with default 0 and min 0 without new indexes', () => {
+    const nodeSchema = (WorkflowInstance.schema.path('nodes') as any).schema;
+    const executionEpoch = nodeSchema.path('executionEpoch');
+    expect(executionEpoch).toBeDefined();
+    expect(executionEpoch.instance).toBe('Number');
+    expect(executionEpoch.defaultValue).toBe(0);
+    expect(executionEpoch.options.min).toBe(0);
+    expect(WORKFLOW_NODE_DEFAULT_EXECUTION_EPOCH).toBe(0);
+
+    // 既有中断重试调度 partial 索引保持
+    const indexes = WorkflowInstance.schema.indexes() as Array<[Record<string, unknown>, Record<string, unknown>]>;
+    const nextRetryIndex = indexes.find(([keys]) => {
+      return Object.keys(keys).length === 1 && keys['nodes.nextRetryAt'] === 1;
+    });
+    expect(nextRetryIndex?.[1].partialFilterExpression).toEqual({
+      'nodes.nextRetryAt': { $exists: true },
+    });
+    // 无新增索引、无包含 executionEpoch 的索引
+    expect(indexes).toHaveLength(19);
+    expect(indexes.some(([keys]) => JSON.stringify(keys).includes('executionEpoch'))).toBe(false);
   });
 });
