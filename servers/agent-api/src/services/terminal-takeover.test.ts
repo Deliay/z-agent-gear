@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   redis: { set: vi.fn(), get: vi.fn(), del: vi.fn(), ttl: vi.fn() },
   publish: vi.fn(),
   getTui: vi.fn(),
+  resolveWorkspace: vi.fn(async () => undefined),
 }));
 vi.mock('../models/session.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/session.js')>()), Session: h.session }));
 vi.mock('../models/controller.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../models/controller.js')>()), Controller: h.controller }));
@@ -14,9 +15,11 @@ vi.mock('../middleware/redis.js', () => ({ getRedisClient: () => h.redis }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
 vi.mock('./harness-runtime.js', () => ({ getTuiAttachCommand: h.getTui, getHarnessRuntimeDefinition: vi.fn(async () => null) }));
 vi.mock('./resource-scope/session-gate.js', () => ({ resolveSessionScopeForPty: vi.fn(async () => ({})) }));
+vi.mock('./session-workspace.js', () => ({ resolveSessionWorkspaceByDoc: h.resolveWorkspace }));
 
 import { terminalTakeoverService, TAKEOVER_CLEANUP_TIMEOUT_ERROR, TAKEOVER_ACTIVE_ERROR } from './terminal-takeover.js';
 import { config } from '../config/index.js';
+import { getWorkspaceContext } from './workspace-context.js';
 import { sessionService } from './session.js';
 
 const SESSION = {
@@ -38,6 +41,7 @@ function lean(v: unknown) { return { lean: vi.fn(async () => v) }; }
 describe('terminal-takeover 服务（轨道 A）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    h.resolveWorkspace.mockResolvedValue(undefined);
     vi.spyOn(sessionService, 'assertSessionWritable').mockResolvedValue(undefined);
     vi.spyOn(sessionService, 'resumeForTakeover').mockResolvedValue({ success: true, status: 'connecting' });
     vi.spyOn(sessionService, 'addMessage').mockResolvedValue({} as never);
@@ -218,6 +222,19 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     } finally {
       config.takeoverCleanupTimeoutMs = original;
     }
+  });
+
+  it('handleTakeoverEvent 经 runWithWorkspace 还原团队工作区上下文后恢复/写 Notice', async () => {
+    h.resolveWorkspace.mockResolvedValue({ id: 'w1', tenantId: 'teamT', type: 'normal', role: 'developer', readOnly: false, globalWorkspaceId: 'g1' } as never);
+    const seen: Array<string | undefined> = [];
+    vi.mocked(sessionService.resumeForTakeover).mockImplementation(async () => {
+      seen.push(getWorkspaceContext()?.tenantId);
+      return { success: true, status: 'connecting' };
+    });
+    h.session.findById.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', tenantId: 'teamT', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', tenantId: 'teamT', terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
+    await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'sess-1:p', event: 'pty_exit', reason: 'cli_exit' });
+    expect(seen).toEqual(['teamT']);
   });
 
   it('controller offline 事件只清理不恢复、不写 Notice', async () => {

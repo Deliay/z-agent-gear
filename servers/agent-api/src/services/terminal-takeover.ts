@@ -4,7 +4,8 @@ import { Controller } from '../models/controller.js';
 import { config } from '../config/index.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
-import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext, runWithWorkspace } from './workspace-context.js';
+import { resolveSessionWorkspaceByDoc } from './session-workspace.js';
 import {
   allocatePtyId,
   issuePtyToken,
@@ -556,6 +557,14 @@ export class TerminalTakeoverService {
     };
   }
 
+  private async withSessionWorkspace<T>(
+    session: Record<string, unknown>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const workspace = await resolveSessionWorkspaceByDoc(session).catch(() => null);
+    return runWithWorkspace(workspace ?? undefined, fn);
+  }
+
   async handleTakeoverEvent(event: TakeoverEvent): Promise<void> {
     if (!event?.sessionId || !event.ptyId) return;
     const session = (await Session.findById(event.sessionId).lean()) as TakeoverSession | null;
@@ -592,12 +601,14 @@ export class TerminalTakeoverService {
       (event.code === 'CONTROLLER_OFFLINE' || event.reason === 'controller_disconnected');
     const exitReason =
       event.reason ?? (event.event === 'pty_error' ? event.code ?? 'pty_error' : 'pty_exit');
-    await this.release(event.sessionId, {
-      ptyId: event.ptyId,
-      exitReason: String(exitReason),
-      resume: !offline,
-      writeNotice: !offline,
-    }).catch((err) => {
+    await this.withSessionWorkspace(session as unknown as Record<string, unknown>, () =>
+      this.release(event.sessionId as string, {
+        ptyId: event.ptyId,
+        exitReason: String(exitReason),
+        resume: !offline,
+        writeNotice: !offline,
+      }),
+    ).catch((err) => {
       logger.warn({ component: 'terminal-takeover', sessionId: event.sessionId, err }, 'takeover event release failed');
     });
   }
@@ -658,6 +669,7 @@ export class TerminalTakeoverService {
     let error: string | null = null;
     let success = true;
 
+    const execute = async (): Promise<void> => {
     const sessionEnded = doc.status === 'ended' || doc.status === 'disconnected';
     let readOnly = sessionEnded;
     let shouldNotice = opts.writeNotice;
@@ -695,6 +707,8 @@ export class TerminalTakeoverService {
         logger.warn({ component: 'terminal-takeover', sessionId, err }, 'takeover notice write failed');
       }
     }
+    };
+    await this.withSessionWorkspace(doc as unknown as Record<string, unknown>, execute);
     logger.info(
       {
         component: 'terminal-takeover',
@@ -802,6 +816,7 @@ export class TerminalTakeoverService {
     let processed = 0;
     const redis = getRedisClient();
     for (const session of candidates) {
+      await this.withSessionWorkspace(session as unknown as Record<string, unknown>, async () => {
       const sessionId = String(session._id);
       let lease: { ptyId?: string; expiresAt?: string; ptyStartedAt?: string } | null = null;
       const raw = await redis.get(keyFor(sessionId)).catch(() => null);
@@ -828,7 +843,7 @@ export class TerminalTakeoverService {
           { _id: sessionId, terminalTakeoverActive: true },
           { $set: { terminalTakeoverLeaseExpiresAt: nextLease } },
         ).catch(() => undefined);
-        continue;
+        return;
       }
       const controller = (await Controller.findById(session.controllerId).lean()) as
         | Record<string, unknown>
@@ -841,7 +856,7 @@ export class TerminalTakeoverService {
           writeNotice: false,
         });
         processed += 1;
-        continue;
+        return;
       }
       const ptyId = String(session.terminalTakeoverPtyId ?? '');
       const confirmation = this.waitForConfirmation(sessionId, ptyId, config.takeoverCleanupTimeoutMs);
@@ -855,7 +870,7 @@ export class TerminalTakeoverService {
         ackIfMissing: true,
       });
       const result = await confirmation;
-      if (!result) continue;
+      if (!result) return;
       await this.release(sessionId, {
         ptyId,
         exitReason: String(result.payload.reason ?? result.event),
@@ -863,6 +878,7 @@ export class TerminalTakeoverService {
         writeNotice: true,
       });
       processed += 1;
+      });
     }
     return processed;
   }

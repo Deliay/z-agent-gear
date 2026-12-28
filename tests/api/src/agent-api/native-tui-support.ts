@@ -413,13 +413,24 @@ export async function cleanupNativeTui(): Promise<void> {
       if (todos > 0) errors.push(`residual todoitems ${userId}: ${todos}`);
       const prefs = await db.collection('notificationpreferences').countDocuments({ userId: new mongoose.Types.ObjectId(userId) });
       if (prefs > 0) errors.push(`residual preferences ${userId}: ${prefs}`);
+      const outbox = await db.collection('notificationoutbox').countDocuments({ userId: new mongoose.Types.ObjectId(userId) });
+      if (outbox > 0) errors.push(`residual outbox user ${userId}: ${outbox}`);
+    }
+    for (let i = 0; i < 8; i += 1) {
+      const left = await db.collection('controllers').countDocuments({ keyId: { $in: keyIds.map((id) => new mongoose.Types.ObjectId(id)) } });
+      if (left === 0) break;
+      if (i === 7) errors.push(`residual controllers ${left}`);
     }
   }
   const keysToCheck = [...createdTracker.redisKeys];
   createdTracker.redisKeys.clear();
   for (const key of keysToCheck) {
-    const val = await redis().get(key).catch(() => null);
-    if (val !== null) errors.push(`residual redis ${key}`);
+    try {
+      const val = await redis().get(key);
+      if (val !== null) errors.push(`residual redis ${key}`);
+    } catch (err) {
+      errors.push(`redis check failed ${key}: ${String(err)}`);
+    }
   }
   if (errors.length > 0) throw new Error(`cleanupNativeTui failed: ${errors.join('; ')}`);
 }

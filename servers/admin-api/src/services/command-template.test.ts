@@ -25,6 +25,10 @@ describe('command-template 校验（保存期）', () => {
     expect(() => validateCommandTemplate(fixture.validation.tuiAttach.malformedPlaceholder, 'tui_attach')).toThrow('invalid placeholder in tui attach command');
     expect(() => validateCommandTemplate(fixture.validation.tuiAttach.emptyItem, 'tui_attach')).toThrow('invalid tui attach command');
     expect(() => validateCommandTemplate(fixture.validation.ptyCli.unknownPlaceholder, 'pty_cli')).toThrow('invalid placeholder in pty cli command');
+    expect(() => validateCommandTemplate(fixture.validation.ptyCli.metacharacter, 'pty_cli')).toThrow('command contains shell metacharacters');
+    for (const key of ['metacharacter','interpreter','childInterpreter','unknownPlaceholder','malformedPlaceholder','emptyItem']) {
+      expect(() => validateCommandTemplate(fixture.validation.tuiAttach[key], 'tui_attach')).toThrow();
+    }
   });
 
   it('长度/数量边界与源码级非法值', () => {

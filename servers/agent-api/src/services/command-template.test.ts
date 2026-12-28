@@ -22,5 +22,16 @@ describe('agent-api command-template', () => {
       .toThrow('invalid placeholder in pty cli command');
     expect(() => validateCommandTemplate(fixture.validation.tuiAttach.interpreter, 'tui_attach'))
       .toThrow('shell interpreter invocation is not allowed');
+    for (const key of ['metacharacter','childInterpreter','unknownPlaceholder','malformedPlaceholder','emptyItem']) {
+      expect(() => validateCommandTemplate(fixture.validation.tuiAttach[key], 'tui_attach')).toThrow();
+    }
+    expect(() => validateCommandTemplate(fixture.validation.ptyCli.metacharacter, 'pty_cli')).toThrow('command contains shell metacharacters');
+    for (const argv of fixture.validation.ptyCli.valid) {
+      expect(renderPtyCliArgv(argv, { cwd: '/repo' })).toEqual(argv.map((i) => i.replaceAll('{{cwd}}', '/repo')));
+    }
+    for (const argv of fixture.validation.tuiAttach.valid) {
+      expect(renderTuiAttachArgv(argv, { acpSessionId: 'ext-1', cwd: '/repo' }))
+        .toEqual(argv.map((i) => i.replaceAll('{{acpSessionId}}', 'ext-1').replaceAll('{{cwd}}', '/repo')));
+    }
   });
 });
