@@ -11,6 +11,7 @@ export interface HandoffCapabilityLike {
   type: string;
   available: boolean;
   version?: string | null;
+  protocolMode?: string | null;
 }
 
 export const HANDOFF_NOTE_MAX_LENGTH = 2_000;
@@ -27,7 +28,8 @@ export function selectHandoffTargets(
   capabilities: HandoffCapabilityLike[] | null | undefined,
   sourceAcpServerType: string,
 ): HandoffTargetSelection {
-  const targets = (capabilities ?? []).filter((item) => item.available);
+  // Handoff 仅支持结构化会话（ACP）：过滤 PTY_CLI 条目（缺省按 ACP 兼容）
+  const targets = (capabilities ?? []).filter((item) => item.available && item.protocolMode !== 'PTY_CLI');
   if (targets.length === 0) return { targets, defaultTarget: null };
   const firstOther = targets.find((item) => item.type !== sourceAcpServerType);
   return {

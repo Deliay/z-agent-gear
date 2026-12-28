@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2 } from 'lucide-react'
@@ -208,7 +209,7 @@ export default function IssueSessionDialog({
     skip: !open || !selectedController || !selectedControllerIsOnline,
   })
   const harnesses = useMemo(() => {
-    const capabilities: AcpCapabilityData[] = acpData?.acpCapabilities ?? []
+    const capabilities: AcpCapabilityData[] = filterAcpCapabilities(acpData?.acpCapabilities)
     return capabilities.filter((capability) => capability.available)
   }, [acpData])
 

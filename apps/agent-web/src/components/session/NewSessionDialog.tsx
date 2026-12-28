@@ -38,6 +38,9 @@ interface Controller {
   /** cloud 类型主机携带云容器；普通主机为 undefined/null */
   type?: string;
   cloudHost?: CloudHostData | null;
+  /** 交互式终端能力（PTY_CLI 门控；旧控制器缺省 false/undefined） */
+  ptyAvailable?: boolean;
+  ptyFeatures?: { tuiAttach: boolean; ptyCliHook: boolean } | null;
   /** 新建会话默认注入的 MCP（历史控制器归一为 useAllEnabled=true） */
   defaultMcp?: ControllerDefaultMcpData | null;
 }
@@ -46,6 +49,9 @@ interface AcpCapability {
   type: string;
   available: boolean;
   version?: string;
+  protocolMode?: 'ACP' | 'PTY_CLI';
+  displayName?: string;
+  tuiAttachAvailable?: boolean;
 }
 
 interface McpServer {
@@ -207,6 +213,20 @@ export default function NewSessionDialog({
 
   const acpServers = acpData?.acpCapabilities?.filter((s) => s.available) ?? [];
   const workingDirectories = workingDirectoriesData?.workingDirectories ?? [];
+  const ptyCliSupportedByController =
+    selectedControllerData?.ptyAvailable === true &&
+    selectedControllerData?.ptyFeatures?.ptyCliHook === true;
+  const serverUnavailableReason = (server: AcpCapability): string | null => {
+    if (server.protocolMode === 'PTY_CLI' && !ptyCliSupportedByController) {
+      if (selectedControllerData?.ptyAvailable === false) return '当前控制器不支持终端能力';
+      return '当前控制器不支持终端 CLI 托管，请升级控制器';
+    }
+    return null;
+  };
+  const enabledAcpServers = acpServers.filter((s) => serverUnavailableReason(s) === null);
+  const selectedServer = acpServers.find((s) => s.type === selectedAcpServer) ?? null;
+  const selectedServerUnavailableReason = selectedServer ? serverUnavailableReason(selectedServer) : null;
+  const selectedIsPtyCli = selectedServer?.protocolMode === 'PTY_CLI';
 
   // 「+」打开 / 切换控制器时刷新工作目录列表；失败保留旧列表并提示，不阻断提交
   useEffect(() => {
@@ -221,10 +241,10 @@ export default function NewSessionDialog({
 
   // Auto-select first available ACP server
   useEffect(() => {
-    if (acpServers.length > 0 && !selectedAcpServer) {
-      setSelectedAcpServer(acpServers[0].type);
+    if (enabledAcpServers.length > 0 && !selectedAcpServer) {
+      setSelectedAcpServer(enabledAcpServers[0].type);
     }
-  }, [acpServers, selectedAcpServer]);
+  }, [enabledAcpServers, selectedAcpServer]);
 
   // Auto-select first enabled working directory (skip if preselected)
   useEffect(() => {
@@ -239,7 +259,7 @@ export default function NewSessionDialog({
     loading: optionsLoading,
   } = useQuery<GetAcpServerOptionsQuery>(GET_ACP_SERVER_OPTIONS, {
     variables: { controllerId: selectedController, acpServerType: selectedAcpServer },
-    skip: !selectedController || !selectedAcpServer,
+    skip: !selectedController || !selectedAcpServer || selectedIsPtyCli,
   });
   const [refreshOptions, { loading: refreshingOptions } = { loading: false }] =
     useMutation<RefreshAcpServerOptionsMutation>(REFRESH_ACP_SERVER_OPTIONS);
@@ -261,7 +281,7 @@ export default function NewSessionDialog({
   // 无快照（旧会话/从未建过）按放行处理，避免误判「不支持」。
   const { data: sessionsData } = useQuery<GetSessionCapabilitySnapshotsQuery>(GET_SESSION_CAPABILITY_SNAPSHOTS, {
     variables: { controllerId: selectedController || null },
-    skip: !selectedController || !selectedAcpServer,
+    skip: !selectedController || !selectedAcpServer || selectedIsPtyCli,
     fetchPolicy: 'cache-first',
   });
   const systemPromptSupport = useMemo(() => {
@@ -277,7 +297,7 @@ export default function NewSessionDialog({
     )[0];
     return latest.features?.find((feature) => feature.id === 'session.systemPrompt')?.status ?? 'unknown';
   }, [sessionsData, selectedController, selectedAcpServer]);
-  const showSystemPrompt = systemPromptSupport !== 'unsupported';
+  const showSystemPrompt = !selectedIsPtyCli && systemPromptSupport !== 'unsupported';
 
   // 能力切换为 unsupported 时清空已填写的提示词，避免隐藏字段仍被提交
   useEffect(() => {
@@ -354,6 +374,7 @@ export default function NewSessionDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (selectedServerUnavailableReason) return;
     const trimmedSystemPrompt = systemPrompt.trim();
     if (trimmedSystemPrompt.length > 32000) {
       setSystemPromptError('系统提示词不能超过 32,000 个字符');
@@ -442,30 +463,55 @@ export default function NewSessionDialog({
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue>
-                      {selectedAcpServer || '选择 ACP 服务'}
+                      {selectedServer
+                        ? `${selectedServer.displayName || selectedServer.type}${selectedIsPtyCli ? ' · 终端 CLI' : ''}`
+                        : (selectedAcpServer || '选择 ACP 服务')}
                     </SelectValue>
                     <SelectIcon />
                   </SelectTrigger>
                   <SelectPopup>
-                    {(acpServers.length > 0 ? acpServers : [{ type: 'opencode', available: true, version: undefined }]).map((server) => (
-                      <SelectItem key={server.type} value={server.type}>
-                        <SelectItemText>
-                          <div className="flex flex-col">
-                            <span className="text-sm font-medium">{server.type}</span>
-                            {server.version && (
-                              <span className="text-xs text-muted-foreground">v{server.version}</span>
-                            )}
-                          </div>
-                        </SelectItemText>
-                      </SelectItem>
-                    ))}
+                    {(acpServers.length > 0 ? acpServers : [{ type: 'opencode', available: true, version: undefined, protocolMode: 'ACP' as const }]).map((server) => {
+                      const unavailable = serverUnavailableReason(server);
+                      const mode = server.protocolMode ?? 'ACP';
+                      return (
+                        <SelectItem key={server.type} value={server.type} disabled={Boolean(unavailable)}>
+                          <SelectItemText>
+                            <div className="flex min-w-0 flex-col">
+                              <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+                                <span className="min-w-0 truncate">{server.displayName || server.type}</span>
+                                <span
+                                  className="shrink-0 rounded-full border border-border/60 bg-muted/50 px-1.5 py-0.5 text-xs font-normal text-muted-foreground"
+                                  data-testid={`harness-protocol-badge-${server.type}`}
+                                >
+                                  {mode === 'PTY_CLI' ? '终端 CLI' : '结构化会话'}
+                                </span>
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {server.displayName ? server.type : ''}
+                                {server.version ? `${server.displayName ? ' · ' : ''}v${server.version}` : ''}
+                                {unavailable ? ` · ${unavailable}` : ''}
+                              </span>
+                            </div>
+                          </SelectItemText>
+                        </SelectItem>
+                      );
+                    })}
                   </SelectPopup>
                 </SelectRoot>
+              )}
+              {selectedServerUnavailableReason && (
+                <p
+                  role="alert"
+                  data-testid="harness-unavailable-hint"
+                  className="mt-1.5 text-xs text-warning-text wrap-anywhere"
+                >
+                  {selectedServerUnavailableReason}
+                </p>
               )}
             </div>
           )}
 
-          {selectedController && selectedAcpServer && (
+          {selectedController && selectedAcpServer && !selectedIsPtyCli && (
             <div className="mb-4 rounded-md border border-border p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="text-sm font-medium text-card-foreground">
@@ -803,7 +849,7 @@ export default function NewSessionDialog({
             </button>
             <button
               type="submit"
-              disabled={!selectedController || !selectedAcpServer || !selectedWorkingDirectory || !selectedControllerSelectable}
+              disabled={!selectedController || !selectedAcpServer || !selectedWorkingDirectory || !selectedControllerSelectable || Boolean(selectedServerUnavailableReason)}
               className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
               创建会话

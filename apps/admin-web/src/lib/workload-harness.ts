@@ -9,8 +9,14 @@ import type {
   CloudWorkloadKind,
   CloudWorkloadParamFieldInputData,
   CloudWorkloadVisibility,
+  HarnessProtocolModeValue,
 } from '@/graphql/types';
-import { validateCompactCommand } from '@/lib/harness-config';
+import {
+  normalizeArgv,
+  validateCompactCommand,
+  validateHookEnvName,
+  validatePtyCliCommand,
+} from '@/lib/harness-config';
 import { MAX_VISIBLE_TENANTS } from '@/lib/tenant-whitelist';
 
 /** Harness 标识：小写字母开头，仅含小写字母/数字/下划线/连字符，长度 1~32。 */
@@ -41,8 +47,11 @@ export const PROBE_COMMAND_MAX_LENGTH = 512;
 export type HarnessFieldErrorKey =
   | 'harnessKey'
   | 'displayName'
+  | 'protocolMode'
   | 'acpCommand'
   | 'acpArgs'
+  | 'ptyCliCommand'
+  | 'hookEnvName'
   | 'probeCommand'
   | 'compactCommand'
   | 'visibleTenants';
@@ -104,8 +113,13 @@ export interface HarnessFormValues {
   workloadKind: CloudWorkloadKind;
   harnessKey: string;
   displayName: string;
+  protocolMode: HarnessProtocolModeValue;
   acpCommand: string;
   acpArgsText: string;
+  /** 终端 CLI 启动命令 argv（ArgvListEditor 行值，不自动 trim） */
+  ptyCliCommand: string[];
+  /** Hook 环境变量名覆盖（空字符串 = null） */
+  hookEnvName: string;
   probeCommand: string;
   compactCommand: string;
   visibility: CloudWorkloadVisibility;
@@ -153,20 +167,40 @@ export function validateHarnessFields(
     errors.displayName = `显示名称最多 ${DISPLAY_NAME_MAX_LENGTH} 个字符`;
   }
 
+  const protocolMode: HarnessProtocolModeValue =
+    values.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP';
+  if (options.isPreset && protocolMode !== 'ACP') {
+    errors.protocolMode = '内置 Harness 的运行形态固定为结构化会话（ACP），不可修改';
+  }
+
   if (!options.isPreset) {
     const command = values.acpCommand.trim();
-    if (!command) {
-      errors.acpCommand = 'ACP 启动命令必填';
-    } else if (command.length > ACP_COMMAND_MAX_LENGTH) {
-      errors.acpCommand = `ACP 启动命令最多 ${ACP_COMMAND_MAX_LENGTH} 个字符`;
-    }
-
-    const argsError = validateAcpArgs(splitAcpArgs(values.acpArgsText));
-    if (argsError) errors.acpArgs = argsError;
-
-    const probe = values.probeCommand.trim();
-    if (probe.length > PROBE_COMMAND_MAX_LENGTH) {
-      errors.probeCommand = `探测命令最多 ${PROBE_COMMAND_MAX_LENGTH} 个字符`;
+    if (protocolMode === 'ACP') {
+      if (!command) {
+        errors.acpCommand = 'ACP 启动命令必填';
+      } else if (command.length > ACP_COMMAND_MAX_LENGTH) {
+        errors.acpCommand = `ACP 启动命令最多 ${ACP_COMMAND_MAX_LENGTH} 个字符`;
+      }
+      if (values.ptyCliCommand.length > 0) {
+        errors.ptyCliCommand = '结构化会话（ACP）形态不允许配置终端 CLI 启动命令';
+      }
+      if (values.hookEnvName.trim().length > 0) {
+        errors.hookEnvName = '仅终端 CLI（PTY_CLI）形态允许配置 Hook 环境变量名';
+      }
+      const argsError = validateAcpArgs(splitAcpArgs(values.acpArgsText));
+      if (argsError) errors.acpArgs = argsError;
+      const probe = values.probeCommand.trim();
+      if (probe.length > PROBE_COMMAND_MAX_LENGTH) {
+        errors.probeCommand = `探测命令最多 ${PROBE_COMMAND_MAX_LENGTH} 个字符`;
+      }
+    } else {
+      if (command.length > ACP_COMMAND_MAX_LENGTH) {
+        errors.acpCommand = `ACP 启动命令最多 ${ACP_COMMAND_MAX_LENGTH} 个字符`;
+      }
+      const ptyCliError = validatePtyCliCommand(values.ptyCliCommand);
+      if (ptyCliError) errors.ptyCliCommand = ptyCliError;
+      const hookError = validateHookEnvName(values.hookEnvName);
+      if (hookError) errors.hookEnvName = hookError;
     }
   }
 
@@ -232,8 +266,19 @@ export function toWorkloadInput(
 
   const commandsReadonly = options.mode === 'update' && options.isPreset === true;
   if (!commandsReadonly) {
+    const protocolMode: HarnessProtocolModeValue =
+      harness.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP';
+    input.protocolMode = protocolMode;
     input.acpCommand = harness.acpCommand.trim();
     input.acpArgs = splitAcpArgs(harness.acpArgsText);
+    if (protocolMode === 'PTY_CLI') {
+      input.ptyCliCommand = normalizeArgv(harness.ptyCliCommand);
+      const hook = harness.hookEnvName.trim();
+      input.hookEnvName = hook.length > 0 ? hook : null;
+    } else {
+      input.ptyCliCommand = [];
+      input.hookEnvName = null;
+    }
     const probe = harness.probeCommand.trim();
     input.probeCommand = probe.length > 0 ? probe : null;
   }
@@ -253,20 +298,36 @@ export function toHarnessFormValues(
       workloadKind: 'STANDARD',
       harnessKey: '',
       displayName: '',
+      protocolMode: 'ACP',
       acpCommand: '',
       acpArgsText: '',
+      ptyCliCommand: [],
+      hookEnvName: '',
       probeCommand: '',
       compactCommand: '/compact',
       visibility: 'PUBLIC',
       visibleTenantIds: [],
     };
   }
+  // 内置预设锁定 ACP；ACP 形态不保留终端 CLI 命令/Hook 覆盖。
+  const protocolMode: HarnessProtocolModeValue =
+    workload.isPreset === true
+      ? 'ACP'
+      : workload.protocolMode === 'PTY_CLI'
+        ? 'PTY_CLI'
+        : 'ACP';
   return {
     workloadKind: workload.workloadKind ?? 'STANDARD',
     harnessKey: workload.harnessKey ?? '',
     displayName: workload.displayName ?? workload.name,
+    protocolMode,
     acpCommand: workload.acpCommand ?? '',
     acpArgsText: joinAcpArgs(workload.acpArgs),
+    ptyCliCommand: protocolMode === 'PTY_CLI' ? [...(workload.ptyCliCommand ?? [])] : [],
+    hookEnvName:
+      protocolMode === 'PTY_CLI' && typeof workload.hookEnvName === 'string'
+        ? workload.hookEnvName
+        : '',
     probeCommand: workload.probeCommand ?? '',
     // 列表契约不返回 compactCommand；编辑时留空表示不修改（避免覆盖 Harness 配置页的值）
     compactCommand: '',

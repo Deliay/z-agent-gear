@@ -56,6 +56,12 @@ interface InputBoxProps {
   configOptionError?: { configId: string; error: string } | null;
   /** 会话能力门控（缺省 = 未知能力，全部放行） */
   capabilities?: AgentCapabilitiesController;
+  /** 锁定态（轨道 A 终端接管中）：禁用全部写控件并展示提示 */
+  locked?: boolean;
+  /** 锁定提示文案 */
+  lockedReason?: string;
+  /** 隐藏发送按钮（PTY_CLI 等不参与 Chat 写路径场景） */
+  hideSend?: boolean;
 }
 
 const STORAGE_PREFIX = 'session_input_';
@@ -63,7 +69,9 @@ const PARTS_STORAGE_PREFIX = 'session_input_parts_';
 
 const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
-export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
+export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled: disabledProp, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities, locked = false, lockedReason, hideSend = false }: InputBoxProps) {
+  const disabled = disabledProp || locked;
+  const lockNotice = locked ? (lockedReason ?? '终端接管中，返回 Chat 后可继续对话') : null;
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const inputRef = useRef('');
@@ -155,6 +163,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
 
   /** 图片添加（粘贴 / 文件选择）：单图 ≤5MB、合计 ≤10MB（裁决 8） */
   const addImageFiles = useCallback((files: FileList | File[]) => {
+    if (disabled) return;
     const list = Array.from(files).filter((file) => file.type.startsWith('image/'));
     for (const file of list) {
       if (file.size > MAX_IMAGE_BYTES) {
@@ -174,7 +183,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
       };
       reader.readAsDataURL(file);
     }
-  }, [composer, composerParts]);
+  }, [composer, composerParts, disabled]);
 
   const filteredCommands = availableCommands.filter((cmd) => fuzzyMatch(commandQuery, cmd.name));
 
@@ -300,10 +309,12 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   };
 
   const handleStop = () => {
+    if (disabled) return;
     onStop?.();
   };
 
   const handleCommandSelect = (command: Command) => {
+    if (disabled) return;
     setInput(`/${command.name} `);
     setShowSuggest(false);
     setCommandQuery('');
@@ -346,6 +357,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (locked || disabled) return;
     const value = e.target.value;
     dictation.handleManualChange(inputRef.current, value, e.target.selectionStart ?? value.length);
     inputRef.current = value;
@@ -362,12 +374,22 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
         data-testid="input-island"
         className="mx-auto flex w-full max-w-[780px] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-lg focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/20"
       >
+        {lockNotice && (
+          <div
+            role="status"
+            data-testid="input-locked-notice"
+            className="min-w-0 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-text wrap-anywhere"
+          >
+            {lockNotice}
+          </div>
+        )}
         {onSetConfigOption && (
           <ConfigOptionsPanel
             configOptions={configOptions}
             status={status}
             onSetConfigOption={onSetConfigOption}
             booleanBlocked={capabilities?.isBlocked('config.boolean') ?? false}
+            disabled={disabled}
             configOptionError={configOptionError}
           />
         )}
@@ -414,8 +436,11 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 )}
                 <button
                   type="button"
-                  className="shrink-0 text-muted-foreground hover:text-destructive-text"
-                  onClick={() => composer.removePart(part.id)}
+                  className="shrink-0 text-muted-foreground hover:text-destructive-text disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (!disabled) composer.removePart(part.id);
+                  }}
                   data-testid="prompt-part-remove"
                 >
                   删除
@@ -434,7 +459,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
             onChange={handleChange}
             onKeyDown={handleKeyDown}
             onPaste={(event) => {
-              if (imageBlocked) return;
+              if (disabled || imageBlocked) return;
               const files = event.clipboardData?.files;
               if (files && files.length > 0) {
                 event.preventDefault();
@@ -443,7 +468,9 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
             }}
             disabled={disabled}
             placeholder={
-              disabled
+              locked
+                ? lockNotice ?? '终端接管中，返回 Chat 后可继续对话'
+                : disabled
                 ? '会话未激活，暂不可发送'
                 : isWorking
                   ? `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 加入队列`
@@ -475,7 +502,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
               modes={modes}
               status={status}
               onSetMode={onSetMode}
-              disabled={isWorking}
+              disabled={isWorking || disabled}
               blocked={capabilities?.isBlocked('config.mode') ?? false}
               blockedReason={capabilities?.detail('config.mode')}
             />
@@ -486,7 +513,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
               availableModels={availableModels}
               status={status}
               onSetModel={onSetModel}
-              disabled={isWorking}
+              disabled={isWorking || disabled}
               blocked={capabilities?.isBlocked('config.model') ?? false}
               blockedReason={capabilities?.detail('config.model')}
             />
@@ -512,6 +539,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   type="file"
                   accept="image/*"
                   className="hidden"
+                  disabled={disabled}
                   data-testid="prompt-image-input"
                   onChange={(event) => {
                     if (event.target.files) addImageFiles(event.target.files);
@@ -520,10 +548,13 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 />
                 <button
                   type="button"
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                   title="添加图片"
                   aria-label="添加图片"
-                  onClick={() => fileInputRef.current?.click()}
+                  disabled={disabled}
+                  onClick={() => {
+                    if (!disabled) fileInputRef.current?.click();
+                  }}
                   data-testid="prompt-image-add"
                 >
                   <ImagePlus className="size-4" aria-hidden="true" />
@@ -533,11 +564,13 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
             {availableCommands.length > 0 && (
               <button
                 type="button"
-                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                 title="斜杠命令"
                 aria-label="斜杠命令"
                 data-testid="prompt-slash-trigger"
+                disabled={disabled}
                 onClick={() => {
+                  if (disabled) return;
                   const next = input.startsWith('/') ? input : `/${input}`;
                   setInput(next);
                   updateCommandSuggest(next);
@@ -570,7 +603,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="submit"
                     data-testid="input-enqueue"
                     disabled={disabled || submitting || !hasContent}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                    className={`inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground ${hideSend ? 'hidden' : ''}`}
                   >
                     <span>加入队列</span>
                     <ListPlus className="size-3.5" aria-hidden="true" />
@@ -580,7 +613,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="submit"
                     data-testid="input-send"
                     disabled={disabled || submitting || !hasContent}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                    className={`inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground ${hideSend ? 'hidden' : ''}`}
                   >
                     <span>发送</span>
                     <Send className="size-3.5" aria-hidden="true" />
@@ -591,7 +624,8 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="button"
                     onClick={handleStop}
                     data-testid="input-stop"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                    disabled={disabled}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Square className="size-3 fill-current" aria-hidden="true" />
                     <span>停止</span>
@@ -604,7 +638,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   type="submit"
                   data-testid="input-send"
                   disabled={disabled || sending || submitting || !hasContent}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                  className={`inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground ${hideSend ? 'hidden' : ''}`}
                 >
                   <span>发送</span>
                   <Send className="size-3.5" aria-hidden="true" />
@@ -614,7 +648,8 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="button"
                     onClick={handleStop}
                     data-testid="input-stop"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                    disabled={disabled}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Square className="size-3 fill-current" aria-hidden="true" />
                     <span>停止</span>

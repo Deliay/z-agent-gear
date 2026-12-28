@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useMutation } from '@apollo/client/react';
-import { Bell, Check } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Bell, Check, TriangleAlert } from 'lucide-react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { ScrollArea } from './ui/scroll-area';
@@ -54,6 +55,7 @@ export function TodoListPanel({ align = 'end', triggerClassName }: TodoListPanel
 
   // 待办随首页聚合查询统一下发（轮询周期与首页一致：15s）
   const { data, refetch: refetchOverview } = useHomeOverview();
+  const navigate = useNavigate();
   const [markAllTodoRead] = useMutation(MARK_ALL_TODO_READ, {
     refetchQueries: [{ query: HOME_OVERVIEW }],
   });
@@ -123,6 +125,11 @@ export function TodoListPanel({ align = 'end', triggerClassName }: TodoListPanel
   };
 
   const handleTodoClick = (todo: TodoItemData) => {
+    if (todo.type === 'cli_attention_request') {
+      const sessionId = todo.cliAttentionData?.sessionId;
+      if (sessionId) navigate(`/sessions/${sessionId}`);
+      return;
+    }
     if (todo.isRead || !isActionable(todo)) return;
     if (isActionableHarnessLogin(todo)) {
       if (todo.harnessLoginData) openHarnessLoginDialog(todo.harnessLoginData);
@@ -208,14 +215,20 @@ export function TodoListPanel({ align = 'end', triggerClassName }: TodoListPanel
                         {todo.type === 'workflow_intervention' && (
                           <Badge className="border border-warning/30 bg-warning/15 text-xs text-warning-text">人工介入</Badge>
                         )}
+                        {todo.type === 'cli_attention_request' && (
+                          <Badge className="border border-warning/30 bg-warning/15 text-xs text-warning-text">
+                            <TriangleAlert className="size-3" aria-hidden="true" />
+                            需要关注
+                          </Badge>
+                        )}
                         {!todo.isRead && (
                           <div className="h-2 w-2 rounded-full bg-info" />
                         )}
                       </div>
                     </div>
-                    {todo.description && (
-                      <p className="text-xs text-muted-foreground mt-1">
-                        {todo.description}
+                    {(todo.cliAttentionData?.message || todo.description) && (
+                      <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">
+                        {todo.cliAttentionData?.message || todo.description}
                       </p>
                     )}
                     <p className="text-xs tabular-nums text-muted-foreground mt-1">

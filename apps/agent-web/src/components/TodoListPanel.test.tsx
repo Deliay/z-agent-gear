@@ -6,6 +6,7 @@ import { openElicitationDialog } from '../stores/elicitationDialog';
 import { resetElicitationDialog, useElicitationDialogState } from '../stores/elicitationDialog';
 
 const mockRefetch = vi.fn();
+const navigateMock = vi.hoisted(() => vi.fn());
 const mockMarkAllTodoRead = vi.fn().mockResolvedValue({});
 const mockUseHomeOverview = vi.fn();
 
@@ -54,7 +55,7 @@ vi.mock('@apollo/client/react', () => ({
 
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
-  return { ...actual, useNavigate: () => vi.fn() };
+  return { ...actual, useNavigate: () => navigateMock };
 });
 
 vi.mock('../stores/homeOverview', () => ({
@@ -64,6 +65,7 @@ vi.mock('../stores/homeOverview', () => ({
 describe('TodoListPanel', () => {
   beforeEach(() => {
     mockMarkAllTodoRead.mockClear();
+    navigateMock.mockClear();
     mockRefetch.mockClear();
     resetElicitationDialog();
     mockOverview(defaultTodos);
@@ -347,5 +349,35 @@ describe('TodoListPanel - resolved elicitation', () => {
     // immediate 未读待办自动打开（无需点击）
     await waitFor(() => expect(result.current.current?.requestId).toBe('hl-1'));
     expect(result.current.current?.userCode).toBe('4CQ4-0XIG');
+  });
+});
+
+describe('TodoListPanel cli_attention_request', () => {
+  const attentionTodo = {
+    id: 'todo-cli-1',
+    type: 'cli_attention_request',
+    priority: 'urgent',
+    title: '终端 CLI 需要关注',
+    description: '等待确认',
+    isRead: false,
+    data: null,
+    cliAttentionData: { sessionId: 'sess-cli', attentionSeq: 2, message: '需要确认是否继续部署' },
+    createdAt: '2026-12-28T10:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    navigateMock.mockClear();
+    resetElicitationDialog();
+    mockOverview([attentionTodo]);
+  });
+
+  it('展示需要关注徽标与摘要纯文本，点击直达会话终端', () => {
+    render(<TodoListPanel />);
+    fireEvent.click(screen.getByLabelText('待办事项'));
+    expect(screen.getByText('需要关注')).toBeDefined();
+    expect(screen.getByText('需要确认是否继续部署')).toBeDefined();
+    fireEvent.click(screen.getByText('终端 CLI 需要关注'));
+    expect(navigateMock).toHaveBeenCalledWith('/sessions/sess-cli');
+    expect(screen.queryByTestId('permission-notice')).toBeNull();
   });
 });
