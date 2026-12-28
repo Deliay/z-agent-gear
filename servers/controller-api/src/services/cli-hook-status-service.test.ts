@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 const h = vi.hoisted(() => ({
   session: { findById: vi.fn(), findOneAndUpdate: vi.fn(), updateOne: vi.fn() },
   controller: { findById: vi.fn() },
@@ -10,6 +12,7 @@ vi.mock('../models/controller.js', () => ({ Controller: h.controller }));
 vi.mock('../middleware/publish.js', () => ({ publish: h.publish }));
 vi.mock('../observability/logger.js', () => ({ logger: { child: () => ({ warn: h.warn, info: vi.fn() }) } }));
 import { cliHookStatusService, sanitizeCliAttentionMessage } from './cli-hook-status-service.js';
+const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
 
 const baseSession = {
   _id: 's1', controllerId: 'c1', protocolMode: 'PTY_CLI', status: 'idling', activePtyId: 's1:p',
@@ -34,6 +37,39 @@ describe('cli-hook-status-service', () => {
     expect(logged).toContain('stale_seq');
     expect(logged).not.toContain(secret);
     expect(logged).not.toContain('token');
+  });
+
+  it('共享 fixture cliHookStatus 合法向量逐项真实消费（running/idle/needs_attention）', async () => {
+    const fixtureSession = { ...baseSession, activePtyId: fixture.cliHookStatus.running.ptyId };
+    h.session.findById.mockReturnValue(lean(fixtureSession));
+    const running = await cliHookStatusService.handleStatus('c1', fixture.cliHookStatus.running);
+    expect(running.accepted).toBe(true);
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ status: 'running', protocolMode: 'PTY_CLI' }));
+
+    h.publish.mockClear();
+    h.session.findById.mockReturnValue(lean({ ...fixtureSession, status: 'running', cliAttentionActive: true, cliAttentionMessage: 'old', cliAttentionSeq: 1 }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'idling', cliAttentionActive: false, cliAttentionMessage: null, cliAttentionSeq: fixture.cliHookStatus.idle.seq, statusSeq: 5 }));
+    const idle = await cliHookStatusService.handleStatus('c1', fixture.cliHookStatus.idle);
+    expect(idle.accepted).toBe(true);
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ status: 'idling', cliAttention: null, cliAttentionEdge: 'left' }));
+
+    h.publish.mockClear();
+    h.session.findById.mockReturnValue(lean({ ...fixtureSession, status: 'running', cliAttentionActive: false, cliAttentionSeq: 0 }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...baseSession, status: 'running', cliAttentionActive: true, cliAttentionMessage: fixture.cliHookStatus.needsAttention.message, cliAttentionSeq: fixture.cliHookStatus.needsAttention.seq, statusSeq: 6 }));
+    const attention = await cliHookStatusService.handleStatus('c1', fixture.cliHookStatus.needsAttention);
+    expect(attention.accepted).toBe(true);
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: fixture.cliHookStatus.needsAttention.sessionId, activePtyId: fixture.cliHookStatus.needsAttention.ptyId }),
+      expect.objectContaining({ $set: expect.objectContaining({ cliAttentionActive: true, cliAttentionMessage: fixture.cliHookStatus.needsAttention.message, cliAttentionSeq: fixture.cliHookStatus.needsAttention.seq }) }),
+      { new: true },
+    );
+    expect(h.publish).toHaveBeenCalledWith('session:status', expect.objectContaining({ requiresAction: true, cliAttentionEdge: 'entered' }));
+    // 非法/旧 seq 向量拒绝
+    h.publish.mockClear();
+    h.session.findById.mockReturnValue(lean({ ...fixtureSession, cliAttentionSeq: fixture.cliHookStatus.needsAttention.seq }));
+    const stale = await cliHookStatusService.handleStatus('c1', { ...fixture.cliHookStatus.running, seq: fixture.cliHookStatus.running.seq });
+    expect(stale).toMatchObject({ accepted: false, reason: 'stale_seq' });
+    expect(h.publish).not.toHaveBeenCalled();
   });
 
   it('needs_attention 进入：原子写状态/statusSeq/cliAttention* 并发布 entered 边沿', async () => {

@@ -137,6 +137,15 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
     void ptyCloseEmit;
   });
 
+  it('共享 fixture acpSuspend command/result 经公开入口真实消费', async () => {
+    const socket = setupIoSocket(); setupController(); setupSession();
+    await svc.handleCommand({ type: 'acp:suspend', ...fixture.acpSuspend.command });
+    expect(socket.emit).toHaveBeenCalledWith('acp:suspend', expect.objectContaining({ requestId: fixture.acpSuspend.command.requestId, sessionId: fixture.acpSuspend.command.sessionId }));
+    expect(h.redis.set).not.toHaveBeenCalled();
+    await svc.handleAcpSuspendResult('c1', fixture.acpSuspend.result);
+    expect(h.redis.set).toHaveBeenCalledWith(`acp:suspend:${fixture.acpSuspend.result.requestId}`, JSON.stringify({ ...fixture.acpSuspend.result }), 'EX', 60);
+  });
+
   it('acp:suspend 结果经公开入口：跨控制器/TTL 过期拒绝，匹配后写结果键并清理 pending', async () => {
     setupIoSocket(); setupController(); setupSession();
     await seedAcpSuspend('r1');
