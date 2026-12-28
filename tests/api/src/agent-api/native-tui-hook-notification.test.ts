@@ -4,7 +4,7 @@ import {
   adminGql, ensureAdminLogin, gql, createFreshUser, createNativeTuiFakeControllerWithWorkspace,
   createPtyCliHarnessWorkload, createPtyCliSession, trackNativeTuiFakeController,
   cleanupNativeTui, mongoDb, waitFor, createIdleAcpSession, openSessionStream,
-  controllerApiLogs,
+  controllerApiLogs, createTeamWorkspace, redis,
 } from './native-tui-support.js';
 
 let adminToken = '';
@@ -88,11 +88,25 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const db = await mongoDb();
     const initialSeq = (await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq ?? 0;
     const statusStream = await openSessionStream(user.token, sessionId);
+    const statusSub = redis().duplicate();
+    const published: Array<Record<string, any>> = [];
+    await statusSub.subscribe('session:status');
+    statusSub.on('message', (channel: string, message: string) => {
+      if (channel !== 'session:status') return;
+      try {
+        const parsed = JSON.parse(message) as Record<string, any>;
+        if (parsed.sessionId === sessionId) published.push(parsed);
+      } catch { /* ignore */ }
+    });
     try {
       await statusStream.next((e) => e.type === 'status', 3000);
       fx.emitHookStatus({ sessionId, ptyId, status: 'running', seq: 1 });
       const runningEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'running', 5000);
-      expect(runningEvent.data).toMatchObject({ sessionId, status: 'running' });
+      expect(runningEvent.data).toMatchObject({ sessionId, status: 'running', requiresAction: false });
+      const runningEnvelope = await waitFor(() => published.find((p) => p.status === 'running' && p.promptStarted === true), 5000, 'running session:status envelope');
+      expect(runningEnvelope).toMatchObject({ sessionId, status: 'running', protocolMode: 'PTY_CLI', requiresAction: false, promptStarted: true, cliAttention: null });
+      expect(typeof runningEnvelope.statusSeq).toBe('number');
+      const runningSeq = runningEnvelope.statusSeq as number;
       const running = await waitFor(async () => {
         const r = await gql<any>(`query($id: ID!){ session(id:$id) { status cliAttentionActive cliAttentionMessage protocolMode } }`, { id: sessionId }, user.token);
         return r.data?.session?.status === 'running' ? r.data.session : null;
@@ -108,7 +122,13 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       expect((await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) }))?.statusSeq).toBe(seqRunning);
       fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认是否继续', seq: 2 });
       const attnEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.requiresAction === true, 5000);
-      expect(attnEvent.data).toMatchObject({ sessionId, status: 'running' });
+      expect(attnEvent.data).toMatchObject({ sessionId, status: 'running', requiresAction: true });
+      const attnEnvelope = await waitFor(() => published.find((p) => p.cliAttentionEdge === 'entered' && p.cliAttention?.seq === 2), 5000, 'attention session:status envelope');
+      expect(attnEnvelope).toMatchObject({
+        sessionId, status: 'running', protocolMode: 'PTY_CLI', requiresAction: true,
+        cliAttention: { seq: 2, message: '请确认是否继续' }, cliAttentionEdge: 'entered',
+      });
+      expect(attnEnvelope.statusSeq).toBeGreaterThan(runningSeq);
       const attn = await waitFor(async () => {
         const r = await gql<any>(`query($id: ID!){ session(id:$id) { status cliAttentionActive cliAttentionMessage protocolMode } }`, { id: sessionId }, user.token);
         return r.data?.session?.cliAttentionActive === true ? r.data.session : null;
@@ -134,6 +154,11 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       fx.emitHookStatus({ sessionId, ptyId, status: 'idle', seq: 4 });
       const idleEvent = await statusStream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'idling', 5000);
       expect(idleEvent.data).toMatchObject({ sessionId, status: 'idling' });
+      const idleEnvelope = await waitFor(() => published.find((p) => p.status === 'idling' && p.cliAttentionEdge === 'left'), 5000, 'idle session:status envelope');
+      expect(idleEnvelope).toMatchObject({
+        sessionId, status: 'idling', protocolMode: 'PTY_CLI', requiresAction: false,
+        promptCompleted: true, cliAttention: null, cliAttentionEdge: 'left',
+      });
       const left = await waitFor(async () => {
         const r = await gql<any>(`query($id: ID!){ session(id:$id) { status cliAttentionActive cliAttentionMessage } }`, { id: sessionId }, user.token);
         return r.data?.session?.cliAttentionActive === false ? r.data.session : null;
@@ -146,7 +171,11 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
       }, 8000, 'attention seq2 resolved');
       expect((resolved2 as any)?.resolvedAt).toBeTruthy();
       expect(await db!.collection('notificationoutbox').countDocuments({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.sessionId': sessionId })).toBe(1);
-    } finally { statusStream.close(); }
+    } finally {
+      statusStream.close();
+      await statusSub.unsubscribe().catch(() => undefined);
+      statusSub.disconnect();
+    }
   });
 
   it('API-NTUI27 非法/乱序/重复/旧 ptyId/缺能力位/非字符串 message/控制字符/ended 矩阵拒绝且零副作用', async () => {
@@ -403,14 +432,22 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const db = await mongoDb();
     const todo = await waitFor(async () => db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) }), 8000, 'cli attention todo');
     expect(todo).toMatchObject({ type: 'cli_attention_request', priority: 'urgent', title: '终端 CLI 需要关注', isRead: false });
+    expect((todo as any).resolution ?? null).toBeNull();
+    expect((todo as any).resolvedAt ?? null).toBeNull();
     expect((todo as any).expiresAt ?? null).toBeNull();
-    expect((todo as any).cliAttentionData.message).toBe('请确认 继续');
+    expect((todo as any).cliAttentionData).toMatchObject({ attentionSeq: 2, message: '请确认 继续' });
+    expect(String((todo as any).cliAttentionData?.sessionId)).toBe(sessionId);
+    expect(JSON.stringify(todo)).not.toContain('\u0007');
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '请确认 继续', seq: 3 });
     expect(await db!.collection('todoitems').countDocuments({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId) })).toBe(1);
     const todoRow = todo as any;
     const sessionRow = await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
     expect(String(todoRow.userId)).toBe(user.userId);
     expect(String(todoRow.tenantId)).toBe(String(sessionRow?.tenantId));
+    // 通知偏好 11 类默认含 CLI_ATTENTION_REQUEST enabled=true
+    const prefSettings = await gql<any>(`query { notificationSettings { preferences { categories { category enabled } } } }`, undefined, user.token);
+    expect(prefSettings.data.notificationSettings.preferences.categories).toHaveLength(11);
+    expect(prefSettings.data.notificationSettings.preferences.categories.find((c: any) => c.category === 'CLI_ATTENTION_REQUEST')?.enabled).toBe(true);
     const outbox = await waitFor(async () => db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String(todoRow._id) }), 8000, 'outbox');
     const ob = outbox as any;
     expect(ob).toBeTruthy();
@@ -423,6 +460,7 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect(ob.payload?.title).toBe('终端 CLI 需要关注');
     expect(String(ob.payload?.summary ?? '').length).toBeLessThanOrEqual(200);
     expect(JSON.stringify(ob)).not.toContain('pty');
+    expect(JSON.stringify(ob)).not.toContain('\u0007');
     expect(ob.payload?.deepLink ?? ob.deepLink).toContain(`/sessions/${sessionId}`);
     expect(ob.category).toBe('CLI_ATTENTION_REQUEST');
     expect(ob.eventType).toBe('todo.created');
@@ -435,13 +473,33 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     expect((resolved as any)?.resolvedAt).toBeTruthy();
     const outboxAfterRepeat = await db!.collection('notificationoutbox').countDocuments({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.sessionId': sessionId });
     expect(outboxAfterRepeat).toBe(1);
-    // 新关注周期新待办/新 outbox eventId
+    // 新关注周期新待办/新 outbox eventId；会话关闭后未完结待办自动收敛
     fx.emitHookStatus({ sessionId, ptyId, status: 'needs_attention', message: '第二次关注', seq: 5 });
     const todo2 = await waitFor(async () => db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(sessionId), 'cliAttentionData.attentionSeq': 5 }), 8000, 'second attention todo');
     expect(String((todo2 as any)._id)).not.toBe(String(todoRow._id));
     const outbox2 = await waitFor(async () => db!.collection('notificationoutbox').findOne({ category: 'CLI_ATTENTION_REQUEST', 'payload.data.todoId': String((todo2 as any)._id) }), 8000, 'second outbox');
     expect((outbox2 as any)?.eventId).toBe(`todo:${String((todo2 as any)._id)}`);
-  });
+    const close = await gql<any>(`mutation($id: ID!){ closeSession(id:$id) }`, { id: sessionId }, user.token);
+    expect(close.errors).toBeUndefined();
+    const closedTodo = await waitFor(async () => {
+      const row = await db!.collection('todoitems').findOne({ _id: (todo2 as any)._id });
+      return row?.resolution === 'accepted' && row?.resolvedAt ? row : null;
+    }, 8000, 'second todo converged on close');
+    expect(closedTodo?.resolution).toBe('accepted');
+    // 团队工作区会话的待办继承团队 tenantId（不退化为个人租户）
+    const member = await createFreshUser();
+    const team = await createTeamWorkspace(member.token, member.username, 'admin');
+    const normalHeaders = { 'x-workspace-id': team.workspaceId };
+    const teamFx = await createNativeTuiFakeControllerWithWorkspace(member.token, { headers: normalHeaders });
+    trackNativeTuiFakeController(teamFx);
+    const teamSession = await createPtyCliSession({ token: member.token, controllerId: teamFx.controllerId, workspaceId: teamFx.workspaceId, harnessKey, headers: normalHeaders });
+    const teamPtyId = await activePty(teamSession.sessionId);
+    teamFx.emitHookStatus({ sessionId: teamSession.sessionId, ptyId: teamPtyId, status: 'needs_attention', message: '团队关注', seq: 2 });
+    const teamTodo = await waitFor(async () => db!.collection('todoitems').findOne({ type: 'cli_attention_request', 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(teamSession.sessionId) }), 8000, 'team attention todo');
+    expect(String(teamTodo?.tenantId)).toBe(team.tenantId);
+    expect(String(teamTodo?.tenantId)).not.toBe(String(member.tenantId));
+    expect(String((teamTodo as any)?.userId)).toBe(member.userId);
+  }, 60000);
 
   it('API-NTUI29 TodoItem.cliAttentionData 空对象归一、TodoType 补齐与 11 类偏好读写校验', async () => {
     const user = await createFreshUser();
