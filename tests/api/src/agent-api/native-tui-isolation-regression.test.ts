@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import mongoose from 'mongoose';
 import {
   adminGql, ensureAdminLogin, gql, createFreshUser, createNativeTuiFakeControllerWithWorkspace,
   createPtyCliHarnessWorkload, createIdleAcpSession, createPtyCliSession,
-  trackNativeTuiFakeController, cleanupNativeTui, waitFor,
+  trackNativeTuiFakeController, cleanupNativeTui, waitFor, agentApiBaseUrl, redis,
 } from './native-tui-support.js';
 
 let adminToken = '';
@@ -34,6 +35,19 @@ describe('API-NTUI30~32 隔离、降级与配置兼容回归', () => {
     expect(adminByUser.errors?.[0]?.message).toBe('Not authenticated');
     const detail = await gql<any>(`query($id: ID!){ session(id:$id) { id } }`, { id: sessionId }, userA.token);
     expect(detail.data.session.id).toBe(sessionId);
+    const support = await import('./native-tui-support.js');
+    const db = await support.mongoDb();
+    await db!.collection('todoitems').insertOne({ userId: new mongoose.Types.ObjectId(userA.userId), tenantId: new mongoose.Types.ObjectId(userA.tenantId), type: 'workflow_intervention', priority: 'high', title: 'secret-todo', isRead: false, createdAt: new Date(), updatedAt: new Date() });
+    const otherTodos = await gql<any>(`query { getTodoList { id title } }`, undefined, userB.token);
+    expect(otherTodos.errors).toBeUndefined();
+    expect(otherTodos.data.getTodoList.some((t: any) => t.title === 'secret-todo')).toBe(false);
+    const base = agentApiBaseUrl();
+    expect((await fetch(`${base}/internal/harness-registry/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(401);
+    expect((await fetch(`${base}/internal/harness-registry/cache-invalidate`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong' }, body: '{}' })).status).toBe(401);
+    const forged = await (await import('./native-tui-support.js')).openPtySocket('forged-token', { waitConnect: false });
+    (await import('./native-tui-support.js')).trackPtySocket(forged);
+    await waitFor(async () => forged.connectError !== null, 3000, 'forged token rejected');
+    expect(forged.connectError).toBeTruthy();
   });
 
   it('API-NTUI31 旧版控制器降级与既有 ACP/SHELL 零回归', async () => {
@@ -45,6 +59,10 @@ describe('API-NTUI30~32 隔离、降级与配置兼容回归', () => {
     expect(ctrl.ptyFeatures).toEqual({ tuiAttach: false, ptyCliHook: false });
     const caps = await gql<any>(`query($id: ID!){ acpCapabilities(controllerId:$id) { type tuiAttachAvailable } }`, { id: fx.controllerId }, user.token);
     expect(caps.data.acpCapabilities.every((c: any) => c.tuiAttachAvailable === false)).toBe(true);
+    const beforeLease = await redis().keys(`session:takeover:*`);
+    const beginRes = await gql<any>(`mutation($id: ID!){ beginSessionTerminalTakeover(sessionId:$id) { session { id } } }`, { id: (await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId })).sessionId }, user.token);
+    expect(beginRes.errors?.[0]?.message).toBe('session takeover is not available');
+    expect((await redis().keys(`session:takeover:*`)).sort()).toEqual(beforeLease.sort());
     const { sessionId } = await createIdleAcpSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId });
     const shell = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token launchMode attach ptyId } }`, { id: sessionId }, user.token);
     expect(shell.data.createSessionPtyToken).toMatchObject({ launchMode: 'SHELL', attach: false });
@@ -55,6 +73,16 @@ describe('API-NTUI30~32 隔离、降级与配置兼容回归', () => {
   it('API-NTUI32 管理端未认证/非法配置与旧调用兼容、通知偏好旧数据兼容', async () => {
     const anon = await adminGql(`mutation { adminCreateCloudWorkload(input: { name: "x", initScript: "y" }) { id } }`);
     expect(anon.errors?.[0]?.message).toBe('Not authenticated');
+    for (const mutation of [
+      `mutation { upsertHarnessConfig(harnessKey: "opencode", compactCommand: "/x") { harnessKey } }`,
+      `mutation { adminUpdateCloudWorkload(id: "000000000000000000000000", input: { name: "x" }) { id } }`,
+      `mutation { adminDeleteCloudWorkload(id: "000000000000000000000000") }`,
+    ]) {
+      const res = await adminGql(mutation);
+      expect(res.errors?.[0]?.message).toBe('Not authenticated');
+    }
+    const invalidCompact = await adminGql(`mutation { upsertHarnessConfig(harnessKey: "opencode", compactCommand: "bad\ncmd") { harnessKey } }`, undefined, adminToken);
+    expect(invalidCompact.errors?.[0]?.message).toMatch(/invalid compact command|invalid/);
     const oldUpsert = await adminGql<any>(`mutation { upsertHarnessConfig(harnessKey: "opencode", compactCommand: "/compact") { harnessKey compactCommand protocolMode tuiAttachCommand } }`, undefined, adminToken);
     expect(oldUpsert.errors).toBeUndefined();
     expect(oldUpsert.data.upsertHarnessConfig).toMatchObject({ harnessKey: 'opencode', compactCommand: '/compact', protocolMode: 'ACP' });

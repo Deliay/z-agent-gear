@@ -23,11 +23,11 @@ function lean(v: unknown) {
   p.lean = async () => v;
   return p;
 }
-function makeRelay() {
+function makeRelay(now: () => number = () => 1_000_000) {
   let connectionHandler: ((socket: any) => void) | undefined;
   const middleware: any[] = [];
   const nsp = { name: '/pty', use: vi.fn((fn: any) => middleware.push(fn)), on: vi.fn((e: string, handler: any) => { if (e === 'connection') connectionHandler = handler; }) };
-  const relay = new PtyRelay({ of: vi.fn(() => nsp) } as never, { redis: h.redis as never, logger: { info() {}, warn() {}, error() {}, debug() {} } as never, now: () => 1_000_000 });
+  const relay = new PtyRelay({ of: vi.fn(() => nsp) } as never, { redis: h.redis as never, logger: { info() {}, warn() {}, error() {}, debug() {} } as never, now });
   relay.setupNamespace();
   return { relay, middleware, connect: (s: any) => connectionHandler?.(s) };
 }
@@ -78,20 +78,31 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(h.redis.set).not.toHaveBeenCalled();
   });
 
-  it('握手成功但控制器离线 pty:open 走 rejectOpen：报 SPAWN_FAILED、断开、清 bind、不下发', async () => {
+  it('握手成功但控制器离线 pty:open 走 rejectOpen：报 SPAWN_FAILED、断开、清 bind、不下发 pty:open 且后续 data/resize 不转发', async () => {
     const { relay, middleware, connect } = makeRelay();
     h.redis.getdel.mockResolvedValue(JSON.stringify({ userId: 'u', tenantId: 't', workspaceId: 'w', sessionId: 'sess1', controllerId: 'ctrl-1', cwd: '/repo', ptyId: 'sess1:p1', launchMode: 'PTY_CLI' }));
     h.session.findById.mockReturnValue(lean({ terminalTakeoverActive: false, controllerId: 'ctrl-1', protocolMode: 'PTY_CLI', status: 'idling', activePtyId: 'sess1:p1' }));
     const socket = fakeSocket('b1', 'tok');
     const err = await new Promise<Error | undefined>((resolve) => middleware[0](socket, (e?: Error) => resolve(e)));
     expect(err).toBeUndefined();
+    const ctrl = { id: 'cs1', emit: vi.fn(), disconnect: vi.fn(), data: {} };
+    relay.registerControllerSocket('ctrl-1', ctrl as never);
+    relay.unregisterControllerSocket('ctrl-1');
+    h.redis.set.mockClear();
     connect(socket);
     socket.trigger('pty:open', { ptyId: 'sess1:p1', cols: 80, rows: 24 });
     await new Promise((r) => setTimeout(r, 10));
     expect(socket.emit).toHaveBeenCalledWith('pty:error', expect.objectContaining({ code: 'SPAWN_FAILED' }));
     expect(socket.disconnect).toHaveBeenCalledWith(true);
     expect(h.redis.del).toHaveBeenCalledWith('pty:bind:sess1:p1');
-    expect(h.redis.set).toHaveBeenCalled();
+    expect(ctrl.emit).not.toHaveBeenCalledWith('pty:open', expect.anything());
+    expect(ctrl.emit).not.toHaveBeenCalled();
+    expect(h.redis.set).not.toHaveBeenCalled();
+    socket.trigger('pty:data', { ptyId: 'sess1:p1', data: 'aGVsbG8=' });
+    socket.trigger('pty:resize', { ptyId: 'sess1:p1', cols: 100, rows: 40 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ctrl.emit).not.toHaveBeenCalledWith('pty:data', expect.anything());
+    expect(ctrl.emit).not.toHaveBeenCalledWith('pty:resize', expect.anything());
   });
 
   it('握手后会话转 disconnected / activePtyId 不匹配时 pty:open rejectOpen 且不写 bind/不转发', async () => {
@@ -176,5 +187,123 @@ describe('pty-relay 原生 TUI 返工修复', () => {
     expect(ctrl.emit).toHaveBeenCalledWith('pty:close', expect.objectContaining({ ptyId: 'sess1:p1', launchMode: 'TUI_ATTACH', ackIfMissing: true }));
     relay.handleControllerEvent('ctrl-1', 'pty:exit', { ptyId: 'sess1:p1', launchMode: 'TUI_ATTACH', reason: 'client_disconnected' });
     expect(publishMock).toHaveBeenCalledWith('session:takeover', expect.objectContaining({ event: 'pty_exit', ptyId: 'sess1:p1', reason: 'client_disconnected' }));
+  });
+
+  it('共享 fixture ptyBind 字段驱动握手 writeBind 载荷/TTL/字段完整', async () => {
+    const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
+    const bind = fixture.ptyBind;
+    h.redis.getdel.mockResolvedValue(JSON.stringify({
+      userId: bind.userId, tenantId: bind.tenantId, workspaceId: 'w1', sessionId: bind.sessionId,
+      controllerId: bind.controllerId, cwd: '/repo', ptyId: bind.ptyId, launchMode: bind.launchMode,
+    }));
+    h.session.findById.mockReturnValue(lean({ controllerId: bind.controllerId, protocolMode: 'PTY_CLI', status: 'idling', activePtyId: bind.ptyId }));
+    const { middleware } = makeRelay(() => Date.parse(bind.updatedAt));
+    const socket = fakeSocket(bind.socketId, 'tok');
+    const err = await new Promise<Error | undefined>((resolve) => middleware[0](socket, (e?: Error) => resolve(e)));
+    expect(err).toBeUndefined();
+    expect(h.redis.set).toHaveBeenCalledWith(`pty:bind:${bind.ptyId}`, expect.any(String), 'EX', expect.any(Number));
+    const written = JSON.parse(h.redis.set.mock.calls[0]![1] as string);
+    expect(written).toEqual({
+      ptyId: bind.ptyId, sessionId: bind.sessionId, controllerId: bind.controllerId,
+      launchMode: bind.launchMode, attach: true, userId: bind.userId, tenantId: bind.tenantId,
+      socketId: bind.socketId, attachedAt: bind.attachedAt, updatedAt: bind.updatedAt,
+    });
+    expect(h.redis.set.mock.calls[0]![3]).toBeGreaterThan(0);
+  });
+
+  it('共享 fixture sessionTakeover ptyStarted/ptyExit/ptyError 与 cliStop.result 真实消费', async () => {
+    const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
+    // ptyStarted: TUI_ATTACH binding 转发浏览器
+    {
+      const started = fixture.sessionTakeover.ptyStarted;
+      const claims = { userId: 'u', tenantId: 't', workspaceId: 'w', sessionId: started.sessionId, controllerId: 'ctrl-fixture', cwd: '/repo', ptyId: started.ptyId, launchMode: 'TUI_ATTACH', takeoverPtyId: started.ptyId };
+      h.redis.getdel.mockResolvedValue(JSON.stringify(claims));
+      h.session.findById.mockReturnValue(lean({ controllerId: 'ctrl-fixture', terminalTakeoverActive: true, terminalTakeoverPtyId: started.ptyId }));
+      const { relay, middleware, connect } = makeRelay();
+      const socket = fakeSocket('b-fixture', 'tok');
+      const err = await new Promise<Error | undefined>((resolve) => middleware[0](socket, (e?: Error) => resolve(e)));
+      expect(err).toBeUndefined();
+      connect(socket);
+      relay.registerControllerSocket('ctrl-fixture', { id: 'cs', emit: vi.fn(), disconnect: vi.fn(), data: {} } as never);
+      relay.handleControllerEvent('ctrl-fixture', 'pty:started', {
+        ...started, shell: '/bin/bash', cwd: '/repo', cols: 120, rows: 30, attached: true, replayBytes: 8,
+      });
+      expect(socket.emit).toHaveBeenCalledWith('pty:started', expect.objectContaining({
+        ptyId: started.ptyId, launchMode: 'TUI_ATTACH', attached: true, replayBytes: 8, cols: 120, rows: 30,
+      }));
+    }
+    // ptyExit / ptyError / cliStop.result 无 binding PTY_CLI 收敛
+    for (const [event, payload, expectedError] of [
+      ['pty:exit', fixture.sessionTakeover.ptyExit, null],
+      ['pty_error', fixture.sessionTakeover.ptyError, fixture.sessionTakeover.ptyError.code],
+      ['pty:exit', { ...fixture.cliStop.result, sessionId: fixture.cliStop.command.sessionId }, null],
+    ] as const) {
+      h.onTerminated.mockClear(); h.redis.del.mockClear();
+      const ptyId = (payload as any).ptyId;
+      const sessionId = ptyId.slice(0, ptyId.lastIndexOf(':'));
+      h.session.findById.mockReturnValue(lean({ controllerId: 'ctrl-fixture', protocolMode: 'PTY_CLI', activePtyId: ptyId }));
+      const { relay } = makeRelay();
+      relay.handleControllerEvent('ctrl-fixture', event, {
+        ptyId, ...(payload as any), ...(event === 'pty_error' ? { code: fixture.sessionTakeover.ptyError.code, message: fixture.sessionTakeover.ptyError.message } : {}),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(h.onTerminated).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId, ptyId,
+        reason: (payload as any).reason ?? null,
+        error: expectedError,
+      }));
+      expect(h.redis.del).toHaveBeenCalledWith(`pty:bind:${ptyId}`);
+    }
+  });
+
+  it('共享 fixture ptyClose serverCloseCommand/gearClose/missingExit：serverCloseRequests 写入、确认清理、迟到与过期语义', async () => {
+    const fixture = JSON.parse(readFileSync(resolve(process.cwd(), '../../contracts/fixtures/native-tui-protocol.json'), 'utf8'));
+    const publishMock = vi.mocked((await import('../middleware/publish.js')).publish);
+    let clock = 1_000_000;
+    const { relay } = makeRelay(() => clock);
+    const ctrl = { id: 'cs1', emit: vi.fn(), disconnect: vi.fn(), data: {} };
+    relay.registerControllerSocket(fixture.ptyClose.serverCloseCommand.controllerId, ctrl as never);
+    relay.handleServerClose(fixture.ptyClose.serverCloseCommand);
+    expect(ctrl.emit).toHaveBeenCalledWith('pty:close', expect.objectContaining({
+      ptyId: fixture.ptyClose.serverCloseCommand.ptyId,
+      launchMode: fixture.ptyClose.serverCloseCommand.launchMode,
+      ackIfMissing: true,
+      reason: fixture.ptyClose.serverCloseCommand.reason,
+    }));
+    expect((relay as any).serverCloseRequests.size).toBe(1);
+    relay.handleControllerEvent(fixture.ptyClose.serverCloseCommand.controllerId, 'pty:exit', {
+      ...fixture.ptyClose.missingExit, sessionId: fixture.ptyClose.serverCloseCommand.sessionId,
+    });
+    expect(publishMock).toHaveBeenCalledWith('session:takeover', expect.objectContaining({
+      sessionId: fixture.ptyClose.serverCloseCommand.sessionId,
+      ptyId: fixture.ptyClose.serverCloseCommand.ptyId,
+      event: 'pty_exit',
+      reason: fixture.ptyClose.missingExit.reason,
+      exitCode: null,
+      signal: null,
+    }));
+    expect((relay as any).serverCloseRequests.size).toBe(0);
+    publishMock.mockClear();
+    relay.handleControllerEvent(fixture.ptyClose.serverCloseCommand.controllerId, 'pty:exit', {
+      ...fixture.ptyClose.missingExit, sessionId: fixture.ptyClose.serverCloseCommand.sessionId,
+    });
+    expect(publishMock).not.toHaveBeenCalled();
+
+    // gearClose 字段合并场景
+    ctrl.emit.mockClear();
+    relay.handleServerClose({ ...fixture.ptyClose.serverCloseCommand, ...fixture.ptyClose.gearClose, sessionId: fixture.ptyClose.serverCloseCommand.sessionId });
+    expect(ctrl.emit).toHaveBeenCalledWith('pty:close', expect.objectContaining({
+      ptyId: fixture.ptyClose.gearClose.ptyId,
+      launchMode: fixture.ptyClose.gearClose.launchMode,
+      ackIfMissing: fixture.ptyClose.gearClose.ackIfMissing,
+    }));
+    // 过期：30s 后确认事件不发布且清理条目
+    publishMock.mockClear();
+    clock += 30_001;
+    relay.handleControllerEvent(fixture.ptyClose.serverCloseCommand.controllerId, 'pty:exit', {
+      ...fixture.ptyClose.missingExit, sessionId: fixture.ptyClose.serverCloseCommand.sessionId,
+    });
+    expect(publishMock).not.toHaveBeenCalled();
+    expect((relay as any).serverCloseRequests.size).toBe(0);
   });
 });

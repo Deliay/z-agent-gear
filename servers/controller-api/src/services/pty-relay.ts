@@ -682,7 +682,12 @@ export class PtyRelay {
     if (!ptyId) return;
     const binding = this.bindingsByPtyId.get(ptyId);
     const pendingKey = this.serverCloseKey(controllerId, ptyId);
-    const pendingClose = this.serverCloseRequests.get(pendingKey);
+    let pendingClose = this.serverCloseRequests.get(pendingKey);
+    if (pendingClose && this.now() > pendingClose.expiresAt) {
+      // 过期请求不参与后续确认，也不得占用内存：确定性清理
+      this.serverCloseRequests.delete(pendingKey);
+      pendingClose = undefined;
+    }
     if (binding && binding.active && binding.claims.controllerId === controllerId && pendingClose && (event === 'pty:exit' || event === 'pty_error')) {
       this.serverCloseRequests.delete(pendingKey);
     }
@@ -885,10 +890,14 @@ export class PtyRelay {
       this.terminateBinding(binding, input.reason ?? 'user_close');
     }
     if (input.launchMode === 'TUI_ATTACH') {
+      const now = this.now();
+      for (const [key, req] of [...this.serverCloseRequests.entries()]) {
+        if (req.expiresAt < now) this.serverCloseRequests.delete(key);
+      }
       this.serverCloseRequests.set(this.serverCloseKey(input.controllerId, input.ptyId), {
         sessionId: input.sessionId,
         launchMode: 'TUI_ATTACH',
-        expiresAt: this.now() + 30_000,
+        expiresAt: now + 30_000,
       });
     }
     void this.redisDel(`${PTY_BIND_PREFIX}${input.ptyId}`);

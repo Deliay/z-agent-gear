@@ -11,10 +11,13 @@ function trackTokens(value: unknown): void {
   if (Array.isArray(value)) { for (const item of value) trackTokens(item); return; }
   const record = value as Record<string, unknown>;
   if (typeof record.token === 'string' && record.token && ('ptyId' in record || 'launchMode' in record || 'endpoint' in record)) {
-    createdTracker.redisKeys.add(`pty:token:${record.token}`);
+    trackRedisKey(`pty:token:${record.token}`);
     if (typeof record.ptyId === 'string' && record.ptyId) {
-      createdTracker.redisKeys.add(`pty:bind:${record.ptyId}`);
+      trackRedisKey(`pty:bind:${record.ptyId}`);
     }
+  }
+  if (typeof record.sessionId === 'string' && record.sessionId && record.terminalTakeoverActive === true) {
+    trackRedisKey(`session:takeover:${record.sessionId}`);
   }
   for (const nested of Object.values(record)) trackTokens(nested);
 }
@@ -138,7 +141,7 @@ export async function createNativeTuiFakeController(
       return;
     }
     const ptyId = `${p.sessionId}:${crypto.randomUUID()}`;
-    createdTracker.redisKeys.add(`pty:bind:${ptyId}`);
+    trackRedisKey(`pty:bind:${ptyId}`);
     activePty.set(ptyId, { ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: 'PTY_CLI' });
     client.emit('cli:start:result', { requestId: p.requestId, sessionId: p.sessionId, success: true, ptyId, cwd: p.cwd });
   });
@@ -157,7 +160,7 @@ export async function createNativeTuiFakeController(
   });
   client.on('pty:open', (p: any) => {
     // serverCloseRequests / pty:bind keys tracked for precise cleanup
-    if (p?.sessionId && p?.ptyId) createdTracker.redisKeys.add(`pty:bind:${p.ptyId}`);
+    if (p?.sessionId && p?.ptyId) trackRedisKey(`pty:bind:${p.ptyId}`);
     void p;
     activePty.set(p.ptyId, { ptyId: p.ptyId, sessionId: p.sessionId, cwd: p.cwd, launchMode: p.launchMode });
     const attached = p.launchMode === 'PTY_CLI' || p.attach === true;
@@ -260,7 +263,7 @@ export interface OpenedPtySocket {
 }
 
 export async function openPtySocket(token: string, opts: { waitConnect?: boolean } = {}): Promise<OpenedPtySocket> {
-  createdTracker.redisKeys.add(`pty:token:${token}`);
+  trackRedisKey(`pty:token:${token}`);
   const socket = SocketIOClient(`${CONTROLLER_API_URL}/pty`, {
     transports: ['websocket'], reconnection: false, forceNew: true, auth: { token },
   });
@@ -336,8 +339,12 @@ export function trackCleanup(fn: () => Promise<void>): void {
 export function trackPtySocket(s: OpenedPtySocket): void {
   createdTracker.ptySockets.push(s);
 }
+export function trackRedisKey(key: string): void {
+  if (key) createdTracker.redisKeys.add(key);
+}
 export function trackSession(sessionId: string): void {
   createdTracker.sessionIds.push(sessionId);
+  trackRedisKey(`session:takeover:${sessionId}`);
 }
 
 export async function cleanupNativeTui(): Promise<void> {
@@ -407,6 +414,8 @@ export async function cleanupNativeTui(): Promise<void> {
       if (msgsLeft > 0) errors.push(`residual acpmessages ${id}`);
       const queueLeft = await db.collection('sessionqueuedprompts').countDocuments({ sessionId: new mongoose.Types.ObjectId(id) });
       if (queueLeft > 0) errors.push(`residual queued prompts ${id}`);
+      const todoLeft = await db.collection('todoitems').countDocuments({ 'cliAttentionData.sessionId': new mongoose.Types.ObjectId(id) });
+      if (todoLeft > 0) errors.push(`residual todoitems session ${id}: ${todoLeft}`);
     }
     for (const id of workspaceIds) {
       const left = await db.collection('controllerworkspaces').countDocuments({ _id: new mongoose.Types.ObjectId(id) });

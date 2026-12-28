@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Kind, buildASTSchema, parse, print, validateSchema } from 'graphql';
 import { controllerTypeDefs } from './controller.js';
+import { typeDefs } from './index.js';
 
 /**
  * 契约 ↔ 实现逐字段对齐（T-LCP-SCH1 双写守卫）：
@@ -103,6 +104,20 @@ describe('Controller.ptyAvailable 契约双写守卫（T-PTYSEQ1）', () => {
 });
 
 
+function controllerFieldPrints(source: string): string[] {
+  const document = parse(source);
+  const fields: any[] = [];
+  for (const definition of document.definitions) {
+    if (
+      (definition.kind === Kind.OBJECT_TYPE_DEFINITION || definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+      (definition as any).name?.value === 'Controller'
+    ) {
+      fields.push(...(((definition as any).fields ?? []) as any[]));
+    }
+  }
+  return fields.map((field) => print(field));
+}
+
 describe('agent-controller 契约 SDL 合法性（防重复定义漏检）', () => {
   it('contracts/agent-controller.graphql 无重复 type Controller 且保留 extend Controller 字段', () => {
     const contract = readFileSync(CONTRACT_PATH, 'utf-8');
@@ -121,18 +136,25 @@ describe('agent-controller 契约 SDL 合法性（防重复定义漏检）', () 
       (d) => (d.kind === Kind.OBJECT_TYPE_DEFINITION || d.kind === Kind.OBJECT_TYPE_EXTENSION) && (d as any).name?.value === 'ControllerPtyFeatures',
     );
     expect(ptyFeaturesDefs).toHaveLength(1);
-    const scopeContract = readFileSync(resolve(process.cwd(), '../../contracts/resource-scope.graphql'), 'utf-8');
-    const scopeDoc = parse(scopeContract);
-    const capabilityDef = scopeDoc.definitions.find(
-      (d) => d.kind === Kind.OBJECT_TYPE_DEFINITION && (d as any).name?.value === 'ControllerResourceScopeCapabilities',
-    );
-    expect(capabilityDef).toBeDefined();
-    const schema = buildASTSchema(parse(`${contract}\n${print(capabilityDef as never)}`));
-    expect(schema.getType('Controller')).toBeTruthy();
+  });
+
+  it('真实全量 schema 类型集 buildASTSchema/validateSchema 通过，Controller 全部字段与契约逐项 print 一致', () => {
+    const schema = buildASTSchema(parse(typeDefs.join('\n')));
     expect(validateSchema(schema)).toEqual([]);
-    const contractExt = (extensions[0] as any).fields ?? [];
-    const schemaDoc = parse(controllerTypeDefs);
-    const schemaExt = schemaDoc.definitions.find((d) => d.kind === Kind.OBJECT_TYPE_EXTENSION && (d as any).name?.value === 'Controller') as any;
-    expect((schemaExt?.fields ?? []).map((f: any) => print(f))).toEqual(contractExt.map((f: any) => print(f)));
+    expect(schema.getType('Controller')).toBeTruthy();
+    expect(schema.getType('ControllerResourceScopeCapabilities')).toBeTruthy();
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    const contractFields = controllerFieldPrints(contract);
+    const schemaFields = controllerFieldPrints(controllerTypeDefs);
+    expect(schemaFields).toEqual(contractFields);
+    expect(schemaFields.length).toBe(18);
+    const names = schemaFields.map((field) => field.trim().split(/[(:\s]/)[0]);
+    expect(names).toEqual([
+      'id', 'name', 'hostname', 'type', 'status', 'keyId', 'version', 'worktreeDir',
+      'lastHeartbeatAt', 'ptyAvailable', 'ptyFeatures', 'resourceScopeCapabilities',
+      'createdAt', 'updatedAt', 'defaultMcp', 'agentGearVersion', 'maxConcurrentWorkflows',
+      'workflowConcurrency',
+    ]);
+    for (const field of schemaFields) expect(contractFields).toContain(field);
   });
 });
