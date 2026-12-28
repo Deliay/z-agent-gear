@@ -4,9 +4,8 @@ import {
   adminGql, ensureAdminLogin, gql, createFreshUser, createNativeTuiFakeControllerWithWorkspace,
   createPtyCliHarnessWorkload, createPtyCliSession, createIdleAcpSession, trackNativeTuiFakeController,
   cleanupNativeTui, openPtySocket, trackPtySocket, mongoDb, waitFor, readRedisJson,
-  assertRedisKeyMissing, agentApiBaseUrl, trackSession, trackCleanup,
+  assertRedisKeyMissing, agentApiBaseUrl, trackSession, trackCleanup, openSessionStream,
 } from './native-tui-support.js';
-import { openUserStream } from '../support/user-stream.js';
 
 let adminToken = '';
 let harnessKey = '';
@@ -81,24 +80,24 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     const user = await createFreshUser();
     const fx = await createNativeTuiFakeControllerWithWorkspace(user.token, { cliStartDelayMs: 150 });
     trackNativeTuiFakeController(fx);
-    const stream = await openUserStream(agentApiBaseUrl(), user.token);
+    const created = await gql<any>(`mutation($input: CreateSessionInput!){ createSession(input:$input) { session { id status protocolMode } } }`, { input: { controllerId: fx.controllerId, acpServerType: harnessKey, workingDirectoryId: fx.workspaceId } }, user.token);
+    expect(created.errors).toBeUndefined();
+    const sessionId = created.data.createSession.session.id as string;
+    trackSession(sessionId);
+    expect(created.data.createSession.session).toMatchObject({ protocolMode: 'PTY_CLI', status: 'connecting' });
+    const stream = await openSessionStream(user.token, sessionId);
     try {
-      const created = await gql<any>(`mutation($input: CreateSessionInput!){ createSession(input:$input) { session { id status protocolMode } } }`, { input: { controllerId: fx.controllerId, acpServerType: harnessKey, workingDirectoryId: fx.workspaceId } }, user.token);
-      expect(created.errors).toBeUndefined();
-      const sessionId = created.data.createSession.session.id as string;
-      expect(created.data.createSession.session).toMatchObject({ protocolMode: 'PTY_CLI', status: 'connecting' });
       await waitFor(async () => (fx.received['cli:start']?.length ?? 0) === 1, 8000, 'cli start sent');
       const requestId = fx.received['cli:start']![0].requestId as string;
       const connectingDoc = await sessionDoc(sessionId);
-      trackSession(sessionId);
       await waitFor(async () => (await sessionDoc(sessionId))?.status === 'idling', 10000, 'idling result');
       const doc = await sessionDoc(sessionId);
       expect(doc?.statusSeq).toBeGreaterThan(connectingDoc?.statusSeq ?? -1);
       expect(doc).toMatchObject({ status: 'idling', protocolMode: 'PTY_CLI', activePtyId: doc?.activePtyId });
       const resultKey = await readRedisJson(`cli:start:${requestId}`);
       expect(resultKey).toMatchObject({ requestId, sessionId, success: true, ptyId: doc!.activePtyId, cwd: fx.cwd });
-      const sse = await stream.next((e) => JSON.stringify(e).includes(sessionId) && JSON.stringify(e).includes('PTY_CLI'), 8000);
-      expect(JSON.stringify(sse)).toContain(sessionId);
+      const sse = await stream.next((e) => e.type === 'status' && e.data?.sessionId === sessionId && e.data?.status === 'idling', 8000);
+      expect(sse).toMatchObject({ type: 'status', data: { sessionId, status: 'idling' } });
       const sess = await gql<any>(`query($id: ID!){ session(id:$id) { id protocolMode status terminalTakeoverActive tuiAttachAvailable cliAttentionActive cliAttentionMessage statusSeq } }`, { id: sessionId }, user.token);
       expect(sess.data.session).toMatchObject({ protocolMode: 'PTY_CLI', status: 'idling', terminalTakeoverActive: false, tuiAttachAvailable: false, cliAttentionActive: false, cliAttentionMessage: null });
       const tok1 = await gql<any>(`mutation($id: ID!){ createSessionPtyToken(sessionId:$id) { token ptyId sessionId controllerId cwd endpoint expiresAt launchMode attach } }`, { id: sessionId }, user.token);
@@ -320,11 +319,11 @@ describe('API-NTUI18~25 轨道 B PTY_CLI 托管与附着（独立编号）', () 
     // 异常退出：error 的观察面为 session:status SSE 事件（Session 无 error 持久字段）
     const s2 = await createPtyCliSession({ token: user.token, controllerId: fx.controllerId, workspaceId: fx.workspaceId, harnessKey });
     const p2 = await activePty(s2.sessionId);
-    const errorStream = await openUserStream(agentApiBaseUrl(), user.token);
+    const errorStream = await openSessionStream(user.token, s2.sessionId);
     try {
       fx.emitPtyExit(p2, { exitCode: 1, reason: 'cli_exit' });
-      const errorEvent = await errorStream.next((e) => JSON.stringify(e).includes(s2.sessionId) && JSON.stringify(e).includes('exit code 1'), 8000);
-      expect(JSON.stringify(errorEvent)).toContain('exit code 1');
+      const errorEvent = await errorStream.next((e) => e.type === 'status' && e.data?.sessionId === s2.sessionId && e.data?.status === 'ended', 8000);
+      expect(errorEvent).toMatchObject({ type: 'status', data: { sessionId: s2.sessionId, status: 'ended', error: 'exit code 1' } });
       await waitFor(async () => (await sessionDoc(s2.sessionId))?.status === 'ended', 8000, 'abnormal exit ended');
     } finally { errorStream.close(); }
     expect((await sessionDoc(s2.sessionId))?.activePtyId).toBeNull();

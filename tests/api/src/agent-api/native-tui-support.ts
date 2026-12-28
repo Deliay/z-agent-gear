@@ -262,6 +262,75 @@ export interface OpenedPtySocket {
   close(): void;
 }
 
+
+export interface SessionStreamEvent {
+  type: string;
+  data?: Record<string, unknown>;
+}
+export interface SessionStream {
+  next: (predicate?: (event: SessionStreamEvent) => boolean, timeoutMs?: number) => Promise<SessionStreamEvent>;
+  close: () => void;
+}
+
+/** 会话级 SSE 读取器（`GET /api/session/:id/stream?token=…`）；session:status 只广播到该流。 */
+export async function openSessionStream(token: string, sessionId: string): Promise<SessionStream> {
+  const controller = new AbortController();
+  const res = await fetch(`${agentApiBaseUrl()}/api/session/${sessionId}/stream?token=${encodeURIComponent(token)}`, {
+    signal: controller.signal,
+    headers: { Accept: 'text/event-stream' },
+  });
+  if (!res.ok || !res.body) throw new Error(`session SSE failed: ${res.status}`);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const buffered: SessionStreamEvent[] = [];
+  const waiters: Array<{ predicate: (event: SessionStreamEvent) => boolean; resolve: (event: SessionStreamEvent) => void }> = [];
+  let closed = false;
+  let buffer = '';
+  const push = (event: SessionStreamEvent) => {
+    const index = waiters.findIndex((waiter) => waiter.predicate(event));
+    if (index >= 0) {
+      const [waiter] = waiters.splice(index, 1);
+      waiter!.resolve(event);
+      return;
+    }
+    buffered.push(event);
+  };
+  void (async () => {
+    try {
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n');
+          if (data) {
+            try { push(JSON.parse(data) as SessionStreamEvent); } catch { /* ignore */ }
+          }
+          boundary = buffer.indexOf('\n\n');
+        }
+      }
+    } catch { /* abort on close */ }
+  })();
+  return {
+    next(predicate = () => true, timeoutMs = 10_000) {
+      const index = buffered.findIndex(predicate);
+      if (index >= 0) return Promise.resolve(buffered.splice(index, 1)[0]!);
+      return new Promise<SessionStreamEvent>((resolve, reject) => {
+        const waiter = {
+          predicate,
+          resolve: (event: SessionStreamEvent) => { clearTimeout(timer); resolve(event); },
+        };
+        const timer = setTimeout(() => { const pos = waiters.indexOf(waiter); if (pos >= 0) waiters.splice(pos, 1); reject(new Error('Timeout waiting for session SSE event')); }, timeoutMs);
+        waiters.push(waiter);
+      });
+    },
+    close() { closed = true; controller.abort(); },
+  };
+}
+
 export async function openPtySocket(token: string, opts: { waitConnect?: boolean } = {}): Promise<OpenedPtySocket> {
   trackRedisKey(`pty:token:${token}`);
   const socket = SocketIOClient(`${CONTROLLER_API_URL}/pty`, {

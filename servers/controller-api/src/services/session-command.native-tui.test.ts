@@ -179,16 +179,19 @@ describe('session-command 原生 TUI pending 生命周期（公开入口与可�
 
   it('handleCliStop 真实入口：下发 requestId/ptyId，ackRequired=true/false 载荷差异，成功消费后二次结果被拒', async () => {
     const socket = setupIoSocket(); setupController(); setupSession({ activePtyId: fixture.cliStop.command.ptyId });
-    await svc.handleCommand({ type: 'cli:stop', ...fixture.cliStop.command, controllerId: 'c1', reason: 'session_ended' });
+    expect(fixture.cliStop.command).toMatchObject({ requestId: 'req_stop_1', sessionId: fixture.cliStop.command.sessionId, ptyId: fixture.cliStop.command.ptyId, ackRequired: true });
+    expect(fixture.cliStop.result).toMatchObject({ requestId: fixture.cliStop.command.requestId, sessionId: fixture.cliStop.command.sessionId, ptyId: fixture.cliStop.command.ptyId, killed: true, signal: 'SIGTERM', exitCode: null, reason: 'session_ended' });
+    await svc.handleCommand({ type: 'cli:stop', ...fixture.cliStop.command, controllerId: 'c1', reason: fixture.cliStop.result.reason, ackRequired: fixture.cliStop.command.ackRequired });
     expect(socket.emit).toHaveBeenCalledWith('cli:stop', expect.objectContaining({
       sessionId: fixture.cliStop.command.sessionId, requestId: fixture.cliStop.command.requestId,
-      ptyId: fixture.cliStop.command.ptyId, ackRequired: true, reason: 'session_ended',
+      ptyId: fixture.cliStop.command.ptyId, ackRequired: fixture.cliStop.command.ackRequired, reason: fixture.cliStop.result.reason,
     }));
     const sent = socket.emit.mock.calls[0]![1] as any;
     await svc.handleCliStopped('c1', { ...fixture.cliStop.result, requestId: sent.requestId });
     expect(h.hook.onCliStopped).toHaveBeenCalledTimes(1);
     expect(h.hook.onCliStopped).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: fixture.cliStop.command.sessionId, expectedPtyId: fixture.cliStop.command.ptyId, signal: 'SIGTERM', exitCode: null,
+      sessionId: fixture.cliStop.result.sessionId, expectedPtyId: fixture.cliStop.result.ptyId,
+      signal: fixture.cliStop.result.signal, exitCode: fixture.cliStop.result.exitCode,
     }));
     await svc.handleCliStopped('c1', { ...fixture.cliStop.result, requestId: sent.requestId });
     expect(h.hook.onCliStopped).toHaveBeenCalledTimes(1);

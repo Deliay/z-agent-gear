@@ -37,7 +37,7 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-interface SessionCommandPayload {
+export interface SessionCommandPayload {
   type: string;
   requestId?: string;
   sessionId?: string;
@@ -200,9 +200,13 @@ export class SessionCommandService {
     this.subscribe();
   }
 
-  /** 公共命令入口（与 Redis 订阅回调共用 dispatchCommand；供上游/合约测试按公开签名下发命令）。 */
-  async handleCommand(command: Record<string, unknown>): Promise<void> {
-    await this.dispatchCommand(command as unknown as SessionCommandPayload);
+  /** 公共命令入口（与 Redis 订阅回调共用 dispatchCommand；类型约束 + 最小运行时校验）。 */
+  async handleCommand(command: SessionCommandPayload): Promise<void> {
+    if (!command || typeof command !== 'object' || typeof command.type !== 'string' || command.type.trim() === '') {
+      this.logger.warn({ op: 'handleCommand' }, 'invalid session command ignored');
+      return;
+    }
+    await this.dispatchCommand(command);
   }
 
   private enqueueSessionLifecycle(sessionId: string, task: () => Promise<void>): Promise<void> {
