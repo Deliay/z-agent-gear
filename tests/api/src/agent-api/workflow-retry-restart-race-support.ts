@@ -138,7 +138,12 @@ export async function registerRaceFakeController(
     isGitRepo: true,
     ...opts,
   });
-  await setControllerMaxConcurrentWorkflows(token, fake.controllerId, 100);
+  await setControllerMaxConcurrentWorkflows(
+    token,
+    fake.controllerId,
+    100,
+    opts.workspaceIdHeader ? { 'x-workspace-id': opts.workspaceIdHeader } : undefined,
+  );
   return fake;
 }
 
@@ -397,6 +402,27 @@ export async function sendSessionMessage(
     token,
   );
   return data.sendSessionMessage;
+}
+
+export async function waitSessionIdlingWithHeaders(
+  token: string,
+  sessionId: string,
+  headers: Record<string, string>,
+  timeoutMs = 20_000,
+): Promise<void> {
+  await waitFor(
+    async () => {
+      const data = await gql<{ session: any | null }>(
+        `query SessionWithWorkspace($id: ID!) { session(id: $id) { id status } }`,
+        { id: sessionId },
+        token,
+        headers,
+      );
+      return data.session?.status === 'idling' ? true : undefined;
+    },
+    timeoutMs,
+    `session ${sessionId} idling (workspace scoped)`,
+  );
 }
 
 export async function waitWorkflowInstanceNodeBySessionId(

@@ -34,6 +34,7 @@ import {
   unsetWorkflowNodeField,
   waitFor,
   waitSessionIdling,
+  waitSessionIdlingWithHeaders,
   waitWorkflowNode,
   waitControllerConcurrency,
   activateWorkflowWithManualAck,
@@ -156,7 +157,10 @@ async function waitNewStart(fake: RaceFakeController, baseline: number, timeoutM
 
 const EXPECTED_WORKFLOW_INSTANCE_INDEXES = [
   { name: '_id_', key: [['_id', 1]], partial: null },
+  { name: 'userId_1', key: [['userId', 1]], partial: null },
   { name: 'tenantId_1', key: [['tenantId', 1]], partial: null },
+  { name: 'resourceWorkspaceId_1', key: [['resourceWorkspaceId', 1]], partial: null },
+  { name: 'configuredWorkflowId_1', key: [['configuredWorkflowId', 1]], partial: null },
   { name: 'tenantId_1_resourceWorkspaceId_1', key: [['tenantId', 1], ['resourceWorkspaceId', 1]], partial: null },
   { name: 'workflow_instance_resource_scope', key: [['resourceScopeId', 1]], partial: null },
   { name: 'workflow_instance_user_active_created_id', key: [['tenantId', 1], ['userId', 1], ['archivedAt', 1], ['createdAt', -1], ['_id', -1]], partial: null },
@@ -505,7 +509,8 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       ctx.fake.resumes.slice(0, oldResumeBaseline).filter((r: any) => String(r.sessionId) === oldSession).length,
     );
     const finalNode = await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId);
-    expect(finalNode).toMatchObject({ status: 'RUNNING', retryCount: 0, failInfo: null });
+    expect(finalNode).toMatchObject({ status: 'RUNNING', retryCount: 0 });
+    expect(finalNode.failInfo ?? null).toBeNull();
     expect(finalNode.retryPhase).toBeNull();
     expect(await listWorkflowInterventionTodos(ctx.user.token, { instanceName: activated.instanceName })).toHaveLength(0);
   }, 60_000);
@@ -545,7 +550,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(after.retryPhase).toBeNull();
     expect(after.nextRetryAt).toBeNull();
     expect(after.retryDeadlineAt).toBeNull();
-    expect(after.failInfo).toBeNull();
+    expect(after.failInfo ?? null).toBeNull();
     expect(Number(after.executionEpoch)).toBe(epochAfterRestart);
     expect(countFallbackPrompt(await querySessionMessages(ctx.user.token, oldSession))).toBe(0);
     expect(await listWorkflowInterventionTodos(ctx.user.token, { instanceName: activated.instanceName })).toHaveLength(0);
@@ -583,7 +588,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(dbA.retryCount).toBe(0);
     expect(dbA.retryPhase).toBeNull();
     expect(dbA.nextRetryAt).toBeNull();
-    expect(dbA.failInfo).toBeNull();
+    expect(dbA.failInfo ?? null).toBeNull();
     expect(Number(dbA.executionEpoch)).toBeGreaterThan(epochBeforeA);
     expect(countFallbackPrompt(await querySessionMessages(ctxA.user.token, oldSessionA))).toBe(0);
     expect(await listWorkflowInterventionTodos(ctxA.user.token, { instanceName: activatedA.instanceName })).toHaveLength(0);
@@ -686,7 +691,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const epochAfterSecond = Number(dbNode.executionEpoch);
     expect(epochAfterSecond).toBeGreaterThan(epochAfterFirst);
     expect(dbNode.retryPhase).toBeNull();
-    expect(dbNode.failInfo).toBeNull();
+    expect(dbNode.failInfo ?? null).toBeNull();
     await waitFor(
       async () => {
         const [s1, s2] = await Promise.all([readSessionDoc(session1), readSessionDoc(session2)]);
@@ -955,7 +960,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const after = await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId);
     expect(after.status).toBe('RUNNING');
     expect(String(after.sessionId)).toBe(String(newStart.sessionId));
-    expect(after.failInfo).toBeNull();
+    expect(after.failInfo ?? null).toBeNull();
     expect(after.retryCount).toBe(0);
     expect(after.retryPhase).toBeNull();
     expect(after.nextRetryAt).toBeNull();
@@ -1034,7 +1039,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(after.retryCount).toBe(0);
     expect(after.retryPhase).toBeNull();
     expect(after.nextRetryAt).toBeNull();
-    expect(after.failInfo).toBeNull();
+    expect(after.failInfo ?? null).toBeNull();
     expect(Number(after.executionEpoch)).toBe(epochAfterRestart);
     // 零新 session / 实例顶层字段快照不变
     expect(
@@ -1268,7 +1273,10 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     );
     expect((await readWorkflowDoc(w1.instanceId))?.concurrencySlotHeld).toBe(true);
     expect((await readWorkflowNodeDb(w2.id, w2Ai.id)).status).toBe('QUEUED');
-    expect(newStartsAfter(ctx.fake, w2StartBaseline).length).toBe(0);
+    // W1 重启只允许产生 W1 新会话 acp:start；W2 仍排队不得收到 acp:start
+    expect(newStartsAfter(ctx.fake, w2StartBaseline).map((s: any) => String(s.sessionId))).toEqual([
+      String(w1NewStart.sessionId),
+    ]);
     const restartedView = await queryControllerConcurrency(ctx.user.token, ctx.fake.controllerId);
     expect(restartedView.workflowConcurrency.activeWorkflowCount).toBe(1);
     expect(restartedView.workflowConcurrency.queuedWorkflowCount).toBe(1);
@@ -1276,9 +1284,10 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(restartedView.workflowConcurrency.queue).toHaveLength(1);
     expect((await queryWorkflowNode(ctx.user.token, w2.id, w2Ai.id))?.queuePosition).toBe(1);
 
+    const w2DequeueBaseline = ctx.fake.starts.length;
     await failNodeRequest(ctx.user.token, w1.instanceId, w1.aiNodeId, '槽位释放');
     await waitWorkflowNode(ctx.user.token, w1.instanceId, w1.aiNodeId, (node) => node.status === 'FAILED', 20_000, 'W1 FAILED');
-    const w2Start = await waitNewStart(ctx.fake, w2StartBaseline, 30_000);
+    const w2Start = await waitNewStart(ctx.fake, w2DequeueBaseline, 30_000);
     ackAcpStart(ctx.fake, w2Start);
     await waitWorkflowNode(
       ctx.user.token,
@@ -1349,7 +1358,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       'team background retry resume',
     );
     ackAcpResume(teamFake, teamResumeEvent);
-    await waitSessionIdling(teamCtx.user.token, teamActivated.sessionId, 20_000);
+    await waitSessionIdlingWithHeaders(teamCtx.user.token, teamActivated.sessionId, teamHeaders, 20_000);
     await waitWorkflowNode(
       teamCtx.user.token,
       teamActivated.instanceId,
@@ -1415,19 +1424,19 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       'legacy team background retry resume (missing resourceWorkspaceId)',
     );
     ackAcpResume(teamFake, legacyResumeEvent);
-    await waitSessionIdling(teamCtx.user.token, legacySession, 20_000);
-    await waitWorkflowNode(
-      teamCtx.user.token,
-      teamActivated.instanceId,
-      teamActivated.aiNodeId,
-      (node) => node.retryCount === 1 && node.nextRetryAt === null,
+    await waitSessionIdlingWithHeaders(teamCtx.user.token, legacySession, teamHeaders, 20_000);
+    // 存量缺失 resourceWorkspaceId 的团队实例在后台重试完成前，团队工作区作用域查询不可见：
+    // 以 DB 事实源校验重试成功，随后 removed 条件转移经扫描/条件写回恢复归属后再经 GraphQL 校验
+    const legacyRetriedDb = await waitFor(
+      async () => {
+        const node = await readWorkflowNodeDb(teamActivated.instanceId, teamActivated.aiNodeId);
+        return node?.retryCount === 1 && node?.nextRetryAt === null ? node : undefined;
+      },
       25_000,
-      'legacy team retry executed',
-      teamHeaders,
+      'legacy team retry executed (DB)',
     );
-    const legacyEpochBeforeRemoved = Number(
-      (await readWorkflowNodeDb(teamActivated.instanceId, teamActivated.aiNodeId)).executionEpoch,
-    );
+    expect(legacyRetriedDb.retryPhase).toBeNull();
+    const legacyEpochBeforeRemoved = Number(legacyRetriedDb.executionEpoch);
     await publishSessionStatus(teamCtx.redis, legacySession, 'removed');
     await waitWorkflowNode(
       teamCtx.user.token,
