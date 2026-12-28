@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Code2 } from 'lucide-react';
 import ModeSelectDialog from './ModeSelectDialog';
 
@@ -17,11 +17,34 @@ interface ModeSwitcherProps {
   /** 能力门控：仅「有快照 + 明确 unsupported」时为 true */
   blocked?: boolean;
   blockedReason?: string | null;
+  /** 模态选择弹窗打开态上报（供输入区交互守卫锁定展开态） */
+  onDialogOpenChange?: (open: boolean) => void;
 }
 
-export default function ModeSwitcher({ currentModeId, modes, status, onSetMode, disabled: disabledProp, blocked, blockedReason }: ModeSwitcherProps) {
+export default function ModeSwitcher({ currentModeId, modes, status, onSetMode, disabled: disabledProp, blocked, blockedReason, onDialogOpenChange }: ModeSwitcherProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const dialogOpenRef = useRef(dialogOpen);
+  const onDialogOpenChangeRef = useRef(onDialogOpenChange);
+
+  useEffect(() => {
+    onDialogOpenChangeRef.current = onDialogOpenChange;
+  });
+
+  useEffect(() => {
+    dialogOpenRef.current = dialogOpen;
+    onDialogOpenChangeRef.current?.(dialogOpen);
+  }, [dialogOpen]);
+
+  useEffect(
+    () => () => {
+      if (dialogOpenRef.current) {
+        dialogOpenRef.current = false;
+        onDialogOpenChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
 
   const currentMode = modes.find((m) => m.id === currentModeId);
   const disabled = disabledProp || blocked || status !== 'idling' || modes.length === 0;

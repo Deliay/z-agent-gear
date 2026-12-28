@@ -32,6 +32,9 @@ test.describe('Session Mode Switch', () => {
 
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
+    // 默认折叠：先聚焦/点击输入框展开完整编辑区再断言模型切换器
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     await expect(page.getByRole('button', { name: 'GPT-4' })).toBeVisible();
 
     disconnect();
@@ -51,10 +54,21 @@ test.describe('Session Mode Switch', () => {
     const sessionId = await createSession(page, controllerId, token, ws.id);
     await page.goto(`/sessions/${sessionId}`);
 
-    // Mode switcher should be visible but disabled (no modes yet while connecting)
+    // 默认折叠语义演进（#922）：connecting 属非只读禁用态，固定折叠不可展开，
+    // 隐藏底栏/模式按钮不可见也不可访问；不再展示禁用态模式按钮
+    const textarea = page.locator('textarea');
+    const inputBox = page.getByTestId('input-box');
+    await expect(textarea).toBeVisible({ timeout: 5000 });
+    await expect(inputBox).toHaveAttribute('data-presentation', 'collapsed');
+    await expect(textarea).toBeDisabled();
+    await expect(textarea).toHaveAttribute('placeholder', '会话未激活，暂不可发送');
+    await textarea.focus().catch(() => {});
+    await textarea.click({ force: true }).catch(() => {});
+    await expect(inputBox).toHaveAttribute('data-presentation', 'collapsed');
+
     const modeBtn = page.locator('button[title="暂无可用模式"]');
-    await expect(modeBtn).toBeVisible({ timeout: 5000 });
-    await expect(modeBtn).toBeDisabled();
+    await expect(modeBtn).not.toBeVisible();
+    await expect(page.getByRole('button', { name: /发送/ })).not.toBeVisible();
 
     disconnect();
   });
@@ -108,6 +122,8 @@ test.describe('Session Mode Switch', () => {
     await resumePromise;
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     const modeBtn = page.locator('button[title="切换模式"]');
     await expect(modeBtn).toBeVisible();
     await expect(modeBtn).toBeEnabled();
@@ -170,6 +186,8 @@ test.describe('Session Mode Switch', () => {
     await resumePromise;
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     const modeBtn = page.locator('button[title="切换模式"]');
     await modeBtn.click();
 
@@ -256,6 +274,8 @@ test.describe('Session Mode Switch', () => {
       });
     });
 
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     const modeBtn = page.locator('button[title="切换模式"]');
     await modeBtn.click();
 

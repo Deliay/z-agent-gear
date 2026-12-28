@@ -196,3 +196,61 @@ describe('ConfigOptionsPanel - speed 分类（T-SXPW-SPD）', () => {
     expect(screen.getByTestId('config-option-error').textContent).toContain('Agent 拒绝该档位');
   });
 });
+
+describe('ConfigOptionsPanel - 原生选择器生命周期（onPickerActiveChange）', () => {
+  const selectOption: SessionConfigOptionData = {
+    id: 'thought_level',
+    name: 'Thought Level',
+    type: 'select',
+    currentValue: 'low',
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+    ],
+  };
+
+  it('T-CSC-CFG1 pointerdown/focus 上报 active，change/blur/窗口聚焦返回释放', async () => {
+    const onPickerActiveChange = vi.fn();
+    render(
+      <ConfigOptionsPanel
+        configOptions={[selectOption]}
+        status="idling"
+        onSetConfigOption={vi.fn().mockResolvedValue(undefined)}
+        onPickerActiveChange={onPickerActiveChange}
+      />,
+    );
+    const select = screen.getByRole('combobox');
+
+    fireEvent.pointerDown(select);
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(true);
+    fireEvent.blur(select);
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.focus(select);
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(true);
+    fireEvent.change(select, { target: { value: 'high' } });
+    await waitFor(() => expect(onPickerActiveChange).toHaveBeenLastCalledWith(false));
+
+    fireEvent.pointerDown(select);
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(true);
+    fireEvent(window, new Event('focus'));
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('T-CSC-CFG2 卸载时若选择器仍活动则清理上报 false', () => {
+    const onPickerActiveChange = vi.fn();
+    const { unmount } = render(
+      <ConfigOptionsPanel
+        configOptions={[selectOption]}
+        status="idling"
+        onSetConfigOption={vi.fn().mockResolvedValue(undefined)}
+        onPickerActiveChange={onPickerActiveChange}
+      />,
+    );
+    const select = screen.getByRole('combobox');
+    fireEvent.pointerDown(select);
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(true);
+    unmount();
+    expect(onPickerActiveChange).toHaveBeenLastCalledWith(false);
+  });
+});

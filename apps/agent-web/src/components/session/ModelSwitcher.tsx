@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import { ModelSelectDialog } from './ModelSelectDialog';
@@ -12,11 +12,34 @@ interface ModelSwitcherProps {
   /** 能力门控：仅「有快照 + 明确 unsupported」时为 true */
   blocked?: boolean;
   blockedReason?: string | null;
+  /** 模态选择弹窗打开态上报（供输入区交互守卫锁定展开态） */
+  onDialogOpenChange?: (open: boolean) => void;
 }
 
-export function ModelSwitcher({ currentModelId, availableModels, status, onSetModel, disabled: disabledProp, blocked, blockedReason }: ModelSwitcherProps) {
+export function ModelSwitcher({ currentModelId, availableModels, status, onSetModel, disabled: disabledProp, blocked, blockedReason, onDialogOpenChange }: ModelSwitcherProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const openRef = useRef(open);
+  const onDialogOpenChangeRef = useRef(onDialogOpenChange);
+
+  useEffect(() => {
+    onDialogOpenChangeRef.current = onDialogOpenChange;
+  });
+
+  useEffect(() => {
+    openRef.current = open;
+    onDialogOpenChangeRef.current?.(open);
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (openRef.current) {
+        openRef.current = false;
+        onDialogOpenChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
 
   const currentModel = currentModelId
     ? availableModels.find((m) => m.id === currentModelId)

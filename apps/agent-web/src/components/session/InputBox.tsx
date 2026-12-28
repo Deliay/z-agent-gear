@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { ImagePlus, ListPlus, Mic, Send, Slash, Square, Zap } from 'lucide-react';
+import { ChevronDown, ImagePlus, ListPlus, Mic, Send, Slash, Square, Zap } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import type { SessionConfigOptionData } from '../../graphql/types';
 import type { Command } from '../../hooks/useCommandState';
@@ -10,7 +10,9 @@ import { ModelSwitcher } from './ModelSwitcher';
 import ConfigOptionsPanel from './ConfigOptionsPanel';
 import CommandSuggest from './CommandSuggest';
 import DictationStatusBar from './DictationStatusBar';
+import ComposerDraftSummary from './ComposerDraftSummary';
 import { useDictation } from '../../hooks/useDictation';
+import { useComposerPresentation } from '../../hooks/useComposerPresentation';
 import { usePromptComposer, type ComposerPart } from '../../stores/prompt-composer';
 import {
   buildSendParts,
@@ -77,11 +79,15 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const [commandQuery, setCommandQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  const textareaRef = useState<HTMLTextAreaElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   /** 语音写入后待恢复的光标位置（受控 textarea 渲染完成后再 setSelectionRange） */
   const pendingCaretRef = useRef<number | null>(null);
+  /** 挂载/会话切换恢复的持久化片段 id（不视为外部注入，不自动展开） */
+  const restoredPartIdsRef = useRef<Set<string>>(new Set());
+  const knownPartIdsRef = useRef<Set<string>>(new Set());
+  const hasInitializedPartsRef = useRef(false);
 
   // ---- 提示词片段区（#461，裁决 6）：prompt-composer store 单一来源 ----
   const composer = usePromptComposer(sessionId ?? 'standalone');
@@ -91,13 +97,12 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   // 外部回填（回滚代码与对话）：一次性消费 refill 载荷，写入输入框并保留既有草稿持久化口径
   const refill = composer.refill;
   const clearRefill = composer.clearRefill;
-  const textareaElement = textareaRef[0];
 
   // ---- 语音输入（#728 / 8b）：能力探测 + 流式转写写回受控输入框 ----
   const dictation = useDictation({
     value: input,
-    getCaret: () => textareaRef[0]?.selectionStart ?? inputRef.current.length,
-    getElement: () => textareaRef[0],
+    getCaret: () => textareaRef.current?.selectionStart ?? inputRef.current.length,
+    getElement: () => textareaRef.current,
     onValueChange: (next, caret) => {
       inputRef.current = next;
       setInput(next);
@@ -107,36 +112,79 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     disabled,
   });
 
+  const filteredCommands = availableCommands.filter((cmd) => fuzzyMatch(commandQuery, cmd.name));
+  const commandSuggestOpen = showSuggest && filteredCommands.length > 0;
+  const presentation = useComposerPresentation({
+    sessionId,
+    disabled,
+    text: input,
+    parts: composerParts,
+    containerRef,
+    commandSuggestOpen,
+    dictationActive: dictation.status !== 'idle',
+    onDismissOverlay: () => setShowSuggest(false),
+    getTextarea: () => textareaRef.current,
+  });
+  const presentationMode = presentation.mode;
+  const hasDraft = presentation.draftSummary.hasText || presentation.draftSummary.partCount > 0;
+  const isCollapsed = presentationMode === 'collapsed';
+  const notifyRefillOrPartInjected = presentation.notifyRefillOrPartInjected;
+
   useEffect(() => {
     if (!refill) return;
     inputRef.current = refill.text;
     setInput(refill.text);
+    notifyRefillOrPartInjected();
     // 长提示词回填后自动增高并聚焦（textarea 仍非受控，保持 IME/草稿口径）
-    if (textareaElement) {
-      textareaElement.style.height = 'auto';
-      textareaElement.style.height = `${textareaElement.scrollHeight}px`;
-      textareaElement.focus();
+    const el = textareaRef.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight}px`;
+      el.focus();
     }
     clearRefill();
-  }, [refill, clearRefill, textareaElement]);
+  }, [refill, clearRefill, notifyRefillOrPartInjected]);
 
   // 供异步提交回包时判断「提交后是否已有新草稿」（同步更新，避免 setState 滞后）
   useEffect(() => {
     inputRef.current = input;
   }, [input]);
 
-  // 片段草稿：>2MB 不持久化（裁决 6）；挂载时恢复
+  // 片段草稿：>2MB 不持久化（裁决 6）；挂载时恢复（不自动展开，仅更新摘要）
   useEffect(() => {
     if (!sessionId) return;
     try {
       const raw = localStorage.getItem(PARTS_STORAGE_PREFIX + sessionId);
       const restored = deserializeDraft(raw);
-      if (restored.length > 0 && composerParts.length === 0) {
-        for (const part of restored) composer.appendPart(part as ComposerPart);
+      if (restored.length > 0 && composer.getSnapshot().parts.length === 0) {
+        for (const part of restored) {
+          restoredPartIdsRef.current.add((part as ComposerPart).id);
+          composer.appendPart(part as ComposerPart);
+        }
       }
     } catch { /* 忽略损坏草稿 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
+
+  // 外部/用户新增片段（批注注入、粘贴、图片上传）展开；挂载恢复的片段不触发展开
+  useEffect(() => {
+    const next = new Set(composerParts.map((part) => part.id));
+    if (!hasInitializedPartsRef.current) {
+      hasInitializedPartsRef.current = true;
+      knownPartIdsRef.current = next;
+      return;
+    }
+    const prev = knownPartIdsRef.current;
+    let hasNewPart = false;
+    for (const part of composerParts) {
+      if (!prev.has(part.id)) {
+        if (restoredPartIdsRef.current.delete(part.id)) continue;
+        hasNewPart = true;
+      }
+    }
+    knownPartIdsRef.current = next;
+    if (hasNewPart) notifyRefillOrPartInjected();
+  }, [composerParts, notifyRefillOrPartInjected]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -150,7 +198,6 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     } else {
       localStorage.removeItem(PARTS_STORAGE_PREFIX + sessionId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerParts, sessionId]);
 
   /** 图片添加（粘贴 / 文件选择）：单图 ≤5MB、合计 ≤10MB（裁决 8） */
@@ -175,8 +222,6 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
       reader.readAsDataURL(file);
     }
   }, [composer, composerParts]);
-
-  const filteredCommands = availableCommands.filter((cmd) => fuzzyMatch(commandQuery, cmd.name));
 
   const getCommandTrigger = useCallback((value: string) => {
     if (!value.startsWith('/')) return null;
@@ -222,7 +267,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
 
   // 语音转写写回后恢复光标并自适应高度（受控渲染完成再设置 selection）
   useEffect(() => {
-    const el = textareaRef[0];
+    const el = textareaRef.current;
     if (!el) return;
     if (pendingCaretRef.current !== null) {
       const caret = pendingCaretRef.current;
@@ -230,10 +275,21 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
       el.focus();
       el.setSelectionRange(caret, caret);
     }
-    autoGrow(el);
+    if (presentationMode === 'expanded') autoGrow(el);
     // autoGrow 为纯 DOM 操作，无稳定依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input]);
+
+  // 展开/收起时调整 textarea 高度（折叠单行固定，展开恢复自适应上限）
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (presentationMode === 'expanded') {
+      autoGrow(el);
+    } else {
+      el.style.height = '';
+    }
+  }, [presentationMode]);
 
   const working = Boolean(isWorking);
   const hasContent = composerParts.length > 0 || input.trim() !== '';
@@ -272,20 +328,37 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     setInput('');
     setShowSuggest(false);
     composer.removeParts(submittedIds);
+    let failed = false;
     try {
       const result: unknown = handler(sendParts);
       if (result instanceof Promise) {
         const resolved = await result;
-        if (resolved === false) restoreSubmitted();
+        if (resolved === false) {
+          failed = true;
+          restoreSubmitted();
+        }
       } else if (result === false) {
+        failed = true;
         restoreSubmitted();
       }
     } catch (err) {
+      failed = true;
       restoreSubmitted();
       throw err;
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+      if (!failed) {
+        const hasNewDraft = inputRef.current.trim() !== '' || composer.getSnapshot().parts.length > 0;
+        presentation.notifySubmitSettled(
+          { clearedSubmittedContent: true, hasNewDraft },
+          {
+            dictationActive: false,
+            registeredOverlayOpenCount:
+              presentation.locks.registeredOverlayOpenCount - (commandSuggestOpen ? 1 : 0),
+          },
+        );
+      }
     }
   };
 
@@ -307,7 +380,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     setInput(`/${command.name} `);
     setShowSuggest(false);
     setCommandQuery('');
-    textareaRef[0]?.focus();
+    textareaRef.current?.focus();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -350,278 +423,401 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     dictation.handleManualChange(inputRef.current, value, e.target.selectionStart ?? value.length);
     inputRef.current = value;
     setInput(value);
-    autoGrow(e.target);
+    if (presentationMode === 'expanded') autoGrow(e.target);
     updateCommandSuggest(value);
   };
 
+  const sectionCollapsedClass = isCollapsed
+    ? 'grid-rows-[0fr] opacity-0'
+    : 'grid-rows-[1fr] opacity-100';
+
   return (
-    <div ref={containerRef} className="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pb-4" data-testid="input-box">
+    <div
+      ref={containerRef}
+      className="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pb-4"
+      data-testid="input-box"
+      data-presentation={presentationMode}
+      data-collapsed={isCollapsed ? 'true' : 'false'}
+      onPointerEnter={presentation.handlePointerEnter}
+      onPointerLeave={presentation.handlePointerLeave}
+    >
       {/* 一体化浮岛（规范 §6-C）：模式/模型/配置/附件/片段全部收进输入卡片 */}
       <form
         onSubmit={handleSubmit}
         data-testid="input-island"
+        data-presentation={presentationMode}
         className="mx-auto flex w-full max-w-[780px] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-lg focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/20"
       >
-        {onSetConfigOption && (
-          <ConfigOptionsPanel
-            configOptions={configOptions}
-            status={status}
-            onSetConfigOption={onSetConfigOption}
-            booleanBlocked={capabilities?.isBlocked('config.boolean') ?? false}
-            configOptionError={configOptionError}
-          />
-        )}
-        {dictation.status !== 'idle' && (
-          <DictationStatusBar
-            status={dictation.status}
-            onStop={dictation.stop}
-            onCancel={dictation.cancel}
-          />
-        )}
-        {/* 提示词片段区（文本片段首行摘要 + 来源徽标；图片缩略 + 名称；逐行删除） */}
-        {composerParts.length > 0 && (
-          <div className="space-y-1" data-testid="prompt-parts">
-            {composerParts.map((part) => (
-              <div
-                key={part.id}
-                className="flex items-center gap-2 rounded-md bg-muted/60 px-2 py-1 text-xs"
-                data-testid="prompt-part"
-                data-part-type={part.type}
+        {/* 展开态顶部区域：配置项 / 语音状态条 / 提示词片段区（折叠时保持挂载但不可见不可交互） */}
+        <div
+          data-testid="input-island-top"
+          aria-hidden={isCollapsed ? true : undefined}
+          inert={isCollapsed ? true : undefined}
+          className={`grid grid-cols-1 overflow-hidden motion-safe:transition-all motion-safe:duration-200 ${sectionCollapsedClass}`}
+        >
+          <div className="min-h-0">
+            <div className="flex flex-col gap-2">
+              {onSetConfigOption && (
+                <ConfigOptionsPanel
+                  configOptions={configOptions}
+                  status={status}
+                  onSetConfigOption={onSetConfigOption}
+                  booleanBlocked={capabilities?.isBlocked('config.boolean') ?? false}
+                  configOptionError={configOptionError}
+                  onPickerActiveChange={presentation.setNativePickerActive}
+                />
+              )}
+              {dictation.status !== 'idle' && (
+                <DictationStatusBar
+                  status={dictation.status}
+                  onStop={dictation.stop}
+                  onCancel={dictation.cancel}
+                />
+              )}
+              {/* 提示词片段区（文本片段首行摘要 + 来源徽标；图片缩略 + 名称；逐行删除） */}
+              {composerParts.length > 0 && (
+                <div className="space-y-1" data-testid="prompt-parts">
+                  {composerParts.map((part) => (
+                    <div
+                      key={part.id}
+                      className="flex items-center gap-2 rounded-md bg-muted/60 px-2 py-1 text-xs"
+                      data-testid="prompt-part"
+                      data-part-type={part.type}
+                    >
+                      {part.type === 'image' ? (
+                        <>
+                          {part.data && (
+                            <img
+                              src={`data:${part.mimeType ?? 'image/png'};base64,${part.data}`}
+                              alt={part.name ?? 'image'}
+                              className="h-8 w-8 rounded-sm object-cover"
+                              data-testid="prompt-part-image"
+                            />
+                          )}
+                          <span className="min-w-0 truncate">{part.name ?? '图片'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="min-w-0 flex-1 truncate">
+                            {(part.text ?? '').split('\n')[0].slice(0, 80)}
+                          </span>
+                          {part.origin && (
+                            <span
+                              className="shrink-0 rounded-sm bg-muted px-1 text-xs text-muted-foreground"
+                              data-testid="prompt-part-origin"
+                            >
+                              批注
+                            </span>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="shrink-0 text-muted-foreground hover:text-destructive-text"
+                        onClick={() => composer.removePart(part.id)}
+                        data-testid="prompt-part-remove"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 输入核心（始终保持挂载，折叠/展开只切换呈现与交互隔离） */}
+        <div
+          className={
+            isCollapsed
+              ? 'flex min-w-0 items-center gap-2'
+              : 'flex min-w-0 flex-col gap-2'
+          }
+        >
+          {isCollapsed && hasDraft && (
+            <ComposerDraftSummary
+              summary={presentation.draftSummary}
+              disabled={disabled}
+              onExpand={presentation.expandAndFocus}
+            />
+          )}
+          <div
+            data-testid="composer-input-region"
+            className={`relative min-w-0 ${
+              isCollapsed && hasDraft ? 'hidden' : isCollapsed ? 'min-w-0 flex-1' : ''
+            }`}
+          >
+            <textarea
+              ref={(el) => {
+                textareaRef.current = el;
+              }}
+              value={input}
+              onChange={handleChange}
+              onKeyDown={handleKeyDown}
+              onFocus={() => {
+                presentation.expand();
+              }}
+              onClick={() => {
+                presentation.expand();
+              }}
+              onCompositionStart={() => presentation.setComposing(true)}
+              onCompositionEnd={() => presentation.setComposing(false)}
+              onPaste={(event) => {
+                if (imageBlocked) return;
+                const files = event.clipboardData?.files;
+                if (files && files.length > 0) {
+                  event.preventDefault();
+                  addImageFiles(files);
+                }
+              }}
+              disabled={disabled}
+              tabIndex={isCollapsed && hasDraft ? -1 : undefined}
+              aria-hidden={isCollapsed && hasDraft ? true : undefined}
+              placeholder={
+                disabled
+                  ? '会话未激活，暂不可发送'
+                  : isWorking
+                    ? `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 加入队列`
+                    : sending
+                      ? 'Agent 正在处理…'
+                      : `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 发送`
+              }
+              className={`w-full resize-none border-0 bg-transparent px-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:text-muted-foreground ${
+                isCollapsed ? 'min-h-11 py-2' : 'py-1'
+              }`}
+              style={
+                isCollapsed
+                  ? { maxHeight: '2.75rem', overflowY: 'hidden' }
+                  : { maxHeight: '10rem', overflowY: 'auto' }
+              }
+              rows={1}
+            />
+            {showSuggest && filteredCommands.length > 0 && (
+              <CommandSuggest
+                commands={availableCommands}
+                query={commandQuery}
+                position={{ top: 8, left: 0 }}
+                onSelect={handleCommandSelect}
+                onClose={() => setShowSuggest(false)}
+                selectedIndex={selectedIndex}
+                onSelectedIndexChange={setSelectedIndex}
+              />
+            )}
+          </div>
+          {isCollapsed && (isWorking || sending) && (
+            <div className="flex shrink-0 items-center gap-2">
+              <span
+                role="status"
+                className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
               >
-                {part.type === 'image' ? (
-                  <>
-                    {part.data && (
-                      <img
-                        src={`data:${part.mimeType ?? 'image/png'};base64,${part.data}`}
-                        alt={part.name ?? 'image'}
-                        className="h-8 w-8 rounded-sm object-cover"
-                        data-testid="prompt-part-image"
-                      />
-                    )}
-                    <span className="min-w-0 truncate">{part.name ?? '图片'}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="min-w-0 flex-1 truncate">
-                      {(part.text ?? '').split('\n')[0].slice(0, 80)}
-                    </span>
-                    {part.origin && (
-                      <span className="shrink-0 rounded-sm bg-muted px-1 text-xs text-muted-foreground" data-testid="prompt-part-origin">
-                        批注
-                      </span>
-                    )}
-                  </>
-                )}
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse"
+                />
+                <span>{sending ? '处理中' : '生成中'}</span>
+              </span>
+              {onStop && (
                 <button
                   type="button"
-                  className="shrink-0 text-muted-foreground hover:text-destructive-text"
-                  onClick={() => composer.removePart(part.id)}
-                  data-testid="prompt-part-remove"
+                  data-testid="composer-collapsed-stop"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleStop();
+                  }}
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-destructive px-3 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
                 >
-                  删除
+                  <Square className="size-3 fill-current" aria-hidden="true" />
+                  <span>停止</span>
                 </button>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="relative">
-          <textarea
-            ref={(el) => {
-              textareaRef[1](el);
-              if (el) autoGrow(el);
-            }}
-            value={input}
-            onChange={handleChange}
-            onKeyDown={handleKeyDown}
-            onPaste={(event) => {
-              if (imageBlocked) return;
-              const files = event.clipboardData?.files;
-              if (files && files.length > 0) {
-                event.preventDefault();
-                addImageFiles(files);
-              }
-            }}
-            disabled={disabled}
-            placeholder={
-              disabled
-                ? '会话未激活，暂不可发送'
-                : isWorking
-                  ? `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 加入队列`
-                  : sending
-                    ? 'Agent 正在处理…'
-                    : `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 发送`
-            }
-            className="w-full resize-none border-0 bg-transparent px-1 py-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:text-muted-foreground"
-            style={{ maxHeight: '10rem', overflowY: 'auto' }}
-            rows={1}
-          />
-          {showSuggest && filteredCommands.length > 0 && (
-            <CommandSuggest
-              commands={availableCommands}
-              query={commandQuery}
-              position={{ top: 8, left: 0 }}
-              onSelect={handleCommandSelect}
-              onClose={() => setShowSuggest(false)}
-              selectedIndex={selectedIndex}
-              onSelectedIndexChange={setSelectedIndex}
-            />
+              )}
+            </div>
           )}
         </div>
-        {/* 底栏：模式 / 模型 / 附件 / 中文主按钮 */}
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2" data-testid="input-island-footer">
-          {onSetMode && (
-            <ModeSwitcher
-              currentModeId={currentModeId}
-              modes={modes}
-              status={status}
-              onSetMode={onSetMode}
-              disabled={isWorking}
-              blocked={capabilities?.isBlocked('config.mode') ?? false}
-              blockedReason={capabilities?.detail('config.mode')}
-            />
-          )}
-          {onSetModel && (
-            <ModelSwitcher
-              currentModelId={currentModelId}
-              availableModels={availableModels}
-              status={status}
-              onSetModel={onSetModel}
-              disabled={isWorking}
-              blocked={capabilities?.isBlocked('config.model') ?? false}
-              blockedReason={capabilities?.detail('config.model')}
-            />
-          )}
-          <div className="ml-auto flex items-center gap-1.5">
-            {dictation.supported && (
-              <button
-                type="button"
-                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                title="语音输入"
-                aria-label="语音输入"
-                data-testid="dictation-start"
-                disabled={disabled || dictation.status !== 'idle'}
-                onClick={() => dictation.start()}
-              >
-                <Mic className="size-4" aria-hidden="true" />
-              </button>
-            )}
-            {!imageBlocked && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  data-testid="prompt-image-input"
-                  onChange={(event) => {
-                    if (event.target.files) addImageFiles(event.target.files);
-                    event.target.value = '';
-                  }}
+
+        {/* 底栏：模式 / 模型 / 附件 / 收起 / 中文主按钮（折叠时保持挂载但不可见不可交互） */}
+        <div
+          data-testid="input-island-footer"
+          aria-hidden={isCollapsed ? true : undefined}
+          inert={isCollapsed ? true : undefined}
+          className={`grid grid-cols-1 overflow-hidden motion-safe:transition-all motion-safe:duration-200 ${sectionCollapsedClass}`}
+        >
+          <div className="min-h-0">
+            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
+              {onSetMode && (
+                <ModeSwitcher
+                  currentModeId={currentModeId}
+                  modes={modes}
+                  status={status}
+                  onSetMode={onSetMode}
+                  disabled={isWorking}
+                  blocked={capabilities?.isBlocked('config.mode') ?? false}
+                  blockedReason={capabilities?.detail('config.mode')}
+                  onDialogOpenChange={(open) => presentation.setOverlayOpen('mode', open)}
                 />
+              )}
+              {onSetModel && (
+                <ModelSwitcher
+                  currentModelId={currentModelId}
+                  availableModels={availableModels}
+                  status={status}
+                  onSetModel={onSetModel}
+                  disabled={isWorking}
+                  blocked={capabilities?.isBlocked('config.model') ?? false}
+                  blockedReason={capabilities?.detail('config.model')}
+                  onDialogOpenChange={(open) => presentation.setOverlayOpen('model', open)}
+                />
+              )}
+              <div className="ml-auto flex items-center gap-1.5">
+                {dictation.supported && (
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0 sm:min-w-0 sm:p-1.5"
+                    title="语音输入"
+                    aria-label="语音输入"
+                    data-testid="dictation-start"
+                    disabled={disabled || dictation.status !== 'idle'}
+                    onClick={() => dictation.start()}
+                  >
+                    <Mic className="size-4" aria-hidden="true" />
+                  </button>
+                )}
+                {!imageBlocked && (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      data-testid="prompt-image-input"
+                      onChange={(event) => {
+                        presentation.setNativePickerActive(false);
+                        if (event.target.files) addImageFiles(event.target.files);
+                        event.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      title="添加图片"
+                      aria-label="添加图片"
+                      data-testid="prompt-image-add"
+                      onClick={() => {
+                        presentation.setNativePickerActive(true);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <ImagePlus className="size-4" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+                {availableCommands.length > 0 && (
+                  <button
+                    type="button"
+                    className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    title="斜杠命令"
+                    aria-label="斜杠命令"
+                    data-testid="prompt-slash-trigger"
+                    onClick={() => {
+                      const next = input.startsWith('/') ? input : `/${input}`;
+                      setInput(next);
+                      updateCommandSuggest(next);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    <Slash className="size-3.5" aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  title="添加图片"
-                  aria-label="添加图片"
-                  onClick={() => fileInputRef.current?.click()}
-                  data-testid="prompt-image-add"
+                  data-testid="composer-collapse"
+                  aria-label="收起输入框"
+                  title={presentation.collapseDisabledReason ?? '收起输入框'}
+                  disabled={!presentation.canCollapse}
+                  onClick={() => presentation.collapse()}
+                  className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0 sm:py-1"
                 >
-                  <ImagePlus className="size-4" aria-hidden="true" />
+                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                  <span>收起</span>
                 </button>
-              </>
-            )}
-            {availableCommands.length > 0 && (
-              <button
-                type="button"
-                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                title="斜杠命令"
-                aria-label="斜杠命令"
-                data-testid="prompt-slash-trigger"
-                onClick={() => {
-                  const next = input.startsWith('/') ? input : `/${input}`;
-                  setInput(next);
-                  updateCommandSuggest(next);
-                  textareaRef[0]?.focus();
-                }}
-              >
-                <Slash className="size-3.5" aria-hidden="true" />
-              </button>
-            )}
-            <span className="hidden px-1 text-xs text-muted-foreground sm:inline">
-              {IS_MAC ? '⌘↵' : 'Ctrl+↵'}
-            </span>
-            {(working) ? (
-              <>
-                {onSteer && (
-                  <button
-                    type="button"
-                    onClick={handleSteer}
-                    data-testid="input-steer"
-                    disabled={disabled || submitting || !hasContent}
-                    title={`立即纠偏（${IS_MAC ? '⌘' : 'Ctrl'}+Shift+Enter）`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-                  >
-                    <Zap className="size-3.5" aria-hidden="true" />
-                    <span>立即纠偏</span>
-                  </button>
-                )}
-                {onEnqueue ? (
-                  <button
-                    type="submit"
-                    data-testid="input-enqueue"
-                    disabled={disabled || submitting || !hasContent}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
-                  >
-                    <span>加入队列</span>
-                    <ListPlus className="size-3.5" aria-hidden="true" />
-                  </button>
+                <span className="hidden px-1 text-xs text-muted-foreground sm:inline">
+                  {IS_MAC ? '⌘↵' : 'Ctrl+↵'}
+                </span>
+                {(working) ? (
+                  <>
+                    {onSteer && (
+                      <button
+                        type="button"
+                        onClick={handleSteer}
+                        data-testid="input-steer"
+                        disabled={disabled || submitting || !hasContent}
+                        title={`立即纠偏（${IS_MAC ? '⌘' : 'Ctrl'}+Shift+Enter）`}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                      >
+                        <Zap className="size-3.5" aria-hidden="true" />
+                        <span>立即纠偏</span>
+                      </button>
+                    )}
+                    {onEnqueue ? (
+                      <button
+                        type="submit"
+                        data-testid="input-enqueue"
+                        disabled={disabled || submitting || !hasContent}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                      >
+                        <span>加入队列</span>
+                        <ListPlus className="size-3.5" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        data-testid="input-send"
+                        disabled={disabled || submitting || !hasContent}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                      >
+                        <span>发送</span>
+                        <Send className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                    {onStop && (
+                      <button
+                        type="button"
+                        onClick={handleStop}
+                        data-testid="input-stop"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                      >
+                        <Square className="size-3 fill-current" aria-hidden="true" />
+                        <span>停止</span>
+                      </button>
+                    )}
+                  </>
                 ) : (
-                  <button
-                    type="submit"
-                    data-testid="input-send"
-                    disabled={disabled || submitting || !hasContent}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
-                  >
-                    <span>发送</span>
-                    <Send className="size-3.5" aria-hidden="true" />
-                  </button>
+                  <>
+                    <button
+                      type="submit"
+                      data-testid="input-send"
+                      disabled={disabled || sending || submitting || !hasContent}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                    >
+                      <span>发送</span>
+                      <Send className="size-3.5" aria-hidden="true" />
+                    </button>
+                    {sending && onStop && (
+                      <button
+                        type="button"
+                        onClick={handleStop}
+                        data-testid="input-stop"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                      >
+                        <Square className="size-3 fill-current" aria-hidden="true" />
+                        <span>停止</span>
+                      </button>
+                    )}
+                  </>
                 )}
-                {onStop && (
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    data-testid="input-stop"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
-                  >
-                    <Square className="size-3 fill-current" aria-hidden="true" />
-                    <span>停止</span>
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                <button
-                  type="submit"
-                  data-testid="input-send"
-                  disabled={disabled || sending || submitting || !hasContent}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
-                >
-                  <span>发送</span>
-                  <Send className="size-3.5" aria-hidden="true" />
-                </button>
-                {sending && onStop && (
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    data-testid="input-stop"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
-                  >
-                    <Square className="size-3 fill-current" aria-hidden="true" />
-                    <span>停止</span>
-                  </button>
-                )}
-              </>
-            )}
+              </div>
+            </div>
           </div>
         </div>
       </form>

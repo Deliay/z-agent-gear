@@ -65,6 +65,12 @@ function speechResults(
   return { resultIndex, results: list } as unknown as SpeechRecognitionEvent;
 }
 
+function expandInput() {
+  const textarea = screen.getByRole('textbox');
+  fireEvent.focus(textarea);
+  return textarea as HTMLTextAreaElement;
+}
+
 afterEach(() => {
   delete (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition;
   delete (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
@@ -83,17 +89,20 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     expect(screen.queryByTestId('dictation-start')).not.toBeInTheDocument();
     expect(screen.queryByTestId('dictation-status-bar')).not.toBeInTheDocument();
 
-    const textarea = screen.getByRole('textbox');
+    const textarea = expandInput();
     fireEvent.change(textarea, { target: { value: 'hello' } });
     fireEvent.click(screen.getByTestId('input-send'));
 
     expect(onSend).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: 'hello' })]);
   });
 
-  it('T-DICT12 支持时渲染麦克风，点击进入录音态并显示状态条', () => {
+  it('T-DICT12 展开后渲染麦克风，点击进入录音态并显示状态条', () => {
     installSpeechRecognition();
     render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
 
+    // 默认折叠态完整工具栏不进入可访问树
+    expect(screen.queryByRole('button', { name: '语音输入' })).toBeNull();
+    expandInput();
     const mic = screen.getByTestId('dictation-start');
     expect(mic).toHaveAccessibleName('语音输入');
 
@@ -114,7 +123,7 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     const onSend = vi.fn();
     render(<InputBox onSend={onSend} disabled={false} sessionId="s1" />);
 
-    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const textarea = expandInput();
     fireEvent.change(textarea, { target: { value: 'hello ' } });
     textarea.setSelectionRange(6, 6);
 
@@ -146,7 +155,7 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     installSpeechRecognition();
     render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
 
-    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const textarea = expandInput();
     fireEvent.change(textarea, { target: { value: 'abc' } });
     textarea.setSelectionRange(3, 3);
 
@@ -171,18 +180,61 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     expect(screen.getByTestId('dictation-status-bar')).toBeInTheDocument();
   });
 
-  it('disabled 时麦克风入口禁用，避免不可发送态录音', () => {
+  it('disabled 时固定折叠不可展开，麦克风入口不可访问不可交互', () => {
     installSpeechRecognition();
     render(<InputBox onSend={vi.fn()} disabled sessionId="s1" />);
 
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
+    const footer = screen.getByTestId('input-island-footer');
+    expect(footer.getAttribute('aria-hidden')).toBe('true');
+    expect(footer.hasAttribute('inert')).toBe(true);
+    expect(screen.queryByRole('button', { name: '语音输入' })).toBeNull();
     expect(screen.getByTestId('dictation-start')).toBeDisabled();
+
+    const textarea = screen.getByPlaceholderText('会话未激活，暂不可发送');
+    fireEvent.focus(textarea);
+    fireEvent.click(textarea);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
+    expect(FakeRecognition.instances).toHaveLength(0);
+  });
+
+  it('语音转写进行中禁止自动/显式收起且状态条保持可见，停止后才能收起', async () => {
+    installSpeechRecognition();
+    render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+
+    expandInput();
+    fireEvent.click(screen.getByTestId('dictation-start'));
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    expect(screen.getByTestId('dictation-status-bar')).toBeInTheDocument();
+
+    const collapseBtn = screen.getByTestId('composer-collapse') as HTMLButtonElement;
+    expect(collapseBtn.disabled).toBe(true);
+    expect(collapseBtn.getAttribute('title')).toContain('语音转写');
+    fireEvent.click(collapseBtn);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
+
+    // 语音锁存续期间外部点击不收起
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('expanded');
+    expect(screen.getByTestId('dictation-status-bar')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '停止录音' }));
+    act(() => recognition.onend?.(new Event('end')));
+    await waitFor(() =>
+      expect(screen.queryByTestId('dictation-status-bar')).not.toBeInTheDocument(),
+    );
+    expect((screen.getByTestId('composer-collapse') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('composer-collapse'));
+    expect(screen.getByTestId('input-box').getAttribute('data-presentation')).toBe('collapsed');
   });
 
   it('T-DICT16 录音中移动光标后 final 插入新光标位置', async () => {
     installSpeechRecognition();
     render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
 
-    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const textarea = expandInput();
     fireEvent.change(textarea, { target: { value: 'hello ' } });
     textarea.setSelectionRange(6, 6);
 
@@ -207,7 +259,7 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     installSpeechRecognition();
     render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
 
-    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const textarea = expandInput();
     fireEvent.change(textarea, { target: { value: 'abc' } });
     textarea.setSelectionRange(3, 3);
 
@@ -234,7 +286,7 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
     const onSend = vi.fn();
     render(<InputBox onSend={onSend} disabled={false} sessionId="s1" />);
 
-    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const textarea = expandInput();
     fireEvent.click(screen.getByTestId('dictation-start'));
     const recognition = FakeRecognition.instances[0];
     act(() => recognition.onstart?.(new Event('start')));

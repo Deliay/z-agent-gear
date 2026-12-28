@@ -502,5 +502,5 @@ docs/
 - [[../frontend-rules.md]] — 前端开发规范（动态可用区高度契约、单一 `visualViewport` 消费者、布局溢出、表单输入、测试分层）
 - [[../frontend-testing-architecture.md]] — 前端分级测试架构（L2 真实浏览器职责）
 - [[../common-rules.md]] — 通用开发规范（Domain Model Sync、日志可观测性、Test Pitfalls）
-- [../../contracts/observability.md](../../contracts/observability.md) — 规范化日志与全链路可观测性契约（前端日志边界对齐）
+- [contracts/observability.md](../../../contracts/observability.md) — 规范化日志与全链路可观测性契约（前端日志边界对齐）
 - [[../../knowledges/domain/50-会话与交互/00-上下文概览.md]] — 会话与交互领域模型（只读六场景与 Bot 托管会话口径；本次无变更）

@@ -482,6 +482,9 @@ test.describe('Session ACP Server Type', () => {
     await expect(page).toHaveURL(/\/sessions\/[a-f0-9]+/, { timeout: 15000 });
     await expect(page.getByTestId('session-status-badge')).toHaveText('空闲', { timeout: 10000 });
 
+    // 默认折叠：先聚焦/点击输入框展开完整编辑区，再操作配置项/模型切换器
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     // Config options panel renders the boolean switch (category=mode/model 由 ModeSwitcher/ModelSwitcher 负责，不在面板中)
     const switchBtn = page.getByRole('switch', { name: 'Autosave' });
     await expect(switchBtn).toBeVisible({ timeout: 10000 });
