@@ -173,6 +173,25 @@ export async function scheduleInterruptionRetry(args: {
           },
           'interrupt retry schedule skipped by fence',
         );
+        if (
+          (fenceCheck.reason === 'epoch_mismatch' || fenceCheck.reason === 'session_changed') &&
+          fenceCheck.currentEpoch !== undefined &&
+          fenceCheck.currentEpoch !== expectedEpoch
+        ) {
+          logger.info(
+            {
+              event: 'retry-abandoned-manual-takeover',
+              workflowInstanceId: instanceId,
+              nodeId,
+              sessionId,
+              executionEpoch: expectedEpoch,
+              newExecutionEpoch: fenceCheck.currentEpoch,
+              stage: 'schedule',
+              reason: fenceCheck.reason,
+            },
+            'interrupt retry schedule abandoned after manual takeover/new epoch',
+          );
+        }
         return { kind: 'gate', result: { status: 'skipped' } };
       }
       const node = fenceCheck.node;
@@ -449,6 +468,27 @@ export async function executeScheduledRetry(
         },
         'interrupt retry abandoned safely',
       );
+      if (result.reason === 'epoch_mismatch' || result.reason === 'session_changed') {
+        const latest = await loadInstance(instanceId);
+        const latestNode = latest?.nodes?.find((item) => item.nodeId === nodeId);
+        const newExecutionEpoch = latestNode
+          ? normalizeEpochValue(latestNode.executionEpoch)
+          : undefined;
+        logger.info(
+          {
+            event: 'retry-abandoned-manual-takeover',
+            workflowInstanceId: instanceId,
+            nodeId,
+            sessionId,
+            executionEpoch: claimedEpoch,
+            ...(newExecutionEpoch !== undefined ? { newExecutionEpoch } : {}),
+            stage: 'pipeline',
+            reason: result.reason,
+            durationMs: Date.now() - startedAt,
+          },
+          'interrupt retry abandoned after manual takeover/new epoch',
+        );
+      }
       if (result.reason === 'controlled_stop' && sessionId) {
         await cancelInterruptionRetry({
           instanceId,

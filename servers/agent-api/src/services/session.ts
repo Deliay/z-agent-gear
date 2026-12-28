@@ -1833,16 +1833,42 @@ export class SessionService {
     fence: SessionCommandFence | undefined,
     decision: SessionCommandFenceDecision,
   ): void {
+    const workflowInstanceId =
+      fence && 'instanceId' in fence ? fence.instanceId : undefined;
+    const nodeId = fence && 'nodeId' in fence ? fence.nodeId : undefined;
+    const executionEpoch = fence
+      ? 'executionEpoch' in fence
+        ? fence.executionEpoch
+        : 'expectedEpoch' in fence
+          ? fence.expectedEpoch
+          : decision.currentEpoch
+      : decision.currentEpoch;
+    const fenceMode = fence?.mode ?? 'workflow-bound';
+    const err = Object.assign(
+      new Error('session command rejected by execution fence after admission'),
+      {
+        name: 'SessionCommandFenceBreachError',
+        reason: decision.reason,
+        fenceMode,
+        action,
+        sessionId,
+        workflowInstanceId,
+        nodeId,
+        executionEpoch,
+      },
+    );
     logger.error(
       {
         event: 'stale-session-command-rejected-fence-broken',
         action,
-        sessionId,
-        fenceMode: fence?.mode ?? 'workflow-bound',
-        reason: decision.reason,
-        executionEpoch: decision.currentEpoch,
-        nodeId: fence && 'nodeId' in fence ? fence.nodeId : undefined,
         stage: action,
+        workflowInstanceId,
+        nodeId,
+        sessionId,
+        executionEpoch,
+        fenceMode,
+        reason: decision.reason,
+        err,
       },
       'fenced session command admitted then became stale before dispatch',
     );

@@ -49,6 +49,7 @@ import {
   cleanupRaceFixtures,
   setControllerMaxConcurrentWorkflows,
   setControllerStatus,
+  setSessionStatus,
   sleep,
   type RaceFakeController,
 } from './workflow-retry-restart-race-support.js';
@@ -151,6 +152,41 @@ async function waitNewStart(fake: RaceFakeController, baseline: number, timeoutM
     timeoutMs,
     'new acp:start after baseline',
   );
+}
+
+const EXPECTED_WORKFLOW_INSTANCE_INDEXES = [
+  { name: '_id_', key: [['_id', 1]], partial: null },
+  { name: 'tenantId_1', key: [['tenantId', 1]], partial: null },
+  { name: 'tenantId_1_resourceWorkspaceId_1', key: [['tenantId', 1], ['resourceWorkspaceId', 1]], partial: null },
+  { name: 'workflow_instance_resource_scope', key: [['resourceScopeId', 1]], partial: null },
+  { name: 'workflow_instance_user_active_created_id', key: [['tenantId', 1], ['userId', 1], ['archivedAt', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_user_workspace_created_id', key: [['tenantId', 1], ['userId', 1], ['workspaceId', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_user_controller_active_created_id', key: [['tenantId', 1], ['userId', 1], ['controllerId', 1], ['archivedAt', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_user_archived_created_id', key: [['tenantId', 1], ['userId', 1], ['createdAt', -1], ['_id', -1]], partial: { archivedAt: { $type: 'date' } } },
+  { name: 'workflow_instance_resource_active_created_id', key: [['resourceWorkspaceId', 1], ['archivedAt', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_user_working_directory_created_id', key: [['tenantId', 1], ['userId', 1], ['workingDirectoryId', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_resource_working_directory_created_id', key: [['resourceWorkspaceId', 1], ['workingDirectoryId', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_resource_workspace_created_id', key: [['resourceWorkspaceId', 1], ['workspaceId', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_resource_controller_active_created_id', key: [['resourceWorkspaceId', 1], ['controllerId', 1], ['archivedAt', 1], ['createdAt', -1], ['_id', -1]], partial: null },
+  { name: 'workflow_instance_resource_archived_created_id', key: [['resourceWorkspaceId', 1], ['createdAt', -1], ['_id', -1]], partial: { archivedAt: { $type: 'date' } } },
+  { name: 'workflow_instance_controller_slot', key: [['controllerId', 1], ['concurrencySlotHeld', 1], ['deletedAt', 1]], partial: null },
+  { name: 'workflow_instance_controller_queue', key: [['queueControllerId', 1], ['queueSeq', 1]], partial: { queueSeq: { $type: 'number' } } },
+  { name: 'workflow_instance_controller_claim_expiry', key: [['queueClaimExpiresAt', 1]], partial: { queueClaimExpiresAt: { $type: 'date' } } },
+  { name: 'workflow_instance_node_next_retry', key: [['nodes.nextRetryAt', 1]], partial: { 'nodes.nextRetryAt': { $exists: true } } },
+];
+
+function normalizeIndexes(indexes: any[]): Array<{ name: string; key: Array<[string, number]>; partial: unknown }> {
+  return indexes
+    .map((idx) => ({
+      name: String(idx.name),
+      key: Object.entries(idx.key ?? {}).map(([k, v]) => [k, Number(v)] as [string, number]),
+      partial: idx.partialFilterExpression ?? null,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function normalizeMongoSnapshot(value: any): any {
+  return JSON.parse(JSON.stringify(value));
 }
 
 const RESTART_CONFIG = {
@@ -594,16 +630,20 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     ).toHaveLength(1);
   }, 120_000);
 
-  it('API-WRR9 连续快速两次手动重启（顺序 + 并发）', async () => {
+  it('API-WRR9 连续快速两次手动重启（顺序 + 并发）；config 实际下发、epoch 严格递增、无孤儿活会话', async () => {
     const ctx = await setupRaceCase('wrr9');
     const activated = await activate(ctx);
     const session1 = activated.sessionId;
+    const db = await getDb();
+    const sessionDocsForInstance = async () =>
+      db.collection('sessions').find({ workflowInstanceId: oid(activated.instanceId) }).toArray();
     const epochBefore = Number((await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId)).executionEpoch ?? 0);
 
     const baselineA = ctx.fake.starts.length;
     const r1 = await restartNodeRequest(ctx.user.token, activated.instanceId, activated.aiNodeId, RESTART_CONFIG);
     expect(r1.errors).toEqual([]);
     const startA = await waitNewStart(ctx.fake, baselineA);
+    expect(startA.modelId).toBeUndefined();
     ackAcpStart(ctx.fake, startA);
     const session2 = String(startA.sessionId);
     await waitWorkflowNode(
@@ -614,12 +654,20 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       20_000,
       'first restart bound session2',
     );
+    const epochAfterFirst = Number((await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId)).executionEpoch);
+    expect(epochAfterFirst).toBeGreaterThan(epochBefore);
+    await waitFor(
+      async () => ((await readSessionDoc(session1))?.status === 'ended' ? true : undefined),
+      20_000,
+      'session1 ended after first restart',
+    );
 
     const baselineB = ctx.fake.starts.length;
     const configB = { ...RESTART_CONFIG, modelId: 'model-b' };
     const r2 = await restartNodeRequest(ctx.user.token, activated.instanceId, activated.aiNodeId, configB);
     expect(r2.errors).toEqual([]);
     const startB = await waitNewStart(ctx.fake, baselineB);
+    expect(startB.modelId).toBe('model-b');
     ackAcpStart(ctx.fake, startB);
     const session3 = String(startB.sessionId);
     await waitWorkflowNode(
@@ -635,40 +683,77 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(session3).not.toBe(session1);
     expect(session3).not.toBe(session2);
     const dbNode = await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId);
-    expect(Number(dbNode.executionEpoch)).toBeGreaterThanOrEqual(epochBefore + 2);
+    const epochAfterSecond = Number(dbNode.executionEpoch);
+    expect(epochAfterSecond).toBeGreaterThan(epochAfterFirst);
     expect(dbNode.retryPhase).toBeNull();
     expect(dbNode.failInfo).toBeNull();
-    expect((await readSessionDoc(session2))?.status).toBe('ended');
+    await waitFor(
+      async () => {
+        const [s1, s2] = await Promise.all([readSessionDoc(session1), readSessionDoc(session2)]);
+        return s1?.status === 'ended' && s2?.status === 'ended' ? true : undefined;
+      },
+      20_000,
+      'session1/session2 ended after sequential restarts',
+    );
     expect(countFallbackPrompt(await querySessionMessages(ctx.user.token, session1))).toBe(0);
     expect(countFallbackPrompt(await querySessionMessages(ctx.user.token, session2))).toBe(0);
 
-    // 并发两次重启：最终绑定一个最新成功会话，无交叉/残留
+    // 并发两次重启：先记录 starts 基线，等待/ack 实际产生的 starts，按最后 acp:start 断言最终绑定
+    const baselineC = ctx.fake.starts.length;
     const concurrent = await Promise.allSettled([
       restartNodeRequest(ctx.user.token, activated.instanceId, activated.aiNodeId, { ...RESTART_CONFIG, modelId: 'model-c' }),
       restartNodeRequest(ctx.user.token, activated.instanceId, activated.aiNodeId, { ...RESTART_CONFIG, modelId: 'model-d' }),
     ]);
-    const baselineC = ctx.fake.starts.length;
-    await sleep(500);
-    for (const start of newStartsAfter(ctx.fake, baselineC)) ackAcpStart(ctx.fake, start);
+    const successfulConcurrent = concurrent.filter(
+      (item): item is PromiseFulfilledResult<Awaited<ReturnType<typeof restartNodeRequest>>> =>
+        item.status === 'fulfilled' && item.value.errors.length === 0,
+    );
+    expect(successfulConcurrent.length).toBeGreaterThanOrEqual(1);
+    for (const item of concurrent) {
+      if (item.status === 'fulfilled' && item.value.errors.length > 0) {
+        // 允许一次因实例锁时序失败，但错误必须可读且不覆盖成功者
+        expect(item.value.errors[0].message).toBeTruthy();
+      }
+    }
+    const concurrentStarts = await waitFor(
+      () => {
+        const list = newStartsAfter(ctx.fake, baselineC);
+        return list.length >= successfulConcurrent.length ? list : undefined;
+      },
+      20_000,
+      'concurrent restart acp:start events',
+    );
+    for (const start of concurrentStarts) ackAcpStart(ctx.fake, start);
+    const lastStart = concurrentStarts[concurrentStarts.length - 1];
     const finalAfterConcurrent = await waitFor(
       async () => {
         const node = await queryWorkflowNode(ctx.user.token, activated.instanceId, activated.aiNodeId);
-        return node?.status === 'RUNNING' && node.sessionId ? node : undefined;
+        return node?.status === 'RUNNING' && String(node.sessionId) === String(lastStart.sessionId) && node.retryCount === 0 && node.failInfo === null
+          ? node
+          : undefined;
       },
       25_000,
-      'final node RUNNING after concurrent restarts',
+      'final node bound to last concurrent acp:start session',
     );
-    expect(Number((await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId)).executionEpoch)).toBeGreaterThanOrEqual(
-      Number(dbNode.executionEpoch),
+    const epochAfterConcurrent = Number((await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId)).executionEpoch);
+    expect(epochAfterConcurrent).toBeGreaterThan(epochAfterSecond);
+    const oldConcurrentSessions = concurrentStarts.slice(0, -1).map((s) => String(s.sessionId));
+    await waitFor(
+      async () => {
+        const docs = await sessionDocsForInstance();
+        const byId = new Map(docs.map((d: any) => [String(d._id), d]));
+        const oldIds = [session1, session2, session3, ...oldConcurrentSessions].map(String);
+        return oldIds.every((id) => byId.get(id)?.status === 'ended') ? true : undefined;
+      },
+      25_000,
+      'all old sessions ended after concurrent restarts',
     );
-    const startsMaybe = newStartsAfter(ctx.fake, baselineC);
-    if (startsMaybe.length > 0) {
-      const lastStart = startsMaybe[startsMaybe.length - 1];
-      expect(String(finalAfterConcurrent.sessionId)).toBe(String(lastStart.sessionId));
-    }
-    expect(concurrent.every((item) => item.status === 'fulfilled')).toBe(true);
+    // 无绑定外活跃孤儿会话：该实例下非 ended 会话仅最终会话一个
+    await waitSessionIdling(ctx.user.token, String(finalAfterConcurrent.sessionId), 20_000).catch(() => undefined);
+    const activeDocs = (await sessionDocsForInstance()).filter((d: any) => d.status !== 'ended');
+    expect(activeDocs.map((d: any) => String(d._id))).toEqual([String(finalAfterConcurrent.sessionId)]);
     expect(await listWorkflowInterventionTodos(ctx.user.token, { instanceName: activated.instanceName })).toHaveLength(0);
-  }, 90_000);
+  }, 120_000);
 
   it('API-WRR10 新会话同步启动失败收敛 + 孤儿清理 + 槽位释放唤醒 + GraphQL 抛错', async () => {
     const ctx = await setupRaceCase('wrr10', { maxConcurrent: 1 });
@@ -696,7 +781,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const w2Human = w2.nodes.find((n: any) => n.type === 'HUMAN');
     const w2Ai = w2.nodes.find((n: any) => n.type === 'AI');
     await completeHumanNode(ctx.user.token, w2.id, w2Human.id);
-    await waitWorkflowNode(
+    const w2QueuedNode = await waitWorkflowNode(
       ctx.user.token,
       w2.id,
       w2Ai.id,
@@ -704,8 +789,22 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       20_000,
       'W2 AI QUEUED',
     );
+    expect(w2QueuedNode.queuePosition).toBe(1);
+    expect(w2QueuedNode.sessionId).toBeNull();
     const w1BeforeRestart = await readWorkflowDoc(w1.instanceId);
     expect(w1BeforeRestart?.concurrencySlotHeld).toBe(true);
+    expect(w1BeforeRestart?.concurrencySlotAcquiredAt).toBeTruthy();
+    expect(w1BeforeRestart?.queueControllerId ?? null).toBeNull();
+    expect(w1BeforeRestart?.queueSeq ?? null).toBeNull();
+    expect(w1BeforeRestart?.queueQueuedAt ?? null).toBeNull();
+    expect(w1BeforeRestart?.queueClaimedAt ?? null).toBeNull();
+    expect(w1BeforeRestart?.queueClaimExpiresAt ?? null).toBeNull();
+    expect(w1BeforeRestart?.queueClaimToken ?? null).toBeNull();
+    const db = await getDb();
+    const w1SessionsBefore = await db
+      .collection('sessions')
+      .find({ workflowInstanceId: oid(w1.instanceId) })
+      .toArray();
 
     // 阶段二同步 worktree:add 失败（WORKTREE_ADD_FAILED）
     setFailWorktreeAdd(ctx.fake, true);
@@ -730,9 +829,34 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(w1FailedDb.sessionId == null).toBe(true);
     expect(w1FailedDb.retryCount).toBe(0);
     expect(w1FailedDb.retryPhase).toBeNull();
+    expect(w1FailedDb.nextRetryAt).toBeNull();
+    expect(w1FailedDb.retryDeadlineAt).toBeNull();
+    expect(w1FailedDb.retryTrigger).toBeNull();
+    expect(w1FailedDb.queuedAt).toBeNull();
+    expect(w1FailedDb.queueIntent).toBeNull();
+    expect(w1FailedDb.queueTargetStatus).toBeNull();
+    expect(w1FailedDb.queueReworkReason).toBeNull();
+    expect(w1FailedDb.queueReworkFromNodeId).toBeNull();
     expect(Number(w1FailedDb.executionEpoch)).toBeGreaterThan(w1EpochBefore);
     expect((await readSessionDoc(w1OldSession))?.status).toBe('ended');
-    expect((await readWorkflowDoc(w1.instanceId))?.concurrencySlotHeld).toBe(false);
+    const w1NodeFailedGraphql = await queryWorkflowNode(ctx.user.token, w1.instanceId, w1.aiNodeId);
+    expect(w1NodeFailedGraphql?.queuePosition ?? null).toBeNull();
+    const w1FailedDoc = await readWorkflowDoc(w1.instanceId);
+    expect(w1FailedDoc?.concurrencySlotHeld).toBe(false);
+    expect(w1FailedDoc?.concurrencySlotAcquiredAt ?? null).toBeNull();
+    expect(w1FailedDoc?.queueControllerId ?? null).toBeNull();
+    expect(w1FailedDoc?.queueSeq ?? null).toBeNull();
+    expect(w1FailedDoc?.queueQueuedAt ?? null).toBeNull();
+    expect(w1FailedDoc?.queueClaimedAt ?? null).toBeNull();
+    expect(w1FailedDoc?.queueClaimExpiresAt ?? null).toBeNull();
+    expect(w1FailedDoc?.queueClaimToken ?? null).toBeNull();
+    // 同步 worktree 失败发生在会话文档创建前：无新增失败会话/无孤儿，原有旧会话已 ended
+    const w1SessionsAfterFailure = await db
+      .collection('sessions')
+      .find({ workflowInstanceId: oid(w1.instanceId) })
+      .toArray();
+    expect(w1SessionsAfterFailure.length).toBe(w1SessionsBefore.length);
+    expect(w1SessionsAfterFailure.filter((doc: any) => doc.status !== 'ended')).toHaveLength(0);
 
     // W2 自动出队 RUNNING
     setFailWorktreeAdd(ctx.fake, false);
@@ -749,9 +873,14 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const w2Db = await readWorkflowNodeDb(w2.id, w2Ai.id);
     expect(w2Db.queuedAt).toBeNull();
     expect(w2Db.queueIntent).toBeNull();
+    expect(w2Db.queueTargetStatus).toBeNull();
+    const w2RunningNode = await queryWorkflowNode(ctx.user.token, w2.id, w2Ai.id);
+    expect(w2RunningNode?.queuePosition ?? null).toBeNull();
     const concurrency = await queryControllerConcurrency(ctx.user.token, ctx.fake.controllerId);
     expect(concurrency.workflowConcurrency.activeWorkflowCount).toBe(1);
     expect(concurrency.workflowConcurrency.queuedWorkflowCount).toBe(0);
+    expect(concurrency.workflowConcurrency.slotsAvailable).toBe(0);
+    expect(concurrency.workflowConcurrency.queue).toEqual([]);
     expect((await listWorkflowInterventionTodos(ctx.user.token, { instanceName: w1.instanceName })).length).toBeLessThanOrEqual(1);
 
     // 再次重启 W1 成功（放宽并发上限避免 W2 占槽阻塞验证）
@@ -862,10 +991,20 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const oldMsgsBaseline = (await querySessionMessages(ctx.user.token, oldSession)).length;
     const newMsgsBaseline = (await querySessionMessages(ctx.user.token, newSession)).length;
     const oldResumesBaseline = ctx.fake.resumes.filter((r: any) => String(r.sessionId) === oldSession).length;
+    const acpMessageEventsBaseline = ctx.fake.timeline.filter((e: any) => e.event === 'acp:message').length;
+    const db = await getDb();
+    const oldAcpMessagesBaseline = await db.collection('acpmessages').countDocuments({ sessionId: oid(oldSession) });
+    const sessionsBeforeOldOps = normalizeMongoSnapshot(
+      await db.collection('sessions').find({ workflowInstanceId: oid(activated.instanceId) }).sort({ _id: 1 }).toArray(),
+    );
+    const docBeforeOldOps = normalizeMongoSnapshot(await readWorkflowDoc(activated.instanceId));
+    const nodeBeforeOldOps = normalizeMongoSnapshot(await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId));
 
     const resumeResult = await resumeSession(ctx.user.token, oldSession);
     expect(resumeResult.success).toBe(false);
     expect(resumeResult.error).toBe('session is ended');
+    // 夹具：将旧会话 DB 状态置为非 ended（模拟状态过滤不会短路），强制进入 workflow-bound 会话命令准入拒绝路径
+    await setSessionStatus(oldSession, 'idling');
     const sendErr = await gqlError(
       `mutation SendOld($sessionId: ID!, $content: String!) {
         sendSessionMessage(sessionId: $sessionId, content: $content, type: text) { id }
@@ -874,6 +1013,10 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       ctx.user.token,
     );
     expect(sendErr.message).toContain('session is ended');
+    // workflow-bound 拒绝：旧会话零 AcpMessage、零 acp:message publish、零 acp:resume
+    expect(await db.collection('acpmessages').countDocuments({ sessionId: oid(oldSession) })).toBe(oldAcpMessagesBaseline);
+    expect(ctx.fake.timeline.filter((e: any) => e.event === 'acp:message').length).toBe(acpMessageEventsBaseline);
+    expect(ctx.fake.resumes.filter((r: any) => String(r.sessionId) === oldSession).length).toBe(oldResumesBaseline);
     const closeOk = await closeSession(ctx.user.token, oldSession);
     expect(typeof closeOk).toBe('boolean');
     await publishSessionStatus(ctx.redis, oldSession, 'ended');
@@ -893,6 +1036,19 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(after.nextRetryAt).toBeNull();
     expect(after.failInfo).toBeNull();
     expect(Number(after.executionEpoch)).toBe(epochAfterRestart);
+    // 零新 session / 实例顶层字段快照不变
+    expect(
+      normalizeMongoSnapshot(
+        await db.collection('sessions').find({ workflowInstanceId: oid(activated.instanceId) }).sort({ _id: 1 }).toArray(),
+      ).map((session: any) => ({ id: String(session._id), workflowInstanceId: String(session.workflowInstanceId) })),
+    ).toEqual(
+      sessionsBeforeOldOps.map((session: any) => ({
+        id: String(session._id),
+        workflowInstanceId: String(session.workflowInstanceId),
+      })),
+    );
+    expect(normalizeMongoSnapshot(await readWorkflowDoc(activated.instanceId))).toEqual(docBeforeOldOps);
+    expect(normalizeMongoSnapshot(await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId))).toEqual(nodeBeforeOldOps);
     const queried = await queryWorkflowNode(ctx.user.token, activated.instanceId, activated.aiNodeId);
     expect(queried).not.toHaveProperty('executionEpoch');
     expect(await listWorkflowInterventionTodos(ctx.user.token, { instanceName: activated.instanceName })).toHaveLength(0);
@@ -903,15 +1059,21 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const activated = await activate(ctx);
     const beforeNode = await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId);
     const beforeDoc = await readWorkflowDoc(activated.instanceId);
+    const beforeDocSnapshot = normalizeMongoSnapshot(beforeDoc);
+    const beforeNodeSnapshot = normalizeMongoSnapshot(beforeNode);
     const beforeEvents = {
       starts: ctx.fake.starts.length,
       stops: ctx.fake.stops.length,
       resumes: ctx.fake.resumes.length,
+      acpMessages: ctx.fake.timeline.filter((e: any) => e.event === 'acp:message').length,
     };
     const beforeTodos = await countTodos(ctx.user.token);
-    const beforeSessions = await (await getDb())
+    const db = await getDb();
+    const beforeSessions = await db
       .collection('sessions')
       .countDocuments({ workflowInstanceId: { $in: [String(activated.instanceId)] } });
+    const beforeOldSessionSnapshot = normalizeMongoSnapshot(await readSessionDoc(activated.sessionId));
+    const beforeOldAcpMessages = await db.collection('acpmessages').countDocuments({ sessionId: oid(activated.sessionId) });
     expect(beforeNode).toBeTruthy();
 
     // ① 团队开发者只读全局工作区
@@ -949,7 +1111,7 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     });
     expect(unsupported.errors[0]?.message).toContain('控制器不支持该 Harness 类型: unsupported-harness');
 
-    // ⑥ 全部失败零副作用
+    // ⑥ 全部失败零副作用：完整实例顶层快照/节点快照/旧会话快照/事件/消息/待办全量不变
     const afterNode = await readWorkflowNodeDb(activated.instanceId, activated.aiNodeId);
     const afterDoc = await readWorkflowDoc(activated.instanceId);
     expect(afterNode.status).toBe(beforeNode.status);
@@ -959,17 +1121,23 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(afterNode.failInfo ?? null).toEqual(beforeNode.failInfo ?? null);
     expect(afterNode.agentConfig).toEqual(beforeNode.agentConfig);
     expect(afterDoc.concurrencySlotHeld).toBe(beforeDoc.concurrencySlotHeld);
+    // 完整实例顶层字段（currentNodeNames/lastNode*/queue*/finishedAt/槽位等）与节点全字段快照不变
+    expect(normalizeMongoSnapshot(afterDoc)).toEqual(beforeDocSnapshot);
+    expect(normalizeMongoSnapshot(afterNode)).toEqual(beforeNodeSnapshot);
     expect({
       starts: ctx.fake.starts.length,
       stops: ctx.fake.stops.length,
       resumes: ctx.fake.resumes.length,
+      acpMessages: ctx.fake.timeline.filter((e: any) => e.event === 'acp:message').length,
     }).toEqual(beforeEvents);
     expect(await countTodos(ctx.user.token)).toBe(beforeTodos);
     expect(
-      await (await getDb())
+      await db
         .collection('sessions')
         .countDocuments({ workflowInstanceId: { $in: [String(activated.instanceId)] } }),
     ).toBe(beforeSessions);
+    expect(normalizeMongoSnapshot(await readSessionDoc(activated.sessionId))).toEqual(beforeOldSessionSnapshot);
+    expect(await db.collection('acpmessages').countDocuments({ sessionId: oid(activated.sessionId) })).toBe(beforeOldAcpMessages);
   }, 90_000);
 
   it('API-WRR13 存量缺失 executionEpoch 兼容 + 重启后旧计划不恢复 + 无新索引', async () => {
@@ -1031,11 +1199,15 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(countFallbackPrompt(await querySessionMessages(ctx.user.token, second.sessionId))).toBeGreaterThanOrEqual(1);
     expect(await listWorkflowInterventionTodos(ctx.user.token, { instanceName: second.instanceName })).toHaveLength(0);
 
-    // 无新索引/无 executionEpoch 索引
+    // 索引与既有基线精确集合比对（键顺序/name/options/partialFilterExpression/数量均一致，无新索引）
     const db = await getDb();
     const indexes = await db.collection('workflowinstances').listIndexes().toArray();
     expect(indexes.some((idx: any) => JSON.stringify(idx.key ?? {}).includes('executionEpoch'))).toBe(false);
     expect(indexes.some((idx: any) => String(idx.name ?? '').includes('executionEpoch'))).toBe(false);
+    const normalizedActual = normalizeIndexes(indexes);
+    const normalizedExpected = [...EXPECTED_WORKFLOW_INSTANCE_INDEXES].sort((a, b) => a.name.localeCompare(b.name));
+    expect(normalizedActual).toHaveLength(normalizedExpected.length);
+    expect(normalizedActual).toEqual(normalizedExpected);
   }, 120_000);
 
   it('API-WRR14 并发槽位保持与多租户/系统工作区边界', async () => {
@@ -1053,7 +1225,15 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     const w2Human = w2.nodes.find((n: any) => n.type === 'HUMAN');
     const w2Ai = w2.nodes.find((n: any) => n.type === 'AI');
     await completeHumanNode(ctx.user.token, w2.id, w2Human.id);
-    await waitWorkflowNode(ctx.user.token, w2.id, w2Ai.id, (node) => node.status === 'QUEUED', 20_000, 'W2 QUEUED');
+    const w2Queued = await waitWorkflowNode(
+      ctx.user.token,
+      w2.id,
+      w2Ai.id,
+      (node) => node.status === 'QUEUED',
+      20_000,
+      'W2 QUEUED',
+    );
+    expect(w2Queued.queuePosition).toBe(1);
     const w2StartBaseline = ctx.fake.starts.length;
     const oldResumesBaseline = ctx.fake.resumes.length;
     await publishSessionStatus(ctx.redis, w1.sessionId, 'ended');
@@ -1065,6 +1245,13 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect((await readWorkflowDoc(w1.instanceId))?.concurrencySlotHeld).toBe(true);
     expect((await readWorkflowNodeDb(w2.id, w2Ai.id)).status).toBe('QUEUED');
     expect(newStartsAfter(ctx.fake, w2StartBaseline).length).toBe(0);
+    const retryingView = await queryControllerConcurrency(ctx.user.token, ctx.fake.controllerId);
+    expect(retryingView.workflowConcurrency.activeWorkflowCount).toBe(1);
+    expect(retryingView.workflowConcurrency.queuedWorkflowCount).toBe(1);
+    expect(retryingView.workflowConcurrency.slotsAvailable).toBe(0);
+    expect(retryingView.workflowConcurrency.queue).toHaveLength(1);
+    expect(retryingView.workflowConcurrency.queue[0]?.workflowInstanceId).toBe(String(w2.id));
+    expect((await queryWorkflowNode(ctx.user.token, w2.id, w2Ai.id))?.queuePosition).toBe(1);
 
     const w1StartBaseline = ctx.fake.starts.length;
     const restartW1 = await restartNodeRequest(ctx.user.token, w1.instanceId, w1.aiNodeId, RESTART_CONFIG);
@@ -1082,6 +1269,12 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect((await readWorkflowDoc(w1.instanceId))?.concurrencySlotHeld).toBe(true);
     expect((await readWorkflowNodeDb(w2.id, w2Ai.id)).status).toBe('QUEUED');
     expect(newStartsAfter(ctx.fake, w2StartBaseline).length).toBe(0);
+    const restartedView = await queryControllerConcurrency(ctx.user.token, ctx.fake.controllerId);
+    expect(restartedView.workflowConcurrency.activeWorkflowCount).toBe(1);
+    expect(restartedView.workflowConcurrency.queuedWorkflowCount).toBe(1);
+    expect(restartedView.workflowConcurrency.slotsAvailable).toBe(0);
+    expect(restartedView.workflowConcurrency.queue).toHaveLength(1);
+    expect((await queryWorkflowNode(ctx.user.token, w2.id, w2Ai.id))?.queuePosition).toBe(1);
 
     await failNodeRequest(ctx.user.token, w1.instanceId, w1.aiNodeId, '槽位释放');
     await waitWorkflowNode(ctx.user.token, w1.instanceId, w1.aiNodeId, (node) => node.status === 'FAILED', 20_000, 'W1 FAILED');
@@ -1103,6 +1296,13 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
       20_000,
     );
     expect(concurrency.workflowConcurrency.queue).toEqual([]);
+    expect(concurrency.workflowConcurrency.slotsAvailable).toBe(0);
+    expect((await queryWorkflowNode(ctx.user.token, w2.id, w2Ai.id))?.queuePosition ?? null).toBeNull();
+    await waitFor(
+      async () => ((await readSessionDoc(String(w2Start.sessionId)))?.status === 'idling' ? true : undefined),
+      20_000,
+      'W2 session idling after dequeue',
+    ).catch(() => undefined);
     expect((await readWorkflowNodeDb(w2.id, w2Ai.id)).queuedAt).toBeNull();
     await sleep(1_000);
     expect(ctx.fake.resumes.slice(oldResumesBaseline).some((r: any) => String(r.sessionId) === w1.sessionId)).toBe(true);
@@ -1198,21 +1398,118 @@ describe.skipIf(!HAS_MONGO || !HAS_REDIS)('Workflow Node Retry/Restart Race API 
     expect(teamQuery.instance).toBeTruthy();
     expect(JSON.stringify(teamQuery.instance)).not.toContain('executionEpoch');
 
-    // 其他租户用户 B 不可见/不可操作
+    // ③ 存量缺失 resourceWorkspaceId 的团队实例：后台自动重试 + removed → transitionFenced 条件 fail 全链路
+    const teamDb = await getDb();
+    await teamDb.collection('workflowinstances').updateOne(
+      { _id: oid(teamActivated.instanceId) },
+      { $unset: { resourceWorkspaceId: '' } },
+    );
+    const legacyTeamDoc = await readWorkflowDoc(teamActivated.instanceId);
+    expect(legacyTeamDoc?.resourceWorkspaceId ?? null).toBeNull();
+    const legacySession = String(teamNewStart.sessionId);
+    const legacyResumeBaseline = teamFake.resumes.length;
+    await publishSessionStatus(teamCtx.redis, legacySession, 'ended');
+    const legacyResumeEvent = await waitFor(
+      () => (teamFake.resumes.slice(legacyResumeBaseline).find((r: any) => String(r.sessionId) === legacySession) as any) ?? undefined,
+      25_000,
+      'legacy team background retry resume (missing resourceWorkspaceId)',
+    );
+    ackAcpResume(teamFake, legacyResumeEvent);
+    await waitSessionIdling(teamCtx.user.token, legacySession, 20_000);
+    await waitWorkflowNode(
+      teamCtx.user.token,
+      teamActivated.instanceId,
+      teamActivated.aiNodeId,
+      (node) => node.retryCount === 1 && node.nextRetryAt === null,
+      25_000,
+      'legacy team retry executed',
+      teamHeaders,
+    );
+    const legacyEpochBeforeRemoved = Number(
+      (await readWorkflowNodeDb(teamActivated.instanceId, teamActivated.aiNodeId)).executionEpoch,
+    );
+    await publishSessionStatus(teamCtx.redis, legacySession, 'removed');
+    await waitWorkflowNode(
+      teamCtx.user.token,
+      teamActivated.instanceId,
+      teamActivated.aiNodeId,
+      (node) => node.status === 'FAILED' && node.failInfo?.source === 'SESSION_START_FAILED',
+      25_000,
+      'legacy team transitionFenced fail on removed (not instance_deleted)',
+      teamHeaders,
+    );
+    const legacyFailedDb = await readWorkflowNodeDb(teamActivated.instanceId, teamActivated.aiNodeId);
+    expect(legacyFailedDb.status).toBe('FAILED');
+    expect(legacyFailedDb.failInfo?.source).toBe('SESSION_START_FAILED');
+    expect(Number(legacyFailedDb.executionEpoch)).toBeGreaterThan(legacyEpochBeforeRemoved);
+    expect(legacyFailedDb.retryPhase).toBeNull();
+    expect(legacyFailedDb.nextRetryAt).toBeNull();
+    expect(
+      await listWorkflowInterventionTodos(teamCtx.user.token, { instanceName: teamActivated.instanceName }),
+    ).toHaveLength(0);
+    // 未冻结：实例归属仍团队租户（unscoped 写回后资源工作区类型正确）
+    const legacyAfterDoc = await readWorkflowDoc(teamActivated.instanceId);
+    expect(String(legacyAfterDoc.tenantId)).toBe(team.tenantId);
+    if (legacyAfterDoc.resourceWorkspaceId != null) {
+      expect(String(legacyAfterDoc.resourceWorkspaceId)).toBe(team.workspaceId);
+    }
+
+    // 其他租户用户 B 不可见/不可操作：跨租户/跨工作区完整零变化快照
     const userB = await createUser();
     const bQuery = await queryWorkflowInstanceRequest(userB.token, teamActivated.instanceId);
     expect(bQuery.instance ?? null).toBeNull();
+    // 同用户 A 切换到个人工作区（其他工作区）也不可见团队工作区实例
+    const crossWorkspaceQuery = await queryWorkflowInstanceRequest(
+      teamCtx.user.token,
+      teamActivated.instanceId,
+      { 'x-workspace-id': teamCtx.workspaceId },
+    );
+    expect(crossWorkspaceQuery.instance ?? null).toBeNull();
     const beforeEvents = {
       starts: teamFake.starts.length,
       stops: teamFake.stops.length,
       resumes: teamFake.resumes.length,
+      acpMessages: teamFake.timeline.filter((e: any) => e.event === 'acp:message').length,
     };
+    const beforeBDoc = normalizeMongoSnapshot(await readWorkflowDoc(teamActivated.instanceId));
+    const beforeBNodes = normalizeMongoSnapshot(
+      (await teamDb.collection('workflowinstances').findOne({ _id: oid(teamActivated.instanceId) }))?.nodes ?? [],
+    );
+    const beforeBSessions = normalizeMongoSnapshot(
+      await teamDb
+        .collection('sessions')
+        .find({ workflowInstanceId: oid(teamActivated.instanceId) })
+        .sort({ _id: 1 })
+        .toArray(),
+    );
+    const beforeBTodos = normalizeMongoSnapshot(
+      await listWorkflowInterventionTodos(teamCtx.user.token, { instanceName: teamActivated.instanceName }),
+    );
     const bRestart = await restartNodeRequest(userB.token, teamActivated.instanceId, teamActivated.aiNodeId, RESTART_CONFIG);
     expect(bRestart.errors.length).toBeGreaterThan(0);
+    const afterBDoc = normalizeMongoSnapshot(await readWorkflowDoc(teamActivated.instanceId));
+    const afterBNodes = normalizeMongoSnapshot(
+      (await teamDb.collection('workflowinstances').findOne({ _id: oid(teamActivated.instanceId) }))?.nodes ?? [],
+    );
+    const afterBSessions = normalizeMongoSnapshot(
+      await teamDb
+        .collection('sessions')
+        .find({ workflowInstanceId: oid(teamActivated.instanceId) })
+        .sort({ _id: 1 })
+        .toArray(),
+    );
+    const afterBTodos = normalizeMongoSnapshot(
+      await listWorkflowInterventionTodos(teamCtx.user.token, { instanceName: teamActivated.instanceName }),
+    );
+    expect(afterBDoc).toEqual(beforeBDoc);
+    expect(afterBNodes).toEqual(beforeBNodes);
+    expect(afterBSessions).toEqual(beforeBSessions);
+    expect(afterBTodos).toEqual(beforeBTodos);
     expect({
       starts: teamFake.starts.length,
       stops: teamFake.stops.length,
       resumes: teamFake.resumes.length,
+      acpMessages: teamFake.timeline.filter((e: any) => e.event === 'acp:message').length,
     }).toEqual(beforeEvents);
   }, 120_000);
 });

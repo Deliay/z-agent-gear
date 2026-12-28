@@ -65,7 +65,7 @@ async function seedInstance(overrides: {
 
 describe('session-command-fence 真实 Mongoose 模型 + 插件集成', () => {
   beforeAll(async () => {
-    server = await MongoMemoryServer.create();
+    server = await MongoMemoryServer.create({ instance: { args: ['--wiredTigerCacheSizeGB', '0.25'] } });
     await mongoose.connect(server.getUri('session-command-fence-plugin-test'));
   }, 60_000);
 

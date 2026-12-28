@@ -3,6 +3,9 @@ import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Workspace } from '../../models/workspace.js';
 import { runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
 import { workspaceService } from '../workspace-service.js';
+import { logger as rootLogger } from '../../observability/logger.js';
+
+const logger = rootLogger.child({ component: 'workflow-system-workspace' });
 
 export interface SystemWorkspaceResolution {
   exists: boolean;
@@ -53,7 +56,7 @@ export async function loadSystemWorkspaceContextForInstance(
   const userId = pre.userId ? String(pre.userId) : null;
 
   // 存量/异常实例缺 resourceWorkspaceId 时回退控制器持久化归属，避免团队租户错配 tenantId=userId
-  if (!workspaceId && pre.controllerId && /^[a-fA-F0-9]{24}$/.test(String(pre.controllerId))) {
+  if ((!workspaceId || !tenantId) && pre.controllerId && /^[a-fA-F0-9]{24}$/.test(String(pre.controllerId))) {
     const controllerQuery = (Controller as any).findById(String(pre.controllerId));
     const selectedController =
       controllerQuery && typeof controllerQuery.select === 'function'
@@ -64,15 +67,28 @@ export async function loadSystemWorkspaceContextForInstance(
         selectedController,
       ),
     );
-    if (controller?.workspaceId) workspaceId = String(controller.workspaceId);
+    if (!workspaceId && controller?.workspaceId) workspaceId = String(controller.workspaceId);
     if (!tenantId && controller?.tenantId) tenantId = String(controller.tenantId);
   }
   if (!tenantId && userId) tenantId = userId;
 
   if (workspaceId) {
-    const ctx = await runWithWorkspace(undefined, () =>
-      workspaceService.systemWorkspaceContext(workspaceId),
-    );
+    let ctx: Awaited<ReturnType<typeof workspaceService.systemWorkspaceContext>> | undefined;
+    try {
+      ctx = await runWithWorkspace(undefined, () =>
+        workspaceService.systemWorkspaceContext(workspaceId),
+      );
+    } catch (err) {
+      logger.warn(
+        {
+          event: 'system-workspace-context-resolve-failed',
+          instanceId,
+          workspaceId,
+          err,
+        },
+        'resolve system workspace context failed, continue tenant fallback chain',
+      );
+    }
     if (ctx) {
       // 以实例/控制器持久化租户归属为准，避免跨租户/默认 tenantId=userId 错配
       return { exists: true, workspace: tenantId ? { ...ctx, tenantId } : ctx };

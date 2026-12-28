@@ -1698,4 +1698,44 @@ describe('WorkflowOrchestrator 执行围栏、上下文与重启 hooks', () => {
     await workflowOrchestrator.startNodeSession(startInstance, startInstance.nodes[0]);
     expect(vi.mocked(sessionService.addMessage).mock.calls[0][3]).toEqual({ trustedWorkflowHook: true });
   });
+  it('T-ORC-EF7: 延迟重试期间 epoch 变化（手动重启已接管）→ 锁内 transitionFenced 返回 applied:false 零副作用不建待办', async () => {
+    vi.useFakeTimers();
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4 }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    const fenceSpy = vi
+      .spyOn(workflowEngine, 'transitionFenced')
+      .mockRejectedValueOnce(new Error('KeyedMutex re-entrant lock detected for key: inst-1'))
+      .mockResolvedValueOnce({ applied: false, reason: 'epoch_mismatch' } as never);
+    testLog.reset();
+    try {
+      await workflowOrchestrator.handleSessionRemoved('sess-2');
+      expect(fenceSpy).toHaveBeenCalledTimes(1);
+      expect(fenceSpy).toHaveBeenCalledWith(
+        'inst-1',
+        'n2',
+        'fail',
+        expect.objectContaining({ expectedEpoch: 4, expectedSessionId: 'sess-2' }),
+      );
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.waitFor(() => {
+        expect(fenceSpy).toHaveBeenCalledTimes(2);
+      });
+      // 延迟重试保留原 expectedEpoch/expectedSessionId；失配 applied:false 不重试不建待办
+      expect(fenceSpy.mock.calls[1][3]).toEqual(
+        expect.objectContaining({ expectedEpoch: 4, expectedSessionId: 'sess-2' }),
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fenceSpy).toHaveBeenCalledTimes(2);
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+      expect(instance.nodes[0].status).toBe('RUNNING');
+    } finally {
+      fenceSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
 });

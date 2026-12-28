@@ -184,4 +184,56 @@ describe('workflow-system-workspace', () => {
     await expect(runWithInstanceSystemWorkspace('inst-1', fn)).resolves.toEqual({ exists: false });
     expect(fn).not.toHaveBeenCalled();
   });
+  it('T-WSW8: systemWorkspaceContext 抛错时 warn 并继续团队租户全局工作区回退链', async () => {
+    vi.mocked(WorkflowInstance.findById).mockReturnValue(chain({
+      resourceWorkspaceId: WS_TEAM,
+      tenantId: TENANT_TEAM,
+      userId: USER_A,
+      controllerId: null,
+      deletedAt: null,
+    }));
+    vi.mocked(workspaceService.systemWorkspaceContext).mockRejectedValue(new Error('workspace lookup failed'));
+    vi.mocked(Workspace.findOne).mockReturnValue(chain({ _id: WS_GLOBAL }));
+    const pre = await loadSystemWorkspaceContextForInstance('inst-1');
+    expect(pre.exists).toBe(true);
+    expect(pre.workspace).toMatchObject({
+      id: WS_GLOBAL,
+      tenantId: TENANT_TEAM,
+      type: 'global',
+      role: 'admin',
+      readOnly: false,
+    });
+  });
+
+  it('T-WSW9: resourceWorkspaceId 存在但 tenantId 缺失时读取控制器团队 tenantId，不误用 userId', async () => {
+    vi.mocked(WorkflowInstance.findById).mockReturnValue(chain({
+      resourceWorkspaceId: WS_TEAM,
+      tenantId: null,
+      userId: USER_A,
+      controllerId: '507f1f77bcf86cd799439011',
+      deletedAt: null,
+    }));
+    vi.mocked(Controller.findById).mockReturnValue(chain({
+      workspaceId: 'ws-controller-other',
+      tenantId: TENANT_TEAM,
+      userId: USER_A,
+    }));
+    vi.mocked(workspaceService.systemWorkspaceContext).mockResolvedValue({
+      id: WS_TEAM,
+      tenantId: USER_A,
+      type: 'normal',
+      role: 'admin',
+      readOnly: false,
+      globalWorkspaceId: WS_GLOBAL,
+    });
+    const pre = await loadSystemWorkspaceContextForInstance('inst-1');
+    expect(Controller.findById).toHaveBeenCalledWith('507f1f77bcf86cd799439011');
+    expect(workspaceService.systemWorkspaceContext).toHaveBeenCalledWith(WS_TEAM);
+    expect(pre.exists).toBe(true);
+    expect(pre.workspace).toMatchObject({
+      id: WS_TEAM,
+      tenantId: TENANT_TEAM,
+    });
+  });
+
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../../models/workflow-instance.js', () => ({
   WorkflowInstance: {
@@ -91,6 +91,10 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
     vi.spyOn(workflowConcurrencyScheduler, 'rollbackAttemptedQueue').mockResolvedValue(true);
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('T-EF1: 预保存 hook 期间内存 epoch 保持 DB 值 E，hook 后统一推进 E+1；条件保存仅含变更节点且无 $inc', async () => {
     const n1 = makeNode({ status: 'RUNNING', executionEpoch: 0, sessionId: 's1' });
     const sibling = makeNode({ nodeId: 'n2', nodeKey: 'n2', name: 'N2', status: 'RUNNING', executionEpoch: 5, sessionId: 's2' });
@@ -147,6 +151,7 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
 
     expect(startEpoch).toBe(3);
     expect(doneEpoch).toBe(1);
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 's1', executionEpoch: 0 });
     expect(n1.executionEpoch).toBe(1);
     expect(downstream.executionEpoch).toBe(4);
     // 中间保存已落库全部变更，最终保存无新增变更直接跳过
@@ -216,6 +221,10 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
     });
 
     expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-old', executionEpoch: 2 });
+    expect(hooks.onNodesTransitioned).toHaveBeenCalledWith(
+      instance,
+      expect.arrayContaining([expect.objectContaining({ event: 'restart' })]),
+    );
     expect(hookPayload).toMatchObject({ retiredSessionId: 'sess-old', newExecutionEpoch: 3 });
     expect(n1.executionEpoch).toBe(3);
     expect(n1.status).toBe('RUNNING');
@@ -302,6 +311,10 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
     expect(n1.sessionId).toBeUndefined();
     expect(n1.executionEpoch).toBe(1);
     expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(1);
+    expect(hooks.onNodesTransitioned).toHaveBeenCalledWith(
+      instance,
+      expect.arrayContaining([expect.objectContaining({ event: 'restart' })]),
+    );
   });
 
   it('T-EF7: activateQueuedNodesLocked hook 期间保持旧 epoch，完成后推进并精准条件保存', async () => {
@@ -374,4 +387,215 @@ describe('WorkflowEngine 代次围栏与条件保存', () => {
     expect(unset['blackboard.keep-key']).toBe(1);
     expect(Object.keys(set).some((k) => k.includes('blackboard.updatedAt'))).toBe(false);
   });
+  it('T-EF9: restart 阶段一冲突（自动重试 claim 先抢 epoch）→ 有界重读重评估，成功后旧等待器仅在阶段一成功后取消', async () => {
+    const first = makeInstance([makeNode({ status: 'RUNNING', executionEpoch: 0, sessionId: 'sess-old' })]);
+    const second = makeInstance([makeNode({ status: 'RUNNING', executionEpoch: 1, sessionId: 'sess-old', retryCount: 1, retryPhase: 'RECONNECTING' })]);
+    vi.mocked(WorkflowInstance.findById)
+      .mockResolvedValueOnce(first as never)
+      .mockResolvedValueOnce(second as never);
+    vi.mocked(WorkflowInstance.updateOne)
+      .mockResolvedValueOnce({ modifiedCount: 0, matchedCount: 0 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 1, matchedCount: 1 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 1, matchedCount: 1 } as never);
+    vi.mocked(cancelSessionIdleWaiters).mockClear();
+    hooks.onNodeRestart.mockImplementation(async (_inst, node: WorkflowNodeDoc) => {
+      expect(node.executionEpoch).toBe(2);
+      node.sessionId = 'sess-new';
+    });
+    const querySpy = vi.spyOn(workflowConcurrencyScheduler, 'rollbackAttemptedSlot').mockResolvedValue(true);
+
+    await workflowEngine.transition('inst-1', 'n1', 'restart', {});
+
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(3);
+    const firstFilter = vi.mocked(WorkflowInstance.updateOne).mock.calls[0][0] as any;
+    expect(firstFilter.$and[0].nodes.$elemMatch).toEqual({ nodeId: 'n1', executionEpoch: { $in: [0, null] } });
+    const secondFilter = vi.mocked(WorkflowInstance.updateOne).mock.calls[1][0] as any;
+    expect(secondFilter.$and[0].nodes.$elemMatch).toEqual({ nodeId: 'n1', executionEpoch: 1 });
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledTimes(1);
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-old', executionEpoch: 1 });
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(second.nodes[0].executionEpoch).toBe(2);
+    expect(second.nodes[0].sessionId).toBe('sess-new');
+    expect(second.nodes[0].retryCount).toBe(0);
+  });
+
+  it('T-EF10: restart 阶段二 bind conflict（modifiedCount=0）→ 回滚 attempts、清理孤儿、释放槽位/队列、条件落库后抛错；收敛落库失败不误 emit', async () => {
+    vi.spyOn(workflowConcurrencyScheduler, 'gateControlledActivation').mockResolvedValue({
+      outcome: 'ACQUIRED',
+      controllerId: 'ctrl-1',
+      acquiredAt: new Date(),
+    } as never);
+    const rollbackSlot = vi.spyOn(workflowConcurrencyScheduler, 'rollbackAttemptedSlot').mockResolvedValue(true);
+    const instance = makeInstance([makeNode({ status: 'FAILED', executionEpoch: 2, sessionId: 'sess-old' })], {
+      concurrencySlotHeld: false,
+      concurrencySlotAcquiredAt: null,
+    });
+    stubInstance(instance);
+    hooks.onNodeRestart.mockImplementation(async (_inst, node: WorkflowNodeDoc) => {
+      node.sessionId = 'sess-new-orphan';
+    });
+    // phase1 success, phase2 bind conflict, convergence save also conflicts（更晚状态已接管）
+    vi.mocked(WorkflowInstance.updateOne)
+      .mockResolvedValueOnce({ modifiedCount: 1, matchedCount: 1 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 0, matchedCount: 0 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 0, matchedCount: 0 } as never);
+    hooks.onNodesTransitioned.mockClear();
+
+    await expect(
+      workflowEngine.transition('inst-1', 'n1', 'restart', {}),
+    ).rejects.toThrow('重启节点会话绑定条件冲突（代次或状态已变化），请刷新后重试');
+
+    expect(hooks.onNodeSessionOrphaned).toHaveBeenCalledWith(instance, ['sess-new-orphan']);
+    expect(rollbackSlot).toHaveBeenCalledWith('inst-1', expect.any(Date));
+    expect(workflowConcurrencyScheduler.wake).toHaveBeenCalledWith('ctrl-1');
+    expect(instance.nodes[0].status).toBe('FAILED');
+    expect(instance.nodes[0].failInfo?.source).toBe('SESSION_START_FAILED');
+    expect(instance.nodes[0].sessionId).toBeUndefined();
+    expect(instance.nodes[0].executionEpoch).toBe(3);
+    expect(instance.concurrencySlotHeld).toBe(false);
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(3);
+    const convergeCall = vi.mocked(WorkflowInstance.updateOne).mock.calls[2];
+    expect((convergeCall[0] as any).$and[0].nodes.$elemMatch).toEqual({ nodeId: 'n1', executionEpoch: 3 });
+    expect((convergeCall[1] as any).$set['nodes.$[n0].status']).toBe('FAILED');
+    expect((convergeCall[1] as any).$set['concurrencySlotHeld']).toBe(false);
+    // 收敛落库未成功 → 不误 emit onNodesTransitioned
+    expect(hooks.onNodesTransitioned).not.toHaveBeenCalled();
+  });
+
+  it('T-EF11: restart 阶段二 bind conflict 收敛落库成功时仅 emit 一次失败收敛变更', async () => {
+    const instance = makeInstance([makeNode({ status: 'RUNNING', executionEpoch: 0, sessionId: 'sess-old' })], {
+      concurrencySlotHeld: true,
+      concurrencySlotAcquiredAt: new Date(),
+    });
+    stubInstance(instance);
+    hooks.onNodeRestart.mockImplementation(async (_inst, node: WorkflowNodeDoc) => {
+      node.sessionId = 'sess-new-orphan';
+    });
+    vi.mocked(WorkflowInstance.updateOne)
+      .mockResolvedValueOnce({ modifiedCount: 1, matchedCount: 1 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 0, matchedCount: 0 } as never)
+      .mockResolvedValueOnce({ modifiedCount: 1, matchedCount: 1 } as never);
+    hooks.onNodesTransitioned.mockClear();
+
+    await expect(workflowEngine.transition('inst-1', 'n1', 'restart', {})).rejects.toThrow(/绑定条件冲突/);
+
+    expect(hooks.onNodesTransitioned).toHaveBeenCalledTimes(1);
+    const changes = hooks.onNodesTransitioned.mock.calls[0][1] as Array<{ node: WorkflowNodeDoc; event: string }>;
+    expect(changes).toHaveLength(1);
+    expect(changes[0].event).toBe('restart');
+    expect(changes[0].node.status).toBe('FAILED');
+    expect(instance.concurrencySlotHeld).toBe(false);
+  });
+
+  it('T-EF12: HUMAN/FLAG restart 走无会话副作用路径，推进代次并落库成功后 emit restart change', async () => {
+    for (const type of ['HUMAN', 'FLAG'] as const) {
+      vi.clearAllMocks();
+      vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({ modifiedCount: 1, matchedCount: 1 } as never);
+      workflowEngine.clearHooks();
+      workflowEngine.registerHooks(hooks);
+      const instance = makeInstance([makeNode({ type, status: 'FAILED', executionEpoch: 4 })] as any, {});
+      (instance.nodes[0] as any).type = type;
+      stubInstance(instance);
+      hooks.onNodesTransitioned.mockClear();
+
+      await workflowEngine.transition('inst-1', 'n1', 'restart', {});
+
+      expect(hooks.onNodeRestart).not.toHaveBeenCalled();
+      expect(hooks.onNodeRestartRetire).not.toHaveBeenCalled();
+      expect(instance.nodes[0].status).toBe('RUNNING');
+      expect(instance.nodes[0].executionEpoch).toBe(5);
+      expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(1);
+      expect(hooks.onNodesTransitioned).toHaveBeenCalledTimes(1);
+      expect((hooks.onNodesTransitioned.mock.calls[0][1] as any[])[0].event).toBe('restart');
+    }
+  });
+
+  it('T-EF13: fail/completeRework/reject/resume/resumeFailed/retryExhausted 均在写库前推进 epoch 并取消旧代次等待器', async () => {
+    const cases: Array<{ event: any; status: string; extra?: Partial<WorkflowNodeDoc>; payload?: any }> = [
+      { event: 'fail', status: 'RUNNING', payload: { reason: 'x', source: 'LLM_REPORTED' } },
+      { event: 'retryExhausted', status: 'REWORK', payload: { reason: '10 次' } },
+      { event: 'resumeFailed', status: 'FAILED' },
+      { event: 'reject', status: 'RUNNING', payload: { reason: '打回' } },
+      { event: 'resume', status: 'REJECT' },
+      { event: 'completeRework', status: 'REWORK' },
+    ];
+    for (const item of cases) {
+      vi.clearAllMocks();
+      vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({ modifiedCount: 1, matchedCount: 1 } as never);
+      workflowEngine.clearHooks();
+      workflowEngine.registerHooks(hooks);
+      const n1 = makeNode({
+        nodeId: 'n1',
+        type: 'HUMAN',
+        status: item.status,
+        sessionId: 'sess-old',
+        executionEpoch: 3,
+        ...(item.extra ?? {}),
+      });
+      const upstream = makeNode({
+        nodeId: 'up',
+        type: 'HUMAN',
+        status: 'DONE',
+        sessionId: undefined,
+        executionEpoch: 1,
+        dependsOn: [],
+      });
+      const instance = makeInstance(item.event === 'reject' ? [n1, upstream] : [n1]);
+      if (item.event === 'reject') n1.dependsOn = ['up'];
+      if (item.event === 'resume') n1.dependsOn = ['up'];
+      stubInstance(instance);
+      vi.mocked(cancelSessionIdleWaiters).mockClear();
+
+      await workflowEngine.transition('inst-1', 'n1', item.event, item.payload ?? {});
+
+      expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-old', executionEpoch: 3 });
+      expect(n1.executionEpoch).toBe(4);
+      expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(1);
+      const update = vi.mocked(WorkflowInstance.updateOne).mock.calls[0][1] as any;
+      expect(update.$set['nodes.$[n0].executionEpoch']).toBe(4);
+      expect(update.$inc).toBeUndefined();
+    }
+  });
+
+  it('T-EF14: 队列激活在预保存 hook 前取消旧会话等待器并推进代次（含失败节点）', async () => {
+    const now = new Date();
+    const queued = makeNode({
+      status: 'QUEUED',
+      executionEpoch: 2,
+      sessionId: 'sess-old',
+      queueIntent: 'START',
+      queueTargetStatus: 'RUNNING',
+      queuedAt: now,
+    });
+    const instance = makeInstance([queued], {
+      concurrencySlotHeld: false,
+      queueControllerId: 'ctrl-1',
+      queueSeq: 1,
+      queueQueuedAt: now,
+      queueClaimedAt: now,
+      queueClaimExpiresAt: new Date(now.getTime() + 60_000),
+      queueClaimToken: 'tok',
+    });
+    hooks.onNodeStart.mockImplementationOnce(async (_inst, node: WorkflowNodeDoc) => {
+      node.sessionId = 'sess-new-fail';
+      throw new Error('start failed');
+    });
+    vi.mocked(cancelSessionIdleWaiters).mockClear();
+
+    const result = await workflowEngine.activateQueuedNodesLocked(instance, {
+      mode: 'dequeue',
+      controllerId: 'ctrl-1',
+      queueSeq: 1,
+      claimToken: 'tok',
+      now,
+    });
+
+    expect(result.failed).toBe(1);
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-old', executionEpoch: 2 });
+    expect(hooks.onNodeSessionOrphaned).toHaveBeenCalledWith(instance, ['sess-new-fail']);
+    expect(queued.status).toBe('FAILED');
+    expect(queued.executionEpoch).toBe(3);
+    expect(queued.sessionId).toBeUndefined();
+  });
+
 });

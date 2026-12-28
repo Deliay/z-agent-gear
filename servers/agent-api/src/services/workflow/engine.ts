@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import mongoose from 'mongoose';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { KeyedMutex } from '../keyed-mutex.js';
@@ -252,6 +253,8 @@ interface PendingEffects {
   controllerIds: Set<string>;
   siblingDrainIds: Set<string>;
 }
+
+const logger = rootLogger.child({ component: 'workflow-engine' });
 
 const pendingEffectsStorage = new AsyncLocalStorage<PendingEffects>();
 const nodeGateHeldStorage = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -580,11 +583,27 @@ export async function saveInstanceWithFence(
     );
   let result: { modifiedCount?: number; matchedCount?: number } | null;
   if (needsUnscoped) {
+    const toObjectId = (value: unknown): unknown => {
+      if (typeof value === 'string' && mongoose.isValidObjectId(value)) {
+        return new mongoose.Types.ObjectId(value);
+      }
+      return value;
+    };
     if (context) {
-      const Types = (WorkflowInstance as unknown as { base?: { Types?: { ObjectId: new (id: string) => unknown } } }).base?.Types;
-      $set.resourceWorkspaceId = Types ? new Types.ObjectId(context.id) : context.id;
-      if (update.$set) update.$set = $set;
+      $set.resourceWorkspaceId = toObjectId(context.id);
     }
+    // ObjectId 类型字段在绕开 Mongoose 查询转换时必须显式转换，避免 raw collection 写入 string
+    filter._id = toObjectId(filter._id);
+    for (const key of Object.keys($set)) {
+      if (
+        key === 'queueControllerId' ||
+        key.endsWith('.sessionId') ||
+        key.endsWith('.queueControllerId')
+      ) {
+        $set[key] = toObjectId($set[key]);
+      }
+    }
+    if (update.$set) update.$set = $set;
     const collection = (WorkflowInstance as unknown as {
       collection?: {
         updateOne?: (
@@ -663,6 +682,17 @@ interface TransitionRunContext {
   advanced: Set<string>;
 }
 
+/** 引擎内部可信读：受控 unscoped 按 _id 读取（返回 Mongoose 文档以支持 Map/字段修改与条件保存），兼容存量缺失 resourceWorkspaceId 的团队实例 */
+async function findWorkflowInstanceUnscoped(instanceId: string): Promise<WorkflowInstanceDoc | null> {
+  return runWithWorkspace(undefined, async () => {
+    const queryOrValue = (WorkflowInstance as any).findById(instanceId);
+    if (queryOrValue && typeof queryOrValue.then === 'function') {
+      return ((await queryOrValue) ?? null) as WorkflowInstanceDoc | null;
+    }
+    return (queryOrValue ?? null) as WorkflowInstanceDoc | null;
+  });
+}
+
 class WorkflowEngine {
   /** 按 hook 名追加监听列表（保持注册顺序；不再覆盖式浅合并） */
   private hookListeners: Record<string, Array<(...args: any[]) => unknown>> = {};
@@ -694,7 +724,7 @@ class WorkflowEngine {
         await listener(...args);
       } catch (err) {
         if (firstError === undefined) firstError = err;
-        rootLogger.warn({ component: 'workflow-engine', hook: String(key), err }, 'workflow hook failed');
+        logger.warn({ component: 'workflow-engine', hook: String(key), err }, 'workflow hook failed');
       }
     }
     if (firstError !== undefined && !swallowErrors) throw firstError;
@@ -787,7 +817,7 @@ class WorkflowEngine {
       }
       advanceExecutionEpoch(node);
       advanced.add(id);
-      rootLogger.debug(
+      logger.debug(
         {
           component: 'workflow-engine',
           event: 'execution-fence-advanced',
@@ -883,7 +913,7 @@ class WorkflowEngine {
     instance.queueClaimExpiresAt = null;
     instance.queueClaimToken = null;
     if (oldController) recordWake(oldController);
-    rootLogger.info(
+    logger.info(
       {
         component: 'workflow-engine',
         event: 'slot.released',
@@ -919,12 +949,12 @@ class WorkflowEngine {
     }
     let lastError: unknown;
     for (let attempt = 0; attempt < ENGINE_FENCE_RETRY_MAX; attempt += 1) {
-      const instance = (await WorkflowInstance.findById(instanceId)) as unknown as WorkflowInstanceDoc | null;
+      const instance = await findWorkflowInstanceUnscoped(instanceId);
       if (!instance) {
         if (fenceExpectation) {
           const missing = evaluateNodeFence({ instance: null, nodeId, expectation: fenceExpectation });
           if (!missing.ok) {
-            rootLogger.info(
+            logger.info(
               {
                 component: 'workflow-engine',
                 event: 'retry-abandoned-fenced',
@@ -945,7 +975,7 @@ class WorkflowEngine {
       if (fenceExpectation) {
         const fence = evaluateNodeFence({ instance, nodeId, expectation: fenceExpectation });
         if (!fence.ok) {
-          rootLogger.info(
+          logger.info(
             {
               component: 'workflow-engine',
               event: 'retry-abandoned-fenced',
@@ -958,6 +988,26 @@ class WorkflowEngine {
             },
             'fenced transition abandoned by execution fence',
           );
+          if (
+            (fence.reason === 'epoch_mismatch' || fence.reason === 'session_changed') &&
+            fence.currentEpoch !== undefined &&
+            fence.currentEpoch !== fenceExpectation.executionEpoch
+          ) {
+            logger.info(
+              {
+                component: 'workflow-engine',
+                event: 'retry-abandoned-manual-takeover',
+                workflowInstanceId: instanceId,
+                nodeId,
+                sessionId: normalizeSessionId(fenceExpectation.sessionId),
+                executionEpoch: fenceExpectation.executionEpoch,
+                newExecutionEpoch: fence.currentEpoch,
+                stage: fenceStage ?? 'fenced',
+                reason: fence.reason,
+              },
+              'fenced transition invalidated by manual takeover/new epoch',
+            );
+          }
           throw new FencedTransitionRejectedError(fence.reason);
         }
       }
@@ -1045,10 +1095,10 @@ class WorkflowEngine {
           try {
             const pending = listener(instance, changes);
             void Promise.resolve(pending).catch((err: unknown) => {
-              rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+              logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
             });
           } catch (err) {
-            rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+            logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
           }
         }
       }
@@ -1066,10 +1116,11 @@ class WorkflowEngine {
     instanceId: string,
     nodeId: string,
     payload: TransitionPayload,
+    attempt = 0,
   ): Promise<WorkflowNodeDoc> {
     return this.withNodeGate(instanceId, nodeId, async () => {
-      // 闸门内重读最新文档
-      const instance = (await WorkflowInstance.findById(instanceId)) as unknown as WorkflowInstanceDoc | null;
+      // 闸门内重读最新文档（受控 unscoped 按 _id，兼容存量缺失 resourceWorkspaceId 实例）
+      const instance = await findWorkflowInstanceUnscoped(instanceId);
       if (!instance) throw new Error(`工作流实例不存在：${instanceId}`);
       if (instance.deletedAt) throw new Error('工作流实例已删除，无法继续流转');
       const node = instance.nodes.find((n) => n.nodeId === nodeId);
@@ -1129,18 +1180,36 @@ class WorkflowEngine {
       this.markLastNode(instance, node);
       this.refreshCurrentNodeNames(instance);
 
-      if (oldSessionId) {
-        cancelSessionIdleWaiters({ sessionId: oldSessionId, executionEpoch: oldEpoch });
-      }
-
       // 阶段一条件落库：校验 oldEpoch 并写入 newExecutionEpoch
       const phase1 = await saveInstanceWithFence(instance, snapshotBefore, {
         nodeIds: [nodeId],
       });
       if (phase1.modifiedCount === 0) {
         await this.rollbackActivationAttempts(instance, attempts);
-        throw new FenceConflictError('重启节点阶段一条件落库冲突，请重试');
+        if (attempt >= ENGINE_FENCE_RETRY_MAX - 1) {
+          throw new FenceConflictError('重启节点阶段一条件落库冲突，请重试');
+        }
+        // 有界重评估：并发自动重试 claim 已推进代次时，重新读取按最新状态执行人工重启优先
+        return this.transitionRestartUnlocked(instanceId, nodeId, payload, attempt + 1);
       }
+      // 阶段一成功后才取消旧代次等待器
+      if (oldSessionId) {
+        cancelSessionIdleWaiters({ sessionId: oldSessionId, executionEpoch: oldEpoch });
+      }
+      logger.info(
+        {
+          component: 'workflow-engine',
+          event: 'retry-abandoned-manual-takeover',
+          workflowInstanceId: instanceId,
+          nodeId,
+          sessionId: oldSessionId,
+          executionEpoch: oldEpoch,
+          newExecutionEpoch,
+          stage: 'restart-phase1',
+          reason: 'manual_restart',
+        },
+        'manual restart invalidated interrupt retry execution',
+      );
 
       const restartPayload: TransitionPayload = {
         ...payload,
@@ -1175,7 +1244,7 @@ class WorkflowEngine {
         await this.runNodeHook('onNodeRestart', instance, node, [instance, node, restartPayload], false);
       } catch (err) {
         const failedEpoch = newExecutionEpoch;
-        rootLogger.warn(
+        logger.warn(
           {
             component: 'workflow-engine',
             event: 'restart-session-start-failed',
@@ -1212,7 +1281,7 @@ class WorkflowEngine {
         if (failedSave.modifiedCount > 0) {
           this.fireNodesTransitioned(instance, statusBefore, nodeId);
         } else {
-          rootLogger.warn(
+          logger.warn(
             {
               component: 'workflow-engine',
               event: 'restart-phase2-failed-converge-conflict',
@@ -1239,6 +1308,38 @@ class WorkflowEngine {
           await this.runHookSequential('onNodeSessionOrphaned', [instance, [newSessionId]], true);
         }
         node.sessionId = undefined;
+        // C2：阶段二绑定冲突收敛：回滚本次 attempts、释放/清理槽位队列并条件落库后再抛可读冲突
+        await this.rollbackActivationAttempts(instance, attempts);
+        node.status = 'FAILED';
+        node.failInfo = {
+          reason: '重启节点会话绑定条件冲突（代次或状态已变化），请刷新后重试',
+          source: 'SESSION_START_FAILED',
+          at: new Date(),
+        };
+        node.rejectInfo = null;
+        node.retryCount = 0;
+        this.clearRetrySchedule(node);
+        clearNodeQueueFields(node);
+        this.markLastNode(instance, node);
+        this.refreshCurrentNodeNames(instance);
+        this.evaluateSlotRelease(instance);
+        const converged = await saveInstanceWithFence(instance, snapshotAfterPhase1, {
+          nodeIds: [nodeId],
+        });
+        if (converged.modifiedCount > 0) {
+          this.fireNodesTransitioned(instance, statusBefore, nodeId);
+        } else {
+          logger.warn(
+            {
+              component: 'workflow-engine',
+              event: 'restart-phase2-bind-conflict-converge-skipped',
+              workflowInstanceId: instanceId,
+              nodeId,
+              newExecutionEpoch,
+            },
+            'restart phase2 bind conflict convergence skipped by newer state',
+          );
+        }
         throw new Error('重启节点会话绑定条件冲突（代次或状态已变化），请刷新后重试');
       }
       this.fireNodesTransitioned(instance, statusBefore, nodeId);
@@ -1262,10 +1363,10 @@ class WorkflowEngine {
       try {
         const pending = listener(instance, changes);
         void Promise.resolve(pending).catch((err: unknown) => {
-          rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+          logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
         });
       } catch (err) {
-        rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+        logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
       }
     }
   }
@@ -1313,9 +1414,7 @@ class WorkflowEngine {
     try {
       let persisted = new Set<string>();
       try {
-        const fresh = (await WorkflowInstance.findById(instance._id).lean()) as unknown as
-          | WorkflowInstanceDoc
-          | null;
+        const fresh = await findWorkflowInstanceUnscoped(instance._id.toString());
         persisted = new Set(collectSessionIds(fresh));
       } catch {
         // DB 复核失败：按未落库处理（转移失败场景下新建会话大概率未持久化）
@@ -1323,12 +1422,12 @@ class WorkflowEngine {
       const orphans = created.filter((id) => !persisted.has(id));
       if (orphans.length === 0) return;
       await this.runHookSequential('onNodeSessionOrphaned', [instance, orphans], true);
-      rootLogger.warn(
+      logger.warn(
         { component: 'workflow-engine', instanceId: instance._id.toString(), sessionIds: orphans },
         'orphan sessions cleaned after failed transition',
       );
     } catch (err) {
-      rootLogger.warn({ component: 'workflow-engine', err }, 'cleanup orphan sessions failed');
+      logger.warn({ component: 'workflow-engine', err }, 'cleanup orphan sessions failed');
     }
   }
 
@@ -1389,7 +1488,7 @@ class WorkflowEngine {
         try {
           await this.runNodeHook('onNodeDone', instance, node, [instance, node], true);
         } catch (err) {
-          rootLogger.warn(
+          logger.warn(
             { component: 'workflow-engine', instanceId: instance._id.toString(), nodeId: node.nodeId, err },
             'onNodeDone failed (best-effort, transition kept)',
           );
@@ -1505,7 +1604,7 @@ class WorkflowEngine {
         try {
           await this.runNodeHook('onNodeDone', instance, node, [instance, node], true);
         } catch (err) {
-          rootLogger.warn(
+          logger.warn(
             { component: 'workflow-engine', instanceId: instance._id.toString(), nodeId: node.nodeId, err },
             'onNodeDone failed (best-effort, transition kept)',
           );
@@ -1831,7 +1930,7 @@ class WorkflowEngine {
     if (wakeControllerId) recordWake(wakeControllerId);
     if (scheduleSibling) recordSiblingDrain(instanceId);
     if (activated > 0) {
-      rootLogger.info(
+      logger.info(
         {
           component: 'workflow-engine',
           event: 'queue.dequeued.activated',

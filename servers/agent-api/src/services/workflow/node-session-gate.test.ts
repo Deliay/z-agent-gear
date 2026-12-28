@@ -1,5 +1,18 @@
-import { describe, it, expect } from 'vitest';
-import { NodeSessionGate, nodeSessionGate } from './node-session-gate.js';
+import { describe, it, expect, vi } from 'vitest';
+
+const { debugSpy } = vi.hoisted(() => ({ debugSpy: vi.fn() }));
+vi.mock('../../observability/logger.js', () => ({
+  logger: {
+    child: () => ({
+      debug: debugSpy,
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    }),
+  },
+}));
+
+import { NodeSessionGate, nodeSessionGate, SESSION_GATE_CONFLICT_THRESHOLD_MS } from './node-session-gate.js';
 
 function deferred() {
   let resolve!: () => void;
@@ -72,4 +85,40 @@ describe('NodeSessionGate', () => {
   it('T-GATE5: 全局单例导出可用', async () => {
     await expect(nodeSessionGate.runExclusive('si', 'sn', async () => 1)).resolves.toBe(1);
   });
+  it('T-GATE6: 等待超过阈值记录 debug session-gate-conflict（字段白名单且无敏感信息）', async () => {
+    vi.clearAllMocks();
+    const gate = new NodeSessionGate();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = gate.runExclusive('inst-secret', 'node-1', async () => {
+      await held;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const second = gate.runExclusive('inst-secret', 'node-1', async () => 'second');
+    await new Promise((resolve) => setTimeout(resolve, SESSION_GATE_CONFLICT_THRESHOLD_MS + 50));
+    release();
+    await first;
+    await expect(second).resolves.toBe('second');
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'session-gate-conflict',
+        workflowInstanceId: 'inst-secret',
+        nodeId: 'node-1',
+        waiterStage: 'acquired',
+      }),
+      'node session gate wait observed',
+    );
+    const [fields] = debugSpy.mock.calls[0] as [Record<string, unknown>];
+    expect(Object.keys(fields).sort()).toEqual([
+      'event',
+      'nodeId',
+      'waitedMs',
+      'waiterStage',
+      'workflowInstanceId',
+    ]);
+    expect(JSON.stringify(fields)).not.toMatch(/prompt|content|token|authorization/i);
+  });
+
 });

@@ -690,4 +690,66 @@ describe('cancelInterruptionRetry', () => {
     await cancelInterruptionRetry({ instanceId: INSTANCE_ID, nodeId: NODE_ID, sessionId: SESSION_ID });
     expect(updateSet(0)['nodes.$.executionEpoch']).toBe(6);
   });
+  it('T-RETRY16: 等待期间受控停止 + cancelled 立即 abandon，按当前代次取消排期清零（不重排不建待办）', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveWaiter!: (value: string) => void;
+      const waiterPromise = new Promise<string>((resolve) => {
+        resolveWaiter = resolve;
+      });
+      vi.mocked(armSessionIdleWaiter).mockReturnValue({
+        promise: waiterPromise as never,
+        cancel: vi.fn(),
+      });
+      vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
+      vi.mocked(sessionService.getSessionStatusRaw).mockResolvedValue('idling');
+      vi.mocked(sessionService.close).mockResolvedValue(true);
+      vi.mocked(sessionService.resume).mockImplementation(async () => {
+        // resume 发出后、等待空闲期间会话进入受控停止（如资源域释放/人工重启）
+        vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+        return { success: true, status: 'connecting' };
+      });
+      stubInstance(makeInstance({ retryPhase: 'RECONNECTING', retryCount: 1, executionEpoch: 2, sessionId: SESSION_ID }));
+      vi.mocked(WorkflowInstance.updateOne)
+        .mockResolvedValueOnce({ modifiedCount: 1 } as never)
+        .mockResolvedValueOnce({ modifiedCount: 1 } as never);
+
+      const running = executeScheduledRetry(INSTANCE_ID, NODE_ID, {
+        executionEpoch: 1,
+        sessionId: SESSION_ID,
+      });
+      await vi.waitFor(() => {
+        expect(sessionService.resume).toHaveBeenCalledTimes(1);
+      });
+      resolveWaiter('cancelled');
+      await running;
+
+      expect(sessionService.addMessage).not.toHaveBeenCalled();
+      await vi.waitFor(() => {
+        expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(2);
+      });
+      const cancelFilter = argAt(WorkflowInstance.updateOne, 1, 0) as {
+        nodes: { $elemMatch: Record<string, unknown> };
+      };
+      expect(cancelFilter.nodes.$elemMatch).toMatchObject({
+        nodeId: NODE_ID,
+        sessionId: SESSION_ID,
+        executionEpoch: 2,
+      });
+      expect(updateSet(1)).toMatchObject({
+        'nodes.$.retryCount': 0,
+        'nodes.$.retryPhase': null,
+        'nodes.$.nextRetryAt': null,
+        'nodes.$.retryDeadlineAt': null,
+        'nodes.$.retryTrigger': null,
+        'nodes.$.executionEpoch': 3,
+      });
+      // 不重排（第三个 updateOne 不应发生）、不建待办
+      expect(WorkflowInstance.updateOne).toHaveBeenCalledTimes(2);
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
 });
