@@ -36,7 +36,10 @@ const SESSION = {
   workspaceId: 'w1',
 };
 
-function lean(v: unknown) { return { lean: vi.fn(async () => v) }; }
+function lean(v: unknown) {
+  const result = { lean: vi.fn(async () => v), select: vi.fn(() => ({ lean: vi.fn(async () => v) })) };
+  return result;
+}
 
 describe('terminal-takeover 服务（轨道 A）', () => {
   beforeEach(() => {
@@ -51,6 +54,7 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     h.redis.del.mockResolvedValue(1);
     h.redis.get.mockResolvedValue(null);
     h.session.findOne.mockReturnValue(lean(SESSION));
+    h.session.findById.mockReturnValue(lean(SESSION));
     h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
     h.getTui.mockResolvedValue(['claude-agent-acp', '--resume={{acpSessionId}}', '--cwd={{cwd}}']);
   });
@@ -185,6 +189,7 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     h.session.findOne.mockReturnValue(lean({ ...SESSION, protocolMode: 'PTY_CLI' }));
     await expect(terminalTakeoverService.begin('sess-1', 'u1')).rejects.toThrow('session takeover is not available');
     h.session.findOne.mockReturnValue(lean(SESSION));
+    h.session.findById.mockReturnValue(lean(SESSION));
     h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'offline', ptyAvailable: true, ptyFeatures: { tuiAttach: true } }));
     await expect(terminalTakeoverService.begin('sess-1', 'u1')).rejects.toThrow('session takeover is not available');
     h.controller.findOne.mockReturnValue(lean({ _id: 'c1', type: 'local', status: 'online', ptyAvailable: true, ptyFeatures: { tuiAttach: false } }));
@@ -237,13 +242,15 @@ describe('terminal-takeover 服务（轨道 A）', () => {
     expect(seen).toEqual(['teamT']);
   });
 
-  it('workspace=null（团队工作区不可访问）fail-closed：release/resume 不执行，无副作用', async () => {
+  it('workspace=null（团队工作区不可访问）fail-closed：原子收敛仅清理，不恢复/不写 Notice', async () => {
     h.resolveWorkspace.mockResolvedValue(null as never);
     h.session.findById.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: true, terminalTakeoverPtyId: 'sess-1:p' }));
+    h.session.findOneAndUpdate.mockReturnValue(lean({ ...SESSION, workspaceId: 'w1', terminalTakeoverActive: false, terminalTakeoverPtyId: null }));
     await terminalTakeoverService.handleTakeoverEvent({ sessionId: 'sess-1', ptyId: 'sess-1:p', event: 'pty_exit', reason: 'cli_exit' });
-    expect(h.session.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(h.session.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(h.redis.del).toHaveBeenCalledWith('session:takeover:sess-1');
     expect(sessionService.resumeForTakeover).not.toHaveBeenCalled();
-    expect(h.redis.del).not.toHaveBeenCalledWith('session:takeover:sess-1');
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
   });
 
   it('controller offline 事件只清理不恢复、不写 Notice', async () => {

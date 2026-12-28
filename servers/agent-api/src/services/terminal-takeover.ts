@@ -604,14 +604,12 @@ export class TerminalTakeoverService {
       (event.code === 'CONTROLLER_OFFLINE' || event.reason === 'controller_disconnected');
     const exitReason =
       event.reason ?? (event.event === 'pty_error' ? event.code ?? 'pty_error' : 'pty_exit');
-    await this.withSessionWorkspace(session as unknown as Record<string, unknown>, () =>
-      this.release(event.sessionId as string, {
-        ptyId: event.ptyId,
-        exitReason: String(exitReason),
-        resume: !offline,
-        writeNotice: !offline,
-      }),
-    ).catch((err) => {
+    await this.release(event.sessionId as string, {
+      ptyId: event.ptyId,
+      exitReason: String(exitReason),
+      resume: !offline,
+      writeNotice: !offline,
+    }).catch((err) => {
       logger.warn({ component: 'terminal-takeover', sessionId: event.sessionId, err }, 'takeover event release failed');
     });
   }
@@ -648,6 +646,15 @@ export class TerminalTakeoverService {
       terminalTakeoverActive: true,
     };
     if (opts.ptyId) filter.terminalTakeoverPtyId = opts.ptyId;
+    // 在 CAS/租约变更前解析工作区上下文；null=不可访问（fail-closed：只做清理，不恢复/Notice）
+    const preDoc = (await Session.findById(sessionId)
+      .select('workspaceId userId tenantId')
+      .lean()
+      .catch(() => null)) as Record<string, unknown> | null;
+    if (!preDoc) {
+      return { success: false, resumed: false, error: null, released: false };
+    }
+    const workspace = await resolveSessionWorkspaceByDoc(preDoc).catch(() => null);
     const updated = await Session.findOneAndUpdate(
       filter,
       {
@@ -711,7 +718,9 @@ export class TerminalTakeoverService {
       }
     }
     };
-    await this.withSessionWorkspace(doc as unknown as Record<string, unknown>, execute);
+    if (workspace !== null) {
+      await runWithWorkspace(workspace, execute);
+    }
     logger.info(
       {
         component: 'terminal-takeover',
