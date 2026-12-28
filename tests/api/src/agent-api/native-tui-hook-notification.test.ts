@@ -268,6 +268,25 @@ describe('API-NTUI26~29 Hook 状态边沿、待办与通知', () => {
     const afterNewPty = await db!.collection('sessions').findOne({ _id: sessionObjectId });
     expect(afterNewPty?.status).toBe('running');
     expect(afterNewPty?.cliAttentionSeq).toBe(1);
+
+    // resume 失败终态：ended + session:status error
+    const failFx = await createNativeTuiFakeControllerWithWorkspace(user.token, { cliStartError: 'HOOK_UNAVAILABLE' });
+    trackNativeTuiFakeController(failFx);
+    const failSession = await createPtyCliSession({ token: user.token, controllerId: failFx.controllerId, workspaceId: failFx.workspaceId, harnessKey, waitIdling: false });
+    await waitFor(async () => (await db!.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(failSession.sessionId) }))?.status === 'ended', 8000, 'fail session initial ended');
+    const failObjectId = new mongoose.Types.ObjectId(failSession.sessionId);
+    const failStream = await openSessionStream(user.token, failSession.sessionId);
+    try {
+      await failStream.next((e) => e.type === 'status', 3000);
+      const failResume = await gql<any>(`mutation($id: ID!){ resumeSession(id:$id) { success status error } }`, { id: failSession.sessionId }, user.token);
+      expect(failResume.errors).toBeUndefined();
+      expect(failResume.data.resumeSession).toMatchObject({ success: true, status: 'connecting' });
+      const failEndedEvent = await failStream.next((e) => e.type === 'status' && e.data?.sessionId === failSession.sessionId && e.data?.status === 'ended', 8000);
+      expect(failEndedEvent.data).toMatchObject({ sessionId: failSession.sessionId, status: 'ended', error: 'HOOK_UNAVAILABLE' });
+      const failDoc = await db!.collection('sessions').findOne({ _id: failObjectId });
+      expect(failDoc?.status).toBe('ended');
+      expect(failDoc?.activePtyId ?? null).toBeNull();
+    } finally { failStream.close(); }
     } finally { statusStream.close(); }
   });
 
