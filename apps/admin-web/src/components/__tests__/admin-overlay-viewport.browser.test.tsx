@@ -118,7 +118,7 @@ describe('admin 业务弹窗（L2 real Chromium 有效视口帧）', () => {
     expectElementWithinAppViewport(content);
     expectNoHorizontalOverflow(document.documentElement);
     await page.getByRole('radio', { name: 'Harness' }).click();
-    await expect.element(page.getByText('Harness 配置')).toBeVisible();
+    await expect.element(page.getByText('Harness 配置', { exact: true })).toBeVisible();
     expectNoHorizontalOverflow(content);
   });
 });
