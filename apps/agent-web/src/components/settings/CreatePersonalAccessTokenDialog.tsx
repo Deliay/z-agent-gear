@@ -183,7 +183,7 @@ export default function CreatePersonalAccessTokenDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
+        <div className="max-h-[calc(var(--app-viewport-height)*0.65)] space-y-4 overflow-y-auto pr-1">
           <div className="space-y-2">
             <Label htmlFor="pat-name">名称</Label>
             <Input

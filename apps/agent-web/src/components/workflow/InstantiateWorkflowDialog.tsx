@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
@@ -127,7 +128,7 @@ export default function InstantiateWorkflowDialog({
   const enabledWorkingDirectories = allWorkingDirectories.filter(
     (w) => w.controllerId === controllerId && w.isEnabled,
   )
-  const availableAcpTypes = (capabilitiesData?.acpCapabilities ?? [])
+  const availableAcpTypes = filterAcpCapabilities(capabilitiesData?.acpCapabilities)
     .filter((c) => c.available && c.type)
     .map((c) => c.type)
 
@@ -504,7 +505,7 @@ export default function InstantiateWorkflowDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

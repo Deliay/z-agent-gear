@@ -19,8 +19,23 @@ export function useNowTick(
 
   useEffect(() => {
     if (!enabled) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+
+    const schedule = () => {
+      const nowMs = Date.now();
+      // 对齐整秒/整周期边界，避免每卡定时器在同秒内重复空转导致倒计时跳秒抖动
+      const delay = intervalMs >= 1000
+        ? Math.max(1, intervalMs - (nowMs % intervalMs))
+        : Math.max(1, intervalMs);
+      timer = setTimeout(() => {
+        if (stopped) return;
+        setNow(Date.now());
+        schedule();
+      }, delay);
+    };
+    schedule();
 
     const onVisibilityChange = () => setNow(Date.now());
     if (typeof document !== 'undefined') {
@@ -28,7 +43,8 @@ export function useNowTick(
     }
 
     return () => {
-      clearInterval(timer);
+      stopped = true;
+      if (timer) clearTimeout(timer);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }

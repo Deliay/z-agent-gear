@@ -18,8 +18,10 @@ import { folderBrowserService } from './folder-browser.js';
 import { gitBrowserService } from './git-browser.js';
 import { acpSessionSyncService } from './acp-session-sync.js';
 import { worktreeService } from './worktree-service.js';
+import { githubTrackerRelayService } from './github-tracker-service.js';
 import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
+import { botMemoryService } from './bot-memory-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
@@ -30,8 +32,12 @@ import { harnessLoginManager } from './harness-login-manager.js';
 import { mcpRelayService } from './mcp-relay.js';
 import { connectionFields, disconnectFields } from './socket-diagnostics.js';
 import { ptyRelayService } from './pty-relay.js';
+import { sessionCommandService } from './session-command.js';
 import { normalizeResourceScopeCapabilities } from './resource-scope-capabilities.js';
+import { normalizeGatewayCapabilities } from './gateway-capabilities.js';
 import { resourceScopeRelayService } from './resource-scope-relay.js';
+import { normalizePtyFeatures } from './pty-features.js';
+import { cliHookStatusService } from './cli-hook-status-service.js';
 
 const CURRENT_MAJOR_VERSION = '2';
 
@@ -44,8 +50,12 @@ interface RegisterPayload {
   platform?: string;
   /** 交互式 PTY 能力（agent-gear 探测上报；缺省/非 true 归一为 false）。 */
   ptyAvailable?: unknown;
+  /** 细粒度终端能力（tuiAttach / ptyCliHook；白名单归一化）。 */
+  ptyFeatures?: unknown;
   /** 资源进程域能力（不可信载荷，白名单归一化；缺省/非法为 null）。 */
   resourceScopeCapabilities?: unknown;
+  /** 端口网关连接级能力（不可信载荷，白名单归一化；缺省/旧版为双 false，仅内存保存）。 */
+  gatewayCapabilities?: unknown;
 }
 
 /** 事件报文顶层 `sessionId`（string）提取（A2 日志上下文）；缺失/非字符串返回 undefined。 */
@@ -256,6 +266,7 @@ export function createSocketIOServer(
             platform: payload.platform,
             // 不可信载荷白名单：严格 === true 才落 true；缺省/字符串/对象一律 false
             ptyAvailable: payload.ptyAvailable === true,
+            ptyFeatures: normalizePtyFeatures(payload.ptyFeatures, payload.ptyAvailable),
             // 资源进程域能力：白名单归一化；缺省/旧版/非法归一 null
             resourceScopeCapabilities: normalizeResourceScopeCapabilities(payload.resourceScopeCapabilities),
             lastIp: socket.handshake.address,
@@ -298,8 +309,26 @@ export function createSocketIOServer(
 
         // 交互式 PTY 定向中继：登记控制器 socket（pty:* 上行按 controllerId 路由）
         ptyRelayService.registerControllerSocket(controller._id.toString(), socket);
+        // 内部控制事件：通知 agent-api 触发本地 Harness 目录同步（云容器不走该通道）
+        try {
+          const published = publish('controller:registered', {
+            controllerId: controller._id.toString(),
+            type: keyType,
+          });
+          if (published && typeof (published as Promise<number>).catch === 'function') {
+            void (published as Promise<number>).catch(() => undefined);
+          }
+        } catch {
+          // ignore
+        }
         // 资源进程域中继：登记控制器 socket（scope:* 下行定向 emit；scope:* 上行按 controllerId 路由）
         resourceScopeRelayService.registerControllerSocket(controller._id.toString(), socket);
+        // 端口网关中继：登记控制器 socket 与连接级能力（仅内存保存，断连即清理）
+        gatewayRelayService.registerControllerSocket(
+          controller._id.toString(),
+          socket,
+          normalizeGatewayCapabilities(payload.gatewayCapabilities),
+        );
 
         // 重连对账：下发权威活跃会话与待清理会话，controller 据此收割孤儿进程（内部容错，不影响注册）
         await acpSessionManager.reconcileOnRegister(socket, controller._id.toString());
@@ -347,6 +376,9 @@ export function createSocketIOServer(
           return;
         }
 
+        if (socket.data.controllerId) {
+          gatewayRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
+        }
         await Controller.deleteOne({ keyId });
         await ControllerKey.deleteOne({ _id: keyId });
         await sessionService.cleanupKey(keyId);
@@ -947,6 +979,16 @@ export function createSocketIOServer(
       await fsReadFileService.handleReadFileResult(payload.requestId, payload);
     });
 
+    // bot:memory:read/write 结果（契约 §8）：写 Redis bot:memory:{requestId}（TTL 60s）供 agent-api 轮询
+    onEvent(socket, 'bot:memory:read:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await botMemoryService.handleResult(payload.requestId, payload);
+    });
+    onEvent(socket, 'bot:memory:write:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await botMemoryService.handleResult(payload.requestId, payload);
+    });
+
     // workflow-templates:scan 结果（契约 §3.28）：写 Redis workflow-templates:scan:{requestId}（TTL 60s）
     onEvent(socket, 'workflow-templates:scan:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
@@ -1066,6 +1108,12 @@ export function createSocketIOServer(
       await worktreeService.handlePrResult(payload.requestId, payload);
     });
 
+    onEvent(socket, 'github:tracker:result', async (payload: { requestId?: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (typeof payload?.requestId !== 'string' || !payload.requestId) return;
+      await githubTrackerRelayService.handleTrackerResult(payload.requestId, payload);
+    });
+
     onEvent(socket, 'git:worktree:list:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handleListResult(payload.requestId, payload);
@@ -1107,6 +1155,41 @@ export function createSocketIOServer(
       gatewayRelayService.handleTunnelError(payload.tunnelId, payload.error);
     });
 
+    onEvent(socket, 'port-forward:http:response', async (payload: {
+      requestId?: string;
+      statusCode?: number;
+      headers?: Record<string, string | string[]>;
+      body?: string;
+      error?: string;
+    }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await gatewayRelayService.handleHttpResponse(socket.data.controllerId, socket, payload);
+    });
+
+    onEvent(socket, 'port-forward:ws:opened', async (payload: {
+      streamId?: string;
+      accepted?: boolean;
+      statusCode?: number;
+      headers?: Record<string, string | string[]>;
+      error?: string;
+    }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await gatewayRelayService.handleWsOpened(socket.data.controllerId, socket, payload);
+    });
+
+    // F11 豁免：WS 帧流高频通道不逐条开 span、不打 info 日志（与 port-forward:data 同口径）
+    socket.on('port-forward:ws:data', (payload: { streamId?: string; data?: string; isBinary?: boolean }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      void gatewayRelayService.handleWsData(socket.data.controllerId, socket, payload).catch((err: unknown) => {
+        logger.error({ event: 'port-forward:ws:data', err }, 'ws data relay error');
+      });
+    });
+
+    onEvent(socket, 'port-forward:ws:close', async (payload: { streamId?: string; code?: number; reason?: string }) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await gatewayRelayService.handleWsClose(socket.data.controllerId, socket, payload);
+    });
+
     onEvent(socket, 'mcp:request', async (payload: {
       requestId: string;
       sessionId: string;
@@ -1127,6 +1210,35 @@ export function createSocketIOServer(
         logger.error({ event: 'mcp:request', err, requestId: payload.requestId }, 'mcp:request handler error');
         socket.emit('mcp:response', withTraceMeta({ requestId: payload.requestId, status: 500, body: { error: 'Internal server error' } }));
       }
+    });
+
+    // 原生 TUI 双轨入站事件（Issue #893）
+    onEvent(socket, 'acp:suspend:result', async (payload: Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleAcpSuspendResult(socket.data.controllerId, payload ?? {});
+    });
+
+    onEvent(socket, 'cli:start:result', async (payload: Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleCliStartResult(socket.data.controllerId, payload ?? {});
+    });
+
+    onEvent(socket, 'cli:stopped', async (payload: Record<string, unknown>) => {
+      if (!authenticated) return;
+      if (!socket.data.controllerId) return;
+      await sessionCommandService.handleCliStopped(socket.data.controllerId, payload ?? {});
+    });
+
+    onEvent(socket, 'cli:hook:status', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await cliHookStatusService.handleStatus(socket.data.controllerId, payload as never);
+    });
+
+    onEvent(socket, 'harness:specs:result', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      await sessionCommandService.handleHarnessSpecsResult(socket.data.controllerId, payload ?? {});
     });
 
     // 交互式 PTY 定向中继（Issue #725）：agent-gear 上行事件按 ptyId 转发到绑定浏览器 socket。
@@ -1184,9 +1296,13 @@ export function createSocketIOServer(
       try {
         // 交互式 PTY：断连即回收（关闭该控制器全部 /pty 绑定连接 + 审计收口）
         ptyRelayService.handleControllerDisconnect(socket.id, socket.data.controllerId);
+        if (socket.data.controllerId) {
+          sessionCommandService.clearPendingForController(socket.data.controllerId);
+        }
         // 资源进程域 socket map 注销（仅当映射仍指向本连接；被接管的旧连接不得删除新连接映射）
         if (socket.data.controllerId) {
           resourceScopeRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
+          gatewayRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
         }
         mcpRelayService.handleSocketDisconnect(socket.id);
         acpSessionSyncService.cleanupSocket(socket);

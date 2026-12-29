@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ResourceScopeData } from '@/graphql/workflow';
 
@@ -307,5 +307,209 @@ describe('ResourceScopePanel 列表/摘要缓存刷新配置（T-WFRS-WEB7/8）'
     for (const item of options) {
       expect(item.options?.refetchQueries).toEqual([refetchQuery]);
     }
+  });
+});
+
+describe('ResourceScopePanel drawer 变体（T-WFNR-WEB1~3）', () => {
+  const releasedBinding = {
+    controllerId: 'ctrl-old',
+    controllerName: '旧云容器',
+    status: 'RELEASED' as const,
+    error: null,
+    recordedAt: '2026-12-14T00:00:00Z',
+  };
+  const failedBinding = {
+    controllerId: 'ctrl-old',
+    controllerName: null,
+    status: 'RELEASE_FAILED' as const,
+    error: '旧控制器离线',
+    recordedAt: '2026-12-14T00:00:00Z',
+  };
+
+  function renderDrawerPanel(
+    scope: ResourceScopeData | null,
+    props: Partial<Parameters<typeof ResourceScopePanel>[0]> = {},
+  ) {
+    return renderPanel(scope, { variant: 'drawer', ...props });
+  }
+
+  it('full 为缺省变体：保留执行模式标签、常显子流程/端口映射与独立历史 details', () => {
+    const { container } = renderPanel(makeScope({ staleBindings: [releasedBinding] }));
+    const panel = screen.getByTestId('resource-scope-panel');
+    expect(panel).toHaveTextContent('子工作隔离模式');
+    expect(panel).toHaveTextContent('关联子流程');
+    expect(panel).toHaveTextContent('端口映射');
+    expect(screen.getByTestId('resource-scope-child-wg-child')).toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-gateway-gw-1')).toBeInTheDocument();
+    expect(container.querySelector('details[data-testid="resource-scope-stale-history"]')).not.toBeNull();
+    expect(screen.queryByTestId('resource-scope-details-toggle')).not.toBeInTheDocument();
+  });
+
+  it('drawer 紧凑摘要保留计数与 tabular-nums，资源明细默认收起且点击展开全部低关注度分组', () => {
+    renderDrawerPanel(makeScope({ staleBindings: [releasedBinding] }));
+    const panel = screen.getByTestId('resource-scope-panel');
+    expect(panel).toHaveTextContent('资源进程域');
+    expect(panel).not.toHaveTextContent('子工作隔离模式');
+    expect(screen.getByTestId('resource-scope-unreleased-badge')).toHaveTextContent('资源未释放');
+
+    const sessions = screen.getByTestId('resource-scope-active-sessions');
+    const children = screen.getByTestId('resource-scope-children-count');
+    const gateways = screen.getByTestId('resource-scope-gateways-count');
+    expect(sessions).toHaveTextContent('3');
+    expect(children).toHaveTextContent('1');
+    expect(gateways).toHaveTextContent('1');
+    expect(sessions.className).toContain('tabular-nums');
+    expect(children.className).toContain('tabular-nums');
+    expect(gateways.className).toContain('tabular-nums');
+    expect(sessions.closest('.grid')).toBeNull();
+
+    const toggle = screen.getByTestId('resource-scope-details-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const controlsId = toggle.getAttribute('aria-controls');
+    expect(controlsId).toBeTruthy();
+    expect(document.getElementById(controlsId!)).toBeNull();
+    expect(screen.queryByTestId('resource-scope-details')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('resource-scope-child-wg-child')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('resource-scope-gateway-gw-1')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const details = screen.getByTestId('resource-scope-details');
+    expect(document.getElementById(controlsId!)).toBe(details);
+    expect(details).toHaveTextContent('子工作隔离模式');
+    expect(details).toHaveTextContent('为流程建立独立进程域');
+    expect(within(details).getByTestId('resource-scope-child-wg-child')).toHaveTextContent('子工作组');
+    expect(within(details).getByTestId('resource-scope-gateway-gw-1')).toHaveTextContent(
+      'https://host.example/api/gateway/ctrl-1/web/',
+    );
+    expect(details).toHaveTextContent('已清理的旧控制器记录（1）');
+    expect(details).toHaveTextContent('旧云容器');
+    expect(panel.querySelector('details')).toBeNull();
+    expect(panel.querySelector('[data-testid="resource-scope-stale-history"]')).toBeNull();
+  });
+
+  it('drawer 空子流程/空端口映射/空已清理历史不渲染对应分组标题', () => {
+    renderDrawerPanel(makeScope({ children: [], gateways: [], staleBindings: [] }));
+    fireEvent.click(screen.getByTestId('resource-scope-details-toggle'));
+    const details = screen.getByTestId('resource-scope-details');
+    expect(details).toHaveTextContent('子工作隔离模式');
+    expect(within(details).queryByText('关联子流程')).not.toBeInTheDocument();
+    expect(within(details).queryByText('端口映射')).not.toBeInTheDocument();
+    expect(within(details).queryByText(/已清理的旧控制器记录/)).not.toBeInTheDocument();
+  });
+
+  it('drawer 默认收起时降级原因、释放失败原因、失败旧绑定与操作按钮仍常显', () => {
+    const { unmount } = renderDrawerPanel(
+      makeScope({
+        status: 'DEGRADED',
+        degradeReason: '控制器不支持 cgroup v2',
+        canRelease: true,
+        canRetryRelease: true,
+        staleBindings: [failedBinding],
+      }),
+    );
+    expect(screen.getByTestId('resource-scope-details-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('resource-scope-details')).not.toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-degrade-reason')).toHaveTextContent(
+      '控制器不支持 cgroup v2',
+    );
+    const stale = screen.getByTestId('resource-scope-stale-bindings');
+    expect(stale).toHaveTextContent('ctrl-old');
+    expect(stale).toHaveTextContent('旧控制器离线');
+    expect(screen.getByTestId('resource-scope-release-button')).toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-retry-stale-button')).toHaveTextContent(
+      '重试清理旧控制器残留',
+    );
+    unmount();
+
+    renderDrawerPanel(
+      makeScope({
+        status: 'RELEASE_FAILED',
+        releaseError: '控制器离线，清理超时',
+        canRelease: false,
+        canRetryRelease: true,
+      }),
+    );
+    expect(screen.queryByTestId('resource-scope-details')).not.toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-release-error')).toHaveTextContent(
+      '释放失败：控制器离线，清理超时',
+    );
+    expect(screen.getByTestId('resource-scope-retry-button')).toHaveTextContent('重试释放');
+  });
+
+  it('drawer 展开态在 scope prop 刷新/轮询 rerender 后不重置', () => {
+    const { rerender } = renderPanel(makeScope(), { variant: 'drawer' });
+    fireEvent.click(screen.getByTestId('resource-scope-details-toggle'));
+    expect(screen.getByTestId('resource-scope-details')).toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <ResourceScopePanel
+          variant="drawer"
+          rootKind="WORKFLOW"
+          rootId="wf-1"
+          scope={makeScope({ activeSessionCount: 9 })}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId('resource-scope-details-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('resource-scope-details')).toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-active-sessions')).toHaveTextContent('9');
+  });
+
+  it('drawer 释放成功即时收敛、回调 onScopeUpdated 并透传 refetchQueries', async () => {
+    const refetchQuery = { kind: 'Document', definitions: [] };
+    const updated = makeScope({
+      status: 'RELEASED',
+      canRelease: false,
+      canRetryRelease: false,
+      resourceUnreleased: false,
+      activeSessionCount: 0,
+      children: [],
+      gateways: [],
+    });
+    mocks.release.mockResolvedValue({ data: { releaseResourceScope: updated } });
+    const onScopeUpdated = vi.fn();
+    renderDrawerPanel(makeScope(), {
+      onScopeUpdated,
+      refetchQueries: [refetchQuery as never],
+    });
+    const options = mocks.mutationOptions.filter(
+      (item) => item.name === 'ReleaseResourceScope' || item.name === 'RetryReleaseResourceScope',
+    );
+    expect(options).toHaveLength(2);
+    for (const item of options) {
+      expect(item.options?.refetchQueries).toEqual([refetchQuery]);
+    }
+
+    fireEvent.click(screen.getByTestId('resource-scope-release-button'));
+    await waitFor(() =>
+      expect(mocks.release).toHaveBeenCalledWith({
+        variables: { rootKind: 'WORKFLOW', rootId: 'wf-1' },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('resource-scope-status-badge')).toHaveTextContent('已释放'),
+    );
+    expect(onScopeUpdated).toHaveBeenCalledWith(updated);
+    expect(screen.queryByTestId('resource-scope-release-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('resource-scope-unreleased-badge')).not.toBeInTheDocument();
+  });
+
+  it('drawer 操作失败就地展示错误且不展开资源明细', async () => {
+    mocks.release.mockRejectedValue(new Error('global workspace is read-only'));
+    renderDrawerPanel(makeScope());
+    fireEvent.click(screen.getByTestId('resource-scope-release-button'));
+    expect(await screen.findByTestId('resource-scope-action-error')).toHaveTextContent(
+      'global workspace is read-only',
+    );
+    expect(screen.getByTestId('resource-scope-details-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('resource-scope-details')).not.toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-release-button')).toBeEnabled();
+  });
+
+  it('drawer 无 scope 时同样返回空', () => {
+    const { container } = renderDrawerPanel(null);
+    expect(container).toBeEmptyDOMElement();
   });
 });

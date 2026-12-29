@@ -28,6 +28,20 @@ describe('云容器 GraphQL 文档（T-AW15）', () => {
     expect(document).toContain('sessionTotalCount');
   });
 
+  it('HOME_OVERVIEW.sessions 含 runtimeKind/botId 且不注入 Bot 聚合查询', () => {
+    const document = print(HOME_OVERVIEW);
+    const sessionsBlock = document.slice(document.indexOf('sessions {'), document.indexOf('sessionTotalCount'));
+    expect(sessionsBlock).toContain('runtimeKind');
+    expect(sessionsBlock).toContain('botId');
+    for (const field of ['protocolMode', 'terminalTakeoverActive', 'tuiAttachAvailable', 'cliAttentionActive', 'cliAttentionMessage']) {
+      expect(sessionsBlock).toContain(field);
+    }
+    expect(document).not.toContain('botToolGroups');
+    expect(document).not.toContain('workspaceBotMemory');
+    expect(document).not.toContain('projectBotMemory');
+    expect(document).not.toContain('bots(');
+  });
+
   it('HOME_OVERVIEW.controllers 包含 cloudHost 及状态字段', () => {
     const document = print(HOME_OVERVIEW);
 
@@ -76,6 +90,18 @@ describe('云容器 GraphQL 文档（T-AW15）', () => {
     for (const field of ['requestId', 'controllerId', 'serverType', 'trigger', 'url', 'userCode', 'expiresAt']) {
       expect(document).toContain(field);
     }
+  });
+
+  it('HOME_OVERVIEW 聚合含终端能力与 CLI 关注字段（15s 单次轮询）', () => {
+    const document = print(HOME_OVERVIEW);
+    const controllersBlock = document.slice(document.indexOf('controllers {'), document.indexOf('sessions {'));
+    expect(controllersBlock).toContain('ptyAvailable');
+    expect(controllersBlock).toContain('ptyFeatures');
+    expect(controllersBlock).toContain('tuiAttach');
+    expect(controllersBlock).toContain('ptyCliHook');
+    const todosBlock = document.slice(document.indexOf('todos {'), document.indexOf('unreadTodoCount'));
+    expect(todosBlock).toContain('cliAttentionData');
+    expect(todosBlock).toContain('attentionSeq');
   });
 
   it('RESPOND_HARNESS_LOGIN 与契约一致', () => {

@@ -1,8 +1,9 @@
 import mongoose from 'mongoose';
-import { Session } from '../models/session.js';
+import { Session, normalizeSessionRuntimeKind } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { sessionService } from './session.js';
+import { assertSessionChatWritable } from './session-write-guard.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { gatewayProviderAssemblyService } from './gateway-provider-assembly.js';
 import { config } from '../config/index.js';
@@ -11,6 +12,7 @@ import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { assembleCheckpointContext, extractMessageText } from './checkpoint-context.js';
 import { actorFilter } from './workspace-context.js';
+import { isBotSessionOwnedBy } from './bot/session-ownership.js';
 import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { isGitWriteTargetShared } from './git-root.js';
 
@@ -149,7 +151,7 @@ export class CheckpointService {
     error: string | null;
   }> {
     const session = await this.requireSession(sessionId, userId);
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
     if (session.status !== 'idling') {
       throw new CheckpointError('session is not idling', 'SESSION_NOT_IDLING');
     }
@@ -292,7 +294,7 @@ export class CheckpointService {
 
   async undo(sessionId: string, preRevertCheckpointId: string, userId: string): Promise<boolean> {
     const session = await this.requireSession(sessionId, userId);
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
     if (session.status !== 'idling') {
       throw new CheckpointError('session is not idling', 'SESSION_NOT_IDLING');
     }
@@ -599,7 +601,12 @@ export class CheckpointService {
       _id: sessionId,
       ...actorFilter(userId),
     }).lean()) as SessionDoc | null;
-    if (!session) throw new CheckpointError('Session not found', 'NOT_FOUND');
+    if (!session || !isBotSessionOwnedBy(session as unknown as Record<string, unknown>, userId)) {
+      throw new CheckpointError('Session not found', 'NOT_FOUND');
+    }
+    if (normalizeSessionRuntimeKind((session as unknown as { runtimeKind?: string | null }).runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      throw new CheckpointError('checkpoint not supported for hosted session', 'BAD_USER_INPUT');
+    }
     // 读路径不要求可写；写路径在调用方单独做 assertSessionWritable
     return session;
   }

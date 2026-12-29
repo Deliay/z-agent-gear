@@ -10,7 +10,7 @@ import { useNotificationPresence } from '../hooks/useNotificationPresence';
 import Sidebar from '../components/Sidebar';
 import SidebarResizer from '../components/SidebarResizer';
 import ActivityRail, { type RailKey } from '../components/layout/ActivityRail';
-import QuickCreatePanel from '../components/layout/QuickCreatePanel';
+import GlobalCommandPalette from '../components/command-palette/GlobalCommandPalette';
 import { readSidebarWidth } from '../lib/sidebar-width';
 import {
   domainFromPathname,
@@ -32,6 +32,10 @@ import { HomeOverviewContext } from '../stores/homeOverview';
 import { useWorkspaceContextSync } from '../hooks/useWorkspaceContextSync';
 import { emitSessionReviewRefresh } from '../components/sidebar/review-refresh';
 import { emitUserEvent, type UserSessionReviewEvent } from '../lib/user-event-bus';
+import { MOBILE_COUNT_LABEL } from '../lib/needs-you';
+import { recentVisitTargetFromPath } from '../lib/quick-jump-recents';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
+import { useRootScrollLock } from '../hooks/useRootScrollLock';
 
 /** 工作区上下文同步桥：必须在 HomeOverviewContext.Provider 内（消费聚合数据）。 */
 function WorkspaceContextSyncBridge() {
@@ -41,7 +45,7 @@ function WorkspaceContextSyncBridge() {
 
 function FullPageSpinner() {
   return (
-    <output className="flex h-screen items-center justify-center" aria-label="加载中…">
+    <output className="flex h-app-viewport min-h-app-viewport items-center justify-center overflow-y-auto pt-safe" aria-label="加载中…">
       <div className="motion-safe:h-8 motion-safe:w-8 motion-safe:animate-spin motion-safe:rounded-full motion-safe:border-4 motion-safe:border-muted motion-safe:border-t-primary" />
       <span className="sr-only">加载中…</span>
     </output>
@@ -49,6 +53,7 @@ function FullPageSpinner() {
 }
 
 export default function MainLayout() {
+  useRootScrollLock();
   const { user, loading } = useAuth();
   const isMobile = useIsMobile();
   const location = useLocation();
@@ -137,6 +142,7 @@ export default function MainLayout() {
     // Review 创建/终态：刷新侧边栏 Review 收纳行（可见性经聚合 + 展开面板经刷新信号）
     onSessionReview: (data) => {
       void refetch();
+      emitUserEvent('needs-you-invalidate', { reason: 'review' });
       const review = data?.review;
       if (review?.id) {
         emitSessionReviewRefresh({
@@ -154,9 +160,43 @@ export default function MainLayout() {
     },
     // 会话交互创建/终态：广播给会话页 / 工作流页订阅方（不再各自建 SSE）
     onSessionInteraction: (event) => {
+      void refetch();
+      emitUserEvent('needs-you-invalidate', { reason: 'interaction' });
       emitUserEvent('session-interaction', event);
     },
   });
+
+  // 详情路由补记最近访问（仅标题已知时写入；侧栏/通知/直达详情页统一走此入口）
+  const recentPathTarget = recentVisitTargetFromPath(location.pathname);
+  const recentDetailTarget = (() => {
+    if (!recentPathTarget || !homeData) return null;
+    if (recentPathTarget.kind === 'SESSION') {
+      const session = homeData.sessions.find((item) => item.id === recentPathTarget.id);
+      const title = session?.title?.trim();
+      if (!session || !title) return null;
+      return {
+        kind: recentPathTarget.kind,
+        id: recentPathTarget.id,
+        title,
+        subtitle: session.controllerName ?? session.cwd ?? null,
+        route: location.pathname,
+      };
+    }
+    if (recentPathTarget.kind === 'WORKFLOW_INSTANCE') {
+      const workflow = homeData.workflowInstances.find((item) => item.id === recentPathTarget.id);
+      const title = workflow?.name?.trim();
+      if (!workflow || !title) return null;
+      return {
+        kind: recentPathTarget.kind,
+        id: recentPathTarget.id,
+        title,
+        subtitle: null,
+        route: location.pathname,
+      };
+    }
+    return null;
+  })();
+  useQuickJumpRecentVisit(recentDetailTarget, { userId: user?.id ?? null });
 
   // 在线活跃心跳（全局唯一实例）：SSE 已连接 + 页面可见时续约，供服务端抑制重复外部推送
   useNotificationPresence({
@@ -196,6 +236,7 @@ export default function MainLayout() {
       <HomeOverviewContext.Provider value={homeContextValue}>
         <WorkspaceContextSyncBridge />
         <FullPageSpinner />
+        <GlobalCommandPalette />
       </HomeOverviewContext.Provider>
     );
   }
@@ -205,20 +246,23 @@ export default function MainLayout() {
     return (
       <HomeOverviewContext.Provider value={homeContextValue}>
         <WorkspaceContextSyncBridge />
-        <div className="flex h-screen flex-col items-center justify-center gap-3" role="alert">
+        <div className="flex h-app-viewport min-h-app-viewport flex-col items-center justify-center gap-3 overflow-y-auto pt-safe" role="alert">
           <p className="text-sm text-destructive-text">首页数据加载失败</p>
           {error.message && <p className="max-w-md text-xs text-muted-foreground">{error.message}</p>}
           <Button onClick={() => void refetch()}>重试</Button>
         </div>
+        <GlobalCommandPalette />
       </HomeOverviewContext.Provider>
     );
   }
 
   const onlineControllerCount = (homeData?.controllers ?? []).filter((controller) => controller.status === 'online').length;
 
+  const needsYouCount = homeData?.needsYouCount ?? 0;
   const hasPendingAttention =
     (homeData?.unreadTodoCount ?? 0) > 0 ||
-    (homeData?.sessionReviews ?? []).some((review) => review.status === 'PENDING');
+    (homeData?.sessionReviews ?? []).some((review) => review.status === 'PENDING') ||
+    needsYouCount > 0;
 
   const handleSelectRailDomain = (domain: ContextDomainKey) => {
     setSidebarCollapsed(false);
@@ -244,7 +288,7 @@ export default function MainLayout() {
   if (!isMobile) {
     layout = (
       <div
-        className={`relative grid h-screen ${
+        className={`relative grid h-app-viewport min-h-0 pt-safe ${
           sidebarCollapsed
             ? 'grid-cols-[3.5rem_minmax(0,1fr)]'
             : 'grid-cols-[3.5rem_var(--sidebar-width,17.5rem)_minmax(0,1fr)]'
@@ -270,20 +314,26 @@ export default function MainLayout() {
             <SidebarResizer width={sidebarWidth} offsetLeft={56} onWidthChange={setSidebarWidth} />
           </>
         )}
-        <main id="main-content" className="min-w-0 overflow-auto">
+        <main id="main-content" className="min-h-0 min-w-0 overflow-auto">
           <Outlet />
         </main>
       </div>
     );
   } else {
-    // Mobile: /sessions 渲染会话/工作组列表；/ 渲染 HomePage；/workflows 渲染工作流列表；其余路由渲染 <Outlet />
+    // Mobile: /sessions 渲染会话/工作组列表；/bots 渲染 Bot 列表（Sidebar+BotsPanel）；/ 渲染 HomePage；/workflows 渲染工作流列表；其余路由渲染 <Outlet />
     const path = location.pathname;
     const isSessionsListRoute = path === '/sessions';
+    const isBotListRoute = path === '/bots';
     const showBottomNav =
-      path === '/' || path === '/sessions' || path === '/workflows' || path === '/settings';
+      path === '/' ||
+      path === '/needs-you' ||
+      path === '/sessions' ||
+      path === '/bots' ||
+      path === '/workflows' ||
+      path === '/settings';
 
     const content = isSessionsListRoute ? (
-      <main id="main-content" className="h-full min-w-0">
+      <main id="main-content" className="h-full min-h-0 min-w-0">
         <Sidebar
           name={user?.name ?? ''}
           mobile
@@ -291,8 +341,17 @@ export default function MainLayout() {
           onSelectDomain={handleSelectRailDomain}
         />
       </main>
+    ) : isBotListRoute ? (
+      <main id="main-content" className="h-full min-h-0 min-w-0" data-testid="mobile-bots-list-route">
+        <Sidebar
+          name={user?.name ?? ''}
+          mobile
+          activeDomain="bots"
+          onSelectDomain={handleSelectRailDomain}
+        />
+      </main>
     ) : (
-      <main id="main-content" className="h-full min-w-0 overflow-auto">
+      <main id="main-content" className="h-full min-h-0 min-w-0 overflow-auto">
         <Outlet />
       </main>
     );
@@ -302,14 +361,14 @@ export default function MainLayout() {
         key: 'home',
         label: '概览',
         icon: LayoutDashboard,
-        active: path === '/',
+        active: path === '/' || path === '/needs-you',
         onClick: () => navigate('/'),
       },
       {
         key: 'sessions',
         label: '会话',
         icon: MessageSquare,
-        active: path === '/sessions' || path.startsWith('/sessions/') || path.startsWith('/workgroups/'),
+        active: path === '/sessions' || path.startsWith('/sessions/') || path.startsWith('/workgroups/') || path === '/bots' || path.startsWith('/bots/'),
         onClick: () => {
           handleSelectRailDomain('sessions');
           navigate('/sessions');
@@ -335,13 +394,13 @@ export default function MainLayout() {
     ];
 
     layout = (
-      <div className="flex h-screen min-w-0 flex-col overflow-x-hidden">
+      <div className="app-viewport-frame flex min-w-0 flex-col overflow-x-hidden pt-safe">
         <div className="min-h-0 min-w-0 flex-1">{content}</div>
         {showBottomNav && (
           <nav
             aria-label="移动端主导航"
             data-testid="mobile-bottom-nav"
-            className="flex h-14 shrink-0 items-center justify-around border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]"
+            className="flex min-h-14 shrink-0 items-center justify-around border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]"
           >
             {mobileNavItems.map((item) => {
               const Icon = item.icon;
@@ -351,13 +410,27 @@ export default function MainLayout() {
                   type="button"
                   data-testid={`mobile-nav-${item.key}`}
                   aria-current={item.active ? 'page' : undefined}
+                  aria-label={
+                    item.key === 'home' && needsYouCount > 0
+                      ? `概览，${needsYouCount} 项待处理`
+                      : item.label
+                  }
                   onClick={item.onClick}
-                  className={`flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  className={`relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     item.active
                       ? 'bg-accent text-primary'
                       : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                   }`}
                 >
+                  {item.key === 'home' && needsYouCount > 0 && (
+                    <span
+                      data-testid="mobile-nav-needs-you-badge"
+                      aria-hidden="true"
+                      className="absolute right-[calc(50%-1.85rem)] top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-warning px-1 text-xs font-medium tabular-nums text-warning-foreground"
+                    >
+                      {MOBILE_COUNT_LABEL(needsYouCount)}
+                    </span>
+                  )}
                   <Icon className="size-4 shrink-0" strokeWidth={item.active ? 2 : 1.75} aria-hidden="true" />
                   <span className="truncate leading-none">{item.label}</span>
                 </button>
@@ -375,8 +448,8 @@ export default function MainLayout() {
       {layout}
       {/* 全站单例：登录引导弹窗挂在最高层级，不受 Sidebar / NewSessionDialog 挂载影响 */}
       <HarnessLoginDialog />
-      {/* ⌘K / Ctrl+K 全局快速新建（D6） */}
-      <QuickCreatePanel />
+      {/* ⌘K / Ctrl+K 全局快速跳转（唯一全局命令面板） */}
+      <GlobalCommandPalette />
     </HomeOverviewContext.Provider>
   );
 }

@@ -247,7 +247,7 @@ export default function EditInstanceNodeDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl">
+      <DialogContent className="flex flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>
             {restartMode ? `重启节点「${node.name}」` : `编辑节点「${node.name}」`}

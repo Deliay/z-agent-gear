@@ -91,9 +91,55 @@ describe('T-OBS3 脱敏', () => {
   });
 
   it('REDACT_PATHS 名单与契约一致', () => {
-    for (const p of ['authorization', 'cookie', 'token', 'password', 'secret', 'apiKey', '*.token', 'secrets.*', 'err.config.headers.authorization']) {
+    for (const p of [
+      'authorization', 'cookie', 'token', 'password', 'secret', 'apiKey', '*.token', 'secrets.*',
+      'err.config.headers.authorization', 'webhookSecret', '*.webhookSecret',
+      '["x-zag-signature-256"]', 'headers["x-zag-signature-256"]', 'req.headers["x-zag-signature-256"]',
+      '["x-gitlab-token"]', 'headers["x-gitlab-token"]', 'req.headers["x-gitlab-token"]',
+      '["linear-signature"]', 'headers["linear-signature"]', 'req.headers["linear-signature"]',
+      '["x-hub-signature"]', 'headers["x-hub-signature"]', 'req.headers["x-hub-signature"]',
+      '["x-hub-signature-256"]', 'headers["x-hub-signature-256"]', 'req.headers["x-hub-signature-256"]',
+    ]) {
       expect(REDACT_PATHS).toContain(p);
     }
+  });
+
+  it('自动化 Webhook 密钥与含连字符签名/令牌头路径初始化合法且脱敏（T-OBS3 扩展）', () => {
+    expect(() => createLogger()).not.toThrow();
+    const { logger, records } = createTestLogger();
+    logger.info(
+      {
+        webhookSecret: 'zag_whsec_plain',
+        nested: { webhookSecret: 'zag_whsec_nested' },
+        headers: {
+          'x-zag-signature-256': 'sha256=abc',
+          'x-gitlab-token': 'glpat-secret',
+          'linear-signature': 'linear-secret',
+          'x-hub-signature': 'sha256=hub',
+          'x-hub-signature-256': 'sha256=hub2',
+        },
+        req: {
+          headers: {
+            'x-zag-signature-256': 'sha256=req',
+            'x-gitlab-token': 'glpat-req',
+            'linear-signature': 'linear-req',
+            'x-hub-signature': 'sha256=hub-req',
+            'x-hub-signature-256': 'sha256=hub2-req',
+          },
+        },
+      },
+      'redact automation secrets',
+    );
+    const rec = records[0];
+    expect(rec.webhookSecret).toBe('[REDACTED]');
+    expect((rec.nested as Record<string, unknown>).webhookSecret).toBe('[REDACTED]');
+    expect((rec.headers as Record<string, unknown>)['x-zag-signature-256']).toBe('[REDACTED]');
+    expect((rec.headers as Record<string, unknown>)['x-gitlab-token']).toBe('[REDACTED]');
+    expect((rec.headers as Record<string, unknown>)['linear-signature']).toBe('[REDACTED]');
+    expect((rec.headers as Record<string, unknown>)['x-hub-signature']).toBe('[REDACTED]');
+    expect((rec.headers as Record<string, unknown>)['x-hub-signature-256']).toBe('[REDACTED]');
+    expect(JSON.stringify(rec)).not.toContain('zag_whsec_');
+    expect(JSON.stringify(rec)).not.toContain('glpat-');
   });
 });
 

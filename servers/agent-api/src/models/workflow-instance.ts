@@ -3,6 +3,8 @@ import { applyTenantScope } from '../services/tenant-scope.js';
 import { applyWorkspaceScope } from '../services/workspace-scope.js';
 import { WORKFLOW_NODE_TYPES, WORKFLOW_CREATED_BY, WORKFLOW_NODE_SESSION_BEHAVIORS } from './workflow-template.js';
 
+export const WORKFLOW_NODE_DEFAULT_EXECUTION_EPOCH = 0;
+
 export const WORKFLOW_NODE_STATUSES = [
   'INITIALIZING',
   'READY',
@@ -107,6 +109,8 @@ const instanceNodeSchema = new mongoose.Schema(
     retryDeadlineAt: { type: Date, default: null },
     // ENDED / IDLED：决定重发哪条提示词
     retryTrigger: { type: String, enum: ['ENDED', 'IDLED'], default: null },
+    // 节点执行代次：单调递增整数；存量缺失/null/非法读取归一为 0，不暴露 GraphQL
+    executionEpoch: { type: Number, default: 0, min: 0 },
     rejectInfo: { type: rejectInfoSchema, default: undefined },
     failInfo: { type: failInfoSchema, default: undefined },
     // ---- 控制器并发排队（QUEUED 节点） ----

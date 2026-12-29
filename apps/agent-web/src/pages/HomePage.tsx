@@ -15,6 +15,7 @@ import { Button } from '../components/ui/button';
 import { EmptyState } from '../components/ui/empty-state';
 import { Skeleton } from '../components/ui/skeleton';
 import { StatusBadge, StatusDot } from '../components/ui/status-badge';
+import { NeedsYouHomeCard } from '../components/needs-you/NeedsYouHomeCard';
 
 export default function HomePage() {
   const navigate = useNavigate();
@@ -70,6 +71,8 @@ export default function HomePage() {
           </Button>
         </div>
       </header>
+
+      <NeedsYouHomeCard />
 
       {/* 3 列 KPI 指标卡 */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3" data-testid="home-kpi-grid">
@@ -277,17 +280,41 @@ export default function HomePage() {
                 className="flex w-full min-w-0 items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <StatusDot domain="session" status={session.status} />
+                  {session.cliAttentionActive ? (
+                    <span
+                      data-testid="home-session-attention-dot"
+                      aria-hidden="true"
+                      className="inline-block h-2 w-2 shrink-0 rounded-full bg-warning"
+                    />
+                  ) : (
+                    <StatusDot domain="session" status={session.status} />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium text-foreground">
                       {session.title || '新会话'}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <StatusBadge domain="session" status={session.status} size="sm" showDot={false} />
+                      <StatusBadge
+                        domain="session"
+                        status={session.status}
+                        label={session.cliAttentionActive ? '需要关注' : undefined}
+                        className={session.cliAttentionActive ? 'border-warning/40 bg-warning/15 text-warning-text' : undefined}
+                        size="sm"
+                        showDot={false}
+                      />
                       {session.controllerName && (
                         <span className="truncate">{session.controllerName}</span>
                       )}
                     </div>
+                    {session.cliAttentionActive && session.cliAttentionMessage && (
+                      <div
+                        data-testid="home-session-attention-message"
+                        title={session.cliAttentionMessage}
+                        className="mt-0.5 truncate text-xs text-warning-text"
+                      >
+                        {session.cliAttentionMessage}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">

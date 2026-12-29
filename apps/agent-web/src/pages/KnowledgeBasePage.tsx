@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Info } from 'lucide-react';
@@ -67,6 +68,11 @@ export default function KnowledgeBasePage() {
     },
   );
   const document = documentData?.knowledgeBaseDocument ?? null;
+  useQuickJumpRecentVisit(
+    document && kbId && path
+      ? { kind: 'KNOWLEDGE_BASE_DOCUMENT', id: `${kbId}:${path}`, title: path.split('/').pop() || path, subtitle: knowledgeBase?.name ?? null, route: knowledgeBaseDocHref(kbId, path) }
+      : null,
+  );
 
   const { data: repoDocumentData, loading: repoDocumentLoading } =
     useQuery<GetRepoKnowledgeBaseDocumentQuery>(GET_REPO_KNOWLEDGE_BASE_DOCUMENT, {
@@ -186,7 +192,11 @@ export default function KnowledgeBasePage() {
               data-testid="repo-kb-readonly-notice"
             >
               <Info className="size-4 shrink-0" strokeWidth={1.75} />
-              <span>仓库内建知识库为只读来源，内容随仓库同步，不支持在线编辑。</span>
+              <span>
+                {decodedRepo.source === 'ZAG_BOTS'
+                  ? '该知识库由项目 Bot 管理，内容由项目 Bot 写入仓库 .zag/bots/ 目录；修改请通过 Bot 或 Git，不支持在线编辑。'
+                  : '仓库内建知识库为只读来源，内容随仓库同步，不支持在线编辑。'}
+              </span>
             </div>
             <RepoKnowledgeBaseContent document={repoDocument} />
           </div>

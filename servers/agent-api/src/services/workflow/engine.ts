@@ -1,8 +1,21 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import mongoose from 'mongoose';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { KeyedMutex } from '../keyed-mutex.js';
+import { cancelSessionIdleWaiters } from '../session-idle-waiter.js';
 import { artifactKey, getArtifactKeys, removeKey, addRejectRecord, putValue } from './blackboard.js';
+import {
+  advanceExecutionEpoch,
+  epochMatchFilter,
+  evaluateNodeFence,
+  normalizeExecutionEpoch,
+  normalizeSessionId,
+  type AbandonReason,
+  type FenceExpectation,
+} from './execution-fence.js';
+import { nodeSessionGate } from './node-session-gate.js';
+import { getWorkspaceContext, runWithWorkspace } from '../workspace-context.js';
 import {
   clearNodeQueueFields,
   hasActiveControlledNode,
@@ -43,6 +56,8 @@ export interface WorkflowNodeDoc {
   retryDeadlineAt?: Date | null;
   /** ENDED / IDLED：决定重发哪条提示词 */
   retryTrigger?: string | null;
+  /** 节点执行代次：单调递增整数，缺失按 0 归一；不暴露 GraphQL */
+  executionEpoch?: number;
   rejectInfo?: { reason: string; fromNodeId?: string | null; at: Date } | null;
   failInfo?: { reason: string; source: string; at: Date } | null;
   agentConfig?: {
@@ -139,6 +154,15 @@ export interface TransitionPayload {
     modelId?: string | null;
     initNewWorktree: boolean;
   } | null;
+  /** restart 阶段一透传给 onNodeRestart / onNodeRestartRetire 的旧会话与新代次 */
+  retiredSessionId?: string | null;
+  newExecutionEpoch?: number;
+}
+
+/** 条件转移（retryExhausted / 事件驱动 fail）的预期围栏快照 */
+export interface FencedRetryPayload {
+  expectedEpoch: number;
+  expectedSessionId: string | null;
 }
 
 /** 一次 transition（含级联）后状态发生变化的最小变更项 */
@@ -168,7 +192,17 @@ export interface EngineHooks {
   onNodeRework?(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc, payload: TransitionPayload): Promise<void>;
   onNodeResume?(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc): Promise<void>;
   onNodeDone?(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc): Promise<void>;
-  onNodeRestart?(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc, payload: TransitionPayload): Promise<void>;
+  onNodeRestart?(
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    payload: TransitionPayload & { retiredSessionId?: string | null; newExecutionEpoch?: number },
+  ): Promise<void>;
+  /** 排队重启阶段一后仅关闭旧会话（不创建新会话） */
+  onNodeRestartRetire?(
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    payload: { retiredSessionId?: string | null; newExecutionEpoch: number; agentConfig?: TransitionPayload['agentConfig'] },
+  ): Promise<void>;
   /**
    * 一次 transition 在落库前失败时，本次新建但未被 DB 引用的会话（best-effort 关闭，防孤儿会话）。
    * 实现方不得抛出。
@@ -220,7 +254,390 @@ interface PendingEffects {
   siblingDrainIds: Set<string>;
 }
 
+const logger = rootLogger.child({ component: 'workflow-engine' });
+
 const pendingEffectsStorage = new AsyncLocalStorage<PendingEffects>();
+const nodeGateHeldStorage = new AsyncLocalStorage<ReadonlySet<string>>();
+const ENGINE_FENCE_RETRY_MAX = 3;
+
+/** 节点级条件保存跟踪字段（不包含不可变模板字段） */
+const NODE_FENCE_FIELDS = [
+  'status',
+  'sessionId',
+  'executionEpoch',
+  'retryCount',
+  'nextRetryAt',
+  'retryPhase',
+  'retryDeadlineAt',
+  'retryTrigger',
+  'rejectInfo',
+  'failInfo',
+  'startedAt',
+  'reworkedAt',
+  'reworkCount',
+  'queuedAt',
+  'queueIntent',
+  'queueTargetStatus',
+  'queueReworkReason',
+  'queueReworkFromNodeId',
+  'agentConfig',
+] as const;
+
+const TOP_LEVEL_SIMPLE_FIELDS = [
+  'currentNodeNames',
+  'lastNodeName',
+  'lastNodeStatus',
+  'finishedAt',
+  'concurrencySlotHeld',
+  'concurrencySlotAcquiredAt',
+  'queueControllerId',
+  'queueSeq',
+  'queueQueuedAt',
+  'queueClaimedAt',
+  'queueClaimExpiresAt',
+  'queueClaimToken',
+] as const;
+
+const TOP_LEVEL_MAP_FIELDS = [
+  'blackboard',
+  'blackboardTrash',
+  'blackboardUpdatedAt',
+] as const;
+
+
+export interface InstanceFenceSnapshot {
+  instanceId: string;
+  nodeEpochs: Map<string, number>;
+  nodeFields: Map<string, Record<string, unknown>>;
+  topLevel: Record<string, unknown>;
+  mapEntries: {
+    blackboard: Map<string, unknown>;
+    blackboardTrash: Map<string, unknown>;
+    blackboardUpdatedAt: Map<string, unknown>;
+  };
+}
+
+export interface SaveFenceChanges {
+  nodeIds?: string[];
+  topLevel?: string[];
+  nodeConditions?: Record<string, Record<string, unknown>>;
+}
+
+export class FenceConflictError extends Error {
+  constructor(message = 'workflow instance fence conflict') {
+    super(message);
+    this.name = 'FenceConflictError';
+  }
+}
+
+function isSessionCommandFencedError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    err.name === 'SessionCommandFencedError' &&
+    typeof (err as { reason?: unknown }).reason === 'string'
+  );
+}
+
+class FencedTransitionRejectedError extends Error {
+  readonly reason: AbandonReason;
+  constructor(reason: AbandonReason) {
+    super(`fenced transition rejected: ${reason}`);
+    this.name = 'FencedTransitionRejectedError';
+    this.reason = reason;
+  }
+}
+
+function normalizeComparable(value: unknown): unknown {
+  if (value === undefined || value === null) return null;
+  if (value instanceof Date) return `date:${value.getTime()}`;
+  if (Array.isArray(value)) return value.map(normalizeComparable);
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown> & {
+      toHexString?: () => string;
+      toObject?: () => unknown;
+    };
+    if (typeof obj.toHexString === 'function') return `oid:${obj.toString()}`;
+    if (value instanceof Map) {
+      return Object.fromEntries(
+        [...value.entries()]
+          .sort(([a], [b]) => String(a).localeCompare(String(b)))
+          .map(([k, val]) => [String(k), normalizeComparable(val)]),
+      );
+    }
+    if (obj._bsontype === 'ObjectId' && typeof obj.toHexString === 'function') {
+      return `oid:${obj.toString()}`;
+    }
+    if (typeof obj.toObject === 'function') return normalizeComparable(obj.toObject());
+    const keys = Object.keys(obj).sort();
+    return Object.fromEntries(keys.map((key) => [key, normalizeComparable(obj[key])]));
+  }
+  return value;
+}
+
+function toWriteValue(value: unknown): unknown {
+  if (value === undefined || value === null) return null;
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map(toWriteValue);
+  if (value instanceof Map) return Object.fromEntries(value.entries());
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown> & { toObject?: () => unknown; toHexString?: () => string };
+    if (typeof obj.toHexString === 'function' || obj._bsontype === 'ObjectId') return value;
+    if (typeof obj.toObject === 'function') return obj.toObject();
+    return { ...(value as Record<string, unknown>) };
+  }
+  return value;
+}
+
+function readMapEntries(value: unknown): Map<string, unknown> {
+  const result = new Map<string, unknown>();
+  if (!value) return result;
+  if (value instanceof Map) {
+    for (const [k, v] of value.entries()) result.set(String(k), v);
+    return result;
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) result.set(k, v);
+  }
+  return result;
+}
+
+function mapPathSegment(key: string): string {
+  return key.replace(/\./g, '%2E').replace(/\$/g, '%24');
+}
+
+function nodeFieldWriteValue(node: WorkflowNodeDoc, field: (typeof NODE_FENCE_FIELDS)[number]): unknown {
+  switch (field) {
+    case 'executionEpoch':
+      return normalizeExecutionEpoch(node);
+    case 'sessionId':
+      return node.sessionId === undefined || node.sessionId === null ? null : node.sessionId;
+    case 'failInfo':
+      return node.failInfo === undefined ? null : toWriteValue(node.failInfo);
+    case 'rejectInfo':
+      return node.rejectInfo === undefined ? null : toWriteValue(node.rejectInfo);
+    case 'agentConfig':
+      return node.agentConfig === undefined ? null : toWriteValue(node.agentConfig);
+    default: {
+      const value = (node as unknown as Record<string, unknown>)[field];
+      return toWriteValue(value);
+    }
+  }
+}
+
+function captureNodeFieldMap(node: WorkflowNodeDoc): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  for (const field of NODE_FENCE_FIELDS) {
+    fields[field] = normalizeComparable(nodeFieldWriteValue(node, field));
+  }
+  return fields;
+}
+
+/** 捕获实例当前代次与字段基线（用于精准条件保存与变更 diff） */
+export function captureExecutionEpochSnapshot(instance: WorkflowInstanceDoc): InstanceFenceSnapshot {
+  const nodeEpochs = new Map<string, number>();
+  const nodeFields = new Map<string, Record<string, unknown>>();
+  for (const node of instance.nodes ?? []) {
+    nodeEpochs.set(node.nodeId, normalizeExecutionEpoch(node));
+    nodeFields.set(node.nodeId, captureNodeFieldMap(node));
+  }
+  const topLevel: Record<string, unknown> = {};
+  for (const field of TOP_LEVEL_SIMPLE_FIELDS) {
+    topLevel[field] = normalizeComparable((instance as unknown as Record<string, unknown>)[field]);
+  }
+  const mapEntries = {
+    blackboard: readMapEntries(instance.blackboard),
+    blackboardTrash: readMapEntries(instance.blackboardTrash),
+    blackboardUpdatedAt: readMapEntries(instance.blackboardUpdatedAt),
+  };
+  for (const field of TOP_LEVEL_MAP_FIELDS) {
+    const entries = mapEntries[field];
+    const normalized: Record<string, unknown> = {};
+    for (const [k, v] of [...entries.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      normalized[k] = normalizeComparable(v);
+    }
+    topLevel[field] = normalized;
+  }
+  return {
+    instanceId: instance._id.toString(),
+    nodeEpochs,
+    nodeFields,
+    topLevel,
+    mapEntries,
+  };
+}
+
+function changedNodeIdsFromSnapshot(
+  instance: WorkflowInstanceDoc,
+  snapshot: InstanceFenceSnapshot,
+): string[] {
+  const changed: string[] = [];
+  for (const node of instance.nodes ?? []) {
+    const before = snapshot.nodeFields.get(node.nodeId);
+    const current = captureNodeFieldMap(node);
+    if (!before || JSON.stringify(before) !== JSON.stringify(current)) {
+      changed.push(node.nodeId);
+    }
+  }
+  return changed;
+}
+
+/**
+ * 精准条件保存：仅对本次实际变更节点按快照代次过滤，arrayFilters 逐项 `$set` 变更字段；
+ * 顶层字段按 diff 写入（Map 字段按存储 key 精准 `$set`/`$unset` 保留未变更键）；
+ * 无变更时跳过写入。`modifiedCount === 0` 由调用方按冲突处理。
+ */
+export async function saveInstanceWithFence(
+  instance: WorkflowInstanceDoc,
+  snapshot: InstanceFenceSnapshot,
+  changed: SaveFenceChanges = {},
+): Promise<{ modifiedCount: number; matchedCount?: number; skipped?: boolean }> {
+  const updateOne = (WorkflowInstance as unknown as {
+    updateOne?: (filter: Record<string, unknown>, update: Record<string, unknown>, options?: Record<string, unknown>) => Promise<{ modifiedCount?: number; matchedCount?: number } | null>;
+  }).updateOne?.bind(WorkflowInstance);
+  if (typeof updateOne !== 'function') {
+    // 兼容旧测试 mock harness（仅提供 instance.save）
+    await instance.save();
+    return { modifiedCount: 1 };
+  }
+
+  const changedNodeIds =
+    changed.nodeIds !== undefined
+      ? changed.nodeIds.filter((id) => instance.nodes.some((n) => n.nodeId === id))
+      : changedNodeIdsFromSnapshot(instance, snapshot);
+  const topLevelFilter = changed.topLevel ? new Set(changed.topLevel) : null;
+
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, unknown> = {};
+  const arrayFilters: Record<string, unknown>[] = [];
+  const andConditions: Record<string, unknown>[] = [];
+
+  changedNodeIds.forEach((nodeId, index) => {
+    const node = instance.nodes.find((item) => item.nodeId === nodeId);
+    if (!node) return;
+    const ident = `n${index}`;
+    const elemMatch: Record<string, unknown> = {
+      nodeId,
+      executionEpoch: epochMatchFilter(snapshot.nodeEpochs.get(nodeId) ?? 0),
+      ...(changed.nodeConditions?.[nodeId] ?? {}),
+    };
+    andConditions.push({ nodes: { $elemMatch: elemMatch } });
+    arrayFilters.push({ [`${ident}.nodeId`]: nodeId });
+    const before = snapshot.nodeFields.get(nodeId) ?? {};
+    const current = captureNodeFieldMap(node);
+    for (const field of NODE_FENCE_FIELDS) {
+      if (before[field] !== current[field]) {
+        $set[`nodes.$[${ident}].${field}`] = nodeFieldWriteValue(node, field);
+      }
+    }
+  });
+
+  const applyTopLevelField = (field: string): void => {
+    if (topLevelFilter && !topLevelFilter.has(field)) return;
+    const currentValue = (instance as unknown as Record<string, unknown>)[field];
+    const currentComparable = normalizeComparable(currentValue);
+    if (JSON.stringify(currentComparable) === JSON.stringify(snapshot.topLevel[field])) return;
+    $set[field] = toWriteValue(currentValue);
+  };
+
+  for (const field of TOP_LEVEL_SIMPLE_FIELDS) applyTopLevelField(field);
+
+  for (const mapField of TOP_LEVEL_MAP_FIELDS) {
+    if (topLevelFilter && !topLevelFilter.has(mapField)) continue;
+    const beforeMap = snapshot.mapEntries[mapField];
+    const currentMap = readMapEntries(
+      (instance as unknown as Record<string, unknown>)[mapField],
+    );
+    for (const [key, value] of currentMap.entries()) {
+      const beforeValue = beforeMap.get(key);
+      if (
+        !beforeMap.has(key) ||
+        JSON.stringify(normalizeComparable(beforeValue)) !== JSON.stringify(normalizeComparable(value))
+      ) {
+        $set[`${mapField}.${mapPathSegment(key)}`] = toWriteValue(value);
+      }
+    }
+    for (const key of beforeMap.keys()) {
+      if (!currentMap.has(key)) {
+        $unset[`${mapField}.${mapPathSegment(key)}`] = 1;
+      }
+    }
+  }
+
+  if (andConditions.length === 0 && Object.keys($set).length === 0 && Object.keys($unset).length === 0) {
+    return { modifiedCount: 1, matchedCount: 1, skipped: true };
+  }
+
+  const filter: Record<string, unknown> = {
+    _id: instance._id,
+    deletedAt: null,
+  };
+  if (andConditions.length > 0) filter.$and = andConditions;
+  const update: Record<string, unknown> = {};
+  const context = getWorkspaceContext();
+  const instanceRecord = instance as unknown as Record<string, unknown>;
+  // 存量缺少 resourceWorkspaceId 的实例：系统上下文回退解析后需受控 unscoped 读写并绑定当前系统工作区
+  const needsUnscoped = Boolean(context) && (instanceRecord.resourceWorkspaceId === undefined || instanceRecord.resourceWorkspaceId === null);
+  if (needsUnscoped && context) {
+    $set.resourceWorkspaceId = context.id;
+  }
+  if (Object.keys($set).length > 0) update.$set = $set;
+  if (Object.keys($unset).length > 0) update.$unset = $unset;
+
+  const runUpdate = () =>
+    updateOne(
+      filter,
+      update,
+      arrayFilters.length > 0 ? { arrayFilters } : undefined,
+    );
+  let result: { modifiedCount?: number; matchedCount?: number } | null;
+  if (needsUnscoped) {
+    const toObjectId = (value: unknown): unknown => {
+      if (typeof value === 'string' && mongoose.isValidObjectId(value)) {
+        return new mongoose.Types.ObjectId(value);
+      }
+      return value;
+    };
+    if (context) {
+      $set.resourceWorkspaceId = toObjectId(context.id);
+    }
+    // ObjectId 类型字段在绕开 Mongoose 查询转换时必须显式转换，避免 raw collection 写入 string
+    filter._id = toObjectId(filter._id);
+    for (const key of Object.keys($set)) {
+      if (
+        key === 'queueControllerId' ||
+        key.endsWith('.sessionId') ||
+        key.endsWith('.queueControllerId')
+      ) {
+        $set[key] = toObjectId($set[key]);
+      }
+    }
+    if (update.$set) update.$set = $set;
+    const collection = (WorkflowInstance as unknown as {
+      collection?: {
+        updateOne?: (
+          filter: Record<string, unknown>,
+          update: Record<string, unknown>,
+          options?: Record<string, unknown>,
+        ) => Promise<{ modifiedCount?: number; matchedCount?: number }>;
+      };
+    }).collection;
+    result = collection?.updateOne
+      ? await runWithWorkspace(undefined, () =>
+          collection.updateOne!(
+            filter,
+            update,
+            arrayFilters.length > 0 ? { arrayFilters } : undefined,
+          ),
+        )
+      : await runWithWorkspace(undefined, runUpdate);
+  } else {
+    result = await runUpdate();
+  }
+  return {
+    modifiedCount: result?.modifiedCount ?? 0,
+    matchedCount: result?.matchedCount,
+  };
+}
 
 type ActivationAttempt =
   | { kind: 'slot'; controllerId: string; acquiredAt: Date }
@@ -264,6 +681,26 @@ function syncQueueFields(
   instance.queueClaimToken = result.queueClaimToken ?? null;
 }
 
+interface TransitionRunContext {
+  snapshot: InstanceFenceSnapshot;
+  attempts: ActivationAttempt[];
+  eventByNode: Map<string, WorkflowEvent>;
+  sessionsBefore: Set<string>;
+  committed: boolean;
+  advanced: Set<string>;
+}
+
+/** 引擎内部可信读：受控 unscoped 按 _id 读取（返回 Mongoose 文档以支持 Map/字段修改与条件保存），兼容存量缺失 resourceWorkspaceId 的团队实例 */
+async function findWorkflowInstanceUnscoped(instanceId: string): Promise<WorkflowInstanceDoc | null> {
+  return runWithWorkspace(undefined, async () => {
+    const queryOrValue = (WorkflowInstance as any).findById(instanceId);
+    if (queryOrValue && typeof queryOrValue.then === 'function') {
+      return ((await queryOrValue) ?? null) as WorkflowInstanceDoc | null;
+    }
+    return (queryOrValue ?? null) as WorkflowInstanceDoc | null;
+  });
+}
+
 class WorkflowEngine {
   /** 按 hook 名追加监听列表（保持注册顺序；不再覆盖式浅合并） */
   private hookListeners: Record<string, Array<(...args: any[]) => unknown>> = {};
@@ -295,7 +732,7 @@ class WorkflowEngine {
         await listener(...args);
       } catch (err) {
         if (firstError === undefined) firstError = err;
-        rootLogger.warn({ component: 'workflow-engine', hook: String(key), err }, 'workflow hook failed');
+        logger.warn({ component: 'workflow-engine', hook: String(key), err }, 'workflow hook failed');
       }
     }
     if (firstError !== undefined && !swallowErrors) throw firstError;
@@ -315,6 +752,168 @@ class WorkflowEngine {
     payload: TransitionPayload = {},
   ): Promise<WorkflowNodeDoc> {
     return this.withInstanceLock(instanceId, (ctx) => ctx.transition(nodeId, event, payload));
+  }
+
+  /**
+   * 条件转移入口（retryExhausted / 事件驱动 fail）：在实例锁内校验 expectedEpoch/expectedSessionId，
+   * 失配零写返回 `{ applied:false, reason }`（不抛出）；命中后正常转移并推进代次。
+   */
+  async transitionFenced(
+    instanceId: string,
+    nodeId: string,
+    event: 'fail' | 'retryExhausted',
+    payload: TransitionPayload & FencedRetryPayload,
+  ): Promise<{ applied: true; node: WorkflowNodeDoc } | { applied: false; reason: AbandonReason }> {
+    return this.withInstanceLock(instanceId, async () => {
+      try {
+        const node = await this.transitionUnlocked(instanceId, nodeId, event, payload, {
+          executionEpoch: payload.expectedEpoch,
+          sessionId: payload.expectedSessionId,
+          statuses: ['RUNNING', 'REWORK'],
+        }, event === 'retryExhausted' ? 'retry_exhausted' : 'event_fail');
+        return { applied: true as const, node };
+      } catch (err) {
+        if (err instanceof FencedTransitionRejectedError) {
+          return { applied: false as const, reason: err.reason };
+        }
+        throw err;
+      }
+    });
+  }
+
+  private async withNodeGate<T>(
+    instanceId: string,
+    nodeId: string,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    return this.withNodeGates(instanceId, [nodeId], task);
+  }
+
+  /**
+   * 按稳定顺序（nodeId 字典序）获取多个节点会话闸门；同一转移的 hook/fence/保存整段持闸门，
+   * 避免级联节点在预保存 hook 与条件保存之间被自动重试/受控 ended 取消改写代次。
+   * 已由外层持有时（ALS held 集合）跳过重复获取，保证 hook 内复用不重入。
+   */
+  private async withNodeGates<T>(
+    instanceId: string,
+    nodeIds: string[],
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const sorted = [...new Set(nodeIds)].sort((a, b) => a.localeCompare(b));
+    const held = nodeGateHeldStorage.getStore();
+    const allKeys = sorted.map((id) => `${instanceId}:${id}`);
+    const missing = sorted.filter((_, index) => !held?.has(allKeys[index]));
+    if (missing.length === 0) {
+      const next = new Set(held ?? []);
+      for (const key of allKeys) next.add(key);
+      return nodeGateHeldStorage.run(next, task);
+    }
+    const next = new Set(held ?? []);
+    for (const key of allKeys) next.add(key);
+    const acquire = (index: number): Promise<T> => {
+      if (index >= missing.length) return nodeGateHeldStorage.run(next, task);
+      return nodeSessionGate.runExclusive(instanceId, missing[index], () =>
+        acquire(index + 1),
+      );
+    };
+    return acquire(0);
+  }
+
+  /**
+   * 计算本次转移可能实际修改/级联的节点集合（目标 + 下游级联/上游打回级联），
+   * 在读取/应用前稳定排序纳入 nodeSessionGate。
+   */
+  private collectTransitionGateNodeIds(
+    instance: WorkflowInstanceDoc,
+    nodeId: string,
+    event: WorkflowEvent,
+    _payload: TransitionPayload,
+  ): string[] {
+    const ids = new Set<string>([nodeId]);
+    const nodesById = new Map(instance.nodes.map((node) => [node.nodeId, node]));
+    const addDownstreamClosure = (startId: string): void => {
+      const stack = [startId];
+      const visited = new Set<string>([startId]);
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        for (const candidate of instance.nodes) {
+          if (!(candidate.dependsOn ?? []).includes(current)) continue;
+          if (visited.has(candidate.nodeId)) continue;
+          visited.add(candidate.nodeId);
+          ids.add(candidate.nodeId);
+          stack.push(candidate.nodeId);
+        }
+      }
+    };
+    const addUpstreamClosure = (startId: string): void => {
+      const stack = [startId];
+      const visited = new Set<string>([startId]);
+      while (stack.length > 0) {
+        const currentId = stack.pop()!;
+        const current = nodesById.get(currentId);
+        if (!current) continue;
+        for (const upstreamId of current.dependsOn ?? []) {
+          if (visited.has(upstreamId)) continue;
+          const upstream = nodesById.get(upstreamId);
+          if (!upstream) continue;
+          visited.add(upstreamId);
+          ids.add(upstream.nodeId);
+          stack.push(upstream.nodeId);
+        }
+      }
+    };
+    // complete / completeRework / start（含 FLAG 透传）会沿下游 advanceDownstreams 级联
+    if (event === 'complete' || event === 'completeRework' || event === 'start') {
+      addDownstreamClosure(nodeId);
+    }
+    // reject 会向上游真实节点级联 rework（穿透 FLAG）
+    if (event === 'reject') {
+      addUpstreamClosure(nodeId);
+    }
+    return [...ids].sort((a, b) => a.localeCompare(b));
+  }
+
+  private async runNodeHook<K extends keyof EngineHooks>(
+    key: K,
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    args: unknown[],
+    swallowErrors = false,
+  ): Promise<void> {
+    await this.withNodeGate(instance._id.toString(), node.nodeId, () =>
+      this.runHookSequential(key, args, swallowErrors),
+    );
+  }
+
+  private finalizeNodeEpochs(
+    instance: WorkflowInstanceDoc,
+    snapshot: InstanceFenceSnapshot,
+    advanced: Set<string>,
+  ): void {
+    const changedIds = changedNodeIdsFromSnapshot(instance, snapshot);
+    for (const id of changedIds) {
+      if (advanced.has(id)) continue;
+      const node = instance.nodes.find((n) => n.nodeId === id);
+      if (!node) continue;
+      const oldSessionId = normalizeSessionId(node.sessionId);
+      const oldEpoch = normalizeExecutionEpoch(node);
+      if (oldSessionId) {
+        cancelSessionIdleWaiters({ sessionId: oldSessionId, executionEpoch: oldEpoch });
+      }
+      advanceExecutionEpoch(node);
+      advanced.add(id);
+      logger.debug(
+        {
+          component: 'workflow-engine',
+          event: 'execution-fence-advanced',
+          workflowInstanceId: instance._id.toString(),
+          nodeId: id,
+          newExecutionEpoch: normalizeExecutionEpoch(node),
+          cause: 'workflow-transition',
+        },
+        'node execution epoch advanced',
+      );
+    }
   }
 
   /**
@@ -399,7 +998,7 @@ class WorkflowEngine {
     instance.queueClaimExpiresAt = null;
     instance.queueClaimToken = null;
     if (oldController) recordWake(oldController);
-    rootLogger.info(
+    logger.info(
       {
         component: 'workflow-engine',
         event: 'slot.released',
@@ -427,79 +1026,519 @@ class WorkflowEngine {
     nodeId: string,
     event: WorkflowEvent,
     payload: TransitionPayload = {},
+    fenceExpectation?: FenceExpectation,
+    fenceStage?: string,
   ): Promise<WorkflowNodeDoc> {
-    const instance = (await WorkflowInstance.findById(instanceId)) as unknown as WorkflowInstanceDoc | null;
-    if (!instance) {
-      throw new Error(`工作流实例不存在：${instanceId}`);
+    if (event === 'restart') {
+      return this.transitionRestartUnlocked(instanceId, nodeId, payload);
     }
-    if (instance.deletedAt) {
-      throw new Error('工作流实例已删除，无法继续流转');
-    }
-    const node = instance.nodes.find((n) => n.nodeId === nodeId);
-    if (!node) {
-      throw new Error(`工作流实例中不存在节点：${nodeId}`);
-    }
-    // 变更集合以「apply 前快照 vs 最终落库状态」的 diff 为准（含级联）
-    const statusBefore = new Map(instance.nodes.map((n) => [n.nodeId, n.status]));
-    // 记录本次转移前已绑定的会话：apply 期间新建的会话若最终未落库，需要 best-effort 清理
-    const sessionsBefore = new Set(collectSessionIds(instance));
-    const finishedBefore = Boolean(instance.finishedAt);
-    const eventByNode = new Map<string, WorkflowEvent>();
-    const attempts: ActivationAttempt[] = [];
-
-    try {
-      await this.apply(instance, node, event, payload, eventByNode, attempts);
-    } catch (err) {
-      await this.rollbackActivationAttempts(instance, attempts);
-      await this.cleanupOrphanSessions(instance, sessionsBefore);
-      throw err;
-    }
-
-    let changes: NodeTransitionChange[];
-    let finishedNow: boolean;
-    try {
-      this.refreshCurrentNodeNames(instance);
-      // 工作流完成判定：外层 transition 一次性置位，避免递归级联重复触发
-      finishedNow =
-        !finishedBefore &&
-        instance.nodes.length > 0 &&
-        instance.nodes.every((n) => n.status === 'DONE');
-      if (finishedNow) {
-        instance.finishedAt = new Date();
+    // 仅级联事件需要预读拓扑以计算受影响节点集合（实例锁内拓扑稳定，自动重试不改拓扑/状态）；
+    // 随后按稳定顺序获取目标+级联节点闸门，再在闸门内重读最新实例执行完整读-改-存。
+    const mayCascade =
+      event === 'complete' || event === 'completeRework' || event === 'start' || event === 'reject';
+    let gateNodeIds = [nodeId];
+    if (mayCascade) {
+      const preInstance = await findWorkflowInstanceUnscoped(instanceId);
+      if (preInstance) {
+        gateNodeIds = this.collectTransitionGateNodeIds(preInstance, nodeId, event, payload);
       }
-      this.evaluateSlotRelease(instance);
-      await instance.save();
-
-      changes = instance.nodes
-        .filter((n) => statusBefore.get(n.nodeId) !== n.status)
-        .map((n) => ({ node: n, event: eventByNode.get(n.nodeId) ?? event }));
-    } catch (err) {
-      // 落库失败：回滚本次新增占位/队列项 + best-effort 关闭本转移新建会话
-      await this.rollbackActivationAttempts(instance, attempts);
-      await this.cleanupOrphanSessions(instance, sessionsBefore);
-      throw err;
     }
-
-    if (changes.length > 0) {
-      // 这里同步发起 hook，但快照捕获实际发生在 syncNodeStatus 的首个 await（findByNode）之后；
-      // 保证来自「findOne 查询先于 onWorkflowFinished 的 deleteMany 发出」——旧登记行仍能被读到。
-      // 随后 fire-and-forget：不 await、不进 transitionMutex，失败只告警，绝不回流工作流流转。
-      for (const listener of this.hookListeners.onNodesTransitioned ?? []) {
-        try {
-          const pending = listener(instance, changes);
-          void Promise.resolve(pending).catch((err: unknown) => {
-            rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
-          });
-        } catch (err) {
-          rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+    // 整个读-改-存（读最新实例→fence→apply/级联/hook→finalize→条件保存）在受影响节点闸门内完成，
+    // 串行化自动重试 schedule/claim/cancel/受控 ended 取消与人工转移，避免 TOCTOU；
+    // 锁序 transitionMutex → nodeSessionGate（多节点按 nodeId 稳定排序）→ sessionCommandMutex。
+    return this.withNodeGates(instanceId, gateNodeIds, async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < ENGINE_FENCE_RETRY_MAX; attempt += 1) {
+      const instance = await findWorkflowInstanceUnscoped(instanceId);
+      if (!instance) {
+        if (fenceExpectation) {
+          const missing = evaluateNodeFence({ instance: null, nodeId, expectation: fenceExpectation });
+          if (!missing.ok) {
+            logger.info(
+              {
+                component: 'workflow-engine',
+                event: 'retry-abandoned-fenced',
+                workflowInstanceId: instanceId,
+                nodeId,
+                sessionId: normalizeSessionId(fenceExpectation.sessionId),
+                executionEpoch: fenceExpectation.executionEpoch,
+                stage: fenceStage ?? 'fenced',
+                reason: missing.reason,
+              },
+              'fenced transition abandoned by execution fence',
+            );
+            throw new FencedTransitionRejectedError(missing.reason);
+          }
+        }
+        throw new Error(`工作流实例不存在：${instanceId}`);
+      }
+      if (fenceExpectation) {
+        const fence = evaluateNodeFence({ instance, nodeId, expectation: fenceExpectation });
+        if (!fence.ok) {
+          logger.info(
+            {
+              component: 'workflow-engine',
+              event: 'retry-abandoned-fenced',
+              workflowInstanceId: instanceId,
+              nodeId,
+              sessionId: normalizeSessionId(fenceExpectation.sessionId),
+              executionEpoch: fenceExpectation.executionEpoch,
+              stage: fenceStage ?? 'fenced',
+              reason: fence.reason,
+            },
+            'fenced transition abandoned by execution fence',
+          );
+          if (
+            (fence.reason === 'epoch_mismatch' || fence.reason === 'session_changed') &&
+            fence.currentEpoch !== undefined &&
+            fence.currentEpoch !== fenceExpectation.executionEpoch
+          ) {
+            logger.info(
+              {
+                component: 'workflow-engine',
+                event: 'retry-abandoned-manual-takeover',
+                workflowInstanceId: instanceId,
+                nodeId,
+                sessionId: normalizeSessionId(fenceExpectation.sessionId),
+                executionEpoch: fenceExpectation.executionEpoch,
+                newExecutionEpoch: fence.currentEpoch,
+                stage: fenceStage ?? 'fenced',
+                reason: fence.reason,
+              },
+              'fenced transition invalidated by manual takeover/new epoch',
+            );
+          }
+          throw new FencedTransitionRejectedError(fence.reason);
         }
       }
-    }
+      if (instance.deletedAt) {
+        throw new Error('工作流实例已删除，无法继续流转');
+      }
+      const node = instance.nodes.find((n) => n.nodeId === nodeId);
+      if (!node) {
+        throw new Error(`工作流实例中不存在节点：${nodeId}`);
+      }
+      // 变更集合以「apply 前快照 vs 最终落库状态」的 diff 为准（含级联）
+      const statusBefore = new Map(instance.nodes.map((n) => [n.nodeId, n.status]));
+      const snapshot = captureExecutionEpochSnapshot(instance);
+      const sessionsBefore = new Set(collectSessionIds(instance));
+      const finishedBefore = Boolean(instance.finishedAt);
+      const ctx: TransitionRunContext = {
+        snapshot,
+        attempts: [],
+        eventByNode: new Map<string, WorkflowEvent>(),
+        sessionsBefore,
+        committed: false,
+        advanced: new Set<string>(),
+      };
 
-    if (finishedNow) {
-      await this.runHookSequential('onWorkflowFinished', [instance], true);
+      try {
+        await this.apply(instance, node, event, payload, ctx);
+      } catch (err) {
+        const retryableFenceConflict =
+          err instanceof FenceConflictError || isSessionCommandFencedError(err);
+        const newSessionIds = collectNewSessionIds(instance, sessionsBefore);
+        if (!ctx.committed) {
+          await this.rollbackActivationAttempts(instance, ctx.attempts);
+          if (newSessionIds.length === 0 || !retryableFenceConflict) {
+            await this.cleanupOrphanSessions(instance, sessionsBefore);
+          } else {
+            // 非幂等 hook 已创建新会话：禁止 cleanupOrphanSessions 后整段重放导致重复 acp:start/幽灵会话
+            logger.warn(
+              {
+                component: 'workflow-engine',
+                event: 'non-idempotent-transition-conflict',
+                workflowInstanceId: instanceId,
+                nodeId,
+                attempt,
+                retainedSessionIds: newSessionIds,
+                stage: 'apply',
+              },
+              'fence conflict after new session creation: retain session and skip hook replay',
+            );
+          }
+        }
+        if (
+          retryableFenceConflict &&
+          !ctx.committed &&
+          newSessionIds.length === 0 &&
+          attempt < ENGINE_FENCE_RETRY_MAX - 1
+        ) {
+          lastError = err instanceof FenceConflictError ? err : new FenceConflictError((err as Error).message);
+          continue;
+        }
+        if (retryableFenceConflict && !ctx.committed && newSessionIds.length > 0) {
+          throw new FenceConflictError(
+            '工作流转移在创建新会话后发生并发围栏冲突，已保留新会话且不会重复执行转移 hook，请刷新状态后重试',
+          );
+        }
+        throw err;
+      }
+
+      let changes: NodeTransitionChange[];
+      let finishedNow: boolean;
+      try {
+        this.refreshCurrentNodeNames(instance);
+        // 工作流完成判定：外层 transition 一次性置位，避免递归级联重复触发
+        finishedNow =
+          !finishedBefore &&
+          instance.nodes.length > 0 &&
+          instance.nodes.every((n) => n.status === 'DONE');
+        if (finishedNow && !instance.finishedAt) {
+          instance.finishedAt = new Date();
+        }
+        this.evaluateSlotRelease(instance);
+        this.finalizeNodeEpochs(instance, ctx.snapshot, ctx.advanced);
+        let saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+        if (saved.modifiedCount === 0) {
+          const newSessionIds = collectNewSessionIds(instance, sessionsBefore);
+          if (newSessionIds.length > 0) {
+            // 复用已创建的新会话仅重试一次条件绑定（绝不重放 apply/hook，不产生第二次 acp:start）
+            saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+            if (saved.modifiedCount === 0) {
+              throw new FenceConflictError(
+                '工作流转移最终保存条件冲突：已创建新会话已保留，不重复执行转移 hook，请刷新状态后重试',
+              );
+            }
+          } else {
+            if (!ctx.committed) {
+              await this.rollbackActivationAttempts(instance, ctx.attempts);
+              await this.cleanupOrphanSessions(instance, sessionsBefore);
+              if (attempt < ENGINE_FENCE_RETRY_MAX - 1) {
+                lastError = new FenceConflictError();
+                continue;
+              }
+            }
+            throw new FenceConflictError();
+          }
+        }
+        ctx.committed = true;
+        changes = instance.nodes
+          .filter((n) => statusBefore.get(n.nodeId) !== n.status)
+          .map((n) => ({ node: n, event: ctx.eventByNode.get(n.nodeId) ?? event }));
+      } catch (err) {
+        const retryableFenceConflict =
+          err instanceof FenceConflictError || isSessionCommandFencedError(err);
+        const newSessionIds = collectNewSessionIds(instance, sessionsBefore);
+        if (
+          retryableFenceConflict &&
+          !ctx.committed &&
+          newSessionIds.length === 0 &&
+          attempt < ENGINE_FENCE_RETRY_MAX - 1
+        ) {
+          lastError = err instanceof FenceConflictError ? err : new FenceConflictError((err as Error).message);
+          continue;
+        }
+        if (!ctx.committed) {
+          await this.rollbackActivationAttempts(instance, ctx.attempts);
+          if (newSessionIds.length === 0 || !retryableFenceConflict) {
+            await this.cleanupOrphanSessions(instance, sessionsBefore);
+          } else {
+            logger.warn(
+              {
+                component: 'workflow-engine',
+                event: 'non-idempotent-transition-conflict',
+                workflowInstanceId: instanceId,
+                nodeId,
+                attempt,
+                retainedSessionIds: newSessionIds,
+                stage: 'final-save',
+              },
+              'final save fence conflict after new session creation: retain session and skip hook replay',
+            );
+          }
+        }
+        if (retryableFenceConflict && !ctx.committed && newSessionIds.length > 0) {
+          throw new FenceConflictError(
+            '工作流转移最终保存条件冲突：已创建新会话已保留，不重复执行转移 hook，请刷新状态后重试',
+          );
+        }
+        throw err;
+      }
+
+      if (changes.length > 0) {
+        // 这里同步发起 hook，但快照捕获实际发生在 syncNodeStatus 的首个 await（findByNode）之后；
+        // 保证来自「findOne 查询先于 onWorkflowFinished 的 deleteMany 发出」——旧登记行仍能被读到。
+        // 随后 fire-and-forget：不 await、不进 transitionMutex，失败只告警，绝不回流工作流流转。
+        for (const listener of this.hookListeners.onNodesTransitioned ?? []) {
+          try {
+            const pending = listener(instance, changes);
+            void Promise.resolve(pending).catch((err: unknown) => {
+              logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+            });
+          } catch (err) {
+            logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+          }
+        }
+      }
+
+      if (finishedNow) {
+        await this.runHookSequential('onWorkflowFinished', [instance], true);
+      }
+      return node;
     }
-    return node;
+    throw lastError instanceof Error ? lastError : new FenceConflictError();
+    });
+  }
+
+  /** 两阶段手动重启（先持久化作废围栏，再关闭旧会话并绑定新会话） */
+  private async transitionRestartUnlocked(
+    instanceId: string,
+    nodeId: string,
+    payload: TransitionPayload,
+    attempt = 0,
+  ): Promise<WorkflowNodeDoc> {
+    return this.withNodeGate(instanceId, nodeId, async () => {
+      // 闸门内重读最新文档（受控 unscoped 按 _id，兼容存量缺失 resourceWorkspaceId 实例）
+      const instance = await findWorkflowInstanceUnscoped(instanceId);
+      if (!instance) throw new Error(`工作流实例不存在：${instanceId}`);
+      if (instance.deletedAt) throw new Error('工作流实例已删除，无法继续流转');
+      const node = instance.nodes.find((n) => n.nodeId === nodeId);
+      if (!node) throw new Error(`工作流实例中不存在节点：${nodeId}`);
+      const rule = TRANSITIONS.restart;
+      if (!rule.from.includes(node.status)) {
+        throw new Error(
+          `节点「${node.name}」当前状态为 ${node.status}，不允许执行「${EVENT_LABEL.restart}」（restart）`,
+        );
+      }
+
+      const statusBefore = new Map(instance.nodes.map((n) => [n.nodeId, n.status]));
+      const sessionsBefore = new Set(collectSessionIds(instance));
+      const snapshotBefore = captureExecutionEpochSnapshot(instance);
+      const attempts: ActivationAttempt[] = [];
+      const oldSessionId = node.sessionId ? String(node.sessionId) : null;
+      const oldEpoch = normalizeExecutionEpoch(node);
+      const newExecutionEpoch = oldEpoch + 1;
+      const targetStatus = resolveRestartTargetStatus(
+        instance as never,
+        node as never,
+      ) as QueueTargetStatus;
+
+      let outcome: 'INHERIT' | 'ACQUIRED' | 'QUEUED' = 'INHERIT';
+      let queuedAt: Date | null = null;
+      if (isControlledNode(node) && node.type === 'AI') {
+        const gate = await this.gateControlledNode(
+          instance,
+          node,
+          'RESTART',
+          targetStatus,
+          undefined,
+          attempts,
+        );
+        outcome = gate.outcome;
+        if (gate.outcome === 'QUEUED') queuedAt = gate.queuedAt;
+      }
+
+      // 阶段一：内存在 hook 前更新为作废围栏状态（代次 newExecutionEpoch、清 retry*、unbind sessionId）
+      node.failInfo = null;
+      node.rejectInfo = null;
+      this.resetRetryState(node);
+      if (payload.agentConfig) node.agentConfig = payload.agentConfig;
+      if (outcome === 'QUEUED') {
+        node.status = 'QUEUED';
+        node.queuedAt = queuedAt ?? new Date();
+        node.queueIntent = 'RESTART';
+        node.queueTargetStatus = targetStatus;
+        node.queueReworkReason = null;
+        node.queueReworkFromNodeId = null;
+      } else {
+        clearNodeQueueFields(node);
+        node.status = targetStatus;
+      }
+      node.sessionId = undefined;
+      node.executionEpoch = newExecutionEpoch;
+      this.markLastNode(instance, node);
+      this.refreshCurrentNodeNames(instance);
+
+      // 阶段一条件落库：校验 oldEpoch 并写入 newExecutionEpoch
+      const phase1 = await saveInstanceWithFence(instance, snapshotBefore, {
+        nodeIds: [nodeId],
+      });
+      if (phase1.modifiedCount === 0) {
+        await this.rollbackActivationAttempts(instance, attempts);
+        if (attempt >= ENGINE_FENCE_RETRY_MAX - 1) {
+          throw new FenceConflictError('重启节点阶段一条件落库冲突，请重试');
+        }
+        // 有界重评估：并发自动重试 claim 已推进代次时，重新读取按最新状态执行人工重启优先
+        return this.transitionRestartUnlocked(instanceId, nodeId, payload, attempt + 1);
+      }
+      // 阶段一成功后才取消旧代次等待器
+      if (oldSessionId) {
+        cancelSessionIdleWaiters({ sessionId: oldSessionId, executionEpoch: oldEpoch });
+      }
+      logger.info(
+        {
+          component: 'workflow-engine',
+          event: 'retry-abandoned-manual-takeover',
+          workflowInstanceId: instanceId,
+          nodeId,
+          sessionId: oldSessionId,
+          executionEpoch: oldEpoch,
+          newExecutionEpoch,
+          stage: 'restart-phase1',
+          reason: 'manual_restart',
+        },
+        'manual restart invalidated interrupt retry execution',
+      );
+
+      const restartPayload: TransitionPayload = {
+        ...payload,
+        retiredSessionId: oldSessionId,
+        newExecutionEpoch,
+      };
+      const snapshotAfterPhase1 = captureExecutionEpochSnapshot(instance);
+
+      if (outcome === 'QUEUED') {
+        await this.runNodeHook(
+          'onNodeRestartRetire',
+          instance,
+          node,
+          [
+            instance,
+            node,
+            { retiredSessionId: oldSessionId, newExecutionEpoch, agentConfig: payload.agentConfig },
+          ],
+          true,
+        );
+        this.fireNodesTransitioned(instance, statusBefore, nodeId);
+        return node;
+      }
+
+      if (node.type !== 'AI') {
+        // HUMAN/FLAG 无会话副作用
+        this.fireNodesTransitioned(instance, statusBefore, nodeId);
+        return node;
+      }
+
+      try {
+        await this.runNodeHook('onNodeRestart', instance, node, [instance, node, restartPayload], false);
+      } catch (err) {
+        const failedEpoch = newExecutionEpoch;
+        logger.warn(
+          {
+            component: 'workflow-engine',
+            event: 'restart-session-start-failed',
+            workflowInstanceId: instanceId,
+            nodeId,
+            newExecutionEpoch: failedEpoch,
+            err,
+          },
+          'restart phase2 new session start failed, converging node to FAILED',
+        );
+        // 先直接清理本次新建孤儿会话（阶段一 DB 已解绑该节点 sessionId，新会话必未被引用）
+        const orphanIds = collectSessionIds(instance).filter((id) => !sessionsBefore.has(id));
+        if (orphanIds.length > 0) {
+          await this.runHookSequential('onNodeSessionOrphaned', [instance, orphanIds], true);
+        }
+        node.sessionId = undefined;
+        node.status = 'FAILED';
+        node.failInfo = {
+          reason: sanitizeActivationFailureReason(err),
+          source: 'SESSION_START_FAILED',
+          at: new Date(),
+        };
+        node.rejectInfo = null;
+        node.retryCount = 0;
+        this.clearRetrySchedule(node);
+        clearNodeQueueFields(node);
+        this.markLastNode(instance, node);
+        this.refreshCurrentNodeNames(instance);
+        this.evaluateSlotRelease(instance);
+        // 不回退旧代次/旧会话：以阶段一后的新代次条件落库 FAILED
+        const failedSave = await saveInstanceWithFence(instance, snapshotAfterPhase1, {
+          nodeIds: [nodeId],
+        });
+        if (failedSave.modifiedCount > 0) {
+          this.fireNodesTransitioned(instance, statusBefore, nodeId);
+        } else {
+          logger.warn(
+            {
+              component: 'workflow-engine',
+              event: 'restart-phase2-failed-converge-conflict',
+              workflowInstanceId: instanceId,
+              nodeId,
+              newExecutionEpoch: failedEpoch,
+            },
+            'restart phase2 failure convergence save conflicted',
+          );
+        }
+        throw err;
+      }
+
+      // 阶段二：仅在新代次 + 已解绑（sessionId=null）+ 目标态条件下绑定新 sessionId
+      const phase2 = await saveInstanceWithFence(instance, snapshotAfterPhase1, {
+        nodeIds: [nodeId],
+        nodeConditions: {
+          [nodeId]: { sessionId: null, status: targetStatus },
+        },
+      });
+      if (phase2.modifiedCount === 0) {
+        const newSessionId = node.sessionId ? String(node.sessionId) : null;
+        if (newSessionId) {
+          await this.runHookSequential('onNodeSessionOrphaned', [instance, [newSessionId]], true);
+        }
+        node.sessionId = undefined;
+        // C2：阶段二绑定冲突收敛：回滚本次 attempts、释放/清理槽位队列并条件落库后再抛可读冲突
+        await this.rollbackActivationAttempts(instance, attempts);
+        node.status = 'FAILED';
+        node.failInfo = {
+          reason: '重启节点会话绑定条件冲突（代次或状态已变化），请刷新后重试',
+          source: 'SESSION_START_FAILED',
+          at: new Date(),
+        };
+        node.rejectInfo = null;
+        node.retryCount = 0;
+        this.clearRetrySchedule(node);
+        clearNodeQueueFields(node);
+        this.markLastNode(instance, node);
+        this.refreshCurrentNodeNames(instance);
+        this.evaluateSlotRelease(instance);
+        const converged = await saveInstanceWithFence(instance, snapshotAfterPhase1, {
+          nodeIds: [nodeId],
+        });
+        if (converged.modifiedCount > 0) {
+          this.fireNodesTransitioned(instance, statusBefore, nodeId);
+        } else {
+          logger.warn(
+            {
+              component: 'workflow-engine',
+              event: 'restart-phase2-bind-conflict-converge-skipped',
+              workflowInstanceId: instanceId,
+              nodeId,
+              newExecutionEpoch,
+            },
+            'restart phase2 bind conflict convergence skipped by newer state',
+          );
+        }
+        throw new Error('重启节点会话绑定条件冲突（代次或状态已变化），请刷新后重试');
+      }
+      this.fireNodesTransitioned(instance, statusBefore, nodeId);
+      return node;
+    });
+  }
+
+  private fireNodesTransitioned(
+    instance: WorkflowInstanceDoc,
+    statusBefore: Map<string, string>,
+    eventNodeId?: string,
+  ): void {
+    const changes: NodeTransitionChange[] = instance.nodes
+      .filter((n) => statusBefore.get(n.nodeId) !== n.status)
+      .map((n) => ({
+        node: n,
+        event: (n.nodeId === eventNodeId ? 'restart' : 'restart') as WorkflowEvent,
+      }));
+    if (changes.length === 0) return;
+    for (const listener of this.hookListeners.onNodesTransitioned ?? []) {
+      try {
+        const pending = listener(instance, changes);
+        void Promise.resolve(pending).catch((err: unknown) => {
+          logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+        });
+      } catch (err) {
+        logger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+      }
+    }
   }
 
   /** 转移失败补偿：条件回滚本次新增占位/队列项，同步清理内存字段；槽位回滚触发 wake。 */
@@ -545,9 +1584,7 @@ class WorkflowEngine {
     try {
       let persisted = new Set<string>();
       try {
-        const fresh = (await WorkflowInstance.findById(instance._id).lean()) as unknown as
-          | WorkflowInstanceDoc
-          | null;
+        const fresh = await findWorkflowInstanceUnscoped(instance._id.toString());
         persisted = new Set(collectSessionIds(fresh));
       } catch {
         // DB 复核失败：按未落库处理（转移失败场景下新建会话大概率未持久化）
@@ -555,12 +1592,12 @@ class WorkflowEngine {
       const orphans = created.filter((id) => !persisted.has(id));
       if (orphans.length === 0) return;
       await this.runHookSequential('onNodeSessionOrphaned', [instance, orphans], true);
-      rootLogger.warn(
+      logger.warn(
         { component: 'workflow-engine', instanceId: instance._id.toString(), sessionIds: orphans },
         'orphan sessions cleaned after failed transition',
       );
     } catch (err) {
-      rootLogger.warn({ component: 'workflow-engine', err }, 'cleanup orphan sessions failed');
+      logger.warn({ component: 'workflow-engine', err }, 'cleanup orphan sessions failed');
     }
   }
 
@@ -577,8 +1614,7 @@ class WorkflowEngine {
     node: WorkflowNodeDoc,
     event: WorkflowEvent,
     payload: TransitionPayload,
-    eventByNode?: Map<string, WorkflowEvent>,
-    attempts: ActivationAttempt[] = [],
+    ctx: TransitionRunContext,
   ): Promise<void> {
     const rule = TRANSITIONS[event];
     if (!rule.from.includes(node.status)) {
@@ -586,12 +1622,20 @@ class WorkflowEngine {
         `节点「${node.name}」当前状态为 ${node.status}，不允许执行「${EVENT_LABEL[event]}」（${event}）`,
       );
     }
-    eventByNode?.set(node.nodeId, event);
+    const eventByNode = ctx.eventByNode;
+    const attempts = ctx.attempts;
+    eventByNode.set(node.nodeId, event);
+    // 预保存 hook/推进代次前取消旧代次等待器（旧重试等待器立即 cancelled 释放节点锁）
+    const oldSessionId = normalizeSessionId(node.sessionId);
+    const oldEpoch = normalizeExecutionEpoch(node.executionEpoch);
+    if (oldSessionId) {
+      cancelSessionIdleWaiters({ sessionId: oldSessionId, executionEpoch: oldEpoch });
+    }
 
     switch (event) {
       case 'start': {
         node.status = 'READY';
-        await this.maybeActivate(instance, node, eventByNode, attempts);
+        await this.maybeActivate(instance, node, ctx);
         // FLAG 透传已在 maybeActivate 内按时间序记录，避免覆盖下游
         if (node.type !== 'FLAG') this.markLastNode(instance, node);
         break;
@@ -603,18 +1647,18 @@ class WorkflowEngine {
         this.markLastNode(instance, node);
         // 先推进下游再结束本会话：REJECT 且全部上游就绪 → resume；未激活 → start。
         // 已激活的兄弟下游（RUNNING/DONE 等）直接跳过，避免对非 READY 节点重复 start。
-        await this.advanceDownstreams(instance, node, eventByNode, attempts);
+        await this.advanceDownstreams(instance, node, ctx);
         // 先落库再结束本会话：onNodeDone 关闭会话会触发兜底检查（读取 DB 节点状态），
         // 若此时新状态未持久化，兜底逻辑会误读节点仍为 RUNNING 而错误 resume 会话。
         // finishedAt 必须在此处一并持久化：onNodeDone 仅 best-effort，失败不得回滚完成语义。
         this.refreshCurrentNodeNames(instance);
         this.markFinishedIfNeeded(instance);
         this.evaluateSlotRelease(instance);
-        await instance.save();
+        await this.saveMidwayInApply(instance, ctx);
         try {
-          await this.runHookSequential('onNodeDone', [instance, node], true);
+          await this.runNodeHook('onNodeDone', instance, node, [instance, node], true);
         } catch (err) {
-          rootLogger.warn(
+          logger.warn(
             { component: 'workflow-engine', instanceId: instance._id.toString(), nodeId: node.nodeId, err },
             'onNodeDone failed (best-effort, transition kept)',
           );
@@ -673,8 +1717,7 @@ class WorkflowEngine {
               upstream,
               'rework',
               { reason: payload.reason, fromNodeId: node.nodeId },
-              eventByNode,
-              attempts,
+              ctx,
             );
           }
         }
@@ -708,7 +1751,7 @@ class WorkflowEngine {
         this.resetRetryState(node);
         node.reworkCount = (node.reworkCount ?? 0) + 1;
         node.reworkedAt = new Date();
-        await this.runHookSequential('onNodeRework', [instance, node, payload]);
+        await this.runNodeHook('onNodeRework', instance, node, [instance, node, payload]);
         break;
       }
       case 'completeRework': {
@@ -723,15 +1766,15 @@ class WorkflowEngine {
         // 下游 REJECT 且全部上游就绪 → 复工；扇入场景下仍有其他上游在返工时保持 REJECT，
         // 等最后一个上游完成返工再统一唤醒，避免用旧产物提前恢复。
         // 同时唤醒因扇出等待本节点而停在 READY 的下游。
-        await this.advanceDownstreams(instance, node, eventByNode, attempts);
+        await this.advanceDownstreams(instance, node, ctx);
         this.refreshCurrentNodeNames(instance);
         this.markFinishedIfNeeded(instance);
         this.evaluateSlotRelease(instance);
-        await instance.save();
+        await this.saveMidwayInApply(instance, ctx);
         try {
-          await this.runHookSequential('onNodeDone', [instance, node], true);
+          await this.runNodeHook('onNodeDone', instance, node, [instance, node], true);
         } catch (err) {
-          rootLogger.warn(
+          logger.warn(
             { component: 'workflow-engine', instanceId: instance._id.toString(), nodeId: node.nodeId, err },
             'onNodeDone failed (best-effort, transition kept)',
           );
@@ -764,7 +1807,7 @@ class WorkflowEngine {
         node.status = 'RUNNING';
         this.markLastNode(instance, node);
         this.resetRetryState(node);
-        await this.runHookSequential('onNodeResume', [instance, node]);
+        await this.runNodeHook('onNodeResume', instance, node, [instance, node]);
         break;
       }
       case 'fail': {
@@ -897,6 +1940,8 @@ class WorkflowEngine {
       }
     }
 
+    const snapshot = captureExecutionEpochSnapshot(instance);
+    const advanced = new Set<string>();
     const eligible = instance.nodes.filter((node) =>
       isQueueEligibleNode(instance as never, node as never),
     );
@@ -905,65 +1950,88 @@ class WorkflowEngine {
 
     for (const node of eligible) {
       const sessionBefore = node.sessionId ? String(node.sessionId) : null;
+      const oldEpoch = normalizeExecutionEpoch(node);
       const intent = (node.queueIntent ?? 'START') as QueueIntent;
       const targetStatus = (node.queueTargetStatus ?? 'RUNNING') as QueueTargetStatus;
       const reworkReason = node.queueReworkReason ?? '';
       const reworkFromNodeId = node.queueReworkFromNodeId ?? null;
       const agentConfig = node.agentConfig ?? null;
-      clearNodeQueueFields(node);
-      try {
-        if (intent === 'REWORK') {
-          node.status = 'REWORK';
-          node.reworkCount = (node.reworkCount ?? 0) + 1;
-          node.reworkedAt = now;
-          this.resetRetryState(node);
-          this.markLastNode(instance, node);
-          await this.runHookSequential('onNodeRework', [instance, node, { reason: reworkReason, fromNodeId: reworkFromNodeId }]);
-        } else if (intent === 'RESUME') {
-          node.status = 'RUNNING';
-          this.resetRetryState(node);
-          this.markLastNode(instance, node);
-          await this.runHookSequential('onNodeResume', [instance, node]);
-        } else if (intent === 'RESTART') {
-          const target: QueueTargetStatus = targetStatus === 'REWORK' ? 'REWORK' : 'RUNNING';
-          node.status = target;
-          node.failInfo = null;
-          node.rejectInfo = null;
-          this.resetRetryState(node);
-          if (agentConfig) node.agentConfig = agentConfig;
-          this.markLastNode(instance, node);
-          await this.runHookSequential('onNodeRestart', [instance, node, { agentConfig }]);
-        } else {
-          node.status = 'RUNNING';
-          node.startedAt = node.startedAt ?? now;
-          this.resetRetryState(node);
-          this.markLastNode(instance, node);
-          await this.runHookSequential('onNodeStart', [instance, node]);
-        }
-        activated += 1;
-      } catch (err) {
-        failed += 1;
-        clearNodeQueueFields(node);
-        node.status = 'FAILED';
-        node.failInfo = {
-          reason: sanitizeActivationFailureReason(err),
-          source: 'SESSION_START_FAILED',
-          at: now,
-        };
-        this.markLastNode(instance, node);
-        const newSessionId = node.sessionId ? String(node.sessionId) : null;
-        if (newSessionId && newSessionId !== sessionBefore) {
-          await this.runHookSequential('onNodeSessionOrphaned', [instance, [newSessionId]], true);
-          node.sessionId = undefined;
-        }
-        workflowConcurrencyScheduler.logActivationFailed({
-          controllerId: options.controllerId ?? (instance.controllerId ? String(instance.controllerId) : undefined),
-          workflowInstanceId: instanceId,
-          nodeId: node.nodeId,
-          queueSeq: options.queueSeq ?? instance.queueSeq ?? null,
-          reason: sanitizeActivationFailureReason(err),
-        });
+      if (sessionBefore) {
+        cancelSessionIdleWaiters({ sessionId: sessionBefore, executionEpoch: oldEpoch });
       }
+      await this.withNodeGate(instanceId, node.nodeId, async () => {
+        clearNodeQueueFields(node);
+        try {
+          if (intent === 'REWORK') {
+            node.status = 'REWORK';
+            node.reworkCount = (node.reworkCount ?? 0) + 1;
+            node.reworkedAt = now;
+            this.resetRetryState(node);
+            this.markLastNode(instance, node);
+            await this.runNodeHook('onNodeRework', instance, node, [
+              instance,
+              node,
+              { reason: reworkReason, fromNodeId: reworkFromNodeId },
+            ]);
+          } else if (intent === 'RESUME') {
+            node.status = 'RUNNING';
+            this.resetRetryState(node);
+            this.markLastNode(instance, node);
+            await this.runNodeHook('onNodeResume', instance, node, [instance, node]);
+          } else if (intent === 'RESTART') {
+            const target: QueueTargetStatus = targetStatus === 'REWORK' ? 'REWORK' : 'RUNNING';
+            node.status = target;
+            node.failInfo = null;
+            node.rejectInfo = null;
+            this.resetRetryState(node);
+            if (agentConfig) node.agentConfig = agentConfig;
+            this.markLastNode(instance, node);
+            const restartPayload = {
+              agentConfig,
+              ...(sessionBefore ? { retiredSessionId: sessionBefore } : {}),
+              newExecutionEpoch: oldEpoch,
+            };
+            await this.runNodeHook('onNodeRestart', instance, node, [
+              instance,
+              node,
+              restartPayload,
+            ]);
+          } else {
+            node.status = 'RUNNING';
+            node.startedAt = node.startedAt ?? now;
+            this.resetRetryState(node);
+            this.markLastNode(instance, node);
+            await this.runNodeHook('onNodeStart', instance, node, [instance, node]);
+          }
+          activated += 1;
+        } catch (err) {
+          failed += 1;
+          clearNodeQueueFields(node);
+          node.status = 'FAILED';
+          node.failInfo = {
+            reason: sanitizeActivationFailureReason(err),
+            source: 'SESSION_START_FAILED',
+            at: now,
+          };
+          this.resetRetryState(node);
+          this.markLastNode(instance, node);
+          const newSessionId = node.sessionId ? String(node.sessionId) : null;
+          if (newSessionId && newSessionId !== sessionBefore) {
+            await this.runHookSequential('onNodeSessionOrphaned', [instance, [newSessionId]], true);
+            node.sessionId = undefined;
+          }
+          workflowConcurrencyScheduler.logActivationFailed({
+            controllerId: options.controllerId ?? (instance.controllerId ? String(instance.controllerId) : undefined),
+            workflowInstanceId: instanceId,
+            nodeId: node.nodeId,
+            queueSeq: options.queueSeq ?? instance.queueSeq ?? null,
+            reason: sanitizeActivationFailureReason(err),
+          });
+        }
+        // hook 完成后统一推进代次（预保存 hook 期间保持 DB 持久化值 E 供 retire fence 校验）
+        advanceExecutionEpoch(node);
+        advanced.add(node.nodeId);
+      });
     }
 
     this.refreshCurrentNodeNames(instance);
@@ -1022,12 +2090,17 @@ class WorkflowEngine {
       }
     }
 
-    await instance.save();
+    // 激活后仅对变更节点做精准条件保存（过滤依据激活前快照 epoch，即使 mock 无 updateOne 也推进内存代次）
+    const saved = await saveInstanceWithFence(instance, snapshot, {});
+    if (saved.modifiedCount === 0) {
+      throw new FenceConflictError('队列激活条件落库冲突');
+    }
+    void advanced;
 
     if (wakeControllerId) recordWake(wakeControllerId);
     if (scheduleSibling) recordSiblingDrain(instanceId);
     if (activated > 0) {
-      rootLogger.info(
+      logger.info(
         {
           component: 'workflow-engine',
           event: 'queue.dequeued.activated',
@@ -1102,12 +2175,36 @@ class WorkflowEngine {
     return result;
   }
 
+  private async saveMidwayInApply(
+    instance: WorkflowInstanceDoc,
+    ctx: TransitionRunContext,
+  ): Promise<void> {
+    this.finalizeNodeEpochs(instance, ctx.snapshot, ctx.advanced);
+    let saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+    if (saved.modifiedCount === 0) {
+      const newSessionIds = collectNewSessionIds(instance, ctx.sessionsBefore);
+      if (newSessionIds.length > 0) {
+        // 复用已创建会话仅重试一次条件绑定，不重放预保存 hook
+        saved = await saveInstanceWithFence(instance, ctx.snapshot, {});
+        if (saved.modifiedCount === 0) {
+          throw new FenceConflictError(
+            '工作流实例在中间保存时代次已变化：已创建新会话已保留，不重复执行转移 hook',
+          );
+        }
+      } else {
+        throw new FenceConflictError('工作流实例在中间保存时代次已变化');
+      }
+    }
+    // 刷新持久化基线：最终保存仅包含上次保存后真正再次变化的节点/顶层字段
+    ctx.snapshot = captureExecutionEpochSnapshot(instance);
+    ctx.committed = true;
+  }
+
   /** READY 节点的激活评估：上游全部 DONE 后按类型推进 */
   private async maybeActivate(
     instance: WorkflowInstanceDoc,
     node: WorkflowNodeDoc,
-    eventByNode?: Map<string, WorkflowEvent>,
-    attempts: ActivationAttempt[] = [],
+    ctx: TransitionRunContext,
   ): Promise<void> {
     if (node.status !== 'READY') return;
     if (!this.upstreamsAllDone(instance, node)) return;
@@ -1117,7 +2214,7 @@ class WorkflowEngine {
       // 下游可能是被打回后等待上游返工完成的 REJECT 节点，此时应 resume 而非 start。
       node.status = 'DONE';
       this.markLastNode(instance, node);
-      await this.advanceDownstreams(instance, node, eventByNode, attempts);
+      await this.advanceDownstreams(instance, node, ctx);
       return;
     }
 
@@ -1128,7 +2225,7 @@ class WorkflowEngine {
         'START',
         'RUNNING',
         undefined,
-        attempts,
+        ctx.attempts,
       );
       if (gate.outcome === 'QUEUED') {
         node.status = 'QUEUED';
@@ -1141,7 +2238,7 @@ class WorkflowEngine {
         return;
       }
       clearNodeQueueFields(node);
-      await this.runHookSequential('onNodeStart', [instance, node]);
+      await this.runNodeHook('onNodeStart', instance, node, [instance, node]);
     } else {
       clearNodeQueueFields(node);
     }
@@ -1171,18 +2268,17 @@ class WorkflowEngine {
   private async advanceDownstreams(
     instance: WorkflowInstanceDoc,
     node: WorkflowNodeDoc,
-    eventByNode?: Map<string, WorkflowEvent>,
-    attempts: ActivationAttempt[] = [],
+    ctx: TransitionRunContext,
   ): Promise<void> {
     for (const downstream of this.downstreamsOf(instance, node)) {
       if (downstream.status === 'REJECT') {
         if (this.upstreamsAllDone(instance, downstream)) {
-          await this.apply(instance, downstream, 'resume', {}, eventByNode, attempts);
+          await this.apply(instance, downstream, 'resume', {}, ctx);
         }
         continue;
       }
       if (downstream.status === 'INITIALIZING' || downstream.status === 'READY') {
-        await this.apply(instance, downstream, 'start', {}, eventByNode, attempts);
+        await this.apply(instance, downstream, 'start', {}, ctx);
       }
     }
   }
@@ -1252,6 +2348,13 @@ class WorkflowEngine {
 export const workflowEngine = new WorkflowEngine();
 
 /** 收集实例节点当前绑定的会话 id（用于识别一次转移期间新建的会话） */
+function collectNewSessionIds(
+  instance: WorkflowInstanceDoc | null,
+  sessionsBefore: Set<string>,
+): string[] {
+  return collectSessionIds(instance).filter((id) => !sessionsBefore.has(id));
+}
+
 function collectSessionIds(instance: WorkflowInstanceDoc | null): string[] {
   if (!instance) return [];
   const ids: string[] = [];

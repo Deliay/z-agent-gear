@@ -213,9 +213,12 @@ test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
   test('E2E-IB1 片段增删与发送', async ({ page }) => {
     const ctx = await setupSession(page, `/tmp/e2e-ib1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
-    await page.keyboard.type('hello');
+    // 默认折叠：先聚焦/点击输入框展开并输入草稿（草稿保护：点击外部/切分屏不自动收起）
+    await page.locator('textarea').click();
+    await page.locator('textarea').fill('hello');
     await page.getByTestId('split-mode-horizontal').click();
 
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     // 图片入口可见（能力未知放行）
     await expect(page.getByTestId('prompt-image-add')).toBeVisible();
     // 空输入 + 无片段时发送禁用

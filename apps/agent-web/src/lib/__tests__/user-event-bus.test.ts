@@ -55,3 +55,17 @@ describe('user-event-bus（T-RXP-WEB16）', () => {
     unsubGood();
   });
 });
+
+describe('user-event-bus needs-you-invalidate', () => {
+  it('needs-you-invalidate 载荷广播与不同事件隔离', () => {
+    const invalidate = vi.fn();
+    const review = vi.fn();
+    const unsubInvalidate = subscribeUserEvent('needs-you-invalidate', invalidate);
+    const unsubReview = subscribeUserEvent('session-review', review);
+    emitUserEvent('needs-you-invalidate', { reason: 'local-resolve' });
+    expect(invalidate).toHaveBeenCalledWith({ reason: 'local-resolve' });
+    expect(review).not.toHaveBeenCalled();
+    unsubInvalidate();
+    unsubReview();
+  });
+});

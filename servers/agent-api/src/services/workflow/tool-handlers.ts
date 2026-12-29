@@ -1,6 +1,13 @@
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
-import { workflowEngine, type TransitionPayload, type WorkflowInstanceDoc, type WorkflowNodeDoc } from './engine.js';
+import {
+  captureExecutionEpochSnapshot,
+  saveInstanceWithFence,
+  workflowEngine,
+  type TransitionPayload,
+  type WorkflowInstanceDoc,
+  type WorkflowNodeDoc,
+} from './engine.js';
 import { workflowInstanceService } from './instance.js';
 import { getArtifactKeys, getValue, listKeys, removeKey } from './blackboard.js';
 import { prHandlerRegistry, normalizePullRequestId, PullRequestIdError } from './pr-handler-registry.js';
@@ -348,7 +355,19 @@ export async function callWorkflowTool(
           if (!fresh || fresh.deletedAt) {
             throw new WorkflowToolError('NOT_FOUND', `工作流实例不存在或无权限：${instance._id.toString()}`);
           }
-          await removeKey(fresh, key);
+          // 字段级围栏保存：仅写本次变更的黑板 Map key，不整文档 save，避免覆盖并发自动重试 nodes 字段
+          const snapshot = captureExecutionEpochSnapshot(fresh);
+          await removeKey(fresh, key, { save: false });
+          const saved = await saveInstanceWithFence(fresh, snapshot, {
+            nodeIds: [],
+            topLevel: ['blackboard', 'blackboardTrash', 'blackboardUpdatedAt'],
+          });
+          if (saved.modifiedCount === 0) {
+            throw new WorkflowToolError(
+              'NOT_FOUND',
+              `工作流实例不存在或无权限：${instance._id.toString()}`,
+            );
+          }
         });
       } catch (err) {
         if (err instanceof WorkflowToolError) throw err;

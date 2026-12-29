@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../models/session.js', () => ({
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
   Session: {
     find: vi.fn(),
     findOne: vi.fn(),
@@ -454,6 +456,50 @@ describe('SessionImportService', () => {
 
       await expect(sessionImportService.deleteHistorySession('user-1', 'nope')).rejects.toThrow('Session not found');
       expect(Session.deleteOne).not.toHaveBeenCalled();
+    });
+
+    it('should reject same-workspace non-owner Bot session with zero side effects', async () => {
+      vi.mocked(Session.findOne).mockResolvedValue(
+        mockSession({ botId: 'bot-1', userId: 'other-user' }) as never,
+      );
+
+      await expect(sessionImportService.deleteHistorySession('user-1', 'sess-1')).rejects.toThrow(
+        'Session not found',
+      );
+      expect(Session.deleteOne).not.toHaveBeenCalled();
+      expect(AcpMessage.deleteMany).not.toHaveBeenCalled();
+      expect(sessionService.delete).not.toHaveBeenCalled();
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('should stop controller sync and throw when live sessionService.delete returns false', async () => {
+      vi.mocked(Session.findOne).mockResolvedValue(mockSession({ status: 'idling' }) as never);
+      vi.mocked(sessionService.delete).mockResolvedValue(false);
+
+      await expect(sessionImportService.deleteHistorySession('user-1', 'sess-1')).rejects.toThrow(
+        'Session not found',
+      );
+      expect(sessionService.delete).toHaveBeenCalledWith('sess-1', 'user-1');
+      expect(Session.deleteOne).not.toHaveBeenCalled();
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('deletes HOSTED_TOOL_LOOP session via sessionService.delete without controller history sync', async () => {
+      vi.mocked(Session.findOne).mockResolvedValue(
+        mockSession({
+          runtimeKind: 'HOSTED_TOOL_LOOP',
+          status: 'idling',
+          externalSessionId: null,
+        }) as never,
+      );
+      vi.mocked(sessionService.delete).mockResolvedValue(true);
+
+      const result = await sessionImportService.deleteHistorySession('user-1', 'sess-1');
+
+      expect(sessionService.delete).toHaveBeenCalledWith('sess-1', 'user-1');
+      expect(Session.deleteOne).not.toHaveBeenCalled();
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+      expect(result).toEqual({ success: true, syncedToAgent: false, error: null });
     });
   });
 

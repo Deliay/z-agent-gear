@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Cloud, GitBranch, Plus, Settings } from 'lucide-react';
+import { Cloud, GitBranch, GitPullRequest, Plus, Settings } from 'lucide-react';
 import type {
   HomeOverviewControllerData,
   HomeOverviewWorkingDirectoryData,
@@ -108,6 +108,19 @@ export default function HostsPanel({
       data-testid="context-panel-domain-hosts"
       className="min-h-0 flex-1 overflow-y-auto p-2"
     >
+      <div className="mb-2 flex items-center px-1">
+        <button
+          type="button"
+          onClick={() => navigate('/github')}
+          aria-label="Issues & PRs"
+          title="Issues & PRs"
+          data-testid="hosts-open-github"
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+        >
+          <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
+          <span className="truncate">Issues &amp; PRs</span>
+        </button>
+      </div>
       {controllers.length === 0 ? (
         <p className="px-3 py-6 text-center text-xs text-muted-foreground">暂无主机或云容器</p>
       ) : (

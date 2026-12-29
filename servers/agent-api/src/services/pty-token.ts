@@ -19,7 +19,15 @@ export interface PtyTokenClaims {
   ptyId: string;
   /** 资源进程域（仅 ACTIVE && controller 匹配双门控满足时签发；旧 claims 可缺失）。 */
   resourceScopeId?: string;
+  /** 启动模式（旧 claims 缺省按 SHELL 处理）。 */
+  launchMode?: 'SHELL' | 'TUI_ATTACH' | 'PTY_CLI';
+  /** TUI_ATTACH 预分配 ptyId（与 ptyId 同值）。 */
+  takeoverPtyId?: string;
+  /** 仅 TUI_ATTACH 携带的已解析 argv（不暴露给浏览器）。 */
+  command?: string[];
 }
+
+export const PTY_LAUNCH_MODES = ['SHELL', 'TUI_ATTACH', 'PTY_CLI'] as const;
 
 export interface IssuedPtyToken {
   token: string;
@@ -48,12 +56,31 @@ export function allocatePtyId(sessionId: string): string {
  * 签发一次性 PTY 接入令牌（`SET ... EX 60`）；消费方 controller-api 以 `GETDEL` 一次性消费。
  * 审计仅记录元数据，令牌值不入日志。
  */
+function validateClaimsShape(parsed: Partial<PtyTokenClaims>): boolean {
+  const mode = parsed.launchMode;
+  if (mode !== undefined && !(PTY_LAUNCH_MODES as readonly string[]).includes(mode)) return false;
+  if (parsed.takeoverPtyId !== undefined && typeof parsed.takeoverPtyId !== 'string') return false;
+  if (parsed.command !== undefined) {
+    if (!Array.isArray(parsed.command) || !parsed.command.every((item) => typeof item === 'string')) {
+      return false;
+    }
+  }
+  if (String(parsed.launchMode) !== 'TUI_ATTACH') {
+    if (parsed.command !== undefined || parsed.takeoverPtyId !== undefined) return false;
+  }
+  return true;
+}
+
 export async function issuePtyToken(
   claims: PtyTokenClaims,
 ): Promise<IssuedPtyToken> {
+  if (!validateClaimsShape(claims)) throw new Error('invalid pty token claims');
   const token = randomPtyToken();
   const ptyId = claims.ptyId || allocatePtyId(claims.sessionId);
   const payload: PtyTokenClaims = { ...claims, ptyId };
+  if (payload.launchMode === 'TUI_ATTACH' && !payload.takeoverPtyId) {
+    payload.takeoverPtyId = ptyId;
+  }
   const expiresAt = new Date(Date.now() + PTY_TOKEN_TTL_SECONDS * 1000).toISOString();
 
   await getRedisClient().set(
@@ -102,6 +129,10 @@ export async function consumePtyToken(token: string): Promise<PtyTokenClaims | n
     ) {
       return null;
     }
+    if (parsed.launchMode !== undefined && !(PTY_LAUNCH_MODES as readonly string[]).includes(parsed.launchMode)) {
+      return null;
+    }
+    if (!validateClaimsShape(parsed)) return null;
     const claims: PtyTokenClaims = parsed as PtyTokenClaims;
     if (!claims.resourceScopeId) delete claims.resourceScopeId;
     return claims;

@@ -46,6 +46,37 @@ export function isBuiltinHarnessKey(key: string): key is BuiltinHarnessKey {
   return (BUILTIN_HARNESS_KEYS as readonly string[]).includes(key);
 }
 
+/** 保留内置 ACP Harness key（无 cloudworkloads 行，但恒在配置列表且可配 tuiAttachCommand）。 */
+export const RESERVED_ACP_HARNESS_KEYS = [
+  'claude_code',
+  'codex',
+  'github_copilot',
+  'gemini_cli',
+  'mimo_code',
+] as const;
+export type ReservedAcpHarnessKey = (typeof RESERVED_ACP_HARNESS_KEYS)[number];
+
+export const RESERVED_ACP_HARNESS_META: Record<
+  ReservedAcpHarnessKey,
+  { displayName: string }
+> = {
+  claude_code: { displayName: 'Claude Code' },
+  codex: { displayName: 'Codex' },
+  github_copilot: { displayName: 'GitHub Copilot' },
+  gemini_cli: { displayName: 'Gemini CLI' },
+  mimo_code: { displayName: 'MiMo Code' },
+};
+
+export const BUILTIN_HARNESS_DISPLAY_NAMES: Record<BuiltinHarnessKey, string> = {
+  opencode: 'OpenCode',
+  kimi_code: 'Kimi Code',
+  deepseek_harness: 'DeepSeek Harness',
+};
+
+export function isReservedAcpHarnessKey(key: string): key is ReservedAcpHarnessKey {
+  return (RESERVED_ACP_HARNESS_KEYS as readonly string[]).includes(key);
+}
+
 /**
  * Harness 平台配置（集合 `harnessconfigs`）。
  *
@@ -62,6 +93,7 @@ const harnessConfigSchema = new mongoose.Schema(
     harnessKey: { type: String, required: true, trim: true },
     harnessType: { type: String, default: null },
     compactCommand: { type: String, required: true, trim: true },
+    tuiAttachCommand: { type: [String], default: [] },
   },
   { collection: 'harnessconfigs', timestamps: true },
 );

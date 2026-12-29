@@ -52,6 +52,20 @@ const TABULAR_CHECKLIST: Array<{ file: string; marker: string; note: string }> =
   { file: '/components/tree/TreeSection.tsx', marker: '{count}', note: '树计数徽章' },
   { file: '/components/knowledge-base/RepoKnowledgeBaseSection.tsx', marker: 'text-xs tabular-nums text-muted-foreground', note: '知识库文档计数' },
   { file: '/components/ui/badge.tsx', marker: 'inline-flex items-center rounded-full border', note: '计数徽标基类' },
+  { file: '/components/automation/AutomationRunHistoryList.tsx', marker: 'automation-run-duration', note: '自动化执行耗时' },
+  { file: '/components/automation/AutomationRunHistoryList.tsx', marker: 'automation-run-created-at', note: '自动化执行时间戳' },
+  { file: '/components/automation/AutomationTriggerFormDialog.tsx', marker: 'automation-cron-preview-time', note: 'Cron 未来 5 次运行时间预览' },
+  { file: '/components/automation/AutomationTriggerDetailPanel.tsx', marker: 'automation-detail-cron-preview-time', note: '详情 Cron 未来运行时间' },
+  { file: '/pages/AutomationsPage.tsx', marker: 'automations-count', note: '自动化触发器列表计数' },
+  { file: '/components/needs-you/NeedsYouCard.tsx', marker: 'font-mono text-xs tabular-nums', note: 'Needs You 卡片倒计时' },
+  { file: '/components/needs-you/NeedsYouCard.tsx', marker: 'tabular-nums text-muted-foreground', note: 'Needs You 等待时长' },
+  { file: '/components/needs-you/NeedsYouHomeCard.tsx', marker: 'font-medium text-warning-text tabular-nums', note: '首页 Needs You 计数' },
+  { file: '/components/needs-you/SessionReviewCard.tsx', marker: 'needs-you-review-file-count', note: 'Review 文件计数' },
+  { file: '/components/needs-you/ReviewDiffSummary.tsx', marker: 'font-mono tabular-nums text-success-text', note: 'Review Diff 增行计数' },
+  { file: '/pages/MainLayout.tsx', marker: 'font-medium tabular-nums text-warning-foreground', note: '移动端概览待处理徽标' },
+  { file: '/pages/NeedsYouPage.tsx', marker: 'font-medium text-warning-text tabular-nums', note: 'Needs You 页面总数' },
+  { file: '/components/settings/ImLinkCodeDialog.tsx', marker: 'formatRemaining(remainingMs)', note: 'IM 一次性绑定码倒计时' },
+  { file: '/components/settings/ImWechatQrDialog.tsx', marker: '有效期至 {formatDateTime(session.expiresAt)}', note: '个人微信扫码有效期' },
 ];
 
 /** T-UIUX-FOCUS：原子组件焦点呈现抽样清单（规范 §4 / §7） */
@@ -222,6 +236,44 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it('T-CSC-L1-3 CommandSuggest 具备 360px 防溢出宽度约束', () => {
+    const source = findSource('/components/session/CommandSuggest.tsx') ?? '';
+    expect(source).toContain('w-80');
+    expect(source).toContain('max-w-full');
+    expect(source).toContain('data-testid="command-suggest"');
+    expect(source).toContain('data-testid="command-suggest-item"');
+    expect(source).toContain('min-h-11');
+  });
+
+  it('T-CSC-L1-4 InputBox 折叠隐藏工具区使用 inert/aria-hidden 且无 dangerouslySetInnerHTML', () => {
+    const source = findSource('/components/session/InputBox.tsx') ?? '';
+    expect(source).toContain('inert=');
+    expect(source).toContain('aria-hidden=');
+    expect(source).not.toContain('dangerouslySetInnerHTML');
+    expect(source).toContain('motion-safe:transition-all');
+    expect(source).toContain('duration-200');
+    expect(source).toContain('composer-collapse');
+    expect(source).toContain('ComposerDraftSummary');
+  });
+
+  it('T-CSC-L1-5 ComposerDraftSummary 只读摘要无 HTML 注入与微字号，计数使用 tabular-nums', () => {
+    const source = findSource('/components/session/ComposerDraftSummary.tsx') ?? '';
+    expect(source).toContain('data-testid="composer-draft-summary"');
+    expect(source).toContain('tabular-nums');
+    expect(source).toContain('truncate');
+    expect(source).not.toContain('dangerouslySetInnerHTML');
+    expect(source).toContain('min-h-11');
+  });
+
+  it('T-CSC-L1-6 ViewportHeightSync 保持唯一 visualViewport 消费者并派生只读信号', () => {
+    const sync = findSource('/components/ViewportHeightSync.tsx') ?? '';
+    expect(sync).toContain('deriveSoftKeyboardSignal');
+    expect(sync).toContain('publishViewportKeyboardSnapshot');
+    const keyboardSignal = findSource('/lib/viewport-keyboard-signal.ts') ?? '';
+    expect(keyboardSignal).not.toContain('console.');
+    expect(keyboardSignal).toContain('useSyncExternalStore'.replace('useSyncExternalStore', 'subscribeViewportKeyboard'));
   });
 
   it('T-UIUX-APOLLO-LOADING: 消费 Apollo / Overview 查询的组件禁止裸写 if (loading)（需配合 !data）', () => {

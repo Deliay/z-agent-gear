@@ -4,6 +4,7 @@ import type { MockLink } from '@apollo/client/testing';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import GitChangesPanel, { type GitStatusData } from '../GitChangesPanel';
 import { SESSION_GIT_DIFF, SESSION_PULL_REQUEST } from '../../../../graphql/queries';
+import { REPO_PULL_REQUEST_DETAIL } from '../../../../graphql/github-tracker';
 import {
   COMMIT_SESSION_CHANGES,
   CREATE_SESSION_PULL_REQUEST,
@@ -86,6 +87,48 @@ function mocks(): MockLink.MockedResponse[] {
     {
       request: { query: PUSH_SESSION_BRANCH, variables: { sessionId: 's1' } },
       result: { data: { pushSessionBranch: { success: true, branch: 'feature/git-changes-delivery', remote: 'origin', ahead: 0, behind: 0, code: null, error: null } } },
+    },
+    {
+      request: {
+        query: REPO_PULL_REQUEST_DETAIL,
+        variables: { repoFullName: 'o/r', number: 7, refresh: false },
+      },
+      result: {
+        data: {
+          repoPullRequestDetail: {
+            __typename: 'RepoPullRequestDetail',
+            repoFullName: 'o/r',
+            source: 'GITHUB_APP',
+            fetchedAt: '2026-12-24T03:00:00.000Z',
+            body: 'PR body',
+            additions: 1,
+            deletions: 0,
+            changedFiles: 1,
+            commits: 1,
+            reviewThreadsTruncated: false,
+            checkRunsTruncated: false,
+            pullRequest: {
+              __typename: 'RepoPullRequestSummary',
+              id: 'pr-7',
+              repoFullName: 'o/r',
+              number: 7,
+              title: 'feat: 交付',
+              state: 'OPEN',
+              draft: false,
+              authorLogin: 'octo',
+              authorAvatarUrl: null,
+              headBranch: 'feature/git-changes-delivery',
+              baseBranch: 'main',
+              createdAt: '2026-12-24T03:00:00.000Z',
+              updatedAt: '2026-12-24T03:00:00.000Z',
+              url: 'https://github.com/o/r/pull/7',
+            },
+            comments: [],
+            reviewThreads: [],
+            checkRuns: [],
+          },
+        },
+      },
     },
     {
       request: {

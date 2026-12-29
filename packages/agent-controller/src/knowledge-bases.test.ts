@@ -45,7 +45,7 @@ describe('scanKnowledgeBases', () => {
     const result = await scanKnowledgeBases(root);
 
     expect(result.success).toBe(true);
-    expect(result.sources.map((item) => item.source)).toEqual(['zag', 'docs', 'docs-root']);
+    expect(result.sources.map((item) => item.source)).toEqual(['zag', 'docs', 'docs-root', 'zag-bots']);
     expect(result.sources[0].knowledgeBases.map((item) => item.folder)).toEqual(['a']);
     expect(result.sources[1].knowledgeBases.map((item) => item.folder)).toEqual(['b']);
     expect(result.sources[0].knowledgeBases[0].schema).toBe('{"name":"A"}');
@@ -103,6 +103,7 @@ describe('scanKnowledgeBases', () => {
         { source: 'zag', knowledgeBases: [], truncated: false },
         { source: 'docs', knowledgeBases: [], truncated: false },
         { source: 'docs-root', knowledgeBases: [], truncated: false },
+        { source: 'zag-bots', knowledgeBases: [], truncated: false },
       ],
       truncated: false,
     });
@@ -261,11 +262,12 @@ describe('scanKnowledgeBases', () => {
 
     const result = await scanKnowledgeBases(root);
 
-    expect(result.sources.map((item) => item.source)).toEqual(['zag', 'docs', 'docs-root']);
+    expect(result.sources.map((item) => item.source)).toEqual(['zag', 'docs', 'docs-root', 'zag-bots']);
     expect(result.sources.map((item) => item.knowledgeBases[0]?.schema)).toEqual([
       '{"name":"ZAG 库"}',
       '{"name":"DOCS 库"}',
       '{"name":"DOCS_ROOT 库"}',
+      undefined,
     ]);
   });
 
@@ -360,6 +362,7 @@ describe('REPO_KNOWLEDGE_BASE_SOURCES', () => {
       { source: 'zag', subdir: '.zag/knowledges' },
       { source: 'docs', subdir: 'docs/knowledges' },
       { source: 'docs-root', subdir: 'docs', excludeFolders: ['knowledges'] },
+      { source: 'zag-bots', subdir: '.zag/bots', mode: 'zag-bots' },
     ]);
   });
 });

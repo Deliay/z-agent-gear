@@ -150,17 +150,33 @@ paths:
                 $ref: '#/components/schemas/Error'
 
   /gateway/{controllerId}/{name}/{path}:
+    x-websocket-upgrade: true
     get:
       operationId: proxyGateway
-      summary: 代理请求到本地服务
+      summary: 代理请求到本地服务（HTTP 与 WebSocket / HMR）
       description: |
         按服务名称查找本地服务端口，将外部 HTTP 请求代理到 agent-controller 所在机器上的本地服务。
 
-        请求链路：外部用户 → agent-api(按名称查端口) → Redis Pub/Sub → controller-api → Socket.IO → agent-controller → localhost:{port}
+        请求链路：外部用户 → agent-api(鉴权 + 租户/工作区授权 + 预览令牌校验 + 按名称查端口) →
+        Redis Pub/Sub → controller-api → Socket.IO → agent-controller → localhost:{port}
 
         要求：
-        - 需要身份验证（支持 Authorization header 或 token cookie）
-        - 对应的网关记录必须存在且状态为 active
+        - 需要身份验证（`Authorization: Bearer <JWT>` 优先，`Cookie: token=<JWT>` 次之）
+        - 目标 `Controller` 租户/工作区访问授权（跨租户/跨工作区在查询网关名之前返回 403，不泄露存在性）
+        - 对应的网关记录必须存在且状态为 `active`
+        - 可选 `X-Workspace-Id` 与预览凭证（`__zag_preview=1` + `__zag_pt` 或 `X-Zag-Preview: 1` + `X-Zag-Preview-Token`）串行正交校验
+
+        代理语义：
+        - 上游请求完整保留子路径与非内部查询参数；转发前剥离 `__zag_preview` / `__zag_pt` / `X-Zag-Preview*` / `host`；
+        - 普通访问（无预览标记）：响应状态码/头/体原样透传，零脚本注入、零安全头改写；
+        - 鉴权预览模式（响应 `text/html*` 且非 204/304、≤10 MiB 时）：在 `</body>` 前注入
+          `<script src="/api/gateway-assets/zag-inspector.js?v=1" data-zag-inspector="1" data-zag-token="{previewNonce}" data-zag-base-path="{basePath}"></script>`，
+          移除 `X-Frame-Options` / `ETag`，CSP 定向放宽 `frame-ancestors 'self'` 并确保 `script-src` 含 `'self'`，
+          设 `Referrer-Policy: same-origin` 与 `Cache-Control: private, no-store` 并重算 `Content-Length`；上游 gzip/br/deflate 自动解包；
+        - 单响应体上限 `20 MiB`（超限 `502`）；请求 30s 超时；
+        - HTTP/1.1 `Upgrade: websocket` 命中本路径时进入 WS/HMR 透传：复用相同鉴权/授权（401/403/404），
+          旧版 `agent-gear` 即时返回 `501 WS_PROXY_UNSUPPORTED`，离线或握手超时返回 `502 Bad Gateway`，
+          单控制器并发上限默认 16、空闲超时默认 10 min。
       tags:
         - Gateway Proxy
       parameters:
@@ -179,7 +195,39 @@ paths:
         - name: path
           in: path
           required: true
-          description: 代理路径（本地服务的子路径）
+          description: 代理路径（本地服务的子路径，支持空根路径 `/`）
+          schema:
+            type: string
+        - name: __zag_preview
+          in: query
+          required: false
+          description: 显式预览模式标记（仅取 `1` 时进入预览模式校验；转发上游前必须剥离）
+          schema:
+            type: string
+            enum: ['1']
+        - name: __zag_pt
+          in: query
+          required: false
+          description: "`createGatewayPreviewToken` 签发的预览令牌（`__zag_preview=1` 时必填；转发上游前必须剥离）"
+          schema:
+            type: string
+        - name: X-Zag-Preview
+          in: header
+          required: false
+          description: 与 `__zag_preview=1` 等价的请求头形态（转发上游前必须剥离）
+          schema:
+            type: string
+            enum: ['1']
+        - name: X-Zag-Preview-Token
+          in: header
+          required: false
+          description: 与 `__zag_pt` 等价的请求头形态（转发上游前必须剥离）
+          schema:
+            type: string
+        - name: X-Workspace-Id
+          in: header
+          required: false
+          description: 可选显式工作区上下文；存在时与目标控制器工作区强一致校验（不匹配即 403）
           schema:
             type: string
       security:
@@ -187,9 +235,86 @@ paths:
         - cookieAuth: []
       responses:
         '200':
-          description: 本地服务的响应（透传状态码、Headers、Body）
+          description: 本地服务的响应（透传状态码、Headers、Body；仅鉴权预览 HTML 按需注入与定向改写安全头）
+        '302':
+          description: 无尾斜杠根路径 `GET`/`HEAD` 鉴权通过后归一至尾斜杠路径（见 `/gateway/{controllerId}/{name}`）
+        '401':
+          description: 未认证（Not authenticated）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 跨租户/跨工作区拒绝（Forbidden）或预览令牌非法（Invalid preview token）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 网关不存在、未激活或控制器不存在（Gateway not found or not active）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 单控制器并发 WS 代理连接超限（仅 WebSocket Upgrade）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: 旧版 agent-gear 不支持 WS/HMR 透传（WS_PROXY_UNSUPPORTED，仅 WebSocket Upgrade）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 代理失败（本地服务不可达、响应超限、控制器离线或握手超时）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /gateway/{controllerId}/{name}:
+    get:
+      operationId: redirectGatewayRoot
+      summary: 无尾斜杠根路径鉴权与 302 归一
+      description: |
+        对 `GET`/`HEAD /api/gateway/{controllerId}/{name}` 先执行 401 鉴权、403 租户/工作区授权与
+        预览令牌校验、404 活跃网关检查，通过后返回 `302 Found` 跳转至
+        `/api/gateway/{controllerId}/{name}/`（完整保留原查询参数，含 `__zag_*`），避免相对资源解析错位。
+        非 `GET`/`HEAD` 方法（如 `POST`）不重定向，直接按根路径 `/` 代理上游。
+      tags:
+        - Gateway Proxy
+      parameters:
+        - name: controllerId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '302':
+          description: 归一至 `/api/gateway/{controllerId}/{name}/`（保留原始 query）
+          headers:
+            Location:
+              schema:
+                type: string
         '401':
           description: 未认证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 跨租户/跨工作区或非法预览令牌
           content:
             application/json:
               schema:
@@ -200,8 +325,58 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-        '502':
-          description: 代理失败（本地服务不可达或响应异常）
+    head:
+      operationId: redirectGatewayRootHead
+      summary: 无尾斜杠根路径 HEAD 302 归一
+      tags:
+        - Gateway Proxy
+      responses:
+        '302':
+          description: 归一至 `/api/gateway/{controllerId}/{name}/`（保留原始 query）
+    post:
+      operationId: proxyGatewayRootPost
+      summary: 无尾斜杠根路径非 GET/HEAD 直转上游
+      description: 直接按根路径 `/` 代理至上游（不重定向），透传请求体与查询参数。
+      tags:
+        - Gateway Proxy
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 上游响应
+
+  /gateway-assets/zag-inspector.js:
+    get:
+      operationId: getZagInspectorScript
+      summary: 获取受登录态门控的轻量元素拾取桥接脚本
+      description: |
+        返回零外部依赖的原生 IIFE 桥接脚本（`zag-inspector.js`，未压缩体积 ≤ 25 KB）。
+        仅执行平台登录态鉴权（Bearer 或 `token` Cookie），不含 controllerId 等敏感参数。
+        脚本初始化后立即以 `history.replaceState` 清洗 `__zag_preview` 与 `__zag_pt`，
+        校验同源 `postMessage` 信封（`v === 1` + `previewNonce`），支持 `zag:setInspectMode`
+        零重载拾取、Shadow DOM 悬停高亮、SPA 路由同步与净化上下文采集。
+      tags:
+        - Gateway Proxy
+      parameters:
+        - name: v
+          in: query
+          required: false
+          description: 版本查询参数（缓存失效）
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: "桥接脚本（application/javascript; charset=utf-8，X-Content-Type-Options: nosniff，Cache-Control: private, max-age=300）"
+          content:
+            application/javascript:
+              schema:
+                type: string
+        '401':
+          description: 未认证（Not authenticated）
           content:
             application/json:
               schema:

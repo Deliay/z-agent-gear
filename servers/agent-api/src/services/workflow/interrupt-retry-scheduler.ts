@@ -5,6 +5,7 @@ import {
   executeScheduledRetry,
   scheduleInterruptionRetry,
 } from './interrupt-retry.js';
+import { normalizeExecutionEpoch } from './execution-fence.js';
 
 const logger = rootLogger.child({ component: 'interrupt-retry-scheduler' });
 
@@ -25,6 +26,7 @@ interface SchedulerNodeLike {
   retryTrigger?: string | null;
   nextRetryAt?: Date | null;
   retryDeadlineAt?: Date | null;
+  executionEpoch?: number;
 }
 
 interface SchedulerInstanceLike {
@@ -112,7 +114,10 @@ export class InterruptRetryScheduler {
           if (!isDueScheduled(node, now)) continue;
           tasks.push(() =>
             this.runGuarded(instanceId, node.nodeId, 'retry-executed', () =>
-              executeScheduledRetry(instanceId, node.nodeId),
+              executeScheduledRetry(instanceId, node.nodeId, {
+                executionEpoch: normalizeExecutionEpoch(node),
+                sessionId: node.sessionId ? node.sessionId.toString() : null,
+              }),
             ),
           );
         }
@@ -134,6 +139,7 @@ export class InterruptRetryScheduler {
                 sessionId,
                 trigger,
                 expectedPhase: 'RECONNECTING',
+                executionEpoch: normalizeExecutionEpoch(node),
               });
             }),
           );

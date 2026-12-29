@@ -6,8 +6,8 @@
 
 # ===== 枚举 =====
 
-# 通知类别（偏好开关粒度；对外投递事件为四类事件类型：
-# todo.created / session.status / session.review.requested / workgroup.idle.escalated）
+# 通知类别（偏好开关粒度；对外投递事件为六类事件类型：
+# todo.created / workflow.human.pending / session.status / session.review.requested / workgroup.idle.escalated / automation.run.failed）
 enum NotificationCategory {
   PERMISSION_REQUEST
   ELICITATION_REQUEST
@@ -19,11 +19,20 @@ enum NotificationCategory {
   SESSION_FAILED
   SESSION_DISCONNECTED
   SESSION_REVIEW_REQUESTED
+  # 自动化触发器执行失败（定时 / Webhook；默认开启，深链 /workflows/automations?triggerId=&runId=）
+  AUTOMATION_FAILED
+  # 终端 CLI 需要关注（PTY_CLI Hook 状态进入 needs_attention；默认开启）
+  CLI_ATTENTION_REQUEST
 }
 
 enum NotificationChannelKind {
   WEB_PUSH
   WEBHOOK
+  SLACK
+  FEISHU
+  QQ
+  WECHAT
+  WECOM
 }
 
 enum WebhookScope {
@@ -70,7 +79,7 @@ type WebActiveSuppression {
 }
 
 type NotificationPreferences {
-  # 全部 9 类恒返回
+  # 全部 11 类恒返回
   categories: [NotificationCategorySetting!]!
   quietHours: QuietHours!
   webActiveSuppression: WebActiveSuppression!
@@ -159,7 +168,7 @@ input WebActiveSuppressionInput {
 }
 
 input NotificationPreferencesInput {
-  # 全量覆盖：必须恰好覆盖 9 类且不重复
+  # 全量覆盖：必须恰好覆盖 11 类且不重复
   categories: [NotificationCategorySettingInput!]!
   quietHours: QuietHoursInput!
   webActiveSuppression: WebActiveSuppressionInput!

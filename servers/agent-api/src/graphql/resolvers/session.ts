@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql';
 import path from 'path';
+import { normalizeSessionRuntimeKind } from '../../models/session.js';
 import { sessionService } from '../../services/session.js';
 import { sessionHandoffService } from '../../services/session-handoff.js';
 import { sessionImportService } from '../../services/session-import.js';
@@ -24,12 +25,28 @@ import {
   sessionMessageService,
 } from '../../services/session-message-service.js';
 import { gitChangesService, GitChangesError } from '../../services/git-changes-service.js';
+import { githubTrackerService } from '../../services/github-tracker-service.js';
+import {
+  isGitHubTrackerError,
+  toGitHubTrackerGraphQLError,
+} from '../../services/github-tracker-errors.js';
+import {
+  githubIssueSessionService,
+  type CreateSessionFromIssueInput,
+} from '../../services/github-issue-session.js';
+import {
+  prFeedbackDispatchService,
+  type DispatchPrFeedbackInput,
+} from '../../services/pr-feedback-dispatch.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
+import { isBotSessionOwnedBy } from '../../services/bot/session-ownership.js';
 import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
+import { terminalTakeoverService } from '../../services/terminal-takeover.js';
+import { assertSessionChatWritable } from '../../services/session-write-guard.js';
 import { resolveSessionScopeForPty } from '../../services/resource-scope/session-gate.js';
 import { config } from '../../config/index.js';
 import { getRedisClient } from '../../middleware/redis.js';
@@ -46,6 +63,13 @@ const SESSION_WRITE_ERROR_WHITELIST = new Set([
   'session is ended',
   'pty is not available',
   'pty endpoint is not configured',
+  'session takeover is active',
+  'terminal cli session does not support chat input',
+  'cli session is not running',
+  'pty cli hook is not supported by controller',
+  'pty is not available on controller',
+  'session takeover is not available',
+  'tui attach command is not allowed for pty cli mode',
 ]);
 
 /** 轮次快照/回滚业务错误 → GraphQL error（非业务异常遮蔽为 internal error） */
@@ -72,6 +96,30 @@ function mapGitChangesError(err: unknown): GraphQLError {
     return new GraphQLError(err.message);
   }
   logger.error({ err }, 'git changes operation failed');
+  return new GraphQLError('internal error');
+}
+
+/** GitHub Tracker 相关 query/mutation 统一错误映射（保留 extensions + 只读/归属安全文案）。 */
+function mapTrackerError(err: unknown, operation: string): GraphQLError {
+  if (isGitHubTrackerError(err)) return toGitHubTrackerGraphQLError(err);
+  if (err instanceof GraphQLError) return err;
+  if (err instanceof GitChangesError) return mapGitChangesError(err);
+  if (err instanceof Error) {
+    const message = err.message;
+    if (
+      SESSION_WRITE_ERROR_WHITELIST.has(message) ||
+      message === 'Session not found' ||
+      message === 'Working directory not found' ||
+      message === 'Controller not found' ||
+      message === 'Controller is offline' ||
+      message === 'global workspace is read-only' ||
+      message.startsWith('unsupported harness type:') ||
+      message.startsWith('invalid harness key:')
+    ) {
+      return new GraphQLError(message);
+    }
+  }
+  logger.error({ err, operation }, 'github tracker operation failed');
   return new GraphQLError('internal error');
 }
 
@@ -204,12 +252,17 @@ async function loadSessionPlans(
 
 export const sessionResolvers = {
   Session: {
+    runtimeKind: (parent: Doc) => normalizeSessionRuntimeKind(parent.runtimeKind),
+    botId: (parent: Doc) => (parent.botId != null ? String(parent.botId) : null),
     workingDirectoryId: (parent: Doc) =>
       (parent.workingDirectoryId ?? parent.controllerWorkspaceId) != null
         ? String(parent.workingDirectoryId ?? parent.controllerWorkspaceId)
         : null,
     /** D-1：只读判定不依赖 controllers 列表命中（软删除后列表会过滤该 Controller）。 */
     controllerType: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP' || !parent.controllerId) {
+        return null;
+      }
       const userId = context.currentUser?.id;
       if (!userId) return null;
       // 工作区上下文内按工作区可见集查询（团队租户可查看他人创建的控制器）；
@@ -221,6 +274,9 @@ export const sessionResolvers = {
       return controller?.type ?? null;
     },
     cloudHost: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP' || !parent.controllerId) {
+        return null;
+      }
       const userId = context.currentUser?.id;
       if (!userId) return null;
       const controller = await Controller.findOne({
@@ -264,6 +320,9 @@ export const sessionResolvers = {
      * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
      */
     ptyAvailable: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP' || !parent.controllerId) {
+        return false;
+      }
       const userId = context.currentUser?.id;
       if (!userId) return false;
       if (!config.controllerApiPublicEndpoint) return false;
@@ -274,6 +333,29 @@ export const sessionResolvers = {
         .select('ptyAvailable')
         .lean();
       return controller?.ptyAvailable === true;
+    },
+    protocolMode: (parent: Doc) =>
+      parent.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP',
+    terminalTakeoverActive: (parent: Doc) => parent.terminalTakeoverActive === true,
+    cliAttentionActive: (parent: Doc) => parent.cliAttentionActive === true,
+    cliAttentionMessage: (parent: Doc) =>
+      typeof parent.cliAttentionMessage === 'string' ? parent.cliAttentionMessage : null,
+    tuiAttachAvailable: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (!context.currentUser) return false;
+      if (normalizeSessionRuntimeKind(parent.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
+      try {
+        const readOnlyReason = await sessionService.resolveSessionReadOnlyReason(
+          parent,
+          context.currentUser.id,
+        );
+        const availability = await terminalTakeoverService.evaluateTakeoverAvailability(parent, {
+          userId: context.currentUser.id,
+          readOnly: Boolean(readOnlyReason),
+        });
+        return availability.available;
+      } catch {
+        return false;
+      }
     },
     features: (session: Record<string, unknown>) => featuresFromSnapshot(session.agentCapabilities),
     /**
@@ -545,6 +627,32 @@ export const sessionResolvers = {
         throw mapGitChangesError(err);
       }
     },
+    sessionPullRequestDetails: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        const resolved = await gitChangesService.resolveSessionPullRequestContext(
+          args.sessionId,
+          context.currentUser.id,
+        );
+        if (!resolved) return null;
+        return await githubTrackerService.repoPullRequestDetailForSession(
+          context.currentUser.id,
+          {
+            sessionId: args.sessionId,
+            repoFullName: resolved.repoFullName,
+            number: resolved.number,
+          },
+        );
+      } catch (err) {
+        throw mapTrackerError(err, 'sessionPullRequestDetails');
+      }
+    },
     listHistorySessions: async (
       _parent: unknown,
       args: { controllerId: string; workingDirectoryId?: string | null; workspaceId?: string | null; acpServerType?: string; cursor?: string | null },
@@ -616,7 +724,7 @@ export const sessionResolvers = {
       const userId = context.currentUser.id;
       // 归属校验（非归属 Session not found）；只读会话允许读取（预览场景）
       const session = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
-      if (!session) {
+      if (!session || !isBotSessionOwnedBy(session as Record<string, unknown>, userId)) {
         throw new GraphQLError('Session not found');
       }
       return fetchSessionFileContent(session as unknown as Doc, args.path);
@@ -683,8 +791,17 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      const session = await sessionService.fork(args.input.sessionId, context.currentUser.id);
-      return { session };
+      try {
+        const session = await sessionService.fork(args.input.sessionId, context.currentUser.id);
+        return { session };
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        const message = (err as Error).message;
+        if (SESSION_WRITE_ERROR_WHITELIST.has(message) || message === 'Session not found') {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
     },
     handoffSession: async (
       _parent: unknown,
@@ -911,8 +1028,18 @@ export const sessionResolvers = {
         if (message === SESSION_MESSAGE_ERRORS.notFound || message === SESSION_MESSAGE_ERRORS.ended) {
           throw new GraphQLError(message);
         }
+        if (
+          message === SESSION_MESSAGE_ERRORS.controllerOffline ||
+          message === SESSION_MESSAGE_ERRORS.cloudHostWakeInProgress ||
+          message === SESSION_MESSAGE_ERRORS.cloudHostWakeFailed
+        ) {
+          throw new GraphQLError(message, { extensions: { code: message } });
+        }
         if (message === SESSION_MESSAGE_ERRORS.revertInProgress) {
           throw new GraphQLError(message, { extensions: { code: 'REVERT_IN_PROGRESS' } });
+        }
+        if (SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
         }
         throw err;
       }
@@ -935,27 +1062,54 @@ export const sessionResolvers = {
       if (!session) {
         throw new GraphQLError('Session not found');
       }
-      try {
-        await sessionService.assertSessionWritable(args.sessionId, userId);
-      } catch (err) {
-        throw new GraphQLError((err as Error).message);
+      const raw = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
+      if (!raw) {
+        throw new GraphQLError('Session not found');
+      }
+      const protocolMode = (raw as { protocolMode?: unknown }).protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP';
+      if (protocolMode === 'ACP') {
+        try {
+          await sessionService.assertSessionWritable(args.sessionId, userId);
+        } catch (err) {
+          const message = (err as Error).message;
+          if (SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+            throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+          }
+          throw new GraphQLError(message);
+        }
+      } else {
+        // PTY_CLI：只读/归属仍按写路径判定（不因 protocolMode 误报 chat 限制）
+        try {
+          const { assertSessionChatWritable } = await import('../../services/session-write-guard.js');
+          void assertSessionChatWritable;
+          const sessionSvc = sessionService as unknown as {
+            assertSessionWritable: (id: string, uid: string) => Promise<void>;
+          };
+          // assertSessionWritable 仅检查只读六场景与接管锁，PTY_CLI 可正常通过
+          await sessionSvc.assertSessionWritable(args.sessionId, userId);
+        } catch (err) {
+          const message = (err as Error).message;
+          if (SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+            throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+          }
+          throw new GraphQLError(message);
+        }
       }
       // 全局工作区只读角色（纯 Redis 签发不触发 workspace-scope 插件，需显式拦截）
       if (context.workspaceAccess?.readOnly) {
         throw new GraphQLError('session is ended');
       }
-      const raw = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
-      if (!raw) {
-        throw new GraphQLError('Session not found');
-      }
-      const controller = await Controller.findOne({
+      const controller = (await Controller.findOne({
         _id: raw.controllerId,
         ...actorFilter(userId),
       })
-        .select('ptyAvailable')
-        .lean();
+        .select('ptyAvailable ptyFeatures')
+        .lean()) as {
+        ptyAvailable?: unknown;
+        ptyFeatures?: { ptyCliHook?: unknown; tuiAttach?: unknown };
+      } | null;
       if (!controller || controller.ptyAvailable !== true) {
-        throw new GraphQLError('pty is not available');
+        throw new GraphQLError(protocolMode === 'PTY_CLI' ? 'pty is not available on controller' : 'pty is not available');
       }
       const endpoint = config.controllerApiPublicEndpoint;
       if (!endpoint) {
@@ -964,6 +1118,57 @@ export const sessionResolvers = {
       const cwd = String((raw as { worktreePath?: unknown }).worktreePath || raw.cwd || '');
       if (!cwd) {
         throw new GraphQLError('pty is not available');
+      }
+      if (protocolMode === 'PTY_CLI') {
+        if (controller.ptyFeatures?.ptyCliHook !== true) {
+          throw new GraphQLError('pty cli hook is not supported by controller');
+        }
+        const status = (raw as { status?: unknown }).status;
+        const activePtyId =
+          typeof (raw as { activePtyId?: unknown }).activePtyId === 'string' &&
+          (raw as { activePtyId?: string }).activePtyId
+            ? String((raw as { activePtyId?: string }).activePtyId)
+            : null;
+        if (status === 'ended') {
+          throw new GraphQLError('cli session is not running');
+        }
+        if (!activePtyId) {
+          throw new GraphQLError('cli session is not running');
+        }
+        try {
+          const scopeGate = await resolveSessionScopeForPty({
+            _id: raw._id,
+            controllerId: raw.controllerId,
+            resourceScopeId: (raw as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+          });
+          const issued = await issuePtyToken({
+            userId,
+            tenantId: String(
+              raw.tenantId ?? context.tenantId ?? context.currentUser.tenantId ?? context.currentUser.id,
+            ),
+            workspaceId: String(raw.workspaceId ?? context.workspaceAccess?.id ?? ''),
+            sessionId: String(raw._id),
+            controllerId: String(raw.controllerId),
+            cwd,
+            ptyId: activePtyId,
+            launchMode: 'PTY_CLI',
+            ...(scopeGate.resourceScopeId ? { resourceScopeId: scopeGate.resourceScopeId } : {}),
+          });
+          return {
+            token: issued.token,
+            endpoint,
+            ptyId: issued.ptyId,
+            sessionId: String(raw._id),
+            controllerId: String(raw.controllerId),
+            cwd,
+            expiresAt: issued.expiresAt,
+            launchMode: 'PTY_CLI',
+            attach: true,
+          };
+        } catch (err) {
+          logger.error({ event: 'pty_token_issue_failed', sessionId: args.sessionId, err }, 'pty token issue failed');
+          throw new GraphQLError('internal error');
+        }
       }
       try {
         const scopeGate = await resolveSessionScopeForPty({
@@ -981,6 +1186,7 @@ export const sessionResolvers = {
           controllerId: String(raw.controllerId),
           cwd,
           ptyId: allocatePtyId(String(raw._id)),
+          launchMode: 'SHELL',
           ...(scopeGate.resourceScopeId ? { resourceScopeId: scopeGate.resourceScopeId } : {}),
         });
         return {
@@ -991,10 +1197,45 @@ export const sessionResolvers = {
           controllerId: String(raw.controllerId),
           cwd,
           expiresAt: issued.expiresAt,
+          launchMode: 'SHELL',
+          attach: false,
         };
       } catch (err) {
         logger.error({ event: 'pty_token_issue_failed', sessionId: args.sessionId, err }, 'pty token issue failed');
         throw new GraphQLError('internal error');
+      }
+    },
+    beginSessionTerminalTakeover: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) throw new GraphQLError('Not authenticated');
+      try {
+        return await terminalTakeoverService.begin(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        const message = (err as Error).message;
+        if (message === 'Session not found' || SESSION_WRITE_ERROR_WHITELIST.has(message) || message === 'global workspace is read-only') {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        logger.error({ event: 'takeover_begin_failed', sessionId: args.sessionId, err }, 'takeover begin failed');
+        throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+      }
+    },
+    endSessionTerminalTakeover: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) throw new GraphQLError('Not authenticated');
+      try {
+        return await terminalTakeoverService.end(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        const message = (err as Error).message;
+        if (message === 'Session not found' || SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
       }
     },
     submitSessionReview: async (
@@ -1148,7 +1389,16 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.setMode(args.sessionId, context.currentUser.id, args.modeId);
+      try {
+        return await sessionService.setMode(args.sessionId, context.currentUser.id, args.modeId);
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        const message = (err as Error).message;
+        if (SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
     },
     setSessionModel: async (
       _parent: unknown,
@@ -1158,7 +1408,16 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.setModel(args.sessionId, context.currentUser.id, args.modelId);
+      try {
+        return await sessionService.setModel(args.sessionId, context.currentUser.id, args.modelId);
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        const message = (err as Error).message;
+        if (SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
     },
     setSessionConfigOption: async (
       _parent: unknown,
@@ -1168,7 +1427,16 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.setConfigOption(args.sessionId, context.currentUser.id, args.configId, args.value);
+      try {
+        return await sessionService.setConfigOption(args.sessionId, context.currentUser.id, args.configId, args.value);
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        const message = (err as Error).message;
+        if (SESSION_WRITE_ERROR_WHITELIST.has(message)) {
+          throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        throw err;
+      }
     },
     importHistorySessions: async (
       _parent: unknown,
@@ -1325,7 +1593,7 @@ export const sessionResolvers = {
       return runQueueMutation(args.sessionId, async () => {
         // 显式入口同样先校验归属与可写（与队列写照拒口径一致）
         await sessionQueueService.assertOwnedSession(args.sessionId, context.currentUser!.id);
-        await sessionService.assertSessionWritable(args.sessionId, context.currentUser!.id);
+        await assertSessionChatWritable(args.sessionId, context.currentUser!.id);
         return sessionQueueDispatcher.tryDispatch(args.sessionId, 'explicit');
       });
     },
@@ -1422,6 +1690,41 @@ export const sessionResolvers = {
         });
       } catch (err) {
         throw mapGitChangesError(err);
+      }
+    },
+    createSessionFromIssue: async (
+      _parent: unknown,
+      args: { input: CreateSessionFromIssueInput },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await githubIssueSessionService.createSessionFromIssue(
+          context.currentUser.id,
+          args.input,
+        );
+      } catch (err) {
+        throw mapTrackerError(err, 'createSessionFromIssue');
+      }
+    },
+    dispatchPrFeedbackToSession: async (
+      _parent: unknown,
+      args: { sessionId: string; input: DispatchPrFeedbackInput },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await prFeedbackDispatchService.dispatchPrFeedbackToSession(
+          context.currentUser.id,
+          args.sessionId,
+          args.input,
+        );
+      } catch (err) {
+        throw mapTrackerError(err, 'dispatchPrFeedbackToSession');
       }
     },
   },

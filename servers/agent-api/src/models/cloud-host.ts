@@ -99,6 +99,11 @@ const cloudHostSchema = new mongoose.Schema(
     stoppedAt: { type: Date, default: null },
     failureReason: { type: String, default: null },
     deletedAt: { type: Date, default: null },
+    // 常驻项目 Bot 休眠唤醒内部生命周期字段（Issue #889；存量 everReady 读侧按 readyAt != null 归一）
+    everReady: { type: Boolean, default: false },
+    wakeCount: { type: Number, default: 0 },
+    wakeStartedAt: { type: Date, default: null },
+    wakeStorageFrom: { type: String, enum: ['IDLE', 'ARCHIVED', null], default: null },
     // 创建时规格快照（零迁移，可缺省）：旧数据全 null = 旧版云容器（分钟计费）。
     // 规格修改/删除只影响后续创建；展示与计费均以本快照为准，不回查规格表。
     specId: { type: String, default: null },
@@ -133,3 +138,9 @@ applyWorkspaceScope(cloudHostSchema, { workspaceField: 'resourceWorkspaceId' });
 
 export const CloudHost = mongoose.model('CloudHost', cloudHostSchema);
 export type ICloudHost = mongoose.InferSchemaType<typeof cloudHostSchema>;
+
+/** 存量缺失 everReady 的读侧归一：历史行只要 readyAt 非空即视为曾经就绪过。 */
+export function normalizeCloudHostEverReady(host: { everReady?: boolean | null; readyAt?: Date | string | null }): boolean {
+  if (typeof host.everReady === 'boolean') return host.everReady;
+  return host.readyAt != null;
+}

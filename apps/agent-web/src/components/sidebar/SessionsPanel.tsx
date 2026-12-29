@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
 import { NavLink } from 'react-router-dom';
-import { ShieldAlert } from 'lucide-react';
+import { Bot as BotIcon, ShieldAlert } from 'lucide-react';
 import type {
   HomeOverviewControllerData,
   SessionData,
   TodoItemData,
 } from '@/graphql/types';
-import { sessionStatusVisual } from '@/lib/status-matrix';
+import { sessionListVisual } from '@/lib/status-matrix';
 import { getStatusDotColor } from '../session/status-colors';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
 import { formatRelativeTime } from '@/lib/format';
@@ -22,6 +22,9 @@ export interface SessionsPanelProps {
   todos?: TodoItemData[];
   /** 移动端布局（仅移动端展示置顶审批横幅） */
   mobile?: boolean;
+  /** `/sessions?workingDirectoryId=` 生效时的目录名筛选标签 */
+  workingDirectoryFilterLabel?: string | null;
+  onClearWorkingDirectoryFilter?: () => void;
 }
 
 /** 将 ISO 时间戳格式化为侧边栏紧凑相对时间（单一来源：lib/format） */
@@ -48,9 +51,12 @@ export function SessionListEntry({
   mobile?: boolean;
 }) {
   const wsName = resolveWorkingDirectoryName(session);
+  const isHostedBot =
+    Boolean(session.botId) &&
+    (session.runtimeKind === 'HOSTED_TOOL_LOOP' || !session.controllerId);
   const displayTitle = session.title || '未命名会话';
   const relativeTime = relativeTimeOf(session.updatedAt || session.createdAt);
-  const statusVisual = sessionStatusVisual(session.status);
+  const statusVisual = sessionListVisual(session.status, session.cliAttentionActive);
 
   return (
     <li>
@@ -65,9 +71,19 @@ export function SessionListEntry({
           }`
         }
       >
-        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${session.cliAttentionActive ? 'bg-warning' : getStatusDotColor(session.status)}`} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
+            {session.botId && (
+              <span
+                data-testid="session-bot-badge"
+                title="Bot 会话"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info/25 bg-info/12 px-1.5 py-0.5 text-xs font-medium text-info-text"
+              >
+                <BotIcon className="size-3" aria-hidden="true" />
+                Bot
+              </span>
+            )}
             <span className="min-w-0 flex-1 truncate text-sm leading-snug">{displayTitle}</span>
             {pendingApproval && (
               <span
@@ -77,10 +93,18 @@ export function SessionListEntry({
                 待介入
               </span>
             )}
+            {session.cliAttentionActive && !mobile && (
+              <span
+                data-testid="session-attention-badge"
+                className="shrink-0 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning-text"
+              >
+                需要关注
+              </span>
+            )}
             {mobile && statusVisual.label && (
               <span
                 data-testid="session-card-status-badge"
-                data-status={session.status}
+                data-status={session.cliAttentionActive ? 'needs_attention' : session.status}
                 className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${statusVisual.badge}`}
               >
                 {statusVisual.label}
@@ -92,20 +116,38 @@ export function SessionListEntry({
               </span>
             )}
           </div>
+          {session.cliAttentionActive && session.cliAttentionMessage && (
+            <div
+              data-testid="session-attention-summary"
+              title={session.cliAttentionMessage}
+              className="mt-0.5 truncate text-xs text-warning-text"
+            >
+              {session.cliAttentionMessage}
+            </div>
+          )}
           <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-              {controllerLabel && (
-                <>
-                  <span>{controllerLabel}</span>
-                  <span> · </span>
-                </>
-              )}
-              {wsName ? (
-                <span>{wsName}</span>
-              ) : (
-                <span className="font-sans text-muted-foreground/60">未知工作目录</span>
-              )}
-            </span>
+            {isHostedBot ? (
+              <span
+                data-testid="session-hosted-bot-label"
+                className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+              >
+                服务端托管
+              </span>
+            ) : (
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                {controllerLabel && (
+                  <>
+                    <span>{controllerLabel}</span>
+                    <span> · </span>
+                  </>
+                )}
+                {wsName ? (
+                  <span>{wsName}</span>
+                ) : (
+                  <span className="font-sans text-muted-foreground/60">未知工作目录</span>
+                )}
+              </span>
+            )}
             {mobile && relativeTime && (
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {relativeTime}
@@ -149,6 +191,8 @@ export default function SessionsPanel({
   resolveWorkingDirectoryName,
   todos = [],
   mobile = false,
+  workingDirectoryFilterLabel = null,
+  onClearWorkingDirectoryFilter,
 }: SessionsPanelProps) {
   const sortedSessions = useMemo(
     () => sortByUpdatedAtDesc(sessions.map((session) => ({ ...session, updatedAt: session.updatedAt ?? '' }))),
@@ -174,6 +218,24 @@ export default function SessionsPanel({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {workingDirectoryFilterLabel && onClearWorkingDirectoryFilter && (
+          <div
+            data-testid="working-directory-filter-chip"
+            className="mb-2 flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-1.5 text-xs"
+          >
+            <span className="min-w-0 flex-1 break-all text-foreground">
+              工作目录：<span className="font-medium">{workingDirectoryFilterLabel}</span>
+            </span>
+            <button
+              type="button"
+              data-testid="working-directory-filter-clear"
+              onClick={onClearWorkingDirectoryFilter}
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              清除
+            </button>
+          </div>
+        )}
         {mobile && pendingApprovalCount > 0 && (
           <MobilePendingApprovalsBanner count={pendingApprovalCount} />
         )}

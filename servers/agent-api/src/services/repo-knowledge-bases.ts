@@ -39,7 +39,7 @@ export const REPO_KB_CACHE_KEY_PREFIX = 'repo-knowledge-bases:wd:';
 /** @deprecated 兼容窗口旧键前缀：只读回退 */
 export const REPO_KB_LEGACY_CACHE_KEY_PREFIX = 'repo-knowledge-bases:ws:';
 
-export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
+export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT' | 'ZAG_BOTS';
 export type RepoKnowledgeBaseNodeKind = 'FOLDER' | 'DOCUMENT';
 
 export interface RepoKnowledgeBaseHost {
@@ -223,14 +223,16 @@ const SOURCE_BY_RAW: Record<string, RepoKnowledgeBaseSource> = {
   zag: 'ZAG',
   docs: 'DOCS',
   'docs-root': 'DOCS_ROOT',
+  'zag-bots': 'ZAG_BOTS',
 };
-const RAW_BY_SOURCE: Record<RepoKnowledgeBaseSource, 'zag' | 'docs' | 'docs-root'> = {
+const RAW_BY_SOURCE: Record<RepoKnowledgeBaseSource, 'zag' | 'docs' | 'docs-root' | 'zag-bots'> = {
   ZAG: 'zag',
   DOCS: 'docs',
   DOCS_ROOT: 'docs-root',
+  ZAG_BOTS: 'zag-bots',
 };
-/** 来源声明序（zag → docs → docs-root，D6/D7） */
-const SOURCE_ORDER: RepoKnowledgeBaseSource[] = ['ZAG', 'DOCS', 'DOCS_ROOT'];
+/** 来源声明序（zag → docs → docs-root → zag-bots，D6/D7/D11） */
+const SOURCE_ORDER: RepoKnowledgeBaseSource[] = ['ZAG', 'DOCS', 'DOCS_ROOT', 'ZAG_BOTS'];
 
 const DOC_TITLE_MAX = 200;
 const DOC_TAGS_MAX = 16;

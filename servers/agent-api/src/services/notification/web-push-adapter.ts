@@ -48,20 +48,47 @@ function ttlSeconds(event: NotificationEventEnvelope, now: Date): number {
 }
 
 function buildPayload(event: NotificationEventEnvelope): string {
-  const payload = {
+  const needsYouKey = event.data.needsYouKey ?? null;
+  const frontendBase = config.frontendUrl.replace(/\/+$/, '');
+  const url = needsYouKey
+    ? `${frontendBase}/needs-you?focus=${encodeURIComponent(needsYouKey)}${
+        event.workspaceId ? `&workspaceId=${encodeURIComponent(event.workspaceId)}` : ''
+      }`
+    : event.deepLink;
+  const basePayload = {
     eventId: event.eventId,
     category: event.category,
     title: event.title,
-    body: event.summary,
-    url: event.deepLink,
+    url,
     todoId: event.data.todoId ?? null,
     reviewId: event.data.reviewId ?? null,
+    needsYouKey,
+    workspaceId: event.workspaceId ?? null,
   };
-  let serialized = JSON.stringify(payload);
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_PUSH_PAYLOAD_BYTES) {
-    serialized = JSON.stringify({ ...payload, body: event.summary.slice(0, 500) });
+  const serialize = (body: string): string => JSON.stringify({ ...basePayload, body });
+  const summary = event.summary ?? '';
+  let serialized = serialize(summary);
+  if (Buffer.byteLength(serialized, 'utf8') <= MAX_PUSH_PAYLOAD_BYTES) return serialized;
+
+  // 超过 4KB 仅截断 body，完整保留 url/needsYouKey/workspaceId 与既有字段
+  let candidate = summary.slice(0, 500);
+  serialized = serialize(candidate);
+  if (Buffer.byteLength(serialized, 'utf8') <= MAX_PUSH_PAYLOAD_BYTES) return serialized;
+
+  let low = 0;
+  let high = candidate.length;
+  let best = serialize('');
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const attempt = serialize(candidate.slice(0, mid));
+    if (Buffer.byteLength(attempt, 'utf8') <= MAX_PUSH_PAYLOAD_BYTES) {
+      best = attempt;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
   }
-  return serialized;
+  return best;
 }
 
 /**

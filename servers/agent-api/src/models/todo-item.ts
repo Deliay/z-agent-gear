@@ -6,7 +6,7 @@ const { Schema } = mongoose;
 const todoItemSchema = new Schema({
   userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
-  type: { type: String, enum: ['permission_request', 'elicitation_request', 'harness_login_request', 'workflow_intervention'], required: true },
+  type: { type: String, enum: ['permission_request', 'elicitation_request', 'harness_login_request', 'workflow_intervention', 'cli_attention_request'], required: true },
   priority: { type: String, enum: ['immediate', 'urgent', 'medium', 'low'], required: true },
   title: { type: String, required: true },
   description: { type: String },
@@ -49,6 +49,11 @@ const todoItemSchema = new Schema({
     userCode: String,
     expiresAt: Date,
   },
+  cliAttentionData: {
+    sessionId: Schema.Types.ObjectId,
+    attentionSeq: Number,
+    message: String,
+  },
   expiresAt: { type: Date },
   // 问询终态：null = 仍待处理；expired = 超时未响应；failed = 链路不支持
   resolution: { type: String, enum: ['accepted', 'declined', 'cancelled', 'expired', 'failed'] },
@@ -62,6 +67,15 @@ todoItemSchema.index({ 'elicitationData.requestId': 1 });
 // harness 登录引导终态收敛/幂等 upsert 按 requestId 定位（迁移 009 显式创建）
 todoItemSchema.index({ 'harnessLoginData.requestId': 1 });
 todoItemSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+todoItemSchema.index(
+  { userId: 1, type: 1, 'cliAttentionData.sessionId': 1, 'cliAttentionData.attentionSeq': 1 },
+  {
+    unique: true,
+    name: 'uniq_todo_cli_attention',
+    partialFilterExpression: { type: 'cli_attention_request' },
+  },
+);
+todoItemSchema.index({ 'cliAttentionData.sessionId': 1 }, { name: 'todo_cli_attention_session' });
 
 applyTenantScope(todoItemSchema);
 

@@ -34,6 +34,10 @@ import { ensureKnowledgeBaseToolsServer } from './knowledge-base-tools.js';
 import { ensureGatewayToolsServer } from './gateway-tools.js';
 import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
+import { normalizeSessionRuntimeKind } from '../models/session.js';
+import { resolveBotControllerMcpServerIds } from './bot/bot-platform-mcp.js';
+import { isBotSessionOwnedBy, runWithSessionStoreContext } from './bot/session-store-context.js';
+import { hostedRunner } from './bot/hosted-runner.js';
 import { sessionReviewService } from './session-review-service.js';
 import { assertHarnessKey } from './workload-visibility.js';
 import { KeyedMutex } from './keyed-mutex.js';
@@ -46,6 +50,11 @@ import {
 import { actorFilter, assertWorkspaceWritable, getWorkspaceContext } from './workspace-context.js';
 import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
+import { renderPtyCliArgv } from './command-template.js';
+import { getHarnessRuntimeDefinition, listHarnessRuntimeDefinitions } from './harness-runtime.js';
+import { harnessSpecsSyncService } from './harness-specs-sync.js';
+import { assertSessionCommandAdmitted, type SessionCommandFence, type SessionCommandFenceDecision } from './workflow/session-command-fence.js';
+import { cancelSessionIdleWaiters } from './session-idle-waiter.js';
 import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
@@ -154,6 +163,8 @@ export interface SessionStatusEvent {
   error?: string;
   /** 受控关闭原因透传（如 resource_scope_release）；旧信封缺失 */
   reason?: string;
+  /** 运行形态透传（PTY_CLI 状态边沿）；旧信封缺失 */
+  protocolMode?: string;
 }
 
 export type { PromptPartInput, MessageAttachmentInput } from './prompt-content.js';
@@ -230,7 +241,7 @@ export type SessionReadOnlyReason =
 interface WritableSessionContext {
   /** 当前会话 id（用于校验成员行 `sessionId` 是否指向「当前会话」，而非同成员的旧会话） */
   sessionId?: unknown;
-  controllerId: unknown;
+  controllerId?: unknown;
   workingDirectoryId?: unknown;
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
@@ -249,6 +260,34 @@ export interface WorkspaceMatchTarget {
   name?: unknown;
 }
 
+export interface SessionCommandFenceResult {
+  success: boolean;
+  status: string;
+  error?: string;
+  fenced?: boolean;
+}
+
+/** 显式会话命令围栏拒绝错误（内部错误类，不暴露 GraphQL 新错误码） */
+export class SessionCommandFencedError extends Error {
+  readonly reason: string;
+  readonly fenceMode: string;
+
+  constructor(reason: string, fenceMode: string, message = 'session is ended') {
+    super(message);
+    this.name = 'SessionCommandFencedError';
+    this.reason = reason;
+    this.fenceMode = fenceMode;
+  }
+}
+
+const CONTROLLED_STOP_CLOSE_REASONS = new Set([
+  'workflow_node_restart',
+  'workflow_node_done',
+  'workflow_node_rework',
+  'workflow_node_resume',
+  'workflow_transition_rolled_back',
+]);
+
 export class SessionService {
   /** 会话进入 ended 时的回调（由工作流 Orchestrator 注册用于兜底检查，避免循环依赖） */
   private sessionEndedCallback?: (sessionId: string) => void | Promise<void>;
@@ -261,8 +300,8 @@ export class SessionService {
    * 多监听者集合：中断自动重试的空闲等待器按会话订阅，注册即返回注销函数。
    */
   private sessionStatusListeners = new Set<(event: SessionStatusEvent) => void | Promise<void>>();
-  /** resume 按 sessionId 串行（进程内 KeyedMutex；单实例部署约束同 `keyed-mutex.ts`） */
-  private readonly resumeMutex = new KeyedMutex();
+  /** 会话命令按 sessionId 串行（close/resume/addMessage/closeByResourceScope 共用；单实例部署约束） */
+  private readonly sessionCommandMutex = new KeyedMutex();
   /**
    * resume 在途门槛（sessionId → 失效时间戳）。
    *
@@ -431,6 +470,18 @@ export class SessionService {
     if (options.status) {
       filter.status = options.status;
     }
+    // 常驻 Bot 会话个人归属隔离（覆盖 HOSTED_TOOL_LOOP、PROJECT、WORKSPACE+CONTROLLER）：
+    // 并入 filter.$and，避免与游标分页或 workspace-scope 插件的顶层 $or 冲突。
+    filter.$and = [
+      ...((filter.$and as unknown[]) ?? []),
+      {
+        $or: [
+          { botId: null },
+          { botId: { $exists: false } },
+          { userId },
+        ],
+      },
+    ];
     // 稳定分页：createdAt 倒序 + _id 倒序；cursor = base64(createdAtISO|id)
     const cursor = options.cursor ? decodeSessionCursor(options.cursor) : null;
     if (cursor) {
@@ -448,6 +499,7 @@ export class SessionService {
   async findById(id: string, userId: string): Promise<Record<string, unknown> | null> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) return null;
+    if (!isBotSessionOwnedBy(session, userId)) return null;
     return this.mapSession(session);
   }
 
@@ -459,7 +511,7 @@ export class SessionService {
    */
   async setArchived(userId: string, id: string, archived: boolean): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new Error('Session not found');
     }
     if (session.workflowInstanceId != null) {
@@ -468,11 +520,20 @@ export class SessionService {
     if (session.workgroupInstanceId != null) {
       throw new Error('ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED');
     }
-    await Session.updateOne(
-      { _id: id, ...actorFilter(userId) },
-      { $set: { archivedAt: archived ? new Date() : null } },
-    );
-    if (archived) this.pruneSessionCheckpoints(session, 50);
+    const updateFn = async () => {
+      await Session.updateOne(
+        { _id: id, ...actorFilter(userId) },
+        { $set: { archivedAt: archived ? new Date() : null } },
+      );
+    };
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' && session.workspaceId) {
+      await runWithSessionStoreContext(String(session.workspaceId), updateFn);
+    } else {
+      await updateFn();
+    }
+    if (archived && normalizeSessionRuntimeKind(session.runtimeKind) !== 'HOSTED_TOOL_LOOP') {
+      this.pruneSessionCheckpoints(session, 50);
+    }
     return true;
   }
 
@@ -485,8 +546,33 @@ export class SessionService {
    */
   async assertSessionWritable(sessionId: string, userId: string): Promise<void> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) throw new Error('Session not found');
+    if (!session || !isBotSessionOwnedBy(session, userId)) throw new Error('Session not found');
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      if (session.status === 'ended') throw new Error('session is ended');
+      return;
+    }
     await this.assertControllerWritable(session, userId);
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new Error('session takeover is active');
+    }
+  }
+
+  /** Chat/队列/回滚/模式模型等写路径专用守卫（PTY_CLI 与接管中会话拒绝）。 */
+  async assertSessionChatWritable(sessionId: string, userId: string): Promise<void> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session || !isBotSessionOwnedBy(session, userId)) throw new Error('Session not found');
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      if (session.status === 'ended') throw new Error('session is ended');
+      return;
+    }
+    if (session.status === 'ended') throw new Error('session is ended');
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new Error('terminal cli session does not support chat input');
+    }
+    await this.assertControllerWritable(session, userId);
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new Error('session takeover is active');
+    }
   }
 
   /** 写路径统一判定入口（保留函数名兼容调用点）：任一场景缺失即统一拒绝文案 `session is ended` */
@@ -507,6 +593,9 @@ export class SessionService {
     session: Record<string, unknown>,
     userId: string,
   ): Promise<SessionReadOnlyReason | null> {
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      return null;
+    }
     return this.resolveReadOnlyReason(
       {
         sessionId: session._id ?? session.id,
@@ -657,6 +746,8 @@ export class SessionService {
     modelId?: string;
     /** 可选系统提示词（纯文本，trim 后 ≤32,000，空串视为未填；能力门控在 controller） */
     systemPrompt?: string;
+    /** 可选预设标题（自动化 SESSION 目标等内部链路；trim 后 1..200 截断落库） */
+    title?: string;
     /**
      * Worktree 提交人：`undefined` = 按会话创建者实时解析；显式 `null` = 不下发（bot）；
      * 工作流节点场景由调用方显式传入实例快照（复用同一身份）。
@@ -676,6 +767,14 @@ export class SessionService {
       handoffPack: string;
       /** 非 Worktree 源的工作目录覆盖（仅 existingWorktreePath/enableWorktree 均空时生效） */
       cwd?: string;
+    };
+    /** 常驻控制器 Bot 内部参数（GraphQL 不暴露） */
+    bot?: {
+      botId: string;
+      botContext: string;
+      acpStartRequestId: string;
+      enabledToolGroups: string[];
+      title?: string;
     };
   }): Promise<Record<string, unknown>> {
     assertWorkspaceWritable(getWorkspaceContext());
@@ -774,47 +873,56 @@ export class SessionService {
     // 不参与「用户所选 MCP 有效性」前置校验（平台 id 由装配点保证存在且启用）。
     const userSelectedMcpIds = mcpServerIds ?? [];
 
-    // 云会话自动装配云容器平台 MCP 工具（workload_list/workload_install）；非云会话不装配。
-    if (controller.type === 'cloud') {
-      const cloudToolsId = await ensureCloudHostToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), cloudToolsId]));
-    }
+    // 平台内置服务装配：控制器 Bot 按 enabledToolGroups 精确映射；非 Bot 会话保持既有全量自动注入零回归
+    if (input.bot) {
+      const botPlatformIds = await resolveBotControllerMcpServerIds(
+        userId,
+        input.bot.enabledToolGroups,
+      );
+      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), ...botPlatformIds]));
+    } else {
+      // 云会话自动装配云容器平台 MCP 工具（workload_list/workload_install）；非云会话不装配。
+      if (controller.type === 'cloud') {
+        const cloudToolsId = await ensureCloudHostToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), cloudToolsId]));
+      }
 
-    // 会话预览平台 MCP 工具（agent-session-preview-tools.review）：全部类型会话
-    // （普通/云/工作流节点会话）公共路径装配并去重（裁决 5 / D7）。
-    {
-      const previewToolsId = await ensureSessionPreviewToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), previewToolsId]));
-    }
+      // 会话预览平台 MCP 工具（agent-session-preview-tools.review）：全部类型会话
+      // （普通/云/工作流节点会话）公共路径装配并去重（裁决 5 / D7）。
+      {
+        const previewToolsId = await ensureSessionPreviewToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), previewToolsId]));
+      }
 
-    // Valut 名单工具（agent-valut-tools）：全部类型会话公共路径装配并去重（D5）。
-    {
-      const valutToolsId = await ensureValutToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), valutToolsId]));
-    }
+      // Valut 名单工具（agent-valut-tools）：全部类型会话公共路径装配并去重（D5）。
+      {
+        const valutToolsId = await ensureValutToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), valutToolsId]));
+      }
 
-    // 自定义工具动态目录（agent-custom-tools）：全部类型会话公共路径装配并去重（D5）。
-    {
-      const customToolsId = await ensureCustomToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), customToolsId]));
-    }
+      // 自定义工具动态目录（agent-custom-tools）：全部类型会话公共路径装配并去重（D5）。
+      {
+        const customToolsId = await ensureCustomToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), customToolsId]));
+      }
 
-    // 知识库工具集（agent-knowledge-base-tools）：全部类型会话公共路径装配并去重（#495）。
-    {
-      const knowledgeBaseToolsId = await ensureKnowledgeBaseToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), knowledgeBaseToolsId]));
-    }
+      // 知识库工具集（agent-knowledge-base-tools）：全部类型会话公共路径装配并去重（#495）。
+      {
+        const knowledgeBaseToolsId = await ensureKnowledgeBaseToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), knowledgeBaseToolsId]));
+      }
 
-    // 网关工具集（agent-gateway-tools）：全部类型会话公共路径装配并去重（#565）。
-    {
-      const gatewayToolsId = await ensureGatewayToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
-    }
+      // 网关工具集（agent-gateway-tools）：全部类型会话公共路径装配并去重（#565）。
+      {
+        const gatewayToolsId = await ensureGatewayToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
+      }
 
-    // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
-    {
-      const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
-      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
+      // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
+      {
+        const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
+        mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
+      }
     }
 
     const workingDirectoryId = input.workingDirectoryId ?? input.workspaceId;
@@ -914,6 +1022,31 @@ export class SessionService {
       cwd = input.handoff.cwd;
     }
 
+    // 原生 TUI 双轨（Issue #893）：按租户可见性解析 Harness 定义并裁决运行形态。
+    const harnessDefinition = await getHarnessRuntimeDefinition(
+      input.acpServerType,
+      targetTenantId ?? null,
+    );
+    if (!harnessDefinition) {
+      throw new Error(`unsupported harness type: ${input.acpServerType}`);
+    }
+    const protocolMode: 'ACP' | 'PTY_CLI' = harnessDefinition.protocolMode;
+    let cliStartPlan: { command: string[]; hookEnvName: string | null } | null = null;
+    if (protocolMode === 'PTY_CLI') {
+      if (controller.ptyAvailable !== true) {
+        throw new Error('pty is not available on controller');
+      }
+      const features = ((controller as { ptyFeatures?: { ptyCliHook?: unknown } }).ptyFeatures ?? {});
+      if (features.ptyCliHook !== true) {
+        throw new Error('pty cli hook is not supported by controller');
+      }
+      if (!Array.isArray(harnessDefinition.ptyCliCommand) || harnessDefinition.ptyCliCommand.length === 0) {
+        throw new Error('pty cli command is required');
+      }
+      const command = renderPtyCliArgv(harnessDefinition.ptyCliCommand, { cwd });
+      cliStartPlan = { command, hookEnvName: harnessDefinition.hookEnvName };
+    }
+
     // Validate selected MCP servers up front so an invalid selection fails the
     // mutation instead of silently creating a session without MCP.
     if (userSelectedMcpIds.length > 0) {
@@ -972,7 +1105,9 @@ export class SessionService {
       controllerId: input.controllerId,
       controllerName: controller.name,
       acpServerType: input.acpServerType as 'opencode',
-      status: 'creating',
+      status: protocolMode === 'PTY_CLI' ? 'connecting' : 'creating',
+      protocolMode,
+      ...(protocolMode === 'PTY_CLI' ? { activePtyId: null } : {}),
       cwd,
       worktreePath,
       worktreeBranch,
@@ -981,7 +1116,9 @@ export class SessionService {
             title: input.handoff.title.slice(0, SESSION_TITLE_MAX_LENGTH),
             handedOffFromSessionId: input.handoff.handedOffFromSessionId,
           }
-        : {}),
+        : input.title && input.title.trim()
+          ? { title: input.title.trim().slice(0, SESSION_TITLE_MAX_LENGTH) }
+          : {}),
       // 工作目录归属（canonical + 旧字段双写）
       ...workingDirectoryFieldWriteSet(workingDirectoryId, 'controllerWorkspaceId'),
       // 租户工作区/租户归属显式落库（后台链路无 ALS 上下文时由控制器继承，见上）
@@ -992,7 +1129,17 @@ export class SessionService {
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
       ...(input.resourceScopeId ? { resourceScopeId: input.resourceScopeId } : {}),
-      ...(systemPrompt ? { systemPrompt } : {}),
+      ...(input.bot
+        ? {
+            botId: input.bot.botId,
+            runtimeKind: 'ACP_CONTROLLER',
+            ...(input.bot.title ? { title: input.bot.title.slice(0, SESSION_TITLE_MAX_LENGTH) } : {}),
+            // 快照保存 botContext（≤32,000），但不经外部 normalizeSystemPrompt 拒收，也不重复下发到 acp:start.systemPrompt
+            systemPrompt: input.bot.botContext.slice(0, 32_000),
+          }
+        : systemPrompt
+          ? { systemPrompt }
+          : {}),
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
@@ -1021,7 +1168,7 @@ export class SessionService {
     // Create MCP endpoint when either personal MCP servers or custom MCP servers were
     // selected (D2：custom-only 会话同样要拿到代理地址；触发条件两份选择正交可叠加)
     let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
-    if ((mcpServerIds && mcpServerIds.length > 0) || customMcpServers.length > 0) {
+    if (protocolMode !== 'PTY_CLI' && ((mcpServerIds && mcpServerIds.length > 0) || customMcpServers.length > 0)) {
       try {
         mcpEndpoint = await mcpEndpointService.createEndpoint(
           session._id.toString(),
@@ -1050,7 +1197,7 @@ export class SessionService {
 
     // providers/* 注入载荷（平台开关 ∧ 装配成功才 enabled；失败回退 file-sync，不阻断建会话）
     let providersSync: { enabled: boolean; spec?: unknown } | undefined;
-    if (config.providersSyncEnabled) {
+    if (protocolMode !== 'PTY_CLI' && config.providersSyncEnabled) {
       try {
         const spec = await gatewayProviderAssemblyService.buildSpec({
           sessionId: session._id.toString(),
@@ -1082,33 +1229,55 @@ export class SessionService {
     // 原子性：publish 失败（Redis 抖动）必须回收刚签发的 MCP endpoint 并删除刚建会话，
     // 否则留下 status=creating 的脏会话（create 与 handoff 同一链路统一处理）。
     try {
-      await publish('session:command', {
-        type: 'acp:start',
-        ...(input.handoff ? { requestId: input.handoff.acpStartRequestId } : {}),
-        sessionId: session._id.toString(),
-        controllerId: input.controllerId,
-        serverType: input.acpServerType,
-        cwd,
-        mcpEndpoint,
-        ...(scopeDispatch.resourceScopeId
-          ? { resourceScopeId: scopeDispatch.resourceScopeId }
-          : {}),
-        ...(providersSync ? { providersSync } : {}),
-        ...(input.modeId ? { modeId: input.modeId } : {}),
-        ...(input.modelId ? { modelId: input.modelId } : {}),
-        ...(input.additionalDirectories && input.additionalDirectories.length > 0
-          ? { additionalDirectories: input.additionalDirectories }
-          : {}),
-        ...(input.handoff ? { context: { handoffPack: input.handoff.handoffPack } } : {}),
-        ...(systemPrompt
-          ? {
-              systemPrompt: {
-                mode: 'append' as const,
-                content: [{ type: 'text' as const, text: systemPrompt }],
-              },
-            }
-          : {}),
-      });
+      const acpStartRequestId = input.handoff?.acpStartRequestId ?? input.bot?.acpStartRequestId;
+      const acpContext: Record<string, string> = {};
+      if (input.handoff?.handoffPack) acpContext.handoffPack = input.handoff.handoffPack;
+      if (input.bot?.botContext) acpContext.botContext = input.bot.botContext;
+      if (protocolMode === 'PTY_CLI' && cliStartPlan) {
+        await publish('session:command', {
+          type: 'cli:start',
+          requestId: `cli_start_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          sessionId: session._id.toString(),
+          controllerId: input.controllerId,
+          cwd,
+          command: cliStartPlan.command,
+          hookEnvName: cliStartPlan.hookEnvName,
+          cols: 120,
+          rows: 30,
+          ...(scopeDispatch.resourceScopeId
+            ? { resourceScopeId: scopeDispatch.resourceScopeId }
+            : {}),
+        });
+      } else {
+        await publish('session:command', {
+          type: 'acp:start',
+          ...(acpStartRequestId ? { requestId: acpStartRequestId } : {}),
+          sessionId: session._id.toString(),
+          controllerId: input.controllerId,
+          serverType: input.acpServerType,
+          cwd,
+          mcpEndpoint,
+          ...(scopeDispatch.resourceScopeId
+            ? { resourceScopeId: scopeDispatch.resourceScopeId }
+            : {}),
+          ...(providersSync ? { providersSync } : {}),
+          ...(input.modeId ? { modeId: input.modeId } : {}),
+          ...(input.modelId ? { modelId: input.modelId } : {}),
+          ...(input.additionalDirectories && input.additionalDirectories.length > 0
+            ? { additionalDirectories: input.additionalDirectories }
+            : {}),
+          ...(Object.keys(acpContext).length > 0 ? { context: acpContext } : {}),
+          // 单通道：Bot 的 botContext 仅经 context.botContext 下发，不重复塞入 systemPrompt
+          ...(systemPrompt && !input.bot
+            ? {
+                systemPrompt: {
+                  mode: 'append' as const,
+                  content: [{ type: 'text' as const, text: systemPrompt }],
+                },
+              }
+            : {}),
+        });
+      }
     } catch (err) {
       await mcpEndpointService.revokeEndpoint(session._id.toString()).catch(() => {});
       try {
@@ -1123,6 +1292,34 @@ export class SessionService {
   }
 
   /**
+   * 创建托管工作区 Bot 会话（无控制器依赖，在 SessionStoreContext 窄系统边界内落库）。
+   */
+  async createHosted(params: {
+    userId: string;
+    tenantId: string;
+    workspaceId: string;
+    botId: string;
+    title?: string;
+  }): Promise<Record<string, unknown>> {
+    const doc = await runWithSessionStoreContext(params.workspaceId, async () => {
+      return await Session.create({
+        userId: params.userId,
+        tenantId: params.tenantId,
+        workspaceId: params.workspaceId,
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        botId: params.botId,
+        controllerId: null,
+        controllerName: null,
+        acpServerType: null,
+        systemPrompt: null,
+        status: 'idling',
+        title: (params.title || 'New Bot Chat').slice(0, SESSION_TITLE_MAX_LENGTH),
+      });
+    });
+    return this.mapSession(doc.toObject() as unknown as Record<string, unknown>);
+  }
+
+  /**
    * 会话分叉（整会话）：归属/可写校验 → 能力门控（`session.fork`）→ 源 `externalSessionId` 可用 →
    * 新会话建档（`forkedFromSessionId`、继承 cwd/worktree/工作区/模式/模型、标题「分叉自 <源标题>」）→
    * 经 `session:command acp:fork` 由 controller-api 编排；失败由 controller-api 删档（无残留）。
@@ -1133,10 +1330,21 @@ export class SessionService {
       _id: sourceSessionId,
       ...actorFilter(userId),
     }).lean()) as Record<string, unknown> | null;
-    if (!source) {
+    if (!source || !isBotSessionOwnedBy(source, userId)) {
       throw new GraphQLError('Session not found');
     }
+    if (normalizeSessionRuntimeKind(source.runtimeKind as string | null) === 'HOSTED_TOOL_LOOP') {
+      throw new GraphQLError('FORK_SOURCE_UNAVAILABLE', {
+        extensions: { code: 'FORK_SOURCE_UNAVAILABLE' },
+      });
+    }
 
+    if (String((source as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new GraphQLError('terminal cli session does not support chat input');
+    }
+    if ((source as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new GraphQLError('session takeover is active');
+    }
     const readOnlyReason = await this.resolveSessionReadOnlyReason(source, userId);
     if (readOnlyReason) {
       throw new GraphQLError('session is ended');
@@ -1413,11 +1621,17 @@ export class SessionService {
     }
 
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) });
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new GraphQLError('Session not found');
     }
 
     session.title = title;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' && session.workspaceId) {
+      await runWithSessionStoreContext(String(session.workspaceId), async () => {
+        await session.save();
+      });
+      return { session: this.mapSession(session.toObject()), syncedToAgent: false };
+    }
     await session.save();
 
     let syncedToAgent = false;
@@ -1511,11 +1725,38 @@ export class SessionService {
   /** 云容器停止/终态：该主机下所有非 ENDED 会话批量结束（只读，消息保留）。 */
   async endByController(controllerId: string, userId: string): Promise<number> {
     const ending = await Session.find({ controllerId, ...actorFilter(userId), status: { $ne: 'ended' } })
-      .select({ _id: 1 })
+      .select({ _id: 1, terminalTakeoverActive: 1, terminalTakeoverPtyId: 1, protocolMode: 1, activePtyId: 1 })
       .lean();
+    const { terminalTakeoverService } = await import('./terminal-takeover.js');
+    for (const item of ending) {
+      const endedId = String((item as { _id?: unknown })._id ?? '');
+      if (!endedId) continue;
+      if ((item as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+        await terminalTakeoverService.releaseForControllerOffline(endedId).catch(() => undefined);
+      }
+      if ((item as { protocolMode?: unknown }).protocolMode === 'PTY_CLI') {
+        const activePtyId = (item as { activePtyId?: unknown }).activePtyId;
+        if (activePtyId) {
+          await publish('session:command', {
+            type: 'pty:close',
+            sessionId: endedId,
+            controllerId,
+            ptyId: String(activePtyId),
+            launchMode: 'PTY_CLI',
+            reason: 'controller_disconnected',
+          }).catch(() => undefined);
+        }
+        await publish('session:command', {
+          type: 'cli:stop',
+          sessionId: endedId,
+          ackRequired: false,
+          reason: 'controller_disconnected',
+        }).catch(() => undefined);
+      }
+    }
     const result = await Session.updateMany(
       { controllerId, ...actorFilter(userId), status: { $ne: 'ended' } },
-      { $set: { status: 'ended', endedAt: new Date() } },
+      { $set: { status: 'ended', endedAt: new Date(), activePtyId: null, terminalTakeoverActive: false, terminalTakeoverPtyId: null, terminalTakeoverStartedAt: null, terminalTakeoverLeaseExpiresAt: null, cliAttentionActive: false, cliAttentionMessage: null } },
     );
     for (const item of ending) {
       const endedId = String((item as { _id?: unknown })._id ?? '');
@@ -1558,7 +1799,14 @@ export class SessionService {
 
   async setMode(sessionId: string, userId: string, modeId: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new Error('terminal cli session does not support chat input');
+    }
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new Error('session takeover is active');
+    }
     if (session.status !== 'idling') return false;
 
     const redis = getRedisClient();
@@ -1574,7 +1822,14 @@ export class SessionService {
 
   async setModel(sessionId: string, userId: string, modelId: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new Error('terminal cli session does not support chat input');
+    }
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new Error('session takeover is active');
+    }
     if (session.status !== 'idling') return false;
 
     const redis = getRedisClient();
@@ -1590,7 +1845,14 @@ export class SessionService {
 
   async setConfigOption(sessionId: string, userId: string, configId: string, value: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') return false;
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new Error('terminal cli session does not support chat input');
+    }
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new Error('session takeover is active');
+    }
     if (session.status !== 'idling') return false;
     const configOptions = (session as Record<string, unknown>).configOptions as Array<Record<string, unknown>> | undefined;
     if (!configOptions || configOptions.length === 0) return false;
@@ -1621,8 +1883,20 @@ export class SessionService {
 
   async cancelGeneration(sessionId: string, userId: string): Promise<boolean> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
 
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      if (session.status === 'ended') throw new Error('session is ended');
+      await hostedRunner.publishCancel(sessionId, 'user_cancel');
+      return true;
+    }
+
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      throw new Error('terminal cli session does not support chat input');
+    }
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      throw new Error('session takeover is active');
+    }
     // A-2：只读留档会话不得继续（cancel 亦属于 session:command 写路径）。
     await this.assertControllerWritable(session, userId);
 
@@ -1641,14 +1915,115 @@ export class SessionService {
     return true;
   }
 
-  async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }, additionalDirectories?: string[]): Promise<{ success: boolean; status: string; error?: string }> {
-    return this.resumeMutex.runExclusive(id, () =>
-      this.resumeLocked(id, userId, initial, additionalDirectories),
+  private async admitSessionCommand(args: {
+    fence?: SessionCommandFence;
+    action: 'resume' | 'addMessage' | 'close';
+    sessionId: string;
+    session?: Record<string, unknown> | null;
+    trustedWorkflowHook?: boolean;
+  }): Promise<SessionCommandFenceDecision> {
+    const { fence, action, sessionId, session, trustedWorkflowHook } = args;
+    const hasWorkflowBinding =
+      Boolean(session?.workflowInstanceId) && Boolean(session?.workflowNodeId);
+    if (!fence && (trustedWorkflowHook || !hasWorkflowBinding || action === 'close')) {
+      return { allowed: true };
+    }
+    const decision = await assertSessionCommandAdmitted(fence, action, {
+      sessionId,
+      ...(!fence && hasWorkflowBinding
+        ? {
+            workflowBound: {
+              instanceId: session?.workflowInstanceId,
+              nodeId: session?.workflowNodeId,
+            },
+          }
+        : {}),
+    });
+    if (!decision.allowed) {
+      logger.info(
+        {
+          event: 'session-command-fenced',
+          action,
+          sessionId,
+          fenceMode: fence?.mode ?? 'workflow-bound',
+          reason: decision.reason,
+        },
+        'session command rejected by execution fence',
+      );
+    }
+    return decision;
+  }
+
+  private reportStaleFenceBreach(
+    action: string,
+    sessionId: string,
+    fence: SessionCommandFence | undefined,
+    decision: SessionCommandFenceDecision,
+  ): void {
+    const workflowInstanceId =
+      fence && 'instanceId' in fence ? fence.instanceId : undefined;
+    const nodeId = fence && 'nodeId' in fence ? fence.nodeId : undefined;
+    const executionEpoch = fence
+      ? 'executionEpoch' in fence
+        ? fence.executionEpoch
+        : 'expectedEpoch' in fence
+          ? fence.expectedEpoch
+          : decision.currentEpoch
+      : decision.currentEpoch;
+    const fenceMode = fence?.mode ?? 'workflow-bound';
+    const err = Object.assign(
+      new Error('session command rejected by execution fence after admission'),
+      {
+        name: 'SessionCommandFenceBreachError',
+        reason: decision.reason,
+        fenceMode,
+        action,
+        sessionId,
+        workflowInstanceId,
+        nodeId,
+        executionEpoch,
+      },
+    );
+    logger.error(
+      {
+        event: 'stale-session-command-rejected-fence-broken',
+        action,
+        stage: action,
+        workflowInstanceId,
+        nodeId,
+        sessionId,
+        executionEpoch,
+        fenceMode,
+        reason: decision.reason,
+        err,
+      },
+      'fenced session command admitted then became stale before dispatch',
+    );
+  }
+
+  async resume(
+    id: string,
+    userId: string,
+    initial?: { modeId?: string; modelId?: string },
+    additionalDirectories?: string[],
+    options?: { fence?: SessionCommandFence },
+  ): Promise<SessionCommandFenceResult> {
+    return this.sessionCommandMutex.runExclusive(id, () =>
+      this.resumeLocked(id, userId, initial, additionalDirectories, options?.fence),
+    );
+  }
+
+  /** 内部入口（轨道 A）：接管结束恢复 ACP，允许从 idling 发起 acp:resume；公开 resumeSession 守卫不变。 */
+  async resumeForTakeover(sessionId: string): Promise<{ success: boolean; status: string; error?: string }> {
+    const row = (await Session.findById(sessionId).select('userId').lean()) as { userId?: unknown } | null;
+    if (!row?.userId) return { success: false, status: 'ended', error: 'Session not found' };
+    return this.sessionCommandMutex.runExclusive(sessionId, () =>
+      this.resumeLocked(sessionId, String(row.userId), undefined, undefined, undefined, true),
     );
   }
 
   /**
-   * resume 主体（在 `resumeMutex` 内执行，按 sessionId 串行）。
+   * resume 主体（在 `sessionCommandMutex` 内执行，按 sessionId 串行）。
    *
    * 幂等门槛：`acp:resume` 下发后、controller 回写 `session:status` 前，DB 状态仍是
    * `ended`；此窗口内的重复/并发 resume 不再二次下发（返回同一受理结果）。
@@ -1659,18 +2034,56 @@ export class SessionService {
     userId: string,
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
-  ): Promise<{ success: boolean; status: string; error?: string }> {
+    fence?: SessionCommandFence,
+    allowIdling = false,
+  ): Promise<SessionCommandFenceResult> {
     const gateExpiry = this.resumingSessions.get(id);
     // 已在途：幂等受理，不重复下发 acp:resume / 不重复 reissue endpoint
     const resumeInFlight = gateExpiry !== undefined && gateExpiry > Date.now();
     if (gateExpiry !== undefined && !resumeInFlight) this.resumingSessions.delete(id);
 
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       return { success: false, status: 'ended', error: 'Session not found' };
     }
-    // ended/disconnected 均可恢复（disconnected 为 Controller 临时断连，重连后可 resume）
-    if (session.status !== 'ended' && session.status !== 'disconnected') {
+    const sessionRecord = session as unknown as Record<string, unknown>;
+    // 准入先于 clearControlledStop/状态门槛/幂等门槛/任何 publish
+    const admission = await this.admitSessionCommand({
+      fence,
+      action: 'resume',
+      sessionId: id,
+      session: sessionRecord,
+    });
+    if (!admission.allowed) {
+      return {
+        success: false,
+        status: session.status ?? 'ended',
+        error: 'session is ended',
+        ...(fence ? { fenced: true } : {}),
+      };
+    }
+    if (fence?.mode === 'active-retry' && this.isControlledStop(id)) {
+      logger.info(
+        { event: 'session-command-fenced', action: 'resume', sessionId: id, fenceMode: fence.mode, reason: 'controlled_stop' },
+        'session command rejected: session under controlled stop',
+      );
+      return {
+        success: false,
+        status: session.status ?? 'ended',
+        error: 'session is ended',
+        fenced: true,
+      };
+    }
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP' || !session.controllerId) {
+      return { success: false, status: session.status, error: 'session is ended' };
+    }
+    // ended/disconnected 均可恢复（disconnected 为 Controller 临时断连，重连后可 resume）；
+    // 轨道 A 接管结束内部入口额外允许 idling（TUI 挂起期间会话状态保持 idling）。
+    const canResume =
+      session.status === 'ended' ||
+      session.status === 'disconnected' ||
+      (allowIdling && session.status === 'idling');
+    if (!canResume) {
       if (resumeInFlight) this.resumingSessions.delete(id);
       return { success: false, status: session.status, error: 'Session is not ended' };
     }
@@ -1684,6 +2097,81 @@ export class SessionService {
     );
     if (readOnlyReason && readOnlyReason !== 'WORKGROUP_MEMBER_FAILED') {
       return { success: false, status: 'ended', error: 'session is ended' };
+    }
+
+    // 轨道 B：PTY_CLI 恢复走 cli:start，不重签 MCP/acp:resume
+    if (String((session as { protocolMode?: unknown }).protocolMode ?? 'ACP') === 'PTY_CLI') {
+      if (resumeInFlight) {
+        return { success: true, status: 'connecting' };
+      }
+      const harnessDefinition = await getHarnessRuntimeDefinition(
+        String(session.acpServerType ?? ''),
+        session.tenantId ? String(session.tenantId) : null,
+      );
+      if (!harnessDefinition || harnessDefinition.protocolMode !== 'PTY_CLI') {
+        return { success: false, status: 'ended', error: 'unsupported harness type' };
+      }
+      const cwd = String((session as { worktreePath?: unknown }).worktreePath || session.cwd || '');
+      let command: string[];
+      try {
+        command = renderPtyCliArgv(harnessDefinition.ptyCliCommand, { cwd });
+      } catch {
+        return { success: false, status: 'ended', error: 'pty cli command is invalid' };
+      }
+      const cleared = await Session.findOneAndUpdate(
+        {
+          _id: id,
+          protocolMode: 'PTY_CLI',
+          status: { $in: ['ended', 'disconnected'] },
+        },
+        {
+          $set: {
+            status: 'connecting',
+            activePtyId: null,
+            cliAttentionActive: false,
+            cliAttentionMessage: null,
+            cliAttentionSeq: 0,
+            endedAt: null,
+          },
+        },
+        { new: true },
+      );
+      if (!cleared) return { success: false, status: session.status, error: 'Session is not ended' };
+      this.clearControlledStop(id);
+      const scopeDispatch = await prepareSessionScopeDispatch({
+        _id: session._id,
+        controllerId: session.controllerId,
+        resourceScopeId: (session as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+      });
+      this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
+      try {
+        await publish('session:command', {
+          type: 'cli:start',
+          requestId: `cli_resume_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          sessionId: id,
+          controllerId: String(session.controllerId),
+          cwd,
+          command,
+          hookEnvName: harnessDefinition.hookEnvName,
+          cols: 120,
+          rows: 30,
+          ...(scopeDispatch.resourceScopeId
+            ? { resourceScopeId: scopeDispatch.resourceScopeId }
+            : {}),
+        });
+      } catch (err) {
+        this.resumingSessions.delete(id);
+        await Session.updateOne(
+          { _id: id, status: 'connecting' },
+          { $set: { status: 'ended', endedAt: new Date(), activePtyId: null } },
+        ).catch(() => undefined);
+        throw err;
+      }
+      logger.info(
+        { event: 'session-pty-cli-resume-accepted', sessionId: id },
+        'pty cli session resume command accepted',
+      );
+      return { success: true, status: 'connecting' };
     }
 
     // 只读校验通过后才进入幂等门槛（并发重复调用不重复下发）
@@ -1729,6 +2217,22 @@ export class SessionService {
 
     // 占位先于 publish：并发调用在锁内看到门槛后直接幂等返回
     this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
+    const finalAdmission = await this.admitSessionCommand({
+      fence,
+      action: 'resume',
+      sessionId: id,
+      session: sessionRecord,
+    });
+    if (!finalAdmission.allowed) {
+      this.resumingSessions.delete(id);
+      this.reportStaleFenceBreach('resume', id, fence, finalAdmission);
+      return { success: false, status: 'ended', error: 'session is ended', fenced: true };
+    }
+    if (fence?.mode === 'active-retry' && this.isControlledStop(id)) {
+      this.resumingSessions.delete(id);
+      this.reportStaleFenceBreach('resume', id, fence, { allowed: false, reason: 'controlled_stop' });
+      return { success: false, status: 'ended', error: 'session is ended', fenced: true };
+    }
     try {
       await publish('session:command', {
         type: 'acp:resume',
@@ -1763,6 +2267,18 @@ export class SessionService {
     return { success: true, status: 'connecting' };
   }
 
+  private async waitForCliStoppedAck(sessionId: string, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const row = (await Session.findById(sessionId).select('status').lean()) as
+        | { status?: string }
+        | null;
+      if (!row || row.status === 'ended') return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    logger.warn({ event: 'cli-stop-ack-timeout', sessionId, timeoutMs }, 'cli stop ack timeout, proceeding cleanup');
+  }
+
   /**
    * 关闭会话。
    *
@@ -1776,21 +2292,120 @@ export class SessionService {
   async close(
     id: string,
     userId: string,
-    opts?: { suppressFallback?: boolean; reason?: string; waitForStopAck?: boolean },
+    opts?: {
+      suppressFallback?: boolean;
+      reason?: string;
+      waitForStopAck?: boolean;
+      markControlledStop?: boolean;
+      fence?: SessionCommandFence;
+    },
   ): Promise<boolean> {
+    const outcome = await this.sessionCommandMutex.runExclusive(id, () =>
+      this.closeLocked(id, userId, opts),
+    );
+    // 会话结束回调会进入工作流编排器并等待 nodeSessionGate；必须在释放 sessionCommandMutex 后执行，
+    // 否则与自动重试管线（nodeSessionGate → sessionCommandMutex）形成锁序环死锁。
+    if (outcome.closed && outcome.shouldInvokeEndedCallback) {
+      await this.sessionEndedCallback?.(id);
+    }
+    return outcome.closed;
+  }
+
+  private async closeLocked(
+    id: string,
+    userId: string,
+    opts?: {
+      suppressFallback?: boolean;
+      reason?: string;
+      waitForStopAck?: boolean;
+      markControlledStop?: boolean;
+      fence?: SessionCommandFence;
+    },
+  ): Promise<{ closed: boolean; shouldInvokeEndedCallback: boolean }> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
+      return { closed: false, shouldInvokeEndedCallback: false };
+    }
+    const admission = await this.admitSessionCommand({
+      fence: opts?.fence,
+      action: 'close',
+      sessionId: id,
+      session: session as unknown as Record<string, unknown>,
+    });
+    if (!admission.allowed) {
+      throw new SessionCommandFencedError(
+        admission.reason ?? 'session_changed',
+        opts?.fence?.mode ?? 'workflow-bound',
+      );
+    }
+    const shouldMarkControlledStop =
+      opts?.markControlledStop === true ||
+      (opts?.reason !== undefined && CONTROLLED_STOP_CLOSE_REASONS.has(opts.reason));
+
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      const wsId = session.workspaceId ? String(session.workspaceId) : '';
+      const doClose = async () =>
+        await Session.findOneAndUpdate(
+          { _id: id, ...actorFilter(userId) },
+          { status: 'ended', endedAt: new Date() },
+        );
+      const updated = wsId ? await runWithSessionStoreContext(wsId, doClose) : await doClose();
+      if (updated) {
+        this.resumingSessions.delete(id);
+        if (shouldMarkControlledStop) {
+          this.markControlledStop(id);
+          cancelSessionIdleWaiters({ sessionId: id });
+        }
+        await hostedRunner.publishCancel(id, 'session_closed');
+        billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+          logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+        });
+        await publish('session:status', { sessionId: id, status: 'ended' }).catch(() => undefined);
+      }
+      return { closed: Boolean(updated), shouldInvokeEndedCallback: false };
+    }
+
     const wasActive =
       session?.status === 'creating' ||
       session?.status === 'connecting' ||
       session?.status === 'running' ||
       session?.status === 'idling';
+    if ((session as { terminalTakeoverActive?: unknown })?.terminalTakeoverActive === true) {
+      const { terminalTakeoverService } = await import('./terminal-takeover.js');
+      await terminalTakeoverService.releaseForSessionEnd(id, 'session_ended').catch(() => undefined);
+    }
+    if ((session as { protocolMode?: unknown })?.protocolMode === 'PTY_CLI') {
+      await publish('session:command', {
+        type: 'cli:stop',
+        sessionId: id,
+        ackRequired: true,
+        reason: opts?.reason ?? 'session_ended',
+      }).catch(() => undefined);
+      await this.waitForCliStoppedAck(id);
+      const { todoService } = await import('./todo-service.js');
+      await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
+    }
+    const isPtyCli = (session as { protocolMode?: unknown })?.protocolMode === 'PTY_CLI';
     const result = await Session.findOneAndUpdate(
       { _id: id, ...actorFilter(userId) },
-      { status: 'ended', endedAt: new Date() },
+      isPtyCli
+        ? {
+            status: 'ended',
+            endedAt: new Date(),
+            activePtyId: null,
+            cliAttentionActive: false,
+            cliAttentionMessage: null,
+          }
+        : { status: 'ended', endedAt: new Date() },
     );
     if (result) {
       const redis = getRedisClient();
       await redis.del(`session:${id}:status`);
+      this.resumingSessions.delete(id);
+      if (shouldMarkControlledStop) {
+        this.markControlledStop(id);
+        cancelSessionIdleWaiters({ sessionId: id });
+      }
       // 工作流节点会话：MCP endpoint 有效性跟随工作流实例（不因会话关闭而失效）；
       // 普通会话：关闭即撤销 endpoint（token 立即失效）
       if (!session?.workflowInstanceId) {
@@ -1807,12 +2422,14 @@ export class SessionService {
       if (opts?.waitForStopAck && wasActive) {
         await redis.del(`acp:stop:ack:${id}`);
       }
-      // Notify controller-api to stop ACP session
-      await publish('session:command', {
-        type: 'acp:stop',
-        sessionId: id,
-        reason: opts?.reason ?? 'user_close',
-      });
+      // Notify controller-api to stop ACP session（PTY_CLI 已发 cli:stop）
+      if ((session as { protocolMode?: unknown })?.protocolMode !== 'PTY_CLI') {
+        await publish('session:command', {
+          type: 'acp:stop',
+          sessionId: id,
+          reason: opts?.reason ?? 'user_close',
+        });
+      }
       if (opts?.waitForStopAck && wasActive) {
         const acked = await this.waitForStopAck(redis, id);
         if (!acked) {
@@ -1822,13 +2439,11 @@ export class SessionService {
           );
         }
       }
-      // 工作流兜底检查：受控关闭（节点完成/重启/复工）不触发
-      if (!opts?.suppressFallback) {
-        await this.sessionEndedCallback?.(id);
-      }
-      return true;
+      // 工作流兜底检查标记：受控关闭（节点完成/重启/复工）不触发；
+      // 实际回调在 close() 释放 sessionCommandMutex 后执行（保持 nodeSessionGate → sessionCommandMutex 锁序）
+      return { closed: true, shouldInvokeEndedCallback: !opts?.suppressFallback };
     }
-    return false;
+    return { closed: false, shouldInvokeEndedCallback: false };
   }
 
   /**
@@ -1838,6 +2453,22 @@ export class SessionService {
    * acp:stop），不触发节点中断重试兜底（不调用 sessionEndedCallback）。
    */
   async closeByResourceScope(
+    sessionDoc: Record<string, unknown>,
+    opts: {
+      tenantId: string;
+      workspaceId: string | null;
+      reason: string;
+      waitForStopAck?: boolean;
+    },
+  ): Promise<boolean> {
+    const id = String(sessionDoc._id ?? '');
+    if (!id) return false;
+    return this.sessionCommandMutex.runExclusive(id, () =>
+      this.closeByResourceScopeLocked(sessionDoc, opts),
+    );
+  }
+
+  private async closeByResourceScopeLocked(
     sessionDoc: Record<string, unknown>,
     opts: {
       tenantId: string;
@@ -1857,19 +2488,32 @@ export class SessionService {
       resourceScopeId: scopeId,
       tenantId: opts.tenantId,
       workspaceId: opts.workspaceId ?? null,
-      status: { $ne: 'ended' },
     };
     // 先登记受控关闭抑制：覆盖后续 controller-api 两次 `session:status ended`
     this.markControlledStop(id);
     const redis = getRedisClient();
+    const preCleanup = (await Session.findOne(filter).lean()) as Record<string, unknown> | null;
+    if (preCleanup?.terminalTakeoverActive === true) {
+      const { terminalTakeoverService } = await import('./terminal-takeover.js');
+      await terminalTakeoverService.releaseForSessionEnd(id, opts.reason).catch(() => undefined);
+    }
+    const isPtyCli = preCleanup?.protocolMode === 'PTY_CLI';
+    if (isPtyCli) {
+      await publish('session:command', { type: 'cli:stop', sessionId: id, ackRequired: true, reason: opts.reason }).catch(() => undefined);
+      await this.waitForCliStoppedAck(id);
+      const { todoService } = await import('./todo-service.js');
+      await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
+    }
     const updated = await Session.findOneAndUpdate(
       filter,
-      { $set: { status: 'ended', endedAt: new Date() } },
+      { $set: { status: 'ended', endedAt: new Date(), activePtyId: null, terminalTakeoverActive: false, terminalTakeoverPtyId: null, cliAttentionActive: false, cliAttentionMessage: null } },
       { returnDocument: 'after' },
     );
     if (!updated) {
       return false;
     }
+    this.resumingSessions.delete(id);
+    cancelSessionIdleWaiters({ sessionId: id });
     await redis.del(`session:${id}:status`);
     if (!sessionDoc.workflowInstanceId) {
       await mcpEndpointService.revokeEndpoint(id).catch((err: unknown) => {
@@ -1884,12 +2528,14 @@ export class SessionService {
       // 丢弃陈旧回执，确保等待的是本次 acp:stop 的 ack（平台收尾严格先于 scope:release）
       await redis.del(`acp:stop:ack:${id}`);
     }
-    await publish('session:command', {
-      type: 'acp:stop',
-      sessionId: id,
-      reason: opts.reason,
-    });
-    if (opts.waitForStopAck && wasActive) {
+    if (!isPtyCli) {
+      await publish('session:command', {
+        type: 'acp:stop',
+        sessionId: id,
+        reason: opts.reason,
+      });
+    }
+    if (!isPtyCli && opts.waitForStopAck && wasActive) {
       const acked = await this.waitForStopAck(redis, id);
       if (!acked) {
         logger.warn(
@@ -2014,16 +2660,54 @@ export class SessionService {
   async delete(id: string, userId: string, opts?: { skipAckWait?: boolean }): Promise<boolean> {
     const redis = getRedisClient();
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
-    if (!session) return false;
+    if (!session || !isBotSessionOwnedBy(session, userId)) return false;
 
     billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
       logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
     });
 
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      await hostedRunner.publishCancel(id, 'session_deleted');
+      const wsId = session.workspaceId ? String(session.workspaceId) : '';
+      const doDelete = async () => {
+        await Promise.allSettled([
+          (async () => { await AcpMessage.deleteMany({ sessionId: id }); })(),
+          (async () => { await SessionQueuedPrompt.deleteMany({ sessionId: id }); })(),
+          (async () => { await SessionInteraction.deleteMany({ sessionId: id }); })(),
+          sessionReviewService.cancelBySession(id, 'session_closed').catch(() => undefined),
+        ]);
+        await Session.deleteOne({ _id: id, ...actorFilter(userId) });
+      };
+      if (wsId) {
+        await runWithSessionStoreContext(wsId, doDelete);
+      } else {
+        await doDelete();
+      }
+      await publish('session:status', { sessionId: id, status: 'removed' }).catch(() => undefined);
+      return true;
+    }
+
+    if ((session as { terminalTakeoverActive?: unknown }).terminalTakeoverActive === true) {
+      const { terminalTakeoverService } = await import('./terminal-takeover.js');
+      await terminalTakeoverService.releaseForDelete(id).catch(() => undefined);
+    }
+    if ((session as { protocolMode?: unknown }).protocolMode === 'PTY_CLI') {
+      await publish('session:command', {
+        type: 'cli:stop',
+        sessionId: id,
+        ackRequired: true,
+        reason: 'user_delete',
+      }).catch(() => undefined);
+      await this.waitForCliStoppedAck(id);
+      const { todoService } = await import('./todo-service.js');
+      await todoService.resolveCliAttentionTodos({ sessionId: id }).catch(() => undefined);
+    }
     // Stop ACP session first, then do worktree cleanup.
     // creating/connecting sessions also get acp:stop: the controller may be
     // about to spawn the ACP process, and skipping stop would orphan it.
-    const needsStop = ['creating', 'connecting', 'running', 'idling'].includes(session.status);
+    const needsStop =
+      (session as { protocolMode?: unknown }).protocolMode !== 'PTY_CLI' &&
+      ['creating', 'connecting', 'running', 'idling'].includes(session.status);
     if (needsStop) {
       // Drop any stale ack (e.g. written by a user_close acp:stopped) so
       // waitForStopAck only consumes an ack produced after this stop request.
@@ -2042,7 +2726,8 @@ export class SessionService {
     }
 
     // Worktree cleanup if applicable
-    if ((session as any).worktreePath && (session as any).worktreeBranch) {
+    if ((session as any).worktreePath && (session as any).worktreeBranch && session.controllerId) {
+      const ctrlId = session.controllerId.toString();
       const sessionWorkspaceId = (session as any).workingDirectoryId ?? (session as any).controllerWorkspaceId;
       const workspace = sessionWorkspaceId
         ? (((await WorkingDirectory.findOne({
@@ -2063,7 +2748,7 @@ export class SessionService {
       await publish('session:command', {
         type: 'git:status',
         requestId: statusReqId,
-        controllerId: session.controllerId.toString(),
+        controllerId: ctrlId,
         path: (session as any).worktreePath,
       });
 
@@ -2085,7 +2770,7 @@ export class SessionService {
         await publish('session:command', {
           type: 'git:commit',
           requestId: commitReqId,
-          controllerId: session.controllerId.toString(),
+          controllerId: ctrlId,
           path: (session as any).worktreePath,
           message: 'chore: workspace cleanup code stash',
         });
@@ -2104,7 +2789,7 @@ export class SessionService {
       await publish('session:command', {
         type: 'git:worktree:remove',
         requestId: rmReqId,
-        controllerId: session.controllerId.toString(),
+        controllerId: ctrlId,
         repoPath,
         worktreePath: (session as any).worktreePath,
       });
@@ -2138,7 +2823,7 @@ export class SessionService {
       await SessionCheckpoint.deleteMany({ sessionId: id });
       // 控制器侧私有引用异步清理（keep=0），不阻塞删除响应
       const checkpointPath = String((session as Record<string, unknown>).worktreePath ?? session.cwd ?? '');
-      if (checkpointPath) {
+      if (checkpointPath && session.controllerId) {
         void publish('session:command', {
           type: 'git:checkpoint:prune',
           requestId: `ckprune_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -2199,8 +2884,11 @@ export class SessionService {
 
   async getSessionTerminals(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new Error('Session not found');
+    }
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      return [];
     }
     const terminals = await SessionTerminal.find({ sessionId })
       .sort({ createdAt: 1 })
@@ -2223,8 +2911,11 @@ export class SessionService {
     terminal: Record<string, unknown> | null;
   }> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       throw new Error('Session not found');
+    }
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      return this.cancelTerminalFailure('TERMINAL_NOT_FOUND', 'terminal not available for hosted session', null);
     }
     await this.assertControllerWritable(session, userId);
 
@@ -2334,7 +3025,7 @@ export class SessionService {
     options: { before?: string; limit?: number; subagentId?: string | null } = {},
   ): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
       throw new GraphQLError('Session not found');
     }
@@ -2371,7 +3062,7 @@ export class SessionService {
    */
   async getSubagents(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) {
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
       // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
       throw new GraphQLError('Session not found');
     }
@@ -2392,7 +3083,23 @@ export class SessionService {
     return docs.map((doc) => this.mapSubagentNode(doc));
   }
 
-  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string }): Promise<Record<string, unknown>> {
+  async addMessage(
+    sessionId: string,
+    message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string },
+    sessionStoreContext?: { workspaceId?: string | null; runtimeKind?: string | null },
+    options?: { fence?: SessionCommandFence; trustedWorkflowHook?: boolean },
+  ): Promise<Record<string, unknown>> {
+    return this.sessionCommandMutex.runExclusive(sessionId, () =>
+      this.addMessageLocked(sessionId, message, sessionStoreContext, options),
+    );
+  }
+
+  private async addMessageLocked(
+    sessionId: string,
+    message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string },
+    sessionStoreContext?: { workspaceId?: string | null; runtimeKind?: string | null },
+    options?: { fence?: SessionCommandFence; trustedWorkflowHook?: boolean },
+  ): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
     let keptParts: PromptPartInput[] | undefined;
@@ -2411,6 +3118,36 @@ export class SessionService {
     } else if (message.queuedPromptId) {
       // 纯文本队列派发：仅携带幂等键（防「addMessage 成功但 deleteOne 前崩溃」重复派发）
       metadata = JSON.stringify({ queuedPromptId: message.queuedPromptId });
+    }
+    const rawSessionQuery = (Session as unknown as { findById?: (id: string) => any }).findById?.(sessionId);
+    const sessionForFence: Record<string, unknown> | null =
+      rawSessionQuery && typeof rawSessionQuery.select === 'function'
+        ? await rawSessionQuery.select('workflowInstanceId workflowNodeId status').lean()
+        : rawSessionQuery && typeof rawSessionQuery.lean === 'function'
+          ? await rawSessionQuery.lean()
+          : null;
+    const admission = await this.admitSessionCommand({
+      fence: options?.fence,
+      action: 'addMessage',
+      sessionId,
+      session: sessionForFence,
+      trustedWorkflowHook: options?.trustedWorkflowHook,
+    });
+    if (!admission.allowed) {
+      if (options?.fence) {
+        throw new SessionCommandFencedError(
+          admission.reason ?? 'session_changed',
+          options.fence.mode,
+        );
+      }
+      throw new Error('session is ended');
+    }
+    if (options?.fence?.mode === 'active-retry' && this.isControlledStop(sessionId)) {
+      logger.info(
+        { event: 'session-command-fenced', action: 'addMessage', sessionId, fenceMode: options.fence.mode, reason: 'controlled_stop' },
+        'session command rejected: session under controlled stop',
+      );
+      throw new SessionCommandFencedError('controlled_stop', options.fence.mode);
     }
     const acpMessage = await AcpMessage.create({
       sessionId,
@@ -2443,11 +3180,62 @@ export class SessionService {
         if (title.length > 50) {
           title = title.slice(0, 50) + '...';
         }
-        await Session.findByIdAndUpdate(sessionId, { title });
+        const updateTitle = async () => {
+          // 原子条件更新：仅当会话标题仍为空或默认值时才用首条消息命名，
+          // 保护自动化预设标题（Session.title）不被首条入队消息覆写。
+          await Session.findOneAndUpdate(
+            {
+              _id: sessionId,
+              $or: [
+                { title: { $exists: false } },
+                { title: null },
+                { title: '' },
+                { title: 'New Session' },
+              ],
+            },
+            { $set: { title } },
+          );
+        };
+        // 托管 Bot 会话的标题元数据写入属于 SessionStoreContext 窄写边界；
+        // 全局只读 developer 也允许自己的托管会话正常对话，不能用只读上下文直接写 Session。
+        if (
+          normalizeSessionRuntimeKind(sessionStoreContext?.runtimeKind) === 'HOSTED_TOOL_LOOP' &&
+          sessionStoreContext?.workspaceId
+        ) {
+          await runWithSessionStoreContext(String(sessionStoreContext.workspaceId), updateTitle);
+        } else {
+          await updateTitle();
+        }
       }
     }
 
     const mappedMessage = this.mapMessage(acpMessage.toObject());
+
+    // 发送前最终准入复核：若在写消息期间代次/绑定发生变化则拒绝并告警围栏击穿
+    const finalAdmission = await this.admitSessionCommand({
+      fence: options?.fence,
+      action: 'addMessage',
+      sessionId,
+      session: sessionForFence,
+      trustedWorkflowHook: options?.trustedWorkflowHook,
+    });
+    if (!finalAdmission.allowed) {
+      this.reportStaleFenceBreach('addMessage', sessionId, options?.fence, finalAdmission);
+      if (options?.fence) {
+        throw new SessionCommandFencedError(
+          finalAdmission.reason ?? 'session_changed',
+          options.fence.mode,
+        );
+      }
+      throw new Error('session is ended');
+    }
+    if (options?.fence?.mode === 'active-retry' && this.isControlledStop(sessionId)) {
+      this.reportStaleFenceBreach('addMessage', sessionId, options.fence, {
+        allowed: false,
+        reason: 'controlled_stop',
+      });
+      throw new SessionCommandFencedError('controlled_stop', options.fence.mode);
+    }
 
     // Publish to Redis for SSE（多片段输入时载荷携带 parts，controller-api 透传 acp:message）
     const redis = getRedisClient();
@@ -2466,7 +3254,7 @@ export class SessionService {
 
   async getAcpCapabilities(controllerId: string, userId: string): Promise<Record<string, unknown>[]> {
     // Verify controller belongs to user
-    const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
+    const controller = (await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean()) as Record<string, unknown> | null;
     if (!controller) {
       throw new Error('Controller not found');
     }
@@ -2476,7 +3264,7 @@ export class SessionService {
     // Check Redis cache first
     const cached = await redis.get(`acp:capability:${controllerId}`);
     if (cached) {
-      return this.parseCapabilitiesWithCheckedAt(cached);
+      return this.parseCapabilitiesWithCheckedAt(cached, controller, userId);
     }
 
     // Trigger ACP capability detection via Redis Pub/Sub
@@ -2492,7 +3280,15 @@ export class SessionService {
       await new Promise((resolve) => setTimeout(resolve, 500));
       const result = await redis.get(`acp:capability:${controllerId}`);
       if (result) {
-        return this.parseCapabilitiesWithCheckedAt(result);
+        return this.parseCapabilitiesWithCheckedAt(result, controller, userId);
+      }
+      // 结果未到达时补发重试（例如首次探测与 harness:specs:result 失效并发，缓存被短暂清除）
+      if (i === 5 || i === 11) {
+        await publish('session:command', {
+          type: 'acp:check',
+          requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+          controllerId,
+        });
       }
     }
 
@@ -2500,12 +3296,92 @@ export class SessionService {
     return [];
   }
 
-  private parseCapabilitiesWithCheckedAt(cached: string): Record<string, unknown>[] {
-    const parsed = JSON.parse(cached);
-    return (parsed.servers as Record<string, unknown>[]).map((s) => ({
-      ...s,
-      checkedAt: parsed.checkedAt || null,
-    }));
+  private async parseCapabilitiesWithCheckedAt(
+    cached: string,
+    controller: Record<string, unknown>,
+    userId: string,
+  ): Promise<Record<string, unknown>[]> {
+    const parsed = JSON.parse(cached) as {
+      servers?: Array<Record<string, unknown>>;
+      checkedAt?: string | null;
+    };
+    const checkedAt = parsed.checkedAt || null;
+    const servers = Array.isArray(parsed.servers) ? parsed.servers : [];
+    // 旧单测/历史文档可能不含 pty 能力字段：保持既有最小投影；真实控制器文档始终带 ptyAvailable/ptyFeatures
+    if (controller.ptyAvailable === undefined && controller.ptyFeatures === undefined) {
+      return servers.map((s) => ({ ...s, checkedAt }));
+    }
+    const serverByType = new Map<string, Record<string, unknown>>();
+    for (const server of servers) {
+      if (typeof server?.type === 'string') serverByType.set(server.type, server);
+    }
+
+    let definitions: Awaited<ReturnType<typeof listHarnessRuntimeDefinitions>> = [];
+    try {
+      const ctxTenant = getWorkspaceContext()?.tenantId;
+      const ownerTenant = (controller as { tenantId?: unknown }).tenantId;
+      definitions = await listHarnessRuntimeDefinitions(
+        ownerTenant ? String(ownerTenant) : (ctxTenant ?? userId),
+      );
+    } catch {
+      definitions = [];
+    }
+    const defByKey = new Map(definitions.map((d) => [d.key, d]));
+    const reservedKeys = [
+      'opencode',
+      'kimi_code',
+      'deepseek_harness',
+      'claude_code',
+      'codex',
+      'github_copilot',
+      'gemini_cli',
+      'mimo_code',
+    ];
+    const visibleKeys = Array.from(
+      new Set([...reservedKeys, ...definitions.map((d) => d.key)]),
+    );
+    const ptyAvailable = controller.ptyAvailable === true;
+    const ptyFeatures = (controller.ptyFeatures ?? {}) as { tuiAttach?: unknown };
+    const tuiAttachCap = ptyAvailable && ptyFeatures.tuiAttach === true;
+
+    const results: Record<string, unknown>[] = [];
+    for (const key of visibleKeys) {
+      const server = serverByType.get(key);
+      let def = defByKey.get(key);
+      if (!def) {
+        try {
+          def = (await getHarnessRuntimeDefinition(key)) ?? undefined;
+        } catch {
+          def = undefined;
+        }
+      }
+      const protocolMode = def?.protocolMode ?? 'ACP';
+      const displayName =
+        def?.displayName ??
+        (key === 'opencode'
+          ? 'OpenCode'
+          : key === 'kimi_code'
+            ? 'Kimi Code'
+            : key === 'deepseek_harness'
+              ? 'DeepSeek Harness'
+              : key
+                .split('_')
+                .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+                .join(' '));
+      const tuiAttachCommand = def?.tuiAttachCommand ?? [];
+      const tuiAttachAvailable =
+        tuiAttachCap && protocolMode === 'ACP' && tuiAttachCommand.length > 0;
+      results.push({
+        type: key,
+        available: server?.available === true,
+        ...(typeof server?.version === 'string' ? { version: server.version } : { version: null }),
+        checkedAt,
+        protocolMode,
+        displayName,
+        tuiAttachAvailable,
+      });
+    }
+    return results;
   }
 
   /**
@@ -2592,9 +3468,21 @@ export class SessionService {
   }
 
   async refreshAcpCapabilities(controllerId: string, userId: string): Promise<Record<string, unknown>[]> {
-    const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
+    const controller = (await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean()) as Record<string, unknown> | null;
     if (!controller) {
       throw new Error('Controller not found');
+    }
+
+    // 非云在线控制器先做有界 harness:specs 同步（失败仅告警不阻断刷新）
+    if (controller.type !== 'cloud' && controller.status === 'online') {
+      try {
+        await harnessSpecsSyncService.syncHarnessSpecsToController(controllerId, {
+          timeoutMs: 2000,
+          pollIntervalMs: 200,
+        });
+      } catch (err) {
+        logger.warn({ event: 'harness-sync-before-refresh-failed', controllerId, err }, 'harness sync before refresh failed');
+      }
     }
 
     const redis = getRedisClient();
@@ -2613,13 +3501,28 @@ export class SessionService {
   }
 
   mapSession(session: Record<string, unknown>): Record<string, unknown> {
+    const runtimeKind = normalizeSessionRuntimeKind(session.runtimeKind);
+    const isHosted = runtimeKind === 'HOSTED_TOOL_LOOP';
     return {
       id: (session._id as mongoose.Types.ObjectId).toString(),
       userId: (session.userId as mongoose.Types.ObjectId).toString(),
-      controllerId: (session.controllerId as mongoose.Types.ObjectId).toString(),
-      controllerName: session.controllerName,
-      acpServerType: session.acpServerType,
+      runtimeKind,
+      botId: session.botId ? String(session.botId) : null,
+      // 内部字段（非 GraphQL 契约）：受控 SessionStoreContext 窄写边界定位用
+      workspaceId: session.workspaceId ? String(session.workspaceId) : null,
+      controllerId: !isHosted && session.controllerId ? String(session.controllerId) : null,
+      controllerName: !isHosted ? (session.controllerName ?? null) : null,
+      acpServerType: !isHosted ? (session.acpServerType ?? null) : null,
       status: session.status,
+      protocolMode: session.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP',
+      terminalTakeoverActive: session.terminalTakeoverActive === true,
+      terminalTakeoverStartedAt: session.terminalTakeoverStartedAt ?? null,
+      terminalTakeoverLeaseExpiresAt: session.terminalTakeoverLeaseExpiresAt ?? null,
+      terminalTakeoverPtyId: session.terminalTakeoverPtyId ?? null,
+      activePtyId: session.activePtyId ?? null,
+      cliAttentionActive: session.cliAttentionActive === true,
+      cliAttentionSeq: typeof session.cliAttentionSeq === 'number' ? session.cliAttentionSeq : 0,
+      cliAttentionMessage: typeof session.cliAttentionMessage === 'string' ? session.cliAttentionMessage : null,
       title: session.title || 'New Session',
       externalSessionId: session.externalSessionId || null,
       cwd: session.cwd || null,

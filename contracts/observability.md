@@ -30,7 +30,7 @@
 | `hostname` | string | ✅ | pino 默认（K8s 下即 Pod 名） |
 | `pid` | number | ✅ | pino 默认 |
 | `msg` | string | ✅ | `messageKey: 'msg'`；描述「发生了什么」，变量一律进字段而非拼接 |
-| `component` | string | ⬜ | `logger.child({ component })`（如 `socketio`、`session-command`、`migration/015`） |
+| `component` | string | ⬜ | `logger.child({ component })`（如 `socketio`、`session-command`、`migration/015`、`im-webhook`、`im-gateway`、`im-inbound-worker`、`im-binding`、`im-notification-adapter`、`im-action`） |
 | `trace_id` / `span_id` | string | ⬜ | `mixin()` 从活跃 span 自动注入；无活跃 span 时缺省 |
 | `requestId` | string | ⬜ | `httpContext` → `runWithLogContext`（见 §5.2） |
 | `userId` / `tenantId` / `workspaceId` / `sessionId` / `controllerId` / `cloudHostId` / `containerId` / `workflowInstanceId` / `nodeId` / `subagentId` | string | ⬜ | `runWithLogContext` 上下文字段（见 §5.3）；`subagentId` 与 `sessionId` 同组，标识子会话作用域 |
@@ -50,6 +50,26 @@
 | `console.info` | `info` | — |
 
 级别不得随手升级：`log` 全升 `info` 会让 debug 级别失去收敛能力。
+
+### 2.1 原生 TUI 双轨生命周期日志元数据（Issue #893）
+
+以下事件均走 `logger.<level>(obj, msg)` 结构化字段，**禁止记录终端击键/输出原文、完整命令 argv、Hook token/route/body/message 明文、PTY 令牌原文**；`pty:data` **零日志、零落库**：
+
+| 事件 | 级别 | 关键字段（脱敏后） | 说明 |
+|---|---|---|---|
+| 接管开始/成功/失败 | info / warn / error | `component:'terminal-takeover'`, `sessionId`, `controllerId`, `ptyId`, `launchMode:'TUI_ATTACH'`, `durationMs`, `reason?`, `err?` | 一次操作至多一条生命周期日志；失败带原因枚举 |
+| 接管释放/自动兜底/扫描恢复 | info / warn | `component:'terminal-takeover'`, `sessionId`, `ptyId`, `trigger`（`manual` / `pty_exit` / `pty_error` / `client_disconnected` / `lease_timeout` / `controller_offline` / `session_ended`）, `resumed`, `success`, `err?` | 手动与事件并发只记赢家一次 |
+| 接管恢复 | info / warn | `sessionId`, `resumed`, `durationMs`, `err?` | 失败错误对象进 `err` |
+| PTY 启动/附着/退出/审计 | info / warn | `component:'pty'`, `event`（`pty_handshake` / `pty_open` / `pty_close` / `pty_probe_failed` / `pty_spawn_failed`）, `sessionId`, `controllerId`, `ptyId`, `launchMode`, `attached?`, `exitCode?`, `reason?`, `durationMs`；审计 `action:'pty.opened' \| 'pty.closed'` 仅元数据 | 沿用既有 `pty opened` / `pty closed`；不记录击键/输出、`command`、claims 原文 |
+| PTY 令牌拒绝/握手错误 | warn / error | `component:'pty'`, `event:'token_rejected'`, `reason`（`missing` / `not_found_or_consumed` / `invalid_claims` / `bind_mismatch` / `takeover_not_active` / `stale_pty_token` / `cli_session_not_running`）, `sessionId?`, `controllerId?`, `ptyId?` | 不记录令牌值、headers |
+| Hook 请求接受/拒绝 | info / warn | `component:'cli-hook-server' \| 'cli-hook-status'`, `sessionId`, `ptyId`, `status`, `seq`, `accepted`, `rejectReason?` | **不记录 body 原文、`message` 明文、token、route**；高频同态重复降 debug；拒绝日志仅 reason |
+| Hook 状态边沿处理 | info / warn / debug | `sessionId`, `status`, `requiresAction`, `attentionSeq`, `promptStarted`, `promptCompleted`, `cliAttentionEdge?`, `todoCreated?`, `err?` | 仅边沿记 info；同态幂等无日志或 debug |
+| 待办创建/收敛 | info / warn | `sessionId`, `todoId`, `attentionSeq`, `action:'created' \| 'resolved'`, `err?` | 旁路失败记 warn/error 不阻塞状态主链路 |
+| 管理端配置变更 | info / warn | `harnessKey`, `protocolMode?`, `changeType`, `adminUserId?`（或既有 resolver 元数据） | **不记录完整命令原文**（或仅长度/哈希标识）；禁止 token/密钥 |
+| 终端入口降级/能力同步 | info / warn | `controllerId`, `ptyAvailable`, `ptyFeatures`, `reason?`, `err?` | 能力归一化结果、`harness:specs` 同步跳过/失败 |
+
+- 追踪（OTel）：仅在会话生命周期（接管 begin/end、恢复、PTY 启动/附着/退出、Hook 状态边沿批次、通知入站）开 span；`pty:data` 与 Hook 高频重复不逐条开 span；`session_id` / `controller_id` / `pty_id` 作 span 属性；traceparent 经既有 `_meta` 在 `session:status` / `session:takeover` 信封透传。
+- 同步口径：`packages/observability/src/logger.ts` 为 `REDACT_PATHS` 单源，5 份运行时副本由 `node scripts/sync-observability.mjs` 生成；`--check` 必须通过。
 
 ---
 
@@ -149,6 +169,34 @@ err.config.headers.authorization
 key  controllerKey  resumeToken  *.key  *.controllerKey  *.resumeToken
                              # agent-gear 接入 Key / resumeToken（精确路径；禁止裸 *.value，避免误伤计费/计量日志）
 rawToken  *.rawToken         # 个人访问令牌（PAT）创建响应一次性原文（token / *.token 已覆盖普通字段）
+webhookSecret  *.webhookSecret   # 自动化入站 Webhook 密钥明文（一次性返回字段）
+["x-zag-signature-256"]  headers["x-zag-signature-256"]  req.headers["x-zag-signature-256"]
+["x-gitlab-token"]  headers["x-gitlab-token"]  req.headers["x-gitlab-token"]
+["linear-signature"]  headers["linear-signature"]  req.headers["linear-signature"]
+["x-hub-signature"]  headers["x-hub-signature"]  req.headers["x-hub-signature"]
+["x-hub-signature-256"]  headers["x-hub-signature-256"]  req.headers["x-hub-signature-256"]
+                             # 自动化入站签名/令牌头（fast-redact 方括号引号语法；严禁裸连字符点分路径）
+hookToken  *.hookToken  ZAG_HOOK_TOKEN  *.ZAG_HOOK_TOKEN
+["x-zag-hook-token"]  headers["x-zag-hook-token"]  req.headers["x-zag-hook-token"]
+ptyToken  *.ptyToken
+                             # 原生 TUI 双轨（Issue #893）：Hook 令牌 / PTY 令牌精确保密路径（含环境变量键与 x-zag-hook-token 头）
+["x-slack-signature"]  headers["x-slack-signature"]  req.headers["x-slack-signature"]
+["x-slack-request-timestamp"]  headers["x-slack-request-timestamp"]  req.headers["x-slack-request-timestamp"]
+["x-lark-signature"]  headers["x-lark-signature"]  req.headers["x-lark-signature"]
+["x-lark-request-timestamp"]  headers["x-lark-request-timestamp"]  req.headers["x-lark-request-timestamp"]
+["x-lark-request-nonce"]  headers["x-lark-request-nonce"]  req.headers["x-lark-request-nonce"]
+["x-signature-ed25519"]  headers["x-signature-ed25519"]  req.headers["x-signature-ed25519"]
+["x-signature-timestamp"]  headers["x-signature-timestamp"]  req.headers["x-signature-timestamp"]
+["msg_signature"]  headers["msg_signature"]  req.headers["msg_signature"]
+query["msg_signature"]  req.query["msg_signature"]
+headers["timestamp"]  req.headers["timestamp"]  # 仅 header 形态，避免误脱敏普通业务 timestamp
+headers["nonce"]  req.headers["nonce"]          # 仅 header 形态
+verificationToken  encryptKey  encodingAesKey  botToken  signingSecret  appToken
+contextToken  actionToken  shortCode  credentials  wechatCredentialEncrypted  credentialsEncrypted
+*.verificationToken  *.encryptKey  *.encodingAesKey  *.botToken  *.signingSecret  *.appToken
+*.clientSecret  *.contextToken  *.actionToken  *.shortCode  *.credentials
+*.wechatCredentialEncrypted  *.credentialsEncrypted
+                             # IM 平台回调签名头/令牌/短码/成员凭据/上下文（禁止裸 *.value；clientSecret 裸字段已在上方）
 ```
 
 > **PAT 原文防线**：令牌原文仅创建响应返回一次（`Cache-Control: no-store`），出参白名单 + 日志脱敏双防线；任何日志/响应/DB 均不得出现 `zag_pat_1_` 原文。
@@ -165,7 +213,8 @@ rawToken  *.rawToken         # 个人访问令牌（PAT）创建响应一次性�
 
 - 既有 `sanitizeVersionForLog`（cloud-controller）、`sanitizeOperationError`（agent-api）、`SECRET_ENV_KEYS`+`REDACTED`（agent-gear `workload-executor.ts`）保持不变，日志层再兜一层。
 - `key` / `controllerKey` / `resumeToken` 系字段由 §6.1 名单纵深防御；`agent-gear` CLI 侧另有独立纪律：Key/resumeToken 原文永不进入日志字段（只记 `keyPrefix` 级别信息），名单不是唯一防线。
-- 请求体（body）与 `OTEL_EXPORTER_OTLP_HEADERS` 的值**禁止**出现在日志中。
+- 请求体（body）与 `OTEL_EXPORTER_OTLP_HEADERS` 的值**禁止**出现在日志中；本地 CLI Hook 请求体、Hook `message` 明文、`ZAG_HOOK_TOKEN`、Hook route、PTY 一次性令牌与终端击键/输出原文同样禁止进入日志。
+- `pty:data` 与 Hook 高频重复通道不逐条记 info/开 span；PTY/Hook 日志仅记录状态、序号、耗时与脱敏错误码。
 
 ---
 
@@ -195,4 +244,4 @@ cloud-controller 创建 Job 时经 `buildHarnessJobEnv` 注入（详见 `cloud-c
 
 - 全部变更为可加性：`_meta` 缺失、env 缺失、旧容器均按旧行为工作。
 - 不提升 worker / harness 版本门禁；旧容器仅日志为旧格式。
-- 不新增 / 删除任何 GraphQL 字段。
+- 不新增 / 删除任何 GraphQL 字段（IM 契约见 `contracts/im-integration.graphql`，不新增 env 契约）

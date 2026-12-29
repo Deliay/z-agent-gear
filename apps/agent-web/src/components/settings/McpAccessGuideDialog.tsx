@@ -47,7 +47,7 @@ export default function McpAccessGuideDialog({ open, onOpenChange }: McpAccessGu
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[65vh] min-w-0 space-y-4 overflow-y-auto pr-1">
+        <div className="max-h-[calc(var(--app-viewport-height)*0.65)] min-w-0 space-y-4 overflow-y-auto pr-1">
           <div className="min-w-0 space-y-1">
             <p className="text-sm font-medium text-foreground">控制面地址</p>
             <code

@@ -84,6 +84,11 @@ describe('T-NTF1 PWA 静态资源', () => {
     expect(source).toContain('skipWaiting');
     expect(source).toContain('clients.claim');
     expect(source).toContain('openWindow');
+    expect(source).toContain('needsYouKey');
+    expect(source).toContain('workspaceId');
+    expect(source).toContain('/needs-you?focus=');
+    expect(source).toContain('new URL(candidate');
+    expect(source).toContain('parsed.origin !== self.location.origin');
     expect(source).not.toContain("addEventListener('fetch'");
   });
 });

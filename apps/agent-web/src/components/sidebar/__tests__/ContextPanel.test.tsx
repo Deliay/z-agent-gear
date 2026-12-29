@@ -115,6 +115,7 @@ function makeHomeData(overrides: Partial<HomeOverviewData> = {}): HomeOverviewDa
       makeSession({ id: 'sess-2', title: '' }),
     ],
     sessionTotalCount: 2,
+    needsYouCount: 0,
     workingDirectories: [
       {
         id: 'ws-1',
@@ -304,5 +305,13 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
   it('T-D12b: 桌面端不渲染移动端顶栏', () => {
     render(<Sidebar name="ZeroAsh" activeDomain="sessions" />);
     expect(screen.queryByTestId('mobile-context-topbar')).toBeNull();
+  });
+
+  it('移动端会话域提供 Bot 入口并进入 Bot 列表（不改四项底部导航）', () => {
+    render(<Sidebar name="ZeroAsh" activeDomain="sessions" mobile />);
+    const entry = screen.getByTestId('mobile-bots-entry');
+    expect(entry).toHaveTextContent('Bot');
+    fireEvent.click(entry);
+    expect(mockNavigate).toHaveBeenCalledWith('/bots');
   });
 });

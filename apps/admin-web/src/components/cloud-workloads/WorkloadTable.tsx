@@ -3,11 +3,15 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/format';
-import type { CloudWorkloadData } from '@/graphql/types';
+import type { CloudWorkloadData, HarnessProtocolModeValue } from '@/graphql/types';
+import type { HarnessConfigData } from '@/graphql/harness-config';
+import { HARNESS_PROTOCOL_MODE_LABELS } from '@/lib/harness-config';
 import * as T from '@/lib/table-styles'
 
 interface WorkloadTableProps {
   workloads: CloudWorkloadData[];
+  /** Harness 平台配置（用于按 harnessKey 映射原生终端接管支持标记） */
+  harnessConfigs?: HarnessConfigData[];
   onEdit: (workload: CloudWorkloadData) => void;
   onDelete: (workload: CloudWorkloadData) => void;
 }
@@ -26,7 +30,12 @@ function visibilityLabel(workload: CloudWorkloadData): string {
   return '公开';
 }
 
-export default function WorkloadTable({ workloads, onEdit, onDelete }: WorkloadTableProps) {
+export default function WorkloadTable({
+  workloads,
+  harnessConfigs = [],
+  onEdit,
+  onDelete,
+}: WorkloadTableProps) {
   if (workloads.length === 0) {
     return (
       <div className="rounded-lg border border-dashed">
@@ -40,6 +49,9 @@ export default function WorkloadTable({ workloads, onEdit, onDelete }: WorkloadT
   }
 
   const nameById = new Map(workloads.map((workload) => [workload.id, workload.name]));
+  const harnessConfigByKey = new Map(
+    harnessConfigs.map((config) => [config.harnessKey, config]),
+  );
 
   return (
     <div className={T.TABLE_CONTAINER_CLASS}>
@@ -66,6 +78,15 @@ export default function WorkloadTable({ workloads, onEdit, onDelete }: WorkloadT
             const isHarness = (workload.workloadKind ?? 'STANDARD') === 'HARNESS';
             const displayName = workload.displayName ?? workload.name;
             const visibility = workload.visibility ?? 'PUBLIC';
+            const protocolMode: HarnessProtocolModeValue =
+              workload.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP';
+            const harnessConfig = workload.harnessKey
+              ? harnessConfigByKey.get(workload.harnessKey)
+              : undefined;
+            const supportsTuiAttach =
+              isHarness &&
+              protocolMode === 'ACP' &&
+              (harnessConfig?.tuiAttachCommand?.length ?? 0) > 0;
             return (
               <tr key={workload.id} className={T.TABLE_ROW_CLASS}>
                 <td className={T.TABLE_CELL_STRONG_CLASS}>
@@ -82,7 +103,15 @@ export default function WorkloadTable({ workloads, onEdit, onDelete }: WorkloadT
                   )}
                 </td>
                 <td className={T.TABLE_CELL_MUTED_CLASS}>
-                  <Badge variant="outline">{isHarness ? 'Harness' : '标准'}</Badge>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    <Badge variant="outline">{isHarness ? 'Harness' : '标准'}</Badge>
+                    {isHarness && (
+                      <Badge variant={protocolMode === 'PTY_CLI' ? 'info' : 'secondary'}>
+                        {HARNESS_PROTOCOL_MODE_LABELS[protocolMode]}
+                      </Badge>
+                    )}
+                    {supportsTuiAttach && <Badge variant="success">支持终端接管</Badge>}
+                  </div>
                 </td>
                 <td className={T.TABLE_CELL_MUTED_CLASS}>
                   <Badge variant={visibility === 'HIDDEN' ? 'warning' : 'secondary'}>

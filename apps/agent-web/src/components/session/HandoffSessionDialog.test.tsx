@@ -12,10 +12,10 @@ vi.mock('@apollo/client/react', () => ({
 }));
 
 const capabilities: AcpCapabilityData[] = [
-  { type: 'opencode', available: true, version: '1.0.0', checkedAt: null },
-  { type: 'claude_code', available: true, version: '2.0.0', checkedAt: null },
-  { type: 'gemini_cli', available: false, version: null, checkedAt: null },
-  { type: 'codex', available: true, version: null, checkedAt: null },
+  { type: 'opencode', available: true, version: '1.0.0', checkedAt: null, protocolMode: 'ACP', displayName: 'OpenCode', tuiAttachAvailable: false },
+  { type: 'claude_code', available: true, version: '2.0.0', checkedAt: null, protocolMode: 'ACP', displayName: 'Claude Code', tuiAttachAvailable: true },
+  { type: 'gemini_cli', available: false, version: null, checkedAt: null, protocolMode: 'ACP', displayName: 'Gemini CLI', tuiAttachAvailable: false },
+  { type: 'codex', available: true, version: null, checkedAt: null, protocolMode: 'ACP', displayName: 'Codex', tuiAttachAvailable: true },
 ];
 
 function optionsFor(type: string): AcpServerOptionsData {
@@ -162,5 +162,29 @@ describe('HandoffSessionDialog（T-HOFW1）', () => {
 
     expect(screen.getByText('当前控制器没有可用的 Agent，暂无法交接。')).toBeInTheDocument();
     expect(screen.getByTestId('handoff-submit')).toBeDisabled();
+  });
+
+  it('acpCapabilities 同时含 ACP 与 PTY_CLI 时仅展示 ACP 目标', async () => {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) {
+        return {
+          data: {
+            acpCapabilities: [
+              ...capabilities,
+              { type: 'aider_cli', available: true, version: null, checkedAt: null, protocolMode: 'PTY_CLI', displayName: 'Aider CLI', tuiAttachAvailable: false },
+            ],
+          },
+          loading: false,
+          refetch: mockRefetchCapabilities,
+        };
+      }
+      if (query === GET_ACP_SERVER_OPTIONS) {
+        return { data: { acpServerOptions: optionsFor('claude_code') }, loading: false };
+      }
+      return { data: undefined, loading: false };
+    });
+    renderDialog();
+    await waitFor(() => expect(screen.getByTestId('handoff-target')).toHaveValue('claude_code'));
+    expect(screen.queryByRole('option', { name: /Aider CLI/ })).not.toBeInTheDocument();
   });
 });

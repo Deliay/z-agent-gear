@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { GitBranch, Loader2, Plus, RefreshCw } from 'lucide-react';
+import { GitBranch, Loader2, Plus, RefreshCw, Zap } from 'lucide-react';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../stores/auth';
 import { useHomeOverview } from '../stores/homeOverview';
@@ -23,7 +23,6 @@ import {
   type WorkflowInstanceUnavailableReason,
 } from '../graphql/workflow';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
-import { shouldShowUnreleasedBadge } from '../lib/resource-scope';
 import {
   WORKFLOW_INSTANCE_FILTERS,
   instanceFilterBucket,
@@ -147,7 +146,18 @@ export default function WorkflowsIndexPage() {
           </p>
         </div>
         <div className="flex min-w-0 flex-col items-end gap-1">
-          {instantiateButton()}
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="workflows-automations-link"
+              onClick={() => navigate('/workflows/automations')}
+            >
+              <Zap className="size-4" />
+              <span>自动化触发器</span>
+            </Button>
+            {instantiateButton()}
+          </div>
           {!canInstantiate && (
             <p className="text-xs text-muted-foreground" data-testid="workflows-no-online-controller">
               {NO_ONLINE_CONTROLLER_HINT}
@@ -233,14 +243,6 @@ export default function WorkflowsIndexPage() {
                         {wf.name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
-                        {shouldShowUnreleasedBadge(wf.resourceUnreleased) && (
-                          <span
-                            data-testid="workflow-index-resource-unreleased"
-                            className="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text"
-                          >
-                            资源未释放
-                          </span>
-                        )}
                         {unavailable && (
                           <span
                             data-testid="workflow-index-unavailable"

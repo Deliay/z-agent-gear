@@ -82,6 +82,7 @@ export const knowledgeBaseTypeDefs = `#graphql
     ZAG
     DOCS
     DOCS_ROOT
+    ZAG_BOTS
   }
 
   type RepoKnowledgeBaseHost {

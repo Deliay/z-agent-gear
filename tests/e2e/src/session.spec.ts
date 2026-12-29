@@ -245,6 +245,14 @@ test.describe('Session E2E', () => {
 
     await expect(page.getByText('e2e-test-host').first()).toBeVisible();
     await expect(page.locator('textarea')).toBeVisible();
+    // 默认折叠为紧凑单行输入：完整工具栏与发送按钮不在可访问树中
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'collapsed');
+    await expect(page.getByTestId('input-island-footer')).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.getByTestId('input-island-footer')).toHaveAttribute('inert', '');
+    await expect(page.getByRole('button', { name: /发送/ })).toHaveCount(0);
+    // 聚焦/点击输入框展开完整编辑区
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     await expect(page.getByRole('button', { name: /发送/ })).toBeVisible();
     await expect(page.getByTestId('session-header-desktop-more')).toBeVisible();
 
@@ -273,6 +281,12 @@ test.describe('Session E2E', () => {
     if (statusText !== '空闲' && statusText !== '工作中') {
       await expect(textarea).toBeDisabled();
       await expect(textarea).toHaveAttribute('placeholder', '会话未激活，暂不可发送');
+      // 非只读但暂不可发送：保持折叠，聚焦/点击不展开无效工具区
+      await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'collapsed');
+      await expect(page.getByTestId('input-island-footer')).toHaveAttribute('aria-hidden', 'true');
+      await textarea.focus().catch(() => {});
+      await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'collapsed');
+      await expect(page.getByRole('button', { name: /发送/ })).toHaveCount(0);
     }
 
     disconnect();

@@ -44,6 +44,7 @@ import {
   createGatewayViaMcp,
   createGraphqlGateway,
   queryGateways,
+  GATEWAYS_QUERY,
   mcpCall,
   callWorkflowTool,
   callAdminTool,
@@ -1280,8 +1281,9 @@ describe('WFRS 4.3 scope dispatch and resource binding (API-WFRS22~31)', () => {
       );
 
       const other = await createUser();
-      const otherList = await queryGateways(other.token, fake.controllerId);
-      expect(otherList.gateways).toHaveLength(0);
+      const otherError = await gqlError(GATEWAYS_QUERY, { controllerId: fake.controllerId }, other.token);
+      expect(otherError.message).toBe('Controller not found');
+      expect(otherError.code).toBe('NOT_FOUND');
     },
     90_000,
   );
@@ -2772,13 +2774,12 @@ describe('WFRS 4.5 delete/archive/continuation/reconcile (API-WFRS49~61)', () =>
       expect(String((await readSessionDoc(newChildSessionId))?.resourceScopeId)).toBe(root.scopeId);
 
       await setSessionStatus(childSessionId, 'ended');
-      await gql<any>(RESUME_SESSION, { id: childSessionId }, user.token);
-      const resumeA = await waitFor(
-        () => [...fakeA.resumes].reverse().find((r) => r.sessionId === childSessionId),
-        10_000,
-        'old-controller resume',
-      );
-      expect(resumeA.resourceScopeId).toBeUndefined();
+      // #923 新语义：旧工作流节点会话已退场，GraphQL resumeSession 必须拒绝且不向旧控制器下发 acp:resume
+      const resumeOld = await gql<any>(RESUME_SESSION, { id: childSessionId }, user.token);
+      expect(resumeOld.resumeSession.success).toBe(false);
+      expect(resumeOld.resumeSession.error).toBe('session is ended');
+      await sleep(500);
+      expect(fakeA.resumes.some((r) => r.sessionId === childSessionId)).toBe(false);
       expect(String((await readSessionDoc(childSessionId))?.resourceScopeId)).toBe(root.scopeId);
 
       await restartNode(user.token, root.instanceId, root.aiNodeId, {

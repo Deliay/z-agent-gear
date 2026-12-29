@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../models/session.js', () => ({
   Session: { findOne: vi.fn(), find: vi.fn(), findByIdAndUpdate: vi.fn() },
+  normalizeSessionRuntimeKind: (runtimeKind?: string | null) =>
+    runtimeKind === 'HOSTED_TOOL_LOOP' ? 'HOSTED_TOOL_LOOP' : 'ACP_CONTROLLER',
 }));
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
@@ -190,6 +192,23 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
     );
     await expect(service.revert('sess-1', 'cp-1', 'CODE_ONLY', 'user-1')).rejects.toMatchObject({
       message: 'checkpoint is not revertible',
+    });
+  });
+
+  it('T-CKS1c Bot 会话非本人 → NOT_FOUND；HOSTED_TOOL_LOOP → BAD_USER_INPUT', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      lean(sessionDoc({ botId: oid('bot-1'), userId: oid('other-user') })) as never,
+    );
+    await expect(service.revert('sess-1', 'cp-1', 'CODE_ONLY', 'user-1')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Session not found',
+    });
+
+    vi.mocked(Session.findOne).mockReturnValue(
+      lean(sessionDoc({ runtimeKind: 'HOSTED_TOOL_LOOP' })) as never,
+    );
+    await expect(service.revert('sess-1', 'cp-1', 'CODE_ONLY', 'user-1')).rejects.toMatchObject({
+      code: 'BAD_USER_INPUT',
     });
   });
 

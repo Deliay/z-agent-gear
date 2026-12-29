@@ -637,6 +637,50 @@ describe('SessionSSEService', () => {
       expect(lastWrite).toContain('"status":"running"');
       expect(lastWrite).toContain('"requiresAction":true');
     });
+
+    it('should forward PTY_CLI protocolMode/cliAttention/cliAttentionEdge/prompt fields from session:status to SSE', async () => {
+      vi.resetModules();
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      const { sessionSSEService: freshService } = await import('./session-sse.js');
+      await freshService.addConnection('sess-1', 'user-1', res as never);
+
+      mockRedis._emitMessage('session:status', JSON.stringify({
+        sessionId: 'sess-1',
+        status: 'running',
+        requiresAction: true,
+        protocolMode: 'PTY_CLI',
+        cliAttention: { seq: 2, message: '请确认是否继续' },
+        cliAttentionEdge: 'entered',
+        promptStarted: true,
+      }));
+
+      const lastWrite = res._written.at(-1);
+      expect(lastWrite).toContain('"type":"status"');
+      expect(lastWrite).toContain('"protocolMode":"PTY_CLI"');
+      expect(lastWrite).toContain('"cliAttention":{"seq":2,"message":"请确认是否继续"}');
+      expect(lastWrite).toContain('"cliAttentionEdge":"entered"');
+      expect(lastWrite).toContain('"promptStarted":true');
+
+      mockRedis._emitMessage('session:status', JSON.stringify({
+        sessionId: 'sess-1',
+        status: 'idling',
+        requiresAction: false,
+        protocolMode: 'PTY_CLI',
+        cliAttention: null,
+        cliAttentionEdge: 'left',
+        promptCompleted: true,
+      }));
+
+      const nextWrite = res._written.at(-1);
+      expect(nextWrite).toContain('"cliAttention":null');
+      expect(nextWrite).toContain('"cliAttentionEdge":"left"');
+      expect(nextWrite).toContain('"promptCompleted":true');
+    });
   });
 
   describe('broadcastModeChanged', () => {

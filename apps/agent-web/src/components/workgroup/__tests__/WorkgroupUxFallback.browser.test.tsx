@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   expectNoHorizontalOverflow,
   renderWithProviders,
+  setAppViewportOverride,
   setViewport,
 } from '@/test/browser';
 import type {
@@ -203,7 +204,7 @@ describe('工作组 #765 窄视口布局（T-WGFB-WEB-B1）', () => {
         <div className="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_420px]">
           <section
             data-testid="session-pane"
-            className="min-h-[50vh] min-w-0 border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
+            className="min-h-[calc(var(--app-viewport-height)*0.5)] min-w-0 border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
           />
           <aside className="flex min-h-0 min-w-0 flex-col">
             <header className="shrink-0 space-y-2 border-b border-border bg-card px-4 py-3">
@@ -253,5 +254,30 @@ describe('工作组 #765 窄视口布局（T-WGFB-WEB-B1）', () => {
     // 目标区域内部滚动：完整文本可读但不会撑破 header
     expect(goal.scrollHeight).toBeGreaterThan(goal.clientHeight);
     expectNoHorizontalOverflow(shell);
+  });
+  it('注入有效视口高度时环境摘要 45% 比例区与移动分栏 50% 最小高度等比变化，固定 max-h-56 不变', async () => {
+    await setViewport({ width: 390, height: 844 });
+    setAppViewportOverride({ heightPx: 600, offsetTopPx: 40 });
+    const screen = await renderWithProviders(
+      <div className="w-full max-w-full">
+        <WorkgroupEnvironmentSummary workgroup={workgroup()} />
+        <section
+          data-testid="mobile-pane"
+          className="min-h-[calc(var(--app-viewport-height)*0.5)] min-w-0"
+        />
+      </div>,
+      { withToaster: false },
+    );
+    await screen.getByTestId('workgroup-environment-toggle').click();
+    await expect.element(screen.getByTestId('workgroup-environment-goal')).toBeVisible();
+    const ratioArea = document.querySelector('[class*="0.45"]') as HTMLElement;
+    expect(ratioArea).not.toBeNull();
+    expect(Number.parseFloat(getComputedStyle(ratioArea).maxHeight)).toBeCloseTo(270, 0);
+    const fixedTarget = document.querySelector('.max-h-56') as HTMLElement;
+    expect(fixedTarget).not.toBeNull();
+    expect(Number.parseFloat(getComputedStyle(fixedTarget).maxHeight)).toBeCloseTo(224, 0);
+    const pane = screen.getByTestId('mobile-pane').element() as HTMLElement;
+    expect(Number.parseFloat(getComputedStyle(pane).minHeight)).toBeCloseTo(300, 0);
+    expectNoHorizontalOverflow(document.documentElement);
   });
 });

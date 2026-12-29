@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import SessionsPanel from '../SessionsPanel';
 import type {
   HomeOverviewControllerData,
@@ -39,6 +39,8 @@ function makeController(overrides: Partial<HomeOverviewControllerData> = {}): Ho
   } as HomeOverviewControllerData;
 }
 
+const RECENT_ACTIVITY_AT = new Date(Date.now() - 5 * 60_000).toISOString();
+
 function makeSession(overrides: Partial<SessionData> = {}): SessionData {
   return {
     id: 'sess-1',
@@ -53,8 +55,8 @@ function makeSession(overrides: Partial<SessionData> = {}): SessionData {
     worktreePath: null,
     worktreeBranch: null,
     archived: false,
-    createdAt: '2026-11-27T00:00:00Z',
-    updatedAt: '2026-11-27T01:00:00Z',
+    createdAt: RECENT_ACTIVITY_AT,
+    updatedAt: RECENT_ACTIVITY_AT,
     endedAt: null,
     ...overrides,
   };
@@ -103,6 +105,35 @@ function renderPanel(overrides: {
 }
 
 describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）', () => {
+  it('托管 Bot 会话不显示未知工作目录，展示「服务端托管」', () => {
+    renderPanel({
+      sessions: [
+        makeSession({
+          id: 'sess-hosted-bot',
+          botId: 'bot-1',
+          runtimeKind: 'HOSTED_TOOL_LOOP',
+          controllerId: null,
+          controllerName: null,
+          acpServerType: null,
+          cwd: null,
+        }),
+      ],
+    });
+    const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
+    expect(within(card).getByTestId('session-hosted-bot-label')).toHaveTextContent('服务端托管');
+    expect(card.textContent).not.toContain('未知工作目录');
+    expect(within(card).getByTestId('session-bot-badge')).toHaveTextContent('Bot');
+  });
+
+  it('Bot 会话展示 Bot 标识并可进入会话详情（含历史回看）', () => {
+    renderPanel({
+      sessions: [makeSession({ id: 'sess-bot', botId: 'bot-1', runtimeKind: 'HOSTED_TOOL_LOOP' })],
+    });
+    const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
+    expect(within(card).getByTestId('session-bot-badge')).toHaveTextContent('Bot');
+    expect(card.querySelector('a')).toHaveAttribute('href', '/sessions/sess-bot');
+  });
+
   it('T-D01：移动端会话卡行 1 渲染 SESSION_STATUS_MATRIX 状态徽标', () => {
     renderPanel({ mobile: true, sessions: [makeSession({ status: 'running' })] });
     const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
@@ -195,5 +226,59 @@ describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）'
 
     renderPanel({ mobile: true, todos: [] });
     expect(screen.queryByTestId('mobile-pending-approvals-banner')).toBeNull();
+  });
+
+  it('工作目录筛选标签展示目录名并能清除筛选', () => {
+    const onClear = vi.fn();
+    render(
+      <SessionsPanel
+        sessions={[makeSession()]}
+        controllers={[makeController()]}
+        filterQuery=""
+        onClearFilter={vi.fn()}
+        resolveWorkingDirectoryName={() => 'z-agent-gear'}
+        workingDirectoryFilterLabel="project"
+        onClearWorkingDirectoryFilter={onClear}
+      />,
+    );
+    expect(screen.getByTestId('working-directory-filter-chip')).toHaveTextContent('project');
+    fireEvent.click(screen.getByTestId('working-directory-filter-clear'));
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+});
+
+describe('SessionsPanel cliAttentionActive 警示状态', () => {
+  it('桌面端展示需要关注徽标与摘要，圆点切 warning 语义', () => {
+    renderPanel({
+      sessions: [makeSession({
+        id: 'sess-cli',
+        status: 'running',
+        protocolMode: 'PTY_CLI',
+        cliAttentionActive: true,
+        cliAttentionMessage: '需要确认继续部署',
+      })],
+    });
+    const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
+    expect(within(card).getByTestId('session-attention-badge')).toHaveTextContent('需要关注');
+    expect(within(card).getByTestId('session-attention-summary')).toHaveTextContent('需要确认继续部署');
+    expect(card.querySelector('.bg-warning')).not.toBeNull();
+    expect(card.querySelector('a')).toHaveAttribute('href', '/sessions/sess-cli');
+  });
+
+  it('移动端状态徽标文案切「需要关注」', () => {
+    renderPanel({
+      mobile: true,
+      sessions: [makeSession({
+        id: 'sess-cli',
+        status: 'running',
+        protocolMode: 'PTY_CLI',
+        cliAttentionActive: true,
+        cliAttentionMessage: '等待处理',
+      })],
+    });
+    const badge = screen.getByTestId('session-card-status-badge');
+    expect(badge).toHaveTextContent('需要关注');
+    expect(badge).toHaveAttribute('data-status', 'needs_attention');
   });
 });

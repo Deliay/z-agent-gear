@@ -1,0 +1,228 @@
+# 常驻 Bot（工作区 Bot + 项目 Bot）与分层长期记忆（Issue #889 / #888 P0-1）。
+#
+# SessionRuntimeKind 定义于 contracts/agent-session.graphql（此处直接引用，避免跨文件重复声明）。
+#
+# 错误码 / 文案白名单（GraphQL 错误逐字透传，未命中收敛 `internal error`）：
+#   Not authenticated / workspace not found / global workspace is read-only /
+#   Bot not found / Bot slug already exists /
+#   invalid bot slug / invalid bot name / invalid bot description / invalid bot avatar / invalid bot soul /
+#   invalid tool group: <group> /
+#   project bot requires controller and working directory /
+#   workspace bot hosted runtime must not bind controller /
+#   workspace bot requires controller and working directory /
+#   REPO_WRITE_CONFIRMATION_REQUIRED /
+#   controller not found / working directory not found /
+#   harness not available: <key> / model not found /
+#   bot memory not found /
+#   workspace bot memory not supported for project bot /
+#   project bot memory not supported for workspace bot /
+#   MEMORY_VERSION_CONFLICT / memory content too large / memory version not found /
+#   distill proposal expired / distill proposal mismatch /
+#   CONTROLLER_OFFLINE / CLOUD_HOST_WAKE_IN_PROGRESS / CLOUD_HOST_WAKE_FAILED /
+#   WORKSPACE_READ_ONLY / session is ended /
+#   INSUFFICIENT_BALANCE / MODEL_UNAVAILABLE / bot memory tool unavailable
+
+enum BotScope {
+  WORKSPACE
+  PROJECT
+}
+
+enum BotRuntimeMode {
+  HOSTED
+  CONTROLLER
+}
+
+enum WorkspaceBotMemoryEventAction {
+  CREATE
+  UPDATE
+  APPEND
+  REVERT
+  DISTILL
+}
+
+type Bot {
+  id: ID!
+  workspaceId: ID!
+  scope: BotScope!
+  slug: String!
+  name: String!
+  description: String
+  avatar: String
+  # 工作区 Bot：独立存储的人设正文；
+  # 项目 Bot：投影仓库 .zag/bots/<slug>/SOUL.md（控制器离线时为最近一次成功读取的只读快照）
+  soulMarkdown: String!
+  runtimeMode: BotRuntimeMode!
+  controllerId: ID
+  workingDirectoryId: ID
+  # 只读派生：绑定项目展示信息（离线仍可展示；无绑定为 null）
+  controllerName: String
+  workingDirectoryName: String
+  controllerOnline: Boolean
+  # 只读派生：项目 Bot 最近一次成功同步仓库文件的时间（无绑定/未同步为 null）
+  soulSyncedAt: String
+  memorySyncedAt: String
+  defaultHarnessKey: String
+  defaultModelId: ID
+  defaultModeId: String
+  # 启用工具组 slug 列表（服务端按注册表校验；未知组拒绝保存）
+  enabledToolGroups: [String!]!
+  autoDistillMemory: Boolean!
+  # 仅 PROJECT 形态有效；默认 false
+  autoWakeCloudHost: Boolean!
+  createdAt: String!
+  updatedAt: String!
+}
+
+# 可选工具组元数据（驱动前端表单与扩展挂载位展示）
+type BotToolGroupMeta {
+  key: String!
+  label: String!
+  description: String!
+  defaultEnabled: Boolean!
+  # 预留扩展位（如 browser）为 true：可展示但当前无实际工具
+  reserved: Boolean!
+}
+
+type WorkspaceBotMemory {
+  botId: ID!
+  contentMarkdown: String!
+  version: Int!
+  updatedAt: String!
+}
+
+# 项目 Bot 仓库 .zag/bots/<slug>/MEMORY.md 视图（在线读实时文件；离线回退只读快照）
+type ProjectBotMemory {
+  botId: ID!
+  contentMarkdown: String!
+  sha256: String
+  syncedAt: String
+  # true = 控制器离线，内容为最近一次成功读取的只读快照
+  isOfflineSnapshot: Boolean!
+  # 写入成功后提示：已写入仓库 .zag/bots/<slug>/MEMORY.md，请视需要自行提交 Git
+  notice: String
+}
+
+type WorkspaceBotMemoryEvent {
+  id: ID!
+  botId: ID!
+  version: Int!
+  action: WorkspaceBotMemoryEventAction!
+  contentMarkdown: String!
+  actorName: String!
+  summary: String
+  # 提炼事件（手工提炼或自动沉淀）来源会话；其余动作为 null
+  sourceSessionId: ID
+  createdAt: String!
+}
+
+input CreateBotInput {
+  scope: BotScope!
+  slug: String!
+  name: String!
+  description: String
+  avatar: String
+  soulMarkdown: String
+  # WORKSPACE 缺省 HOSTED；PROJECT 仅允许 CONTROLLER
+  runtimeMode: BotRuntimeMode
+  controllerId: ID
+  workingDirectoryId: ID
+  defaultHarnessKey: String
+  defaultModelId: ID
+  defaultModeId: String
+  # 缺省 = 注册表 defaultEnabled 组（control_plane / knowledge_base / workflow_admin /
+  # workgroup / cloud_host / valut / custom_tools；WORKSPACE+HOSTED 自动并入 bot_memory）
+  enabledToolGroups: [String!]
+  autoDistillMemory: Boolean = false
+  autoWakeCloudHost: Boolean = false
+  # PROJECT 形态必须为 true（写入 .zag/bots/ 强提示确认）；否则 REPO_WRITE_CONFIRMATION_REQUIRED
+  repoWriteAcknowledged: Boolean = false
+}
+
+input UpdateBotInput {
+  name: String
+  description: String
+  avatar: String
+  soulMarkdown: String
+  runtimeMode: BotRuntimeMode
+  controllerId: ID
+  workingDirectoryId: ID
+  defaultHarnessKey: String
+  defaultModelId: ID
+  defaultModeId: String
+  enabledToolGroups: [String!]
+  autoDistillMemory: Boolean
+  autoWakeCloudHost: Boolean
+  # 修改 PROJECT 形态绑定项目/控制器/工作目录（或人设/运行方式）时必须为 true
+  repoWriteAcknowledged: Boolean = false
+}
+
+enum BotOpenSessionErrorCode {
+  CONTROLLER_OFFLINE
+  CLOUD_HOST_WAKE_IN_PROGRESS
+  CLOUD_HOST_WAKE_FAILED
+  CONTROLLER_NOT_FOUND
+  WORKING_DIRECTORY_NOT_FOUND
+  HARNESS_NOT_AVAILABLE
+  WORKSPACE_READ_ONLY
+}
+
+type OpenBotSessionPayload {
+  session: Session
+  reused: Boolean!
+  errorCode: BotOpenSessionErrorCode
+  errorMessage: String
+}
+
+type DistillBotMemoryPayload {
+  # previewOnly=true 时生成提案并返回 proposalId；确认时携带 proposalId 且 previewOnly=false 精确应用同一提案
+  proposalId: ID
+  previewOnly: Boolean!
+  applied: Boolean!
+  target: BotScope!
+  baseVersion: Int
+  proposedContentMarkdown: String
+  diff: String
+  # PROJECT 应用后提示：已写入 .zag/bots/<slug>/MEMORY.md，请视需要自行提交 Git
+  notice: String
+}
+
+extend type Query {
+  bots(scope: BotScope, workingDirectoryId: ID): [Bot!]!
+  bot(id: ID!): Bot
+  botToolGroups: [BotToolGroupMeta!]!
+  workspaceBotMemory(botId: ID!): WorkspaceBotMemory
+  workspaceBotMemoryEvents(botId: ID!, limit: Int = 50, before: ID): [WorkspaceBotMemoryEvent!]!
+  # 仅 PROJECT 形态；在线读仓库 MEMORY.md，离线返回最近成功读取的只读快照
+  projectBotMemory(botId: ID!): ProjectBotMemory!
+}
+
+extend type Mutation {
+  createBot(input: CreateBotInput!): Bot!
+  updateBot(id: ID!, input: UpdateBotInput!): Bot!
+  deleteBot(id: ID!): Boolean!
+  # forceNew=false 时复用「当前用户与该 Bot」最近一个未结束（未归档）会话；true 创建新会话
+  openBotSession(botId: ID!, forceNew: Boolean = false): OpenBotSessionPayload!
+  updateWorkspaceBotMemory(
+    botId: ID!
+    contentMarkdown: String!
+    summary: String
+    # 乐观并发：提供时与当前版本不一致返回 MEMORY_VERSION_CONFLICT
+    expectedVersion: Int
+  ): WorkspaceBotMemory!
+  revertWorkspaceBotMemory(botId: ID!, targetVersion: Int!): WorkspaceBotMemory!
+  # 仅 PROJECT 形态；在线写仓库 .zag/bots/<slug>/MEMORY.md（expectedSha256 防覆盖）
+  updateProjectBotMemory(
+    botId: ID!
+    contentMarkdown: String!
+    expectedSha256: String
+  ): ProjectBotMemory!
+  # previewOnly 缺省 true；previewOnly=false 且带 proposalId 时应用已预览提案；
+  # previewOnly=false 且无 proposalId 时即时提炼并应用
+  distillBotMemory(
+    sessionId: ID!
+    botId: ID!
+    previewOnly: Boolean = true
+    proposalId: ID
+    summary: String
+  ): DistillBotMemoryPayload!
+}

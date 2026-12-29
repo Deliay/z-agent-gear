@@ -120,3 +120,34 @@ describe('WebhookChannelAdapter（T-NTH1~5）', () => {
     });
   });
 });
+
+
+describe('Webhook 白名单不含 needsYouKey（#894）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(dns.promises, 'lookup').mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+    ] as never);
+  });
+
+  it('含 needsYouKey 的 envelope 输出字段/数据白名单逐字不变', async () => {
+    const withKey: NotificationEventEnvelope = {
+      ...event,
+      data: {
+        ...event.data,
+        needsYouKey: 'permission:req-1',
+      },
+    };
+    const { adapter, request } = makeAdapter(new Response('', { status: 200 }));
+    await expect(adapter.send(withKey, endpoint())).resolves.toMatchObject({ status: 'DELIVERED' });
+    const [, init] = request.mock.calls[0] as unknown as [string, Record<string, any>];
+    const body = init.body as Buffer;
+    const payload = JSON.parse(body.toString('utf8')) as Record<string, any>;
+    expect(Object.keys(payload).sort()).toEqual(
+      ['category', 'data', 'deepLink', 'eventId', 'eventType', 'occurredAt', 'summary', 'tenantId', 'title', 'workspaceId'].sort(),
+    );
+    expect(Object.keys(payload.data).sort()).toEqual(['interactionId', 'reviewId', 'sessionId', 'todoId']);
+    expect(body.toString('utf8')).not.toContain('needsYouKey');
+    expect(payload.deepLink).toBe(event.deepLink);
+  });
+});

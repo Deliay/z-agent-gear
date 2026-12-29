@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { NavLink } from 'react-router-dom'
+import { NavLink, useNavigate } from 'react-router-dom'
 import type { WorkingDirectoryWorktreeData, ControllerData, SessionData } from '@/graphql/types'
 import {
   DropdownMenu,
@@ -11,13 +11,48 @@ import DeleteWorktreeConfirmDialog from './DeleteWorktreeConfirmDialog'
 import NewSessionDialog from '@/components/session/NewSessionDialog'
 import InstantiateWorkflowDialog from '@/components/workflow/InstantiateWorkflowDialog'
 import { getStatusDotColor } from '@/components/session/status-colors'
+import { CLI_ATTENTION_VISUAL } from '@/lib/status-matrix'
 import {
   ChevronDown,
   ChevronRight,
   GitFork,
+  GitPullRequest,
   Plus,
   Trash2,
 } from 'lucide-react'
+
+function githubTrackerPath(controllerId: string, workingDirectoryId: string): string {
+  const params = new URLSearchParams({ controllerId, workingDirectoryId })
+  return `/github?${params.toString()}`
+}
+
+/** 每个启用工作目录/项目行的 Issues & PRs 入口（携带 controllerId/workingDirectoryId） */
+function GitHubEntryButton({
+  controllerId,
+  workingDirectoryId,
+  testId,
+}: {
+  controllerId: string
+  workingDirectoryId: string
+  testId: string
+}) {
+  const navigate = useNavigate()
+  return (
+    <button
+      type="button"
+      aria-label="Issues & PRs"
+      title="Issues & PRs"
+      data-testid={testId}
+      onClick={(event) => {
+        event.stopPropagation()
+        navigate(githubTrackerPath(controllerId, workingDirectoryId))
+      }}
+      className="shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+    >
+      <GitPullRequest className="size-3.5" aria-hidden />
+    </button>
+  )
+}
 
 interface WorktreeSidebarGroupProps {
   workingDirectoryId: string
@@ -108,6 +143,11 @@ export default function WorktreeSidebarGroup({
                   </span>
                 </button>
 
+                <GitHubEntryButton
+                  controllerId={controllerId}
+                  workingDirectoryId={workingDirectoryId}
+                  testId={`worktree-github-entry-${wt.path}`}
+                />
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
@@ -149,12 +189,25 @@ export default function WorktreeSidebarGroup({
                           }`
                         }
                       >
-                        <span className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${session.cliAttentionActive ? 'bg-warning' : getStatusDotColor(session.status)}`} />
                         <div className="min-w-0 flex-1">
                           <div className="truncate">
                             {session.title || 'New Session'}
                           </div>
+                          {session.cliAttentionActive && session.cliAttentionMessage && (
+                            <div className="truncate text-xs text-warning-text" title={session.cliAttentionMessage}>
+                              {session.cliAttentionMessage}
+                            </div>
+                          )}
                         </div>
+                        {session.cliAttentionActive && (
+                          <span
+                            data-testid="worktree-session-attention"
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${CLI_ATTENTION_VISUAL.badge}`}
+                          >
+                            {CLI_ATTENTION_VISUAL.label}
+                          </span>
+                        )}
                       </NavLink>
                     </li>
                   ))}
@@ -224,9 +277,14 @@ export default function WorktreeSidebarGroup({
       <li>
         <div className="flex items-center gap-2 rounded px-3 py-1.5 text-sm">
           <GitFork className="size-3 shrink-0 text-muted-foreground" />
-          <span className="truncate text-left text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">
             {workingDirectoryName}（默认）
           </span>
+          <GitHubEntryButton
+            controllerId={controllerId}
+            workingDirectoryId={workingDirectoryId}
+            testId="worktree-github-entry-default"
+          />
         </div>
       </li>
       {fallbackSessions.map((session) => (
@@ -241,12 +299,25 @@ export default function WorktreeSidebarGroup({
               }`
             }
           >
-            <span className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+            <span className={`h-2 w-2 shrink-0 rounded-full ${session.cliAttentionActive ? 'bg-warning' : getStatusDotColor(session.status)}`} />
             <div className="min-w-0 flex-1">
               <div className="truncate">
                 {session.title || 'New Session'}
               </div>
+              {session.cliAttentionActive && session.cliAttentionMessage && (
+                <div className="truncate text-xs text-warning-text" title={session.cliAttentionMessage}>
+                  {session.cliAttentionMessage}
+                </div>
+              )}
             </div>
+            {session.cliAttentionActive && (
+              <span
+                data-testid="worktree-session-attention"
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${CLI_ATTENTION_VISUAL.badge}`}
+              >
+                {CLI_ATTENTION_VISUAL.label}
+              </span>
+            )}
           </NavLink>
         </li>
       ))}

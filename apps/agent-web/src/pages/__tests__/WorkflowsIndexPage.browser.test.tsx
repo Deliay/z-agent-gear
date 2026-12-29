@@ -104,6 +104,7 @@ describe('WorkflowsIndexPage 窄视口布局与分页（T-WCLP-B1）', () => {
     const longName = `超长无空格实例名称${'x'.repeat(120)}`
     const firstPage = [
       instance('wf-1', longName, {
+        resourceUnreleased: true,
         nodes: [{ id: 'n1', name: '人工评审', type: 'HUMAN', status: 'READY' }],
         lastNodeName: '人工评审',
         lastNodeStatus: 'READY',
@@ -142,7 +143,12 @@ describe('WorkflowsIndexPage 窄视口布局与分页（T-WCLP-B1）', () => {
     const screen = await renderWithProviders(<WorkflowsIndexPage />, { withToaster: false })
 
     await expect.element(screen.getByText(longName)).toBeVisible()
+    expect(document.querySelector('[data-testid="workflow-index-resource-unreleased"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('资源未释放')
     expectNoHorizontalOverflow(document.documentElement)
+    const card = screen.getByText(longName).element().closest('button') as HTMLElement | null
+    expect(card).not.toBeNull()
+    expectNoHorizontalOverflow(card)
 
     const button = screen.getByRole('button', { name: /实例化工作流/ })
     expect(button.element()).toBeDisabled()

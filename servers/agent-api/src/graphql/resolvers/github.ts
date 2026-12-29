@@ -1,6 +1,13 @@
 import { GraphQLError } from 'graphql';
 import { githubService } from '../../services/github.js';
 import type { GitHubAccountInfo } from '../../services/github.js';
+import { githubTrackerService } from '../../services/github-tracker-service.js';
+import {
+  GitHubTrackerError,
+  isGitHubTrackerError,
+  toGitHubTrackerGraphQLError,
+} from '../../services/github-tracker-errors.js';
+import { logger as rootLogger } from '../../observability/logger.js';
 import {
   commitSettingsService,
   COMMIT_SETTINGS_ERRORS,
@@ -9,6 +16,35 @@ import {
 import { getRedisClient } from '../../middleware/redis.js';
 import { rethrowAsGraphQLError } from './errors.js';
 import type { AuthContext } from './auth.js';
+
+const logger = rootLogger.child({ component: 'github-resolver' });
+
+const TRACKER_SAFE_ERRORS = new Set([
+  'Working directory not found',
+  'Session not found',
+  'session is ended',
+  'global workspace is read-only',
+  'Controller not found',
+  'Controller is offline',
+]);
+
+function mapTrackerQueryError(err: unknown, operation: string, trackerService: unknown): never {
+  if (isGitHubTrackerError(err)) throw toGitHubTrackerGraphQLError(err);
+  if (err instanceof GraphQLError) {
+    logger.error({ err, operation }, 'github tracker graphql error');
+    throw new GraphQLError('internal error');
+  }
+  if (err instanceof Error && TRACKER_SAFE_ERRORS.has(err.message)) {
+    throw new GraphQLError(err.message);
+  }
+  logger.error({ err, operation }, 'github tracker operation failed');
+  throw new GraphQLError('internal error');
+}
+
+function requireUser(context: AuthContext) {
+  if (!context.currentUser) throw new GraphQLError('Not authenticated');
+  return context.currentUser;
+}
 
 export const githubResolvers = {
   Query: {
@@ -43,6 +79,99 @@ export const githubResolvers = {
         600,
       );
       return { url, state };
+    },
+    workingDirectoryGitHubRepo: async (
+      _parent: unknown,
+      args: { controllerId: string; workingDirectoryId: string },
+      context: AuthContext,
+    ) => {
+      const user = requireUser(context);
+      try {
+        return await githubTrackerService.workingDirectoryGitHubRepo(
+          user.id,
+          args.controllerId,
+          args.workingDirectoryId,
+        );
+      } catch (err) {
+        mapTrackerQueryError(err, 'workingDirectoryGitHubRepo', githubTrackerService);
+      }
+    },
+    repoIssues: async (
+      _parent: unknown,
+      args: {
+        repoFullName: string;
+        state?: string | null;
+        labels?: string[] | null;
+        page?: number | null;
+        perPage?: number | null;
+        refresh?: boolean | null;
+        controllerId?: string | null;
+        workingDirectoryId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      const user = requireUser(context);
+      try {
+        return await githubTrackerService.repoIssues(user.id, args);
+      } catch (err) {
+        mapTrackerQueryError(err, 'repoIssues', githubTrackerService);
+      }
+    },
+    repoIssueDetail: async (
+      _parent: unknown,
+      args: {
+        repoFullName: string;
+        number: number;
+        refresh?: boolean | null;
+        controllerId?: string | null;
+        workingDirectoryId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      const user = requireUser(context);
+      try {
+        return await githubTrackerService.repoIssueDetail(user.id, args);
+      } catch (err) {
+        mapTrackerQueryError(err, 'repoIssueDetail', githubTrackerService);
+      }
+    },
+    repoPullRequests: async (
+      _parent: unknown,
+      args: {
+        repoFullName: string;
+        state?: string | null;
+        page?: number | null;
+        perPage?: number | null;
+        refresh?: boolean | null;
+        controllerId?: string | null;
+        workingDirectoryId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      const user = requireUser(context);
+      try {
+        return await githubTrackerService.repoPullRequests(user.id, args);
+      } catch (err) {
+        mapTrackerQueryError(err, 'repoPullRequests', githubTrackerService);
+      }
+    },
+    repoPullRequestDetail: async (
+      _parent: unknown,
+      args: {
+        repoFullName: string;
+        number: number;
+        refresh?: boolean | null;
+        controllerId?: string | null;
+        workingDirectoryId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      const user = requireUser(context);
+      try {
+        return await githubTrackerService.repoPullRequestDetail(user.id, args);
+      } catch (err) {
+        mapTrackerQueryError(err, 'repoPullRequestDetail', githubTrackerService);
+      }
     },
   },
   Mutation: {

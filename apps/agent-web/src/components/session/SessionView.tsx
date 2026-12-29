@@ -12,6 +12,8 @@ import {
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
   SESSION_GIT_STATUS,
+  GET_GATEWAYS,
+  GET_MODELS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -37,6 +39,8 @@ import {
   REVERT_SESSION_TO_CHECKPOINT,
   UNDO_CHECKPOINT_REVERT,
   CREATE_SESSION_PTY_TOKEN,
+  BEGIN_SESSION_TERMINAL_TAKEOVER,
+  END_SESSION_TERMINAL_TAKEOVER,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -72,6 +76,12 @@ import type {
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
   SessionPtyTokenData,
+  BeginSessionTerminalTakeoverMutation,
+  EndSessionTerminalTakeoverMutation,
+  HarnessProtocolModeValue,
+  GatewayData,
+  GetGatewaysQuery,
+  GetModelsQuery,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
@@ -83,6 +93,10 @@ import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
+import { TerminalTakeoverView } from './TerminalTakeoverView';
+import { InteractiveTerminalPanel } from './InteractiveTerminalPanel';
+import { Button } from '../ui/button';
+import { QuickPromptBar } from './QuickPromptBar';
 import RevertConfirmDialog from './RevertConfirmDialog';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import HandoffSessionDialog from './HandoffSessionDialog';
@@ -95,14 +109,19 @@ import { useAgentCapabilities } from '../../hooks/useAgentCapabilities';
 import { threadToMarkdown, downloadThreadMarkdown } from '../../lib/export-thread';
 import { collectFullHistory } from '../../lib/session-messages';
 import { PreviewPane } from './preview/PreviewPane';
+import Workbench from './workbench/Workbench';
 import { destroyPreviewStore, getPreviewStore } from '../../stores/preview';
-import { getPromptComposer, destroyPromptComposer } from '../../stores/prompt-composer';
+import { getPromptComposer, destroyPromptComposer, type ComposerPart } from '../../stores/prompt-composer';
 import { useSessionQueue, destroySessionQueue } from '../../stores/session-queue';
 import { getSplitMode, setSplitMode, type SplitMode } from '../../lib/split-prefs';
+import { registerSessionCommands, clearSessionCommands } from '../../stores/sessionCommands';
+import type { PresetId } from '../../lib/workbench-layout';
 import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
-import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
-import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
+import { checkPartSizes, mergeText, nextPartId, type PromptPart } from '../../lib/preview/prompt-parts';
+import { useHomeOverview } from '../../stores/homeOverview';
+import { useWorkspaceAccess } from '../../stores/workspace';
+import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage, takeoverBeginErrorMessage, takeoverEndErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
 import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
@@ -116,6 +135,21 @@ import ReviewRecordsDialog from './ReviewRecordsDialog';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
 import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
 import { TerminalStreamContext } from './terminal-stream-context';
+import BotSessionControls from '../bot/BotSessionControls';
+import { GET_BOT } from '../../graphql/bot';
+import type { BotData, GetBotQuery } from '../../graphql/types';
+
+function readPreviewUserId(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('auth_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { id?: unknown };
+    return typeof parsed.id === 'string' && parsed.id ? parsed.id : null;
+  } catch {
+    return null;
+  }
+}
 
 interface AcpMessage {
   id: string;
@@ -220,6 +254,10 @@ const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   WORKGROUP_ARCHIVED: '工作组已归档，会话记录仅供只读回看。',
 };
 
+type CliTokenAttempt =
+  | { token: SessionPtyTokenData; retryable: false }
+  | { token: null; retryable: boolean };
+
 interface SessionViewProps {
   sessionId: string;
   /** 会话删除/归档后的返回列表回调（路由页用于跳转回 /sessions） */
@@ -236,9 +274,24 @@ interface SessionViewProps {
    * 重拉 `GET_SESSION` 刷新服务端 `readOnlyReason`，**不重建 EventSource**、不重挂载。
    */
   readOnlySyncToken?: string;
+  /** Bot 对话传入的 Bot 数据（/sessions/:id 无 props 时按 session.botId 自动查询） */
+  bot?: BotData | null;
+  /** 发送前钩子：返回实际发送目标会话 id；返回 null 表示前置检查失败（保留输入并中止） */
+  onBeforeSend?: (sessionId: string) => Promise<string | null>;
+  /** Bot 对话「新建会话」 */
+  onNewSession?: () => void;
+  newSessionStarting?: boolean;
+  /** 发送失败文案映射（Bot 域错误码） */
+  mapSendError?: (error: unknown) => string;
+  /** 发送前准备/唤醒进度（BotChatPage 注入；托管/项目 Bot 发送前 openBotSession 等待期间展示） */
+  sessionPreparing?: boolean;
+  sessionPreparingLabel?: string | null;
+  /** 移动端返回目标（Bot 对话传 /bots） */
+  mobileBackTo?: string;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken, bot: botProp = null, onBeforeSend, onNewSession, newSessionStarting = false, mapSendError, sessionPreparing = false, sessionPreparingLabel = null, mobileBackTo }: SessionViewProps) {
+  const { readOnly: workspaceReadOnly } = useWorkspaceAccess();
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
@@ -381,33 +434,56 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // Review 深链：响应式消费（A1 返工）——同会话 SPA 导航（不重挂载）也能打开新 Review 标签
   const urlSearch = useUrlSearch();
   const reviewDeepLink = new URLSearchParams(urlSearch).get('review');
-  const [splitMode, setSplitModeState] = useState<SplitMode>(() => getSplitMode(id));
+  const previewUserId = readPreviewUserId() ?? undefined;
+  const [layoutSnapshot, setLayoutSnapshot] = useState(() => getPreviewStore(id, previewUserId).getSnapshot());
+  const previewStore = getPreviewStore(id, previewUserId);
+  useEffect(() => {
+    const store = getPreviewStore(id, previewUserId);
+    setLayoutSnapshot(store.getSnapshot());
+    return store.subscribe(() => setLayoutSnapshot(store.getSnapshot()));
+  }, [id, previewUserId]);
+  const splitMode: SplitMode =
+    layoutSnapshot.presetId === 'focus' || layoutSnapshot.panes.length === 0
+      ? 'chat'
+      : layoutSnapshot.rootDirection === 'vertical'
+        ? 'vertical'
+        : 'horizontal';
   // 实况跟随默认开启：挂载时偏好已为分屏时默认开；之后每次点击分栏入口（含互切/重选）都默认开启，
   // 切回 chat 关闭。
   const [live, setLive] = useState(() => getSplitMode(id) !== 'chat');
   const [wideEnoughForHorizontal, setWideEnoughForHorizontal] = useState(
     () => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches,
   );
-  // 预览 store 不能在 ref 里缓存实例：StrictMode 的 mount→cleanup→mount 会经
-  // destroyPreviewStore 注销旧实例，若 ref 仍指向旧实例，实况跟随写入的 tab 不会出现在
-  // PreviewPane 重新取到的 store 上（右侧恒为「暂无预览内容」）。按 id 每次解析（Map 查找）。
-  const previewStore = getPreviewStore(id);
   // 交互式终端：每个 Tab 独立的令牌（一连接一令牌一 ptyId，令牌不落 tab 状态）
   const [openingTerminal, setOpeningTerminal] = useState(false);
   const [terminalTabCount, setTerminalTabCount] = useState(0);
   const terminalTokensRef = useRef<Record<string, SessionPtyTokenData>>({});
+  // 轨道 A：终端接管上下文（仅由 begin 返回的一次性令牌驱动）
+  const [takeoverToken, setTakeoverToken] = useState<SessionPtyTokenData | null>(null);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
+  const [takeoverEnding, setTakeoverEnding] = useState(false);
+  const [takeoverEndError, setTakeoverEndError] = useState<string | null>(null);
+  // 轨道 B：PTY_CLI 会话级持久终端令牌与快捷输入连接句柄
+  const [cliToken, setCliToken] = useState<SessionPtyTokenData | null>(null);
+  const [cliTokenError, setCliTokenError] = useState<string | null>(null);
+  const [cliRetryTick, setCliRetryTick] = useState(0);
+  const cliPermanentErrorRef = useRef(false);
+  const cliInFlightRef = useRef<Promise<CliTokenAttempt> | null>(null);
+  const cliGenerationRef = useRef(0);
+  const activeSessionIdRef = useRef(id);
+  const [cliTerminalHandle, setCliTerminalHandle] = useState<{ sendInput: (text: string) => void; connected: boolean } | null>(null);
 
-  // 批注回传 → 提示词片段区（来源徽标 origin）
-  const handleAnnotation = useCallback((batch: AnnotationBatch) => {
-    if (batch.comments.length === 0 && !batch.summary) return;
-    getPromptComposer(id).appendPart({
-      id: `ann-${Date.now()}`,
-      type: 'text',
-      text: annotationsToPartText(batch),
-      origin: batch,
-    });
-    toast.success('批注已回传到输入区');
-  }, [id]);
+  /** 清理 PTY_CLI 令牌与附着状态（切换会话或恢复会话时调用；代次递增使在途响应失效） */
+  const resetCliTerminalState = useCallback(() => {
+    cliGenerationRef.current += 1;
+    cliInFlightRef.current = null;
+    cliPermanentErrorRef.current = false;
+    setCliToken(null);
+    setCliTokenError(null);
+    setCliTerminalHandle(null);
+  }, []);
+
+  // 批注回传 → 提示词片段区（来源徽标 origin）；应用预览来源的状态化回传见下方 capabilities 之后的 handleAnnotation
 
   // A2：Review 标签状态色 + 当前会话触达数据源
   // （session_review_* SSE 即时 + sessionReviews 15s 轮询兜底；Apollo v4 无 onCompleted，改由 data + useEffect 同步）
@@ -577,14 +653,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         // 新 PENDING：取消该条的「稍后处理」，使引导条重新可见
         setDismissedReviewId((prev) => (prev === reviewId ? null : prev));
         if (!isMobile) {
-          const store = getPreviewStore(id);
+          const store = getPreviewStore(id, previewUserId);
           const alreadyOpen = store
             .getSnapshot()
             .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId);
           store.openReview(reviewId);
           // chat 态按宽度临时分屏（不改写用户布局偏好）
-          if (!alreadyOpen && getSplitMode(id) === 'chat') {
-            setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+          if (!alreadyOpen && previewStore.getSnapshot().presetId === 'focus') {
+            previewStore.setFocusMode(false);
             setTempSplit(true);
           }
         }
@@ -601,12 +677,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     };
   }, [id, isMobile, wideEnoughForHorizontal, refetchReviewStatuses, refetchInteractions]);
 
-  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
+  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更 / 应用预览标签后回退 chat
   const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     const hasTransientTab = (): boolean =>
-      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git');
+      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git' || tab.kind === 'app');
     setHasPreviewTab(hasTransientTab());
     return store.subscribe(() => {
       setHasPreviewTab(hasTransientTab());
@@ -623,7 +699,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     const read = (): void => {
       const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
       setTerminalTabCount(terminalTabs.length);
@@ -639,7 +715,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   useEffect(() => {
     if (tempSplit && !hasPreviewTab && terminalTabCount === 0) {
       setTempSplit(false);
-      setSplitModeState('chat');
+      previewStore.setFocusMode(true);
       setLive(false);
     }
   }, [tempSplit, hasPreviewTab, terminalTabCount]);
@@ -674,7 +750,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       return;
     }
 
-    const store = getPreviewStore(id);
+    const store = getPreviewStore(id, previewUserId);
     if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
       // 已打开（重复深链）：仅清参
       setDismissedReviewId(reviewId);
@@ -683,8 +759,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     }
     store.openReview(reviewId);
     setDismissedReviewId(reviewId);
-    if (getSplitMode(id) === 'chat') {
-      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+    if (previewStore.getSnapshot().presetId === 'focus') {
+      previewStore.setFocusMode(false);
       setTempSplit(true);
     }
     clearParam();
@@ -700,30 +776,34 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setMobileReviewId(nudgeReview.id);
       return;
     }
-    getPreviewStore(id).openReview(nudgeReview.id);
-    if (getSplitMode(id) === 'chat') {
-      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+    getPreviewStore(id, previewUserId).openReview(nudgeReview.id);
+    if (previewStore.getSnapshot().presetId === 'focus') {
+      previewStore.setFocusMode(false);
       setTempSplit(true);
     }
-  }, [id, isMobile, nudgeReview, wideEnoughForHorizontal]);
+  }, [id, isMobile, nudgeReview, previewStore]);
+
+  const revealPreviewTemporarily = useCallback(() => {
+    previewStore.setFocusMode(false);
+    setTempSplit(true);
+  }, [previewStore]);
 
   const handleSplitModeChange = useCallback((mode: SplitMode) => {
     setTempSplit(false);
-    setSplitModeState(mode);
+    previewStore.setFocusMode(mode === 'chat');
+    if (mode !== 'chat') previewStore.setRootDirection(mode);
     setSplitMode(id, mode);
     // 点击分栏入口即默认开启实况跟随（含互切/重选当前模式，覆盖 Review 深链临时分屏与手动关闭后再选）；
     // 切回 chat 关闭
     setLive(mode !== 'chat');
-  }, [id]);
+    previewStore.setLive(mode !== 'chat');
+  }, [id, previewStore]);
 
   // 「Git 变更」入口：幂等打开/激活单例页签；chat 时按宽度临时分屏（不写偏好）
   const handleOpenGitChanges = useCallback(() => {
-    getPreviewStore(id).openGit();
-    if (splitMode === 'chat') {
-      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
-      setTempSplit(true);
-    }
-  }, [id, splitMode, wideEnoughForHorizontal]);
+    getPreviewStore(id, previewUserId).openGit();
+    if (previewStore.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
+  }, [id, previewStore, revealPreviewTemporarily]);
 
   // 「评审记录」弹层内点击记录：复用深链分屏逻辑（桌面临时分屏 / 移动单屏接管），关闭后回原布局
   const handleOpenReviewFromRecords = useCallback(
@@ -733,16 +813,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         setDismissedReviewId(reviewId);
         return;
       }
-      const store = getPreviewStore(id);
+      const store = getPreviewStore(id, previewUserId);
       // 幂等打开/激活；即使标签已存在，chat 态也按宽度临时分屏，保证「打开记录即看到评审区域」
       store.openReview(reviewId);
       setDismissedReviewId(reviewId);
-      if (splitMode === 'chat') {
-        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
-        setTempSplit(true);
-      }
+      if (store.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
     },
-    [id, isMobile, splitMode, wideEnoughForHorizontal],
+    [id, isMobile, revealPreviewTemporarily],
   );
 
   const handleBackToSessionFromReview = useCallback(() => {
@@ -759,11 +836,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // 卸载清理（裁决 1）：预览 / 片段 store 按会话销毁
   useEffect(() => {
     return () => {
-      destroyPreviewStore(id);
+      destroyPreviewStore(id, previewUserId);
       destroyPromptComposer(id);
       destroySessionQueue(id);
     };
-  }, [id]);
+  }, [id, previewUserId]);
 
   const isWorking = status === 'running';
 
@@ -826,15 +903,89 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     checkpointPatchRef.current.clear();
     lastRevertErrorRef.current = null;
     setHandoffOpen(false);
-  }, [id, updateResumeClearedReadOnly]);
+    setTakeoverToken(null);
+    setTakeoverBusy(false);
+    setTakeoverEnding(false);
+    setTakeoverEndError(null);
+    activeSessionIdRef.current = id;
+    resetCliTerminalState();
+  }, [id, updateResumeClearedReadOnly, resetCliTerminalState]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
     // 断连场景：controller 重连后「继续」按钮依赖 controllerOnline 解锁，轮询保持新鲜
     pollInterval: 10000,
   });
 
+  // ---- 原生 TUI 双轨：运行形态派生（缺省 ACP，旧会话零回归） ----
+  const protocolMode: HarnessProtocolModeValue = sessionData?.session?.protocolMode ?? 'ACP';
+  const isPtyCli = protocolMode === 'PTY_CLI';
+  const sessionTerminalTakeoverActive = sessionData?.session?.terminalTakeoverActive === true;
+  const takeoverActive = sessionTerminalTakeoverActive || takeoverToken !== null;
+
+
+  const { data: homeOverviewData, loading: homeOverviewLoading, refetch: refetchHomeOverview } = useHomeOverview();
+  // Bot 会话在通用会话页同样展示 Bot 顶栏与记忆入口（/bots/:id/chat 已注入 props 时跳过查询）
+  const sessionBotId = sessionData?.session?.botId ?? null;
+  const { data: botData } = useQuery<GetBotQuery>(GET_BOT, {
+    variables: { id: sessionBotId ?? '' },
+    skip: !sessionBotId || Boolean(botProp),
+    fetchPolicy: 'cache-and-network',
+  });
+  const resolvedBot = botProp ?? botData?.bot ?? null;
+  const isHostedSession = sessionData?.session?.runtimeKind === 'HOSTED_TOOL_LOOP';
+  const sessionModelName =
+    sessionData?.session?.currentModel?.name ??
+    sessionData?.session?.currentModelId ??
+    null;
+  const { data: hostedModelsData } = useQuery<GetModelsQuery>(GET_MODELS, {
+    skip: !isHostedSession || Boolean(sessionModelName) || !resolvedBot?.defaultModelId,
+    fetchPolicy: 'cache-and-network',
+  });
+  const botDefaultModel = hostedModelsData?.models?.find(
+    (model) => model.id === resolvedBot?.defaultModelId,
+  ) ?? null;
+
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
+  const imageBlocked = capabilities.isBlocked('prompt.image');
+
+  // 批注回传 → 提示词片段区（来源徽标 origin）：应用预览按裁决 C2/C10 追加结构化文本 + 可选局部截图
+  const handleAnnotation = useCallback((batch: AnnotationBatch) => {
+    if (batch.comments.length === 0 && !batch.summary) return;
+    const composer = getPromptComposer(id);
+    composer.appendPart({
+      id: `ann-${Date.now()}`,
+      type: 'text',
+      text: annotationsToPartText(batch),
+      origin: batch,
+    });
+    let sizeDegraded = false;
+    if (batch.target.source === 'app' && !imageBlocked) {
+      for (const comment of batch.comments) {
+        if (comment.anchor.kind !== 'app') continue;
+        const screenshot = comment.anchor.screenshot;
+        if (!screenshot || !screenshot.data) continue;
+        const imagePart: ComposerPart = {
+          id: nextPartId('img'),
+          type: 'image',
+          data: screenshot.data,
+          mimeType: screenshot.mimeType,
+          name: `元素截图-${comment.anchor.tagName || 'element'}`,
+          origin: batch,
+        };
+        const nextParts = [...composer.getSnapshot().parts, imagePart];
+        if (!checkPartSizes(nextParts as PromptPart[]).ok) {
+          sizeDegraded = true;
+          continue;
+        }
+        composer.appendPart(imagePart);
+      }
+    }
+    if (sizeDegraded) {
+      toast.warning('部分元素截图超过附件总体积上限，已仅插入文本上下文');
+    }
+    toast.success(batch.target.source === 'app' ? '已插入到输入框' : '批注已回传到输入区');
+  }, [id, imageBlocked]);
 
   // 分叉来源标题（仅分叉会话）；源会话不可读时降级为「分叉自 会话」徽标
   const forkedFromSessionId = sessionData?.session?.forkedFromSessionId ?? null;
@@ -899,9 +1050,76 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
   const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
   const [createSessionPtyToken] = useMutation<CreateSessionPtyTokenMutation>(CREATE_SESSION_PTY_TOKEN);
+  const [beginTakeoverMutation] = useMutation<BeginSessionTerminalTakeoverMutation>(BEGIN_SESSION_TERMINAL_TAKEOVER);
+  const [endTakeoverMutation] = useMutation<EndSessionTerminalTakeoverMutation>(END_SESSION_TERMINAL_TAKEOVER);
   const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
   const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
   const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
+
+  // 轨道 B：申请 PTY_CLI 一次性令牌（同刻并发去重；区分启动中可重试与永久错误；代次守卫防跨会话串写）
+  const acquireCliPtyToken = useCallback(async (): Promise<CliTokenAttempt> => {
+    if (cliInFlightRef.current) return cliInFlightRef.current;
+    const requestSessionId = id;
+    const requestGeneration = cliGenerationRef.current;
+    const isStale = (): boolean =>
+      requestGeneration !== cliGenerationRef.current || activeSessionIdRef.current !== requestSessionId;
+    const request = (async (): Promise<CliTokenAttempt> => {
+      try {
+        const { data } = await createSessionPtyToken({ variables: { sessionId: requestSessionId } });
+        if (isStale()) return { token: null, retryable: false };
+        const payload = data?.createSessionPtyToken;
+        if (!payload) return { token: null, retryable: true };
+        setCliToken(payload);
+        setCliTokenError(null);
+        cliPermanentErrorRef.current = false;
+        return { token: payload, retryable: false };
+      } catch (error) {
+        if (isStale()) return { token: null, retryable: false };
+        const message = error instanceof Error ? error.message : '';
+        if (message.includes('cli session is not running')) {
+          // 启动中：仅此场景允许退避重试，不向用户抛错锁死
+          setCliTokenError(null);
+          cliPermanentErrorRef.current = false;
+          return { token: null, retryable: true };
+        }
+        const friendly = ptyTokenErrorMessage(error);
+        setCliTokenError(friendly);
+        cliPermanentErrorRef.current = true;
+        return { token: null, retryable: false };
+      }
+    })();
+    cliInFlightRef.current = request;
+    try {
+      return await request;
+    } finally {
+      if (cliInFlightRef.current === request) cliInFlightRef.current = null;
+    }
+  }, [createSessionPtyToken, id]);
+
+  /** 供 InteractiveTerminalPanel 令牌补签/重开复用（返回 null 时不自动循环） */
+  const requestCliPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
+    const result = await acquireCliPtyToken();
+    return result.token;
+  }, [acquireCliPtyToken]);
+
+  useEffect(() => {
+    if (!isPtyCli || cliToken || cliPermanentErrorRef.current) return;
+    if (status === 'connecting' || status === 'creating' || status === 'ended' || status === 'error' || status === 'disconnected') return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const attempt = async (): Promise<void> => {
+      if (cancelled) return;
+      const result = await acquireCliPtyToken();
+      if (!result.token && result.retryable && !cancelled) {
+        timer = window.setTimeout(() => { void attempt(); }, 1000);
+      }
+    };
+    void attempt();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [isPtyCli, cliToken, status, acquireCliPtyToken, id, cliRetryTick]);
 
   // 申请一次性终端令牌（每个终端 Tab 一次；重开/令牌失效自动补签复用同一入口）
   const requestPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
@@ -918,7 +1136,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     }
   }, [createSessionPtyToken, id]);
 
-  const handleNewTerminal = useCallback(async () => {
+  const handleNewTerminal = useCallback(async (targetPaneId?: string) => {
+    if (takeoverActive) return;
     if (openingTerminal) return;
     if (terminalTabCount >= 2) {
       toast.error(PTY_ERROR_MESSAGES.PTY_LIMIT_SESSION);
@@ -928,35 +1147,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     try {
       const payload = await requestPtyToken();
       if (!payload) return;
-      getPreviewStore(id).openTerminal(payload.ptyId);
+      getPreviewStore(id, previewUserId).openTerminal(payload.ptyId, undefined, targetPaneId);
       // chat 态打开终端按宽度临时分屏（不写偏好），与 Review 深链同口径
-      if (getSplitMode(id) === 'chat') {
-        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
-        setTempSplit(true);
-      }
+      if (previewStore.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
     } finally {
       setOpeningTerminal(false);
     }
-  }, [id, openingTerminal, requestPtyToken, terminalTabCount, wideEnoughForHorizontal]);
+  }, [id, openingTerminal, previewStore, previewUserId, requestPtyToken, revealPreviewTemporarily, takeoverActive, terminalTabCount]);
 
   /**
    * 会话头部「终端」入口：已有终端 Tab 时仅激活复用（不新建、不重复申请令牌）；
    * 仅当尚无终端时创建第一个。多终端新建由 Tab 栏「+」入口承担（上限 2）。
    */
   const handleOpenTerminal = useCallback(async () => {
-    const store = getPreviewStore(id);
+    if (takeoverActive) return;
+    const store = getPreviewStore(id, previewUserId);
     const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
     if (terminalTabs.length > 0) {
       const active = terminalTabs.find((tab) => tab.id === store.getSnapshot().activeTabId) ?? terminalTabs[terminalTabs.length - 1];
       store.setActive(active.id);
-      if (getSplitMode(id) === 'chat') {
-        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
-        setTempSplit(true);
-      }
+      if (previewStore.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
       return;
     }
     await handleNewTerminal();
-  }, [handleNewTerminal, id, wideEnoughForHorizontal]);
+  }, [handleNewTerminal, id, previewStore, previewUserId, revealPreviewTemporarily, takeoverActive]);
 
   const getTerminalAccess = useCallback(
     (ptyId: string) => {
@@ -977,11 +1191,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     try {
       lastMessageIsSettingUpdateRef.current = false;
       setSending(true);
+      // Bot 会话发送前就绪检查（唤醒云电脑/重建已结束会话）；失败保留输入并中止
+      const targetSessionId = onBeforeSend ? await onBeforeSend(id) : id;
+      if (!targetSessionId) {
+        setSending(false);
+        return false;
+      }
       // 裁决 6：content=合并文本（非空文本 \n\n 连接，兼容旧渲染与标题提取），parts 透传契约参数
       const content = mergeText(parts);
       await sendMessage({
         variables: {
-          sessionId: id,
+          sessionId: targetSessionId,
           content,
           type: 'text',
           parts: parts.map(({ id: _partId, origin: _origin, ...part }) => part),
@@ -992,10 +1212,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       logger.error({ err }, 'Failed to send message');
       setSending(false);
       // 回滚在途（G7）等发送失败必须提示并保留输入；返回 false 让 InputBox 恢复本次文本与片段
-      toast.error(queueErrorMessage(err));
+      toast.error(mapSendError ? mapSendError(err) : queueErrorMessage(err));
       return false;
     }
-  }, [id, sendMessage]);
+  }, [id, sendMessage, onBeforeSend, mapSendError]);
 
   /** 队列操作公共 parts 投影：去掉前端本地 id/origin，仅保留契约字段 */
   const toPromptPartInputs = useCallback((parts: PromptPart[]): PromptPartInput[] => (
@@ -1438,6 +1658,24 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
+        // 轨道 B：status=ended/error 时保留 cliToken 与终端面板，保留最后输出与退出提示供回看
+        // 轨道 B：session:status 可选附带 cliAttention / protocolMode，写回 GET_SESSION 缓存驱动状态灯与摘要
+        if (data.data.cliAttention !== undefined || typeof data.data.protocolMode === 'string') {
+          client.cache.updateQuery<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => {
+              if (!previous?.session) return previous;
+              const next = { ...previous.session };
+              if (typeof data.data.protocolMode === 'string') next.protocolMode = data.data.protocolMode;
+              if (data.data.cliAttention !== undefined) {
+                const attention = data.data.cliAttention as { message?: string | null } | null;
+                next.cliAttentionActive = Boolean(attention);
+                next.cliAttentionMessage = attention?.message ?? null;
+              }
+              return { ...previous, session: next };
+            },
+          );
+        }
         // 订阅建立晚于 session_info_update 时，服务端 status 快照携带最新 title，补一次缓存更新
         if (typeof data.data.title === 'string' && data.data.title) {
           client.cache.updateQuery<GetSessionQuery>(
@@ -1447,6 +1685,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         }
         const previousStatus = lastSseStatusRef.current;
         lastSseStatusRef.current = nextStatus;
+        if (
+          isPtyCli &&
+          (previousStatus === 'ended' || previousStatus === 'error' || previousStatus === 'disconnected') &&
+          (nextStatus === 'connecting' || nextStatus === 'idling' || nextStatus === 'running')
+        ) {
+          // PTY_CLI 恢复：清理旧 token/ptyId 附着态，待进入可运行态后重新申请新 ptyId 令牌
+          resetCliTerminalState();
+        }
         setStatus(nextStatus);
         // 模型接入方式增量刷新（回退/恢复时同步更新）：写回 GET_SESSION 缓存，能力清单标识与提示共用同一来源
         const providerAccessMode = normalizeModelAccessMode(data.data.providerAccessMode);
@@ -1655,7 +1901,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot, applyCheckpointChanged]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot, applyCheckpointChanged, isPtyCli, resetCliTerminalState]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -1811,6 +2057,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   const handleResumeSession = async () => {
     if (!id) return;
+    if (isPtyCli) {
+      // 恢复会由后端重新 cli:start 并分配新 activePtyId：清空旧令牌附着态，idle/running 后重新申请
+      resetCliTerminalState();
+    }
     resumeRequestedRef.current = true;
     setResuming(true);
     setStatus('connecting');
@@ -1906,10 +2156,117 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     }
   };
 
+  const isHosted = sessionData?.session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const sessionController = controllersData?.controllers.find(
     (c) => c.id === sessionData?.session?.controllerId,
   );
   const controllerOnline = sessionController?.status === 'online';
+  const sessionControllerId = sessionData?.session?.controllerId ?? '';
+  const [refreshedGateways, setRefreshedGateways] = useState<{
+    controllerId: string;
+    gateways: GatewayData[];
+    /** 刷新时 HOME_OVERVIEW 网关签名：后续聚合内容变化即失效本地快照，避免陈旧覆盖 */
+    homeSignature: string;
+  } | null>(null);
+  const homeControllerGateways = (controllerId: string): GatewayData[] =>
+    homeOverviewData?.controllers.find((controller) => controller.id === controllerId)?.gateways.gateways ?? [];
+  const gatewaySignature = (list: GatewayData[]): string =>
+    list
+      .map((gateway) => `${gateway.id}:${gateway.name}:${gateway.port}:${gateway.status}`)
+      .sort()
+      .join('|');
+  // HOME_OVERVIEW 网关列表有变化（其他端新建/删除/轮询刷新）时丢弃本地按需刷新快照
+  useEffect(() => {
+    if (!refreshedGateways || refreshedGateways.controllerId !== sessionControllerId) return;
+    const homeGateways = homeControllerGateways(sessionControllerId);
+    if (homeGateways.length === 0 && refreshedGateways.gateways.length === 0) return;
+    if (!homeOverviewData) return;
+    if (gatewaySignature(homeGateways) !== refreshedGateways.homeSignature) {
+      setRefreshedGateways(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeOverviewData, refreshedGateways, sessionControllerId]);
+  // 活跃端口网关：优先复用 HOME_OVERVIEW 同源聚合（零额外轮询），新建/切换后按需 GET_GATEWAYS 刷新
+  const activeGateways: GatewayData[] = useMemo(() => {
+    const homeGateways = homeControllerGateways(sessionControllerId);
+    const refreshed =
+      refreshedGateways?.controllerId === sessionControllerId ? refreshedGateways.gateways : undefined;
+    const list = refreshed ?? homeGateways;
+    return list.filter((gateway) => gateway.status === 'active');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeOverviewData, refreshedGateways, sessionControllerId]);
+  const activeGatewayCount = activeGateways.length;
+  const refreshGateways = useCallback(async () => {
+    if (!sessionControllerId) return;
+    const signatureBefore = gatewaySignature(homeControllerGateways(sessionControllerId));
+    try {
+      const result = await client.query<GetGatewaysQuery>({
+        query: GET_GATEWAYS,
+        variables: { controllerId: sessionControllerId },
+        fetchPolicy: 'network-only',
+      });
+      const list = result.data?.gateways.gateways;
+      if (Array.isArray(list)) {
+        setRefreshedGateways({
+          controllerId: sessionControllerId,
+          gateways: list,
+          homeSignature: signatureBefore,
+        });
+      }
+    } catch (error) {
+      logger.error({ err: error, controllerId: sessionControllerId }, 'Failed to refresh gateways');
+    }
+    if (refetchHomeOverview) {
+      try {
+        await refetchHomeOverview();
+      } catch {
+        /* 首页聚合刷新失败不阻断预览侧新网关数据 */
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, homeOverviewData, refetchHomeOverview, sessionControllerId]);
+  // 「应用预览」入口：单例页签幂等打开/激活，chat 态按宽度临时分屏（不写偏好）
+  const handleOpenAppPreview = useCallback(() => {
+    const store = getPreviewStore(id, previewUserId);
+    const existing = store.getSnapshot().tabs.find((tab) => tab.kind === 'app');
+    if (existing) {
+      const targetGateway = existing.controllerId === sessionControllerId
+        ? undefined
+        : activeGateways[0]?.name ?? null;
+      if (existing.controllerId === sessionControllerId) {
+        store.openAppPreview({ controllerId: sessionControllerId });
+      } else {
+        store.openAppPreview({
+          controllerId: sessionControllerId,
+          gatewayName: targetGateway,
+          path: '/',
+        });
+      }
+    } else {
+      store.openAppPreview({
+        controllerId: sessionControllerId,
+        gatewayName: activeGateways[0]?.name ?? null,
+        path: '/',
+      });
+    }
+    if (previewStore.getSnapshot().presetId === 'focus') revealPreviewTemporarily();
+  }, [id, sessionControllerId, activeGateways, previewStore, revealPreviewTemporarily]);
+  const hostedModelLabel = isHosted
+    ? (sessionModelName ?? botDefaultModel?.name ?? (resolvedBot ? '默认模型' : null))
+    : null;
+  const preparingText = sessionPreparing
+    ? (sessionPreparingLabel ?? '正在准备 Bot 会话…')
+    : null;
+  const botHeader = resolvedBot ? (
+    <BotSessionControls
+      bot={resolvedBot}
+      sessionId={id}
+      readOnly={workspaceReadOnly}
+      onNewSession={onNewSession}
+      newSessionStarting={newSessionStarting}
+      preparingLabel={preparingText}
+    />
+  ) : undefined;
   // 只读判定收敛为服务端 readOnlyReason（D5：规则集中后端，前端零规则重复）：
   // 控制器缺失 / 工作目录缺失 / 云容器终态三场景统一由字段 resolver 实时计算。
   const serverReadOnlyReason = sessionData?.session?.readOnlyReason ?? null;
@@ -1920,8 +2277,258 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       ? null
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
+  const sessionReadOnlyReason: string | null = readOnly
+    ? '会话只读'
+    : status === 'ended'
+      ? '会话已结束'
+      : workspaceReadOnly
+        ? '当前工作区只读'
+        : null;
+  const previewWriteDisabled = sessionReadOnlyReason != null || takeoverActive;
+  const previewWriteDisabledReason = sessionReadOnlyReason
+    ? `${sessionReadOnlyReason}，无法插入对话框`
+    : takeoverActive
+      ? '终端接管中，返回 Chat 后可继续操作，无法插入对话框'
+      : undefined;
+  const previewNewGatewayDisabledReason = sessionReadOnlyReason
+    ? `${sessionReadOnlyReason}，无法新建端口映射`
+    : takeoverActive
+      ? '终端接管中，返回 Chat 后可继续操作，无法新建端口映射'
+      : undefined;
   // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
   const ptyAvailable = sessionData?.session?.ptyAvailable === true;
+
+  const cliAttentionActive = sessionData?.session?.cliAttentionActive === true;
+  const cliAttentionMessage = sessionData?.session?.cliAttentionMessage ?? null;
+  const takeoverUnavailableReason: string | null = takeoverActive
+    ? '会话正在终端接管中'
+    : readOnly
+      ? '会话无写权限'
+      : workspaceReadOnly
+        ? '当前工作区只读'
+        : status !== 'idling'
+          ? '仅空闲会话可终端接管'
+          : !ptyAvailable
+            ? '当前控制器不支持终端能力'
+            : sessionController?.ptyFeatures?.tuiAttach === false
+              ? '当前控制器不支持终端接管，请升级控制器'
+              : sessionData?.session?.tuiAttachAvailable === false
+                ? '当前会话暂不可终端接管'
+                : null;
+
+  const handleBeginTakeover = useCallback(async () => {
+    if (takeoverBusy || takeoverActive || takeoverUnavailableReason) return;
+    setTakeoverBusy(true);
+    setTakeoverEndError(null);
+    try {
+      const { data } = await beginTakeoverMutation({ variables: { sessionId: id } });
+      const payload = data?.beginSessionTerminalTakeover;
+      if (!payload?.ptyToken) {
+        toast.error('开启终端接管失败，请重试');
+        return;
+      }
+      setTakeoverToken(payload.ptyToken);
+      // 严格互斥：接管开始即关闭已有普通交互式终端（卸载面板 → pty:close 回收）
+      const previewStore = getPreviewStore(id, previewUserId);
+      for (const tab of previewStore.getSnapshot().tabs) {
+        if (tab.kind === 'terminal') previewStore.closeTab(tab.id);
+      }
+      client.cache.updateQuery<GetSessionQuery>(
+        { query: GET_SESSION, variables: { id } },
+        (previous) => previous?.session
+          ? {
+              ...previous,
+              session: {
+                ...previous.session,
+                terminalTakeoverActive: true,
+                tuiAttachAvailable: false,
+                status: payload.session?.status ?? previous.session.status,
+              },
+            }
+          : previous,
+      );
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to begin terminal takeover');
+      toast.error(takeoverBeginErrorMessage(error));
+    } finally {
+      setTakeoverBusy(false);
+    }
+  }, [takeoverBusy, takeoverActive, takeoverUnavailableReason, beginTakeoverMutation, id, previewUserId, client.cache]);
+
+  const handleEndTakeover = useCallback(async () => {
+    if (takeoverEnding) return;
+    setTakeoverEnding(true);
+    setTakeoverEndError(null);
+    try {
+      const { data } = await endTakeoverMutation({ variables: { sessionId: id } });
+      const payload = data?.endSessionTerminalTakeover;
+      if (!payload) {
+        setTakeoverEndError('返回对话失败，请重试');
+        return;
+      }
+      // 契约 §3.4：结束非接管会话时幂等成功返回 { success:false, resumed:false, error:null }
+      const idempotentAlreadyEnded = payload.success === false && !payload.error;
+      if (payload.success || idempotentAlreadyEnded) {
+        setTakeoverToken(null);
+        setTakeoverEndError(null);
+        if (payload.session?.status) setStatus(payload.session.status);
+        client.cache.updateQuery<GetSessionQuery>(
+          { query: GET_SESSION, variables: { id } },
+          (previous) => previous?.session
+            ? {
+                ...previous,
+                session: {
+                  ...previous.session,
+                  terminalTakeoverActive: false,
+                  tuiAttachAvailable: payload.session?.tuiAttachAvailable ?? previous.session.tuiAttachAvailable ?? false,
+                  status: payload.session?.status ?? previous.session.status,
+                },
+              }
+            : previous,
+        );
+        void refetchSessionRef.current().catch(() => undefined);
+        if (payload.success) {
+          toast.success(payload.resumed ? '已返回对话并恢复会话' : '已结束终端接管');
+        } else {
+          toast.info('终端接管已结束');
+        }
+      } else {
+        setTakeoverEndError(takeoverEndErrorMessage(new Error(payload.error ?? '')));
+      }
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to end terminal takeover');
+      setTakeoverEndError(takeoverEndErrorMessage(error));
+    } finally {
+      setTakeoverEnding(false);
+    }
+  }, [takeoverEnding, endTakeoverMutation, id, client.cache]);
+
+  const handleTakeoverTerminalExit = useCallback((event: { reason: string | null }) => {
+    // 接管取消/已结束由服务端收口；其余退出（用户退出/崩溃）自动触发结束并恢复
+    if (event.reason === 'takeover_cancelled') {
+      setTakeoverToken(null);
+      void refetchSessionRef.current().catch(() => undefined);
+      return;
+    }
+    void handleEndTakeover();
+  }, [handleEndTakeover]);
+
+  const handleTakeoverTerminalError = useCallback((code: string) => {
+    if (code === 'TAKEOVER_NOT_ACTIVE') {
+      setTakeoverToken(null);
+      setTakeoverEndError(null);
+      void refetchSessionRef.current().catch(() => undefined);
+    }
+  }, []);
+  const handleApplyPreset = useCallback(
+    (presetId: PresetId) => {
+      previewStore.applyPreset(presetId);
+      if (presetId === 'focus') {
+        setLive(false);
+        previewStore.setLive(false);
+        setTempSplit(false);
+        return;
+      }
+      previewStore.setFocusMode(false);
+      setLive(true);
+      previewStore.setLive(true);
+      setTempSplit(false);
+      const snapshot = previewStore.getSnapshot();
+      const tabs = snapshot.tabs;
+      // 预设后窗格布局固定：paneA 承接评审/应用预览，paneB 承接终端
+      const paneAId = snapshot.panes[0]?.id;
+      const paneBId = snapshot.panes[1]?.id ?? paneAId;
+      if (presetId === 'coding') {
+        if (!isHosted && gitStatus?.isGitRepo && !tabs.some((tab) => tab.kind === 'git')) {
+          previewStore.openGit(paneAId);
+        }
+      } else if (presetId === 'review') {
+        if (!tabs.some((tab) => tab.kind === 'review') && pendingForSession[0]) {
+          previewStore.openReview(pendingForSession[0].id, paneAId);
+        }
+      } else if (presetId === 'frontend') {
+        if (sessionControllerId && !tabs.some((tab) => tab.kind === 'app')) {
+          previewStore.openAppPreview({
+            controllerId: sessionControllerId,
+            gatewayName: activeGateways[0]?.name ?? null,
+            path: '/',
+            paneId: paneAId,
+          });
+        }
+        if (!isHosted && !isPtyCli && !takeoverActive && ptyAvailable && !tabs.some((tab) => tab.kind === 'terminal') && terminalTabCount < 2) {
+          void handleNewTerminal(paneBId);
+        }
+      }
+    },
+    [
+      activeGateways,
+      gitStatus?.isGitRepo,
+      handleNewTerminal,
+      isHosted,
+      isPtyCli,
+      pendingForSession,
+      previewStore,
+      ptyAvailable,
+      sessionControllerId,
+      takeoverActive,
+      terminalTabCount,
+    ],
+  );
+
+  // 当前会话命令注册表（供全局命令面板打开终端/应用预览，不复制 PTY/网关逻辑）
+  useEffect(() => {
+    if (isHosted || !sessionData?.session) {
+      clearSessionCommands(id);
+      return;
+    }
+    const terminalDisabledReason = readOnly || workspaceReadOnly
+      ? '会话只读'
+      : isPtyCli
+        ? '当前会话不支持终端'
+        : takeoverActive
+          ? '终端接管中'
+          : ptyAvailable !== true
+        ? '当前会话控制器不支持终端'
+        : terminalTabCount >= 2
+          ? '当前会话已达 2 个终端上限'
+          : openingTerminal
+            ? '终端正在开启'
+            : null;
+    // 与 SessionHeader 应用预览入口一致：仅控制器存在/在线门控，只读/ended 不阻断打开预览
+    const appPreviewDisabledReason = !sessionControllerId
+      ? '当前会话无可用控制器'
+      : !controllerOnline
+        ? '控制器离线'
+        : null;
+    registerSessionCommands(id, {
+      openTerminal: {
+        execute: () => {
+          void handleOpenTerminal();
+        },
+        disabledReason: terminalDisabledReason,
+      },
+      openAppPreview: {
+        execute: () => handleOpenAppPreview(),
+        disabledReason: appPreviewDisabledReason,
+      },
+    });
+    return () => clearSessionCommands(id);
+  }, [
+    controllerOnline,
+    handleOpenAppPreview,
+    handleOpenTerminal,
+    id,
+    isHosted,
+    isPtyCli,
+    openingTerminal,
+    ptyAvailable,
+    readOnly,
+    sessionControllerId,
+    takeoverActive,
+    Boolean(sessionData?.session),
+    terminalTabCount,
+    workspaceReadOnly,
+  ]);
 
   if (sessionLoading && !sessionData) {
     return (
@@ -2143,6 +2750,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           controllerName: sessionData.session.controllerName,
           title: sessionData.session.title,
           acpServerType: sessionData.session.acpServerType,
+          runtimeKind: sessionData.session.runtimeKind,
+          botId: sessionData.session.botId,
           status: sessionData.session.status,
           externalSessionId: sessionData.session.externalSessionId,
           cwd: sessionData.session.cwd,
@@ -2157,11 +2766,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         status={status}
         onClose={handleCloseSession}
         onDelete={handleDeleteSession}
-        onContinue={handleContinueClick}
-        resuming={resuming}
+        onContinue={isHosted ? undefined : handleContinueClick}
+        resuming={isHosted ? false : resuming}
         closing={closing}
         deleting={deleting}
-        controllerOnline={controllerOnline}
+        controllerOnline={isHosted ? true : controllerOnline}
         capabilities={capabilities}
         capabilitySession={sessionData?.session ?? null}
         readOnly={readOnly}
@@ -2175,29 +2784,46 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         authError={authError}
         onAuthenticate={handleAuthenticate}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
+        botHeader={botHeader}
+        hosted={isHosted}
+        modelLabel={hostedModelLabel}
+        mobileBackTo={mobileBackTo}
         archiving={archiving}
         onRenameTitle={readOnly ? undefined : handleRenameTitle}
-        onFork={readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
+        onFork={isHosted || readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
         forking={forking}
         forkedFromSessionId={forkedFromSessionId}
         forkedFromTitle={forkedFromTitle}
-        onHandoff={readOnly || isWorkflowNodeSession || isWorkgroupSession ? undefined : () => setHandoffOpen(true)}
+        onHandoff={isHosted || readOnly || isWorkflowNodeSession || isWorkgroupSession ? undefined : () => setHandoffOpen(true)}
         handoffing={handoffing}
         handedOffFromSessionId={handedOffFromSessionId}
         handedOffFromTitle={handedOffFromTitle}
         onOpenHandedOffFrom={handleOpenHandedOffSource}
         splitMode={splitMode}
         onSplitModeChange={handleSplitModeChange}
+        presetId={layoutSnapshot.presetId}
+        onApplyPreset={isHosted ? undefined : handleApplyPreset}
         live={live}
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
-        gitChanges={gitStatus}
-        onOpenGitChanges={handleOpenGitChanges}
+        gitChanges={isHosted ? null : gitStatus}
+        onOpenGitChanges={isHosted ? undefined : handleOpenGitChanges}
         reviewRecords={reviewRecords}
         onOpenReviewRecords={() => setReviewRecordsOpen(true)}
-        ptyAvailable={ptyAvailable}
-        onOpenTerminal={handleOpenTerminal}
-        terminalOpening={openingTerminal}
+        ptyAvailable={isHosted ? undefined : ptyAvailable}
+        onOpenTerminal={isHosted ? undefined : handleOpenTerminal}
+        terminalOpening={isHosted ? false : openingTerminal}
+        activeGatewayCount={isHosted ? 0 : activeGatewayCount}
+        onOpenAppPreview={isHosted ? undefined : handleOpenAppPreview}
+        protocolMode={protocolMode}
+        terminalTakeoverActive={takeoverActive}
+        tuiAttachAvailable={sessionData?.session?.tuiAttachAvailable === true}
+        takeoverUnavailableReason={isHosted || isPtyCli ? undefined : takeoverUnavailableReason}
+        onBeginTakeover={isHosted || isPtyCli ? undefined : () => { void handleBeginTakeover(); }}
+        takeoverBusy={takeoverBusy}
+        cliAttentionActive={cliAttentionActive}
+        cliAttentionMessage={cliAttentionMessage}
+        checkpointUnsupported={isPtyCli}
       />
       <ReviewRecordsDialog
         open={reviewRecordsOpen}
@@ -2205,11 +2831,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         sessionId={id}
         onOpenReview={handleOpenReviewFromRecords}
       />
-      {handoffOpen && sessionData?.session && (
+      {!isHosted && handoffOpen && sessionData?.session && (
         <HandoffSessionDialog
-          controllerId={sessionData.session.controllerId}
+          controllerId={sessionData.session.controllerId ?? ''}
           sourceSessionId={id}
-          sourceAcpServerType={sessionData.session.acpServerType}
+          sourceAcpServerType={sessionData.session.acpServerType ?? ''}
           sourceModeId={sessionData.session.currentModeId}
           sourceModelId={sessionData.session.currentModelId}
           submitting={handoffing}
@@ -2220,10 +2846,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         />
       )}
       <PendingElicitationBanner sessionId={id} />
-      <HarnessLoginNudge
-        controllerId={sessionData?.session?.controllerId}
-        acpServerType={sessionData?.session?.acpServerType}
-      />
+      {!isHosted && (
+        <HarnessLoginNudge
+          controllerId={sessionData?.session?.controllerId}
+          acpServerType={sessionData?.session?.acpServerType}
+        />
+      )}
       {readOnly && readOnlyReason && (
         <div
           className="border-b border-border bg-muted/50 px-4 py-2 text-sm text-muted-foreground"
@@ -2235,6 +2863,19 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           ) : (
             READ_ONLY_NOTICES[readOnlyReason]
           )}
+        </div>
+      )}
+      {preparingText && (
+        <div
+          role="status"
+          data-testid="bot-session-preparing"
+          className="flex min-w-0 items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm text-warning-text"
+        >
+          <span
+            aria-hidden="true"
+            className="size-4 shrink-0 rounded-full border-2 border-warning/40 border-t-warning motion-safe:animate-spin"
+          />
+          <span className="min-w-0 wrap-anywhere">{preparingText}</span>
         </div>
       )}
       {/* 当前会话评审引导条（桌面/移动共用；单条 dismiss 不丢入口） */}
@@ -2263,9 +2904,140 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               ? 'grid-cols-[4fr_6fr]'
               : 'grid-cols-1 grid-rows-[3fr_7fr]'
         }`}
+        style={
+          effectiveSplitMode === 'horizontal'
+            ? { gridTemplateColumns: `${layoutSnapshot.chatRatio}fr ${1 - layoutSnapshot.chatRatio}fr` }
+            : effectiveSplitMode === 'vertical'
+              ? { gridTemplateRows: `${layoutSnapshot.chatRatio}fr ${1 - layoutSnapshot.chatRatio}fr` }
+              : undefined
+        }
         data-testid="session-split-body"
       >
         <div className="flex min-h-0 min-w-0 flex-col">
+          {takeoverActive ? (
+            <>
+              {takeoverToken ? (
+                <TerminalTakeoverView
+                  sessionId={id}
+                  ptyToken={takeoverToken}
+                  onEnd={handleEndTakeover}
+                  ending={takeoverEnding}
+                  endError={takeoverEndError}
+                  onRetryEnd={() => { void handleEndTakeover(); }}
+                  onTerminalExit={handleTakeoverTerminalExit}
+                  onTerminalError={handleTakeoverTerminalError}
+                  className="min-h-0 flex-1"
+                />
+              ) : (
+                <div
+                  role="status"
+                  data-testid="takeover-active-fallback"
+                  className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-4 text-center"
+                >
+                  <p className="text-sm text-warning-text">正在终端接管中</p>
+                  {takeoverEndError && (
+                    <p role="alert" className="max-w-md text-xs text-destructive-text wrap-anywhere">
+                      {takeoverEndError}
+                    </p>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleEndTakeover()}
+                    disabled={takeoverEnding}
+                    data-testid="takeover-fallback-return"
+                  >
+                    {takeoverEnding ? '正在返回…' : '返回 Chat'}
+                  </Button>
+                </div>
+              )}
+              <InputBox
+                sessionId={id}
+                onSend={() => undefined}
+                disabled={false}
+                locked
+                hideSend
+                lockedReason="终端接管中，返回 Chat 后可继续对话"
+                sending={false}
+                isWorking={false}
+                status={status}
+              />
+            </>
+          ) : isPtyCli ? (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="pty-cli-view">
+              <div className="min-h-0 min-w-0 flex-1">
+                {cliToken ? (
+                  <InteractiveTerminalPanel
+                    sessionId={id}
+                    ptyId={cliToken.ptyId}
+                    token={cliToken.token}
+                    endpoint={cliToken.endpoint}
+                    cwd={cliToken.cwd}
+                    launchMode="PTY_CLI"
+                    attach={cliToken.attach}
+                    onRequestToken={requestCliPtyToken}
+                    tokenRequestError={cliTokenError}
+                    onExit={() => { /* 输出与退出态保留在当前面板，会话状态由 SSE 收敛 */ }}
+                    onConnectionReady={setCliTerminalHandle}
+                  />
+                ) : (
+                  <div
+                    className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 p-4 text-center"
+                    data-testid="pty-cli-starting"
+                    role="status"
+                  >
+                    {cliTokenError ? (
+                      <>
+                        <p role="alert" className="max-w-md text-sm text-destructive-text wrap-anywhere">
+                          {cliTokenError}
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setCliTokenError(null);
+                            cliPermanentErrorRef.current = false;
+                            setCliRetryTick((tick) => tick + 1);
+                          }}
+                          data-testid="pty-cli-retry"
+                        >
+                          重试连接
+                        </Button>
+                      </>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        {status === 'ended' ? '终端会话已结束' : '终端会话启动中…'}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+              {!readOnly && (
+                <QuickPromptBar
+                  sessionId={id}
+                  connected={Boolean(cliTerminalHandle?.connected)}
+                  disabledReason={
+                    status === 'ended'
+                      ? '终端会话已结束'
+                      : sessionData?.session?.ptyAvailable === false
+                        ? '当前控制器不支持终端能力'
+                        : sessionController?.ptyFeatures?.ptyCliHook === false
+                          ? '当前控制器不支持终端 CLI 托管，请升级控制器'
+                          : !cliToken
+                            ? '终端会话启动中，连接就绪后可发送'
+                            : null
+                  }
+                  onSend={(payload) => {
+                    if (!cliTerminalHandle?.connected) return false;
+                    cliTerminalHandle.sendInput(payload);
+                    return true;
+                  }}
+                />
+              )}
+            </div>
+          ) : (
+          <>
           <TerminalStreamContext.Provider
             value={{
               terminals: terminalStream.terminals,
@@ -2290,7 +3062,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               hasMore={hasMore}
               onLoadMore={handleLoadMore}
               loadingMore={loadingMore}
-              onRevertTurn={readOnly ? undefined : handleRevertTurn}
+              onRevertTurn={readOnly || isHosted ? undefined : handleRevertTurn}
             />
           </TerminalStreamContext.Provider>
           <QueuedPromptBar
@@ -2316,19 +3088,21 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
               disabled={status !== 'idling' && status !== 'running'}
               sending={sending}
               isWorking={isWorking}
-              modes={modes}
-              currentModeId={currentModeId}
-              onSetMode={handleSetMode}
+              modes={isHosted ? [] : modes}
+              currentModeId={isHosted ? null : currentModeId}
+              onSetMode={isHosted ? undefined : handleSetMode}
               status={status}
-              availableModels={availableModels}
-              currentModelId={currentModelId}
-              onSetModel={handleSetModel}
-              availableCommands={availableCommands}
-              configOptions={configOptions}
-              onSetConfigOption={handleSetConfigOption}
+              availableModels={isHosted ? [] : availableModels}
+              currentModelId={isHosted ? null : currentModelId}
+              onSetModel={isHosted ? undefined : handleSetModel}
+              availableCommands={isHosted ? [] : availableCommands}
+              configOptions={isHosted ? [] : configOptions}
+              onSetConfigOption={isHosted ? undefined : handleSetConfigOption}
               configOptionError={configOptionError}
               capabilities={capabilities}
             />
+          )}
+          </>
           )}
         </div>
         {/* 预览列常驻挂载（chat 态仅隐藏）：折叠分屏不得卸载终端/回收 PTY，展开即恢复 */}
@@ -2343,24 +3117,77 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           data-testid="session-preview-column"
           data-collapsed={effectiveSplitMode === 'chat'}
         >
-          <PreviewPane
-            sessionId={id}
-            onAnnotation={handleAnnotation}
-            reviewStatuses={reviewStatuses}
-            onReviewStatusChange={handleReviewStatusChange}
-            onBackToSession={handleBackToSessionFromReview}
-            readOnly={isGitWriteDisabled(readOnly, status)}
-            gitStatus={gitStatus}
-            gitStatusLoading={gitStatusLoading && !gitStatus}
-            gitStatusError={gitStatusError}
-            onRefreshGitStatus={() => {
-              if (refetchGitStatus) void refetchGitStatus();
-            }}
-            terminalAccess={getTerminalAccess}
-            onNewTerminal={handleNewTerminal}
-            terminalLimitReached={terminalTabCount >= 2}
-            onTerminalPtyIdChange={(tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
-          />
+          {isMobile ? (
+            <PreviewPane
+              sessionId={id}
+              onAnnotation={handleAnnotation}
+              reviewStatuses={reviewStatuses}
+              onReviewStatusChange={handleReviewStatusChange}
+              onBackToSession={handleBackToSessionFromReview}
+              readOnly={isGitWriteDisabled(readOnly, status) || workspaceReadOnly}
+              readOnlyReason={readOnlyReason}
+              sessionStatus={status}
+              sessionControllerId={sessionData?.session?.controllerId ?? null}
+              sessionWorkingDirectoryId={sessionData?.session?.workingDirectoryId ?? null}
+              gitStatus={isHosted ? null : gitStatus}
+              gitStatusLoading={!isHosted && gitStatusLoading && !gitStatus}
+              gitStatusError={isHosted ? null : gitStatusError}
+              onRefreshGitStatus={isHosted ? undefined : () => {
+                if (refetchGitStatus) void refetchGitStatus();
+              }}
+              terminalAccess={isHosted || isPtyCli || takeoverActive ? undefined : getTerminalAccess}
+              onNewTerminal={isHosted || isPtyCli || takeoverActive ? undefined : handleNewTerminal}
+              terminalLimitReached={terminalTabCount >= 2}
+              onTerminalPtyIdChange={isHosted || isPtyCli || takeoverActive ? undefined : (tabId, nextPtyId) => getPreviewStore(id, previewUserId).updateTerminalPtyId(tabId, nextPtyId)}
+              controllerId={sessionControllerId}
+              controllerOnline={controllerOnline}
+              activeGateways={isHosted ? [] : activeGateways}
+              gatewaysLoading={!isHosted && homeOverviewLoading && !homeOverviewData && activeGateways.length === 0}
+              onGatewaysChanged={refreshGateways}
+              imageBlocked={imageBlocked}
+              insertDisabled={previewWriteDisabled}
+              insertDisabledReason={previewWriteDisabledReason}
+              newGatewayDisabledReason={previewNewGatewayDisabledReason}
+              hosted={isHosted}
+              checkpointUnsupported={isPtyCli}
+            />
+          ) : (
+            <Workbench
+              sessionId={id}
+              userId={previewUserId}
+              onApplyPreset={isHosted ? undefined : handleApplyPreset}
+              onAnnotation={handleAnnotation}
+              reviewStatuses={reviewStatuses}
+              onReviewStatusChange={handleReviewStatusChange}
+              onBackToSession={handleBackToSessionFromReview}
+              readOnly={isGitWriteDisabled(readOnly, status) || workspaceReadOnly}
+              readOnlyReason={readOnlyReason}
+              sessionStatus={status}
+              sessionControllerId={sessionData?.session?.controllerId ?? null}
+              sessionWorkingDirectoryId={sessionData?.session?.workingDirectoryId ?? null}
+              gitStatus={isHosted ? null : gitStatus}
+              gitStatusLoading={!isHosted && gitStatusLoading && !gitStatus}
+              gitStatusError={isHosted ? null : gitStatusError}
+              onRefreshGitStatus={isHosted ? undefined : () => {
+                if (refetchGitStatus) void refetchGitStatus();
+              }}
+              terminalAccess={isHosted || isPtyCli || takeoverActive ? undefined : getTerminalAccess}
+              onNewTerminal={isHosted || isPtyCli || takeoverActive ? undefined : handleNewTerminal}
+              terminalLimitReached={terminalTabCount >= 2}
+              onTerminalPtyIdChange={isHosted || isPtyCli || takeoverActive ? undefined : (tabId, nextPtyId) => getPreviewStore(id, previewUserId).updateTerminalPtyId(tabId, nextPtyId)}
+              controllerId={sessionControllerId}
+              controllerOnline={controllerOnline}
+              activeGateways={isHosted ? [] : activeGateways}
+              gatewaysLoading={!isHosted && homeOverviewLoading && !homeOverviewData && activeGateways.length === 0}
+              onGatewaysChanged={refreshGateways}
+              imageBlocked={imageBlocked}
+              insertDisabled={previewWriteDisabled}
+              insertDisabledReason={previewWriteDisabledReason}
+              newGatewayDisabledReason={previewNewGatewayDisabledReason}
+              hosted={isHosted}
+              checkpointUnsupported={isPtyCli}
+            />
+          )}
         </div>
       </div>
       )}

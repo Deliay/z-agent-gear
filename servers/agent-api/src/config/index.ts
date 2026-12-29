@@ -60,6 +60,16 @@ function toNonNegativeInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+const NODE_ENV = process.env.NODE_ENV || 'development';
+
+/** 平台 API 基址：仅非生产允许运维 env 覆盖，生产强制官方地址（不接受用户可控 URL）。 */
+function resolvePlatformBaseUrl(envValue: string | undefined, officialUrl: string): string {
+  const official = officialUrl.replace(/\/+$/, '');
+  if (NODE_ENV === 'production') return official;
+  const override = (envValue ?? '').trim();
+  return override ? override.replace(/\/+$/, '') : official;
+}
+
 export const config = {
   port: parseInt(process.env.PORT || '4000', 10),
   mongodbUri: process.env.MONGODB_URI || process.env.MONGODB_CONNECTION_STRING || 'mongodb://localhost:27017/agent-gear',
@@ -162,6 +172,42 @@ export const config = {
   ),
   // 操作 RUNNING 超过该时长视为中断（查询时标记 FAILED，默认 30 分钟）
   cloudHostSetupStaleMs: toPositiveInt(process.env.CLOUD_HOST_SETUP_STALE_MS, 1_800_000),
+  // 原生 TUI 双轨（Issue #893）接管/PTY_CLI 可调参数（全部有安全默认值）
+  takeoverCleanupTimeoutMs: toPositiveIntStrict(
+    process.env.TAKEOVER_CLEANUP_TIMEOUT_MS,
+    'TAKEOVER_CLEANUP_TIMEOUT_MS',
+    8000,
+  ),
+  takeoverLeaseTtlSeconds: toPositiveIntStrict(
+    process.env.TAKEOVER_LEASE_TTL_SECONDS,
+    'TAKEOVER_LEASE_TTL_SECONDS',
+    1800,
+  ),
+  takeoverSweepIntervalMs: toPositiveIntStrict(
+    process.env.TAKEOVER_SWEEP_INTERVAL_MS,
+    'TAKEOVER_SWEEP_INTERVAL_MS',
+    30000,
+  ),
+  takeoverSweepBatchSize: toPositiveIntStrict(
+    process.env.TAKEOVER_SWEEP_BATCH_SIZE,
+    'TAKEOVER_SWEEP_BATCH_SIZE',
+    100,
+  ),
+  takeoverPendingStartedTimeoutMs: toPositiveIntStrict(
+    process.env.TAKEOVER_PENDING_STARTED_TIMEOUT_MS,
+    'TAKEOVER_PENDING_STARTED_TIMEOUT_MS',
+    120000,
+  ),
+  takeoverLeaseRenewThrottleMs: toPositiveIntStrict(
+    process.env.TAKEOVER_LEASE_RENEW_THROTTLE_MS,
+    'TAKEOVER_LEASE_RENEW_THROTTLE_MS',
+    60000,
+  ),
+  harnessSpecsSyncTimeoutMs: toPositiveIntStrict(
+    process.env.HARNESS_SPECS_SYNC_TIMEOUT_MS,
+    'HARNESS_SPECS_SYNC_TIMEOUT_MS',
+    60000,
+  ),
   // Issues 联动：首个人类节点自动完成等待上限（默认 24 小时）
   issuesTriggerHumanNodeTimeoutMs: toPositiveInt(
     process.env.ISSUES_TRIGGER_HUMAN_NODE_TIMEOUT_MS,
@@ -227,5 +273,101 @@ export const config = {
     process.env.WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS,
     'WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS',
     10_000,
+  ),
+  // 端口网关预览令牌与 WS/响应上限（Issue #891；严格正整数，非法 fail-fast）
+  gatewayPreviewSecret: process.env.GATEWAY_PREVIEW_SECRET || '',
+  gatewayPreviewTokenTtlSeconds: toPositiveIntStrict(
+    process.env.GATEWAY_PREVIEW_TOKEN_TTL_SECONDS,
+    'GATEWAY_PREVIEW_TOKEN_TTL_SECONDS',
+    7_200,
+  ),
+  gatewayWsHandshakeTimeoutMs: toPositiveIntStrict(
+    process.env.GATEWAY_WS_HANDSHAKE_TIMEOUT_MS,
+    'GATEWAY_WS_HANDSHAKE_TIMEOUT_MS',
+    5_000,
+  ),
+  gatewayWsIdleTimeoutMs: toPositiveIntStrict(
+    process.env.GATEWAY_WS_IDLE_TIMEOUT_MS,
+    'GATEWAY_WS_IDLE_TIMEOUT_MS',
+    600_000,
+  ),
+  gatewayWsMaxPerController: toPositiveIntStrict(
+    process.env.GATEWAY_WS_MAX_PER_CONTROLLER,
+    'GATEWAY_WS_MAX_PER_CONTROLLER',
+    16,
+  ),
+  gatewayMaxResponseBytes: toPositiveIntStrict(
+    process.env.GATEWAY_MAX_RESPONSE_BYTES,
+    'GATEWAY_MAX_RESPONSE_BYTES',
+    20 * 1024 * 1024,
+  ),
+  // 定时自动化（Cron）调度：扫描周期（0=禁用）、停机宽限窗口、单轮批量与并发
+  automationCronPollIntervalMs: toNonNegativeInt(
+    process.env.AUTOMATION_CRON_POLL_INTERVAL_MS,
+    30_000,
+  ),
+  automationCronMisfireGraceMs: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_MISFIRE_GRACE_MS,
+    'AUTOMATION_CRON_MISFIRE_GRACE_MS',
+    120_000,
+  ),
+  automationCronBatchSize: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_BATCH_SIZE,
+    'AUTOMATION_CRON_BATCH_SIZE',
+    50,
+  ),
+  automationCronConcurrency: toPositiveIntStrict(
+    process.env.AUTOMATION_CRON_CONCURRENCY,
+    'AUTOMATION_CRON_CONCURRENCY',
+    5,
+  ),
+  // 常驻项目 Bot 休眠云电脑唤醒等待上限（Issue #889；严格正整数，默认 180s）
+  botCloudHostWakeTimeoutMs: toPositiveIntStrict(
+    process.env.BOT_CLOUD_HOST_WAKE_TIMEOUT_MS,
+    'BOT_CLOUD_HOST_WAKE_TIMEOUT_MS',
+    180_000,
+  ),
+  // IM 双向交互闭环（Issue #895）
+  humanNodeNotificationWindowMs: toPositiveIntStrict(
+    process.env.HUMAN_NODE_NOTIFICATION_WINDOW_MS,
+    'HUMAN_NODE_NOTIFICATION_WINDOW_MS',
+    86_400_000,
+  ),
+  imWechatContextTokenTtlSeconds: toPositiveIntStrict(
+    process.env.IM_WECHAT_CONTEXT_TOKEN_TTL_SECONDS,
+    'IM_WECHAT_CONTEXT_TOKEN_TTL_SECONDS',
+    604_800,
+  ),
+  imWechatMaxActivePollers: toPositiveIntStrict(
+    process.env.IM_WECHAT_MAX_ACTIVE_POLLERS,
+    'IM_WECHAT_MAX_ACTIVE_POLLERS',
+    100,
+  ),
+  imHttpTimeoutMs: toPositiveIntStrict(
+    process.env.IM_HTTP_TIMEOUT_MS,
+    'IM_HTTP_TIMEOUT_MS',
+    10_000,
+  ),
+  imActionTokenSecret: process.env.IM_ACTION_TOKEN_SECRET || '',
+  // 平台 API 基址（仅非生产/测试运维注入 fake；生产强制官方域名）
+  imSlackApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_SLACK_API_BASE_URL,
+    'https://slack.com/api',
+  ),
+  imFeishuApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_FEISHU_API_BASE_URL,
+    'https://open.feishu.cn/open-apis',
+  ),
+  imQqApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_QQ_API_BASE_URL,
+    'https://api.sgroup.qq.com',
+  ),
+  imWechatApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_WECHAT_API_BASE_URL,
+    'https://ilinkai.weixin.qq.com',
+  ),
+  imWecomApiBaseUrl: resolvePlatformBaseUrl(
+    process.env.IM_WECOM_API_BASE_URL,
+    'https://qyapi.weixin.qq.com',
   ),
 };

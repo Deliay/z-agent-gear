@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  Bot,
   CircleDollarSign,
   Command,
   GitBranch,
@@ -46,6 +47,7 @@ const DOMAIN_ITEMS: Array<{
   icon: typeof MessageSquare;
 }> = [
   { key: 'sessions', label: '会话', icon: MessageSquare },
+  { key: 'bots', label: 'Bot', icon: Bot },
   { key: 'workflows', label: '工作流', icon: GitBranch },
   { key: 'workgroups', label: '工作组', icon: Users },
   { key: 'knowledgeBases', label: '知识库', icon: BookOpen },
@@ -74,6 +76,7 @@ function resolveActiveRailKey(
   if (pathname.startsWith('/billing')) return 'billing';
   if (pathname.startsWith('/settings')) return 'settings';
   if (pathname.startsWith('/sessions')) return 'sessions';
+  if (pathname.startsWith('/bots')) return 'bots';
   if (pathname.startsWith('/workflows')) return 'workflows';
   if (pathname.startsWith('/workgroups')) return 'workgroups';
   if (pathname.startsWith('/knowledge-bases')) return 'knowledgeBases';
@@ -83,7 +86,7 @@ function resolveActiveRailKey(
 /**
  * 三层工作区架构之一级导航轨（Activity Rail，56px 纯图标精密轨，Surface-0 `bg-rail`）：
  * - 顶部：AgentGearLogo + 工作台概览（Home）与五大核心工作域（会话 / 工作流 / 工作组 / 知识库 / 主机）
- * - 底部：快速新建（⌘K）、在线主机绿点计数、侧边栏折叠（⌘B）、费用（$）、设置、主题切换、待办铃铛与用户头像
+ * - 底部：全局快速跳转（⌘K）、在线主机绿点计数、侧边栏折叠（⌘B）、费用（$）、设置、主题切换、待办铃铛与用户头像
  */
 export default function ActivityRail({
   activeRailKey,
@@ -119,7 +122,7 @@ export default function ActivityRail({
     <aside
       data-testid="activity-rail"
       aria-label="一级导航轨"
-      className="flex h-screen w-14 shrink-0 flex-col items-center justify-between border-r border-sidebar-border bg-rail py-3 text-sidebar-foreground select-none"
+      className="flex h-full min-h-0 w-14 shrink-0 flex-col items-center justify-between border-r border-sidebar-border bg-rail py-3 text-sidebar-foreground select-none"
     >
       <div className="flex w-full flex-col items-center gap-1.5 px-2">
         <Tooltip content="Agent Gear 首页" side="right">
@@ -180,11 +183,11 @@ export default function ActivityRail({
       </div>
 
       <div className="flex w-full flex-col items-center gap-1 border-t border-sidebar-border px-2 pt-2.5">
-        <Tooltip content="快速新建" shortcut="⌘K" side="right">
+        <Tooltip content="全局快速跳转" shortcut="⌘K" side="right">
           <button
             type="button"
             data-testid="rail-quick-create"
-            aria-label="快速新建"
+            aria-label="全局快速跳转"
             onClick={handleOpenQuickCreate}
             className="flex h-9 w-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >

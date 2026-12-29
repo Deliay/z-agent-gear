@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useQuickJumpRecentVisit } from '../hooks/useQuickJumpRecentVisit';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
@@ -128,6 +129,9 @@ export default function WorkgroupPage() {
   );
 
   const workgroup = data?.workgroup;
+  useQuickJumpRecentVisit(
+    workgroup && id ? { kind: 'WORKGROUP', id, title: workgroup.name, subtitle: null, route: `/workgroups/${id}` } : null,
+  );
   const members = workgroup?.members ?? [];
   const agentMembers = members.filter((member) => member.kind !== 'HUMAN');
 
@@ -341,7 +345,7 @@ export default function WorkgroupPage() {
           data-testid="workgroup-session-pane"
           data-session-id={selectedSessionId ?? ''}
           aria-label="成员会话"
-          className="flex min-h-[50vh] min-w-0 flex-col border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
+          className="flex min-h-[calc(var(--app-viewport-height)*0.5)] min-w-0 flex-col border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
         >
           {selectedMember && selectedSessionId ? (
             <SessionView

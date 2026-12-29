@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 interface AgentMode {
   id: string;
@@ -27,20 +28,8 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/30"
-      role="dialog"
-      tabIndex={-1}
-      onClick={onClose}
-      onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
-    >
-      <div
-        className="w-96 rounded-lg bg-popover p-6 shadow-xl"
-        role="dialog"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
-      >
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent aria-label="切换模式" className="w-full min-w-0 p-6">
         <h2 className="mb-4 text-lg font-semibold text-popover-foreground">切换模式</h2>
         <div className="space-y-2">
           {modes.map((mode) => (
@@ -48,7 +37,7 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
               key={mode.id}
               type="button"
               onClick={() => setSelectedId(mode.id)}
-              className={`flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-sm ${
+              className={`flex min-h-11 w-full items-center justify-between rounded-md border px-3 py-2 text-left text-sm md:min-h-0 ${
                 selectedId === mode.id
                   ? 'border-primary bg-primary/10 text-primary'
                   : 'border-border hover:bg-accent'
@@ -68,7 +57,7 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-accent"
+            className="min-h-11 rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-accent md:min-h-0"
           >
             取消
           </button>
@@ -76,12 +65,12 @@ export default function ModeSelectDialog({ open, modes, currentModeId, loading, 
             type="button"
             onClick={handleConfirm}
             disabled={!selectedId || loading}
-            className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+            className="min-h-11 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground md:min-h-0"
           >
             {loading ? '切换中...' : '确认'}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

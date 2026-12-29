@@ -129,7 +129,7 @@ export class AcpPersistenceService {
     return {
       id: session._id.toString(),
       userId: session.userId.toString(),
-      controllerId: session.controllerId.toString(),
+      controllerId: session.controllerId ? session.controllerId.toString() : null,
       controllerName: session.controllerName,
       acpServerType: session.acpServerType,
       status: session.status,

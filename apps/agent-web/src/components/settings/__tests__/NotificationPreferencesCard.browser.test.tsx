@@ -21,6 +21,8 @@ function makePreferences(): NotificationPreferencesData {
       { category: 'SESSION_FAILED', enabled: true },
       { category: 'SESSION_DISCONNECTED', enabled: true },
       { category: 'SESSION_REVIEW_REQUESTED', enabled: true },
+      { category: 'AUTOMATION_FAILED', enabled: true },
+      { category: 'CLI_ATTENTION_REQUEST', enabled: true },
     ],
     quietHours: {
       enabled: true,

@@ -53,6 +53,10 @@ import {
   WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
   WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
 } from './workgroup/platform-servers.js';
+import {
+  handleBotControlPlaneToolsMcpRequest,
+  BOT_CONTROL_PLANE_TOOLS_SERVER_NAME,
+} from './bot/bot-control-plane-tools.js';
 import { workspaceService } from './workspace-service.js';
 import { runWithWorkspace, type WorkspaceContext } from './workspace-context.js';
 
@@ -272,7 +276,15 @@ export const dispatch = async (input: DispatchInput): Promise<DispatchResult> =>
                                 },
                                 request,
                               )
-                            : { error: { code: 'SERVER_NOT_FOUND', message: 'Unsupported platform server' } },
+                            : serverName === BOT_CONTROL_PLANE_TOOLS_SERVER_NAME
+                              ? await handleBotControlPlaneToolsMcpRequest(
+                                  {
+                                    userId: payload.userId ?? '',
+                                    sessionId: payload.sessionId ?? '',
+                                  },
+                                  request,
+                                )
+                              : { error: { code: 'SERVER_NOT_FOUND', message: 'Unsupported platform server' } },
     );
     if (isPlatformNotification) {
       return { status: 202, body: undefined };

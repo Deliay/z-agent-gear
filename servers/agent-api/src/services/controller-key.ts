@@ -185,6 +185,59 @@ export class ControllerKeyService {
     };
   }
 
+  /**
+   * 仅限常驻项目 Bot 休眠云电脑唤醒内部调用：
+   * 复用同一 ControllerKey 行（keyId 不变），轮换 rawKey/hash/prefix 并清旧写新缓存，
+   * 不改变公共 regenerate 对云控制器拒绝的约束。
+   */
+  async rotateForCloudHostWake(
+    controllerId: string,
+    userId: string,
+  ): Promise<{ key: Record<string, unknown>; rawKey: string } | null> {
+    const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
+    if (!controller || controller.type !== 'cloud') return null;
+    const existingKey = await ControllerKey.findOne({ _id: controller.keyId }).lean();
+    if (!existingKey) return null;
+
+    const keyId = existingKey._id.toString();
+    const randomPart = crypto.randomBytes(24).toString('hex');
+    const rawKey = `zag_k_${KEY_FORMAT_VERSION}_${randomPart}`;
+    const keyHash = await bcrypt.hash(rawKey, BCRYPT_ROUNDS);
+    const keyPrefix = rawKey.slice(0, 8);
+    const updatedKey = await ControllerKey.findOneAndUpdate(
+      { _id: existingKey._id },
+      {
+        $set: {
+          keyHash,
+          keyPrefix,
+          status: 'active',
+          lastUsedAt: new Date(),
+        },
+      },
+      { returnDocument: 'after', lean: true },
+    );
+    if (!updatedKey) return null;
+
+    await Controller.updateOne(
+      { _id: controller._id },
+      { $set: { status: 'registering' } },
+    );
+
+    await evictKeyById(keyId);
+    await cacheKey(rawKey, {
+      keyId,
+      keyHash,
+      userId: String(existingKey.userId),
+      status: 'active',
+      type: existingKey.type,
+    });
+
+    return {
+      key: this.mapKey(updatedKey as Record<string, unknown>),
+      rawKey,
+    };
+  }
+
   private mapKey(key: Record<string, unknown>, rawKey?: string | null): Record<string, unknown> {
     return {
       id: (key._id as mongoose.Types.ObjectId).toString(),

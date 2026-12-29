@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
   getValue,
   setValue,
@@ -12,12 +12,11 @@ import {
   type BlackboardInstance,
 } from './blackboard.js';
 
-function makeInstance(): BlackboardInstance & { save: ReturnType<typeof vi.fn> } {
+function makeInstance(): BlackboardInstance {
   return {
     blackboard: new Map<string, string>(),
     blackboardTrash: new Map<string, string>(),
     blackboardUpdatedAt: new Map<string, Date>(),
-    save: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -33,7 +32,6 @@ describe('BlackboardService', () => {
 
     expect(getValue(instance, 'n1-需求-产物-需求文档')).toBe('需求内容');
     expect(instance.blackboardUpdatedAt.get('n1-需求-产物-需求文档')).toBeInstanceOf(Date);
-    expect(instance.save).toHaveBeenCalled();
 
     // 覆盖写：值与 updatedAt 都更新
     const firstUpdatedAt = instance.blackboardUpdatedAt.get('n1-需求-产物-需求文档')!;
@@ -58,7 +56,6 @@ describe('BlackboardService', () => {
     expect(instance.blackboard.has('n1-需求-产物-需求文档')).toBe(false);
     expect(instance.blackboardTrash.get('n1-需求-产物-需求文档')).toBe('需求内容');
     expect(instance.blackboardUpdatedAt.get('n1-需求-产物-需求文档')).toBeInstanceOf(Date);
-    expect(instance.save).toHaveBeenCalled();
   });
 
   it('B2b: remove 不存在的 key 拒绝', async () => {

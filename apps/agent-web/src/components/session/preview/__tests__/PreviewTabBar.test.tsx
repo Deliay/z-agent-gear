@@ -139,10 +139,49 @@ describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
     expect(onNewTerminal).toHaveBeenCalledTimes(1);
   });
 
+  it('PR Tab 标签/图标/关闭无障碍名（单例）', () => {
+    const prTabs: PreviewTab[] = [
+      { id: 'term-1', kind: 'terminal', ptyId: 's:1', title: '终端 1' },
+      { id: 'tab-pr', kind: 'pr' },
+    ];
+    render(
+      <PreviewTabBar tabs={prTabs} activeTabId="term-1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    const items = screen.getAllByTestId('preview-tab');
+    expect(items[1]).toHaveAttribute('data-tab-kind', 'pr');
+    expect(items[1]).toHaveTextContent('PR');
+    expect(items[1].querySelector('svg')).not.toBeNull();
+    expect(screen.getAllByTestId('preview-tab-close')[1]).toHaveAttribute('aria-label', '关闭PR');
+    expect(screen.queryByTestId('review-tab-status')).toBeNull();
+  });
+
   it('无终端 Tab 时不渲染新建终端入口', () => {
     render(
       <PreviewTabBar tabs={tabs} activeTabId="t1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} onNewTerminal={vi.fn()} />,
     );
     expect(screen.queryByTestId('preview-new-terminal')).toBeNull();
+  });
+
+  it('应用预览 Tab 展示「应用预览 · 网关名」与图标，关闭 aria-label 带上文', () => {
+    const appTabs: PreviewTab[] = [
+      { id: 'tab-app', kind: 'app', controllerId: 'ctrl-1', gatewayName: 'app-main', path: '/' },
+    ];
+    render(
+      <PreviewTabBar tabs={appTabs} activeTabId="tab-app" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    const item = screen.getByTestId('preview-tab');
+    expect(item.getAttribute('data-tab-kind')).toBe('app');
+    expect(item.textContent).toContain('应用预览 · app-main');
+    expect(screen.getByTestId('preview-tab-close')).toHaveAttribute('aria-label', '关闭应用预览 · app-main');
+  });
+
+  it('应用预览未选择网关时展示「应用预览」', () => {
+    const appTabs: PreviewTab[] = [
+      { id: 'tab-app', kind: 'app', controllerId: 'ctrl-1', gatewayName: null, path: '/' },
+    ];
+    render(
+      <PreviewTabBar tabs={appTabs} activeTabId="tab-app" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.getByTestId('preview-tab').textContent).toContain('应用预览');
   });
 });

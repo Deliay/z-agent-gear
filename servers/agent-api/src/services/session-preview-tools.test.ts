@@ -94,6 +94,20 @@ describe('session-preview-tools', () => {
     expect(sessionReviewService.createForMcp).not.toHaveBeenCalled();
   });
 
+  it('T-SPT2b review 归属校验：同工作区非本人 Bot 会话拒绝 UNAVAILABLE', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ ...sessionDoc(), botId: 'bot-1', userId: 'other-user' }),
+    } as never);
+
+    const outcome = await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['a.ts'] } },
+    });
+
+    expect(outcome.error).toEqual({ code: 'UNAVAILABLE', message: 'Session not found' });
+    expect(sessionReviewService.createForMcp).not.toHaveBeenCalled();
+  });
+
   it('T-SPT3 文件解析：相对→会话根 resolve；越界剔除标注 skipped；去重；>50 拒绝', () => {
     const root = '/ws/project';
     const ok = resolveReviewFiles(root, ['src/a.ts', '../evil.ts', '/etc/passwd', 'src/a.ts', '']);

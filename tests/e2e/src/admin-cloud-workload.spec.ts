@@ -227,8 +227,8 @@ test.describe('Admin Cloud Workload E2E', () => {
 
     try {
       await adminLoginViaUI(page);
-      await page.getByRole('link', { name: /云端容器/ }).click();
-      await expect(page.getByRole('heading', { name: '云端容器' })).toBeVisible();
+      await page.getByRole('link', { name: /容器运行时实例/ }).click();
+      await expect(page.getByRole('heading', { name: '容器运行时实例' })).toBeVisible();
 
       // 出现在启动选择列表
       await page.getByRole('button', { name: '启动', exact: true }).click();
@@ -247,9 +247,9 @@ test.describe('Admin Cloud Workload E2E', () => {
       await expect(page.getByRole('cell', { name, exact: true })).not.toBeVisible();
 
       // 回到容器页，启动选择列表不再出现该工作负载
-      await page.getByRole('link', { name: /云端容器/ }).click();
+      await page.getByRole('link', { name: /容器运行时实例/ }).click();
       await expect(page).toHaveURL(/\/cloud-containers/);
-      await expect(page.getByRole('heading', { name: '云端容器' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '容器运行时实例' })).toBeVisible();
 
       await page.getByRole('button', { name: '启动', exact: true }).click();
       dialog = page.getByRole('dialog');
@@ -271,8 +271,8 @@ test.describe('Admin Cloud Workload E2E', () => {
     let containerId: string | null = null;
     try {
       await adminLoginViaUI(page);
-      await page.getByRole('link', { name: /云端容器/ }).click();
-      await expect(page.getByRole('heading', { name: '云端容器' })).toBeVisible();
+      await page.getByRole('link', { name: /容器运行时实例/ }).click();
+      await expect(page.getByRole('heading', { name: '容器运行时实例' })).toBeVisible();
 
       await page.getByRole('button', { name: '启动', exact: true }).click();
       const dialog = page.getByRole('dialog');
@@ -330,7 +330,7 @@ test.describe('Admin Cloud Workload E2E', () => {
       );
 
       await adminLoginViaUI(page);
-      await page.getByRole('link', { name: /云端容器/ }).click();
+      await page.getByRole('link', { name: /容器运行时实例/ }).click();
       const row = page.locator('tr', { hasText: container.name }).first();
       await expect(row).toBeVisible();
       await expect(row.getByText('初始化中')).toBeVisible();
@@ -386,7 +386,7 @@ test.describe('Admin Cloud Workload E2E', () => {
 
     try {
       await adminLoginViaUI(page);
-      await page.getByRole('link', { name: /云端容器/ }).click();
+      await page.getByRole('link', { name: /容器运行时实例/ }).click();
       const row = page.locator('tr', { hasText: container.name }).first();
       await expect(row).toBeVisible();
       await row.getByRole('button', { name: `工作负载日志 ${container.name}` }).click();
@@ -573,7 +573,7 @@ test.describe('Admin Cloud Workload E2E', () => {
     await expect(page.getByRole('heading', { name: '工作负载' })).toBeVisible();
 
     // 迁移已执行：十个预制项均出现（含 Github / Kimi Code / DeepSeek / MongoDB / Playwright）
-    for (const name of ['Docker', 'Node.js', '.NET', 'Aspire', 'OpenCode（Harness）', 'Kimi Code（Harness）', 'DeepSeek Harness（Harness）', 'Github', 'MongoDB', 'Playwright']) {
+    for (const name of ['Docker', 'Node.js', '.NET', 'Aspire', 'OpenCode', 'Kimi Code', 'DeepSeek Harness', 'Github', 'MongoDB', 'Playwright']) {
       await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
     }
     // 「预制」徽章恰好 10 个（历史注释笔误修正：预制项计数为 10，本期不新增）

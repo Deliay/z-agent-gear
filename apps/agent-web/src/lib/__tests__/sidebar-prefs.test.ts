@@ -13,8 +13,16 @@ describe('sidebar-prefs：工作组领域', () => {
 
   it('既有领域推导不变', () => {
     expect(domainFromPathname('/sessions/1')).toBe('sessions');
+    expect(domainFromPathname('/bots')).toBe('bots');
+    expect(domainFromPathname('/bots/bot-1/chat')).toBe('bots');
+    expect(isContextDomainKey('bots')).toBe(true);
     expect(domainFromPathname('/workflows/1')).toBe('workflows');
     expect(domainFromPathname('/knowledge-bases/kb/doc')).toBe('knowledgeBases');
     expect(domainFromPathname('/billing')).toBeNull();
+  });
+
+  it('/github 与 /github?... 归属 hosts 领域高亮（不新增一级导航项）', () => {
+    expect(domainFromPathname('/github')).toBe('hosts');
+    expect(domainFromPathname('/github?controllerId=ctrl-1&workingDirectoryId=wd-1')).toBe('hosts');
   });
 });

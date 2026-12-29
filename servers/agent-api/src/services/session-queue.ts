@@ -14,6 +14,8 @@ import {
   type PromptPartInput,
 } from './prompt-content.js';
 import { sessionService } from './session.js';
+import { assertSessionChatWritable } from './session-write-guard.js';
+import { isBotSessionOwnedBy } from './bot/session-store-context.js';
 
 const logger = rootLogger.child({ component: 'session-queue' });
 
@@ -150,17 +152,19 @@ export class SessionQueueService {
     return this.mutex.runExclusive(sessionId, task);
   }
 
-  /** 归属校验（`Session not found` 不泄露存在性）；返回原始会话文档 */
+  /** 归属校验（`Session not found` 不泄露存在性）；Bot 会话强制个人归属；返回原始会话文档 */
   async assertOwnedSession(sessionId: string, userId: string): Promise<Record<string, unknown>> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
-    if (!session) throw new GraphQLError(QUEUE_ERROR_MESSAGES.sessionNotFound);
+    if (!session || !isBotSessionOwnedBy(session, userId)) {
+      throw new GraphQLError(QUEUE_ERROR_MESSAGES.sessionNotFound);
+    }
     return session as Record<string, unknown>;
   }
 
   /** 写入口统一只读判定（只读六场景 → 逐字 `session is ended`，与 sendSessionMessage 同源） */
   private async assertWritable(sessionId: string, userId: string): Promise<void> {
     await this.assertOwnedSession(sessionId, userId);
-    await sessionService.assertSessionWritable(sessionId, userId);
+    await assertSessionChatWritable(sessionId, userId);
   }
 
   /** 入队（mode 仅 QUEUE；STEER 走 steerSession 语义化入口） */

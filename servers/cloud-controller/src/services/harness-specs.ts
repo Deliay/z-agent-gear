@@ -1,13 +1,21 @@
 import type { ObservationLogger } from '../observability/logger.js';
 import type { CloudWorkloadEntity, WorkloadRepository } from '../repositories/workload-repository.js';
+import type { HarnessConfigRepository } from '../repositories/harness-config-repository.js';
+import { validateCommandTemplate, validateHookEnvName } from './command-template.js';
+
+export type HarnessProtocolMode = 'ACP' | 'PTY_CLI';
 
 /** Harness 运行规格（下发 agent-gear 的最小集合）。 */
 export interface HarnessSpec {
   key: string;
   displayName: string;
+  protocolMode: HarnessProtocolMode;
   command: string;
   args: string[];
   probeCommand: string | null;
+  tuiAttachCommand: string[];
+  ptyCliCommand: string[];
+  hookEnvName: string | null;
 }
 
 export const HARNESS_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -17,7 +25,6 @@ export const MAX_PROBE_COMMAND_LENGTH = 512;
 export const MAX_HARNESS_COMMAND_LENGTH = 256;
 export const MAX_DISPLAY_NAME_LENGTH = 64;
 
-/** 校验结果：`null` 表示通过，否则为可读原因（用于 400 INVALID_HARNESS）。 */
 export type HarnessSpecsValidation = { ok: true; specs: HarnessSpec[] } | { ok: false; reason: string };
 
 function normalizeSpec(raw: unknown): HarnessSpec | null {
@@ -25,8 +32,16 @@ function normalizeSpec(raw: unknown): HarnessSpec | null {
   const record = raw as Record<string, unknown>;
   const key = typeof record.key === 'string' ? record.key : '';
   if (!HARNESS_KEY_PATTERN.test(key)) return null;
+  const protocolMode: HarnessProtocolMode =
+    record.protocolMode === undefined || record.protocolMode === null
+      ? 'ACP'
+      : record.protocolMode === 'ACP' || record.protocolMode === 'PTY_CLI'
+        ? record.protocolMode
+        : (null as never);
+  if (!protocolMode) return null;
   const command = typeof record.command === 'string' ? record.command.trim() : '';
-  if (!command || command.length > MAX_HARNESS_COMMAND_LENGTH) return null;
+  if (protocolMode === 'ACP' && (!command || command.length > MAX_HARNESS_COMMAND_LENGTH)) return null;
+  if (command.length > MAX_HARNESS_COMMAND_LENGTH) return null;
   const args = Array.isArray(record.args) ? record.args : [];
   if (
     args.length > MAX_ACP_ARGS ||
@@ -42,20 +57,52 @@ function normalizeSpec(raw: unknown): HarnessSpec | null {
     ? record.displayName.trim()
     : key;
   if (displayName.length > MAX_DISPLAY_NAME_LENGTH) return null;
+  let tuiAttachCommand: string[] = [];
+  if (record.tuiAttachCommand !== undefined && record.tuiAttachCommand !== null) {
+    if (!Array.isArray(record.tuiAttachCommand)) return null;
+    if (record.tuiAttachCommand.length > 0) {
+      try {
+        tuiAttachCommand = validateCommandTemplate(record.tuiAttachCommand, 'tui_attach');
+      } catch {
+        return null;
+      }
+    }
+  }
+  let ptyCliCommand: string[] = [];
+  if (record.ptyCliCommand !== undefined && record.ptyCliCommand !== null) {
+    if (!Array.isArray(record.ptyCliCommand)) return null;
+    if (record.ptyCliCommand.length > 0) {
+      try {
+        ptyCliCommand = validateCommandTemplate(record.ptyCliCommand, 'pty_cli');
+      } catch {
+        return null;
+      }
+    }
+  }
+  let hookEnvName: string | null = null;
+  try {
+    hookEnvName = validateHookEnvName(record.hookEnvName ?? null);
+  } catch {
+    return null;
+  }
+  if (protocolMode === 'PTY_CLI') {
+    if (tuiAttachCommand.length > 0 || ptyCliCommand.length === 0) return null;
+  } else {
+    if (ptyCliCommand.length > 0 || hookEnvName !== null) return null;
+  }
   return {
     key,
     displayName,
+    protocolMode,
     command,
     args: (args as unknown[]).map(String),
     probeCommand: typeof probe === 'string' && probe.trim() ? probe.trim() : null,
+    tuiAttachCommand,
+    ptyCliCommand: protocolMode === 'PTY_CLI' ? ptyCliCommand : [],
+    hookEnvName: protocolMode === 'PTY_CLI' ? hookEnvName : null,
   };
 }
 
-/**
- * 校验 `harnessSpecs` 与 `harnessTypes` 的一致性：
- * - 集合必须一一对应（不多不少、无重复 key）；
- * - 每个 spec 的 key 格式、command 非空、args/probe/displayName 边界。
- */
 export function validateHarnessSpecs(
   harnessTypes: readonly string[],
   rawSpecs: unknown,
@@ -80,38 +127,67 @@ export function validateHarnessSpecs(
   return { ok: true, specs };
 }
 
-/** 将工作负载定义裁剪为运行期规格；缺少命令/key 时返回 null（调用方跳过 + warn）。 */
-export function buildHarnessSpec(workload: CloudWorkloadEntity): HarnessSpec | null {
+export function buildHarnessSpec(
+  workload: CloudWorkloadEntity,
+  tuiAttachCommand: string[] = [],
+): HarnessSpec | null {
   const key = workload.harnessKey ?? workload.harnessType ?? '';
   if (!HARNESS_KEY_PATTERN.test(key)) return null;
+  const protocolMode: HarnessProtocolMode =
+    workload.protocolMode === 'PTY_CLI' ? 'PTY_CLI' : 'ACP';
   const command = typeof workload.acpCommand === 'string' ? workload.acpCommand.trim() : '';
-  if (!command) return null;
+  const displayName = workload.displayName ?? workload.name ?? key;
+  if (displayName.length > MAX_DISPLAY_NAME_LENGTH) return null;
+  const args = Array.isArray(workload.acpArgs) ? workload.acpArgs.map(String) : [];
+  if (args.length > MAX_ACP_ARGS || args.some((arg) => arg.length > MAX_ACP_ARG_LENGTH)) return null;
+  const probeCommand =
+    typeof workload.probeCommand === 'string' && workload.probeCommand.trim()
+      ? workload.probeCommand.trim()
+      : null;
+  if (probeCommand && probeCommand.length > MAX_PROBE_COMMAND_LENGTH) return null;
+  let tui: string[] = [];
+  let pty: string[] = [];
+  let hook: string | null = null;
+  try {
+    if (protocolMode === 'ACP') {
+      if (!command || command.length > MAX_HARNESS_COMMAND_LENGTH) return null;
+      if (Array.isArray(workload.ptyCliCommand) && workload.ptyCliCommand.length > 0) return null;
+      tui = tuiAttachCommand.length > 0 ? validateCommandTemplate(tuiAttachCommand, 'tui_attach') : [];
+    } else {
+      if (command.length > MAX_HARNESS_COMMAND_LENGTH) return null;
+      if (tuiAttachCommand.length > 0) return null;
+      const rawPty = Array.isArray(workload.ptyCliCommand) ? workload.ptyCliCommand : [];
+      if (rawPty.length === 0) return null;
+      pty = validateCommandTemplate(rawPty, 'pty_cli');
+      hook = validateHookEnvName(workload.hookEnvName ?? null);
+    }
+  } catch {
+    return null;
+  }
   return {
     key,
-    displayName: workload.displayName ?? workload.name ?? key,
+    displayName,
+    protocolMode,
     command,
-    args: Array.isArray(workload.acpArgs) ? workload.acpArgs.map(String) : [],
-    probeCommand:
-      typeof workload.probeCommand === 'string' && workload.probeCommand.trim()
-        ? workload.probeCommand.trim()
-        : null,
+    args,
+    probeCommand,
+    tuiAttachCommand: tui,
+    ptyCliCommand: pty,
+    hookEnvName: hook,
   };
 }
 
-/**
- * 从只读镜像装配 `harnessTypes` 对应的运行规格（全量）。
- * 缺失/非法 key 跳过并 warn，不阻断其他 key。
- */
 export async function assembleHarnessSpecs(
   harnessTypes: readonly string[],
   repository: WorkloadRepository,
   logger: ObservationLogger,
+  configRepository?: HarnessConfigRepository,
 ): Promise<HarnessSpec[]> {
-  const keys = [...new Set(harnessTypes.map(String))]
-    .filter((key) => key.length > 0);
+  const keys = [...new Set(harnessTypes.map(String))].filter((key) => key.length > 0);
   if (keys.length === 0) return [];
   try {
     const definitions = await repository.findByHarnessKeys(keys);
+    const configs = configRepository ? await configRepository.findByKeys(keys) : new Map<string, string[]>();
     const byKey = new Map(definitions.map((definition) => [
       definition.harnessKey ?? definition.harnessType ?? '',
       definition,
@@ -119,7 +195,7 @@ export async function assembleHarnessSpecs(
     const specs: HarnessSpec[] = [];
     for (const key of keys) {
       const definition = byKey.get(key);
-      const spec = definition ? buildHarnessSpec(definition) : null;
+      const spec = definition ? buildHarnessSpec(definition, configs.get(key) ?? []) : null;
       if (!spec) {
         logger.warn(
           { component: 'harness-specs', harnessKey: key, reason: definition ? 'invalid_definition' : 'not_found' },

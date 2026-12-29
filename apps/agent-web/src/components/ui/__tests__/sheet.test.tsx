@@ -42,11 +42,17 @@ describe('Sheet', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything())
   })
 
-  it('T-UI4-SH4 抽屉根为右侧全高定位类名', () => {
+  it('T-UI4-SH4 抽屉内容层位于有效视口帧内且右侧贴边', () => {
     renderSheet(true)
     const dialog = screen.getByRole('dialog')
-    expect(dialog.className).toContain('right-0')
-    expect(dialog.className).toContain('inset-y-0')
     expect(dialog.className).toContain('h-full')
+    expect(dialog.className).toContain('ml-auto')
+    expect(dialog.className).toContain('pointer-events-auto')
+    expect(dialog.className).not.toContain('inset-y-0')
+    expect(dialog.className).not.toContain('fixed')
+    const frame = document.querySelector('[data-slot="sheet-frame"]')
+    expect(frame).not.toBeNull()
+    expect(frame?.className).toContain('app-viewport-frame')
+    expect(frame?.className).toContain('pointer-events-none')
   })
 })

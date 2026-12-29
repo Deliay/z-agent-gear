@@ -2,6 +2,9 @@ import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { sessionService } from './session.js';
+import { assertSessionChatWritable } from './session-write-guard.js';
+import { normalizeSessionRuntimeKind } from '../models/session.js';
+import { hostedRunner } from './bot/hosted-runner.js';
 import { checkpointService, CheckpointError } from './checkpoint-service.js';
 import { sessionQueueService, mapQueuedPrompt, type QueuedPromptRecord } from './session-queue.js';
 import { resolveSessionWorkspaceByDoc } from './session-workspace.js';
@@ -94,6 +97,7 @@ export class SessionQueueDispatcher {
 
     const session = (await Session.findById(sessionId).lean()) as Record<string, unknown> | null;
     if (!session || session.status !== 'idling') return null;
+    if (String(session.protocolMode ?? 'ACP') === 'PTY_CLI') return null;
     if (!(await this.isWritable(session))) return null;
 
     const claimed = (await SessionQueuedPrompt.findOneAndUpdate(
@@ -108,17 +112,28 @@ export class SessionQueueDispatcher {
 
     const parts = Array.isArray(claimed.parts) ? (claimed.parts as never[]) : [];
     const startedAt = Date.now();
+    let messageId = '';
     try {
-      await sessionService.addMessage(sessionId, {
+      const saved = await sessionService.addMessage(sessionId, {
         direction: 'input',
         type: 'text',
         content: typeof claimed.content === 'string' ? claimed.content : '',
         ...(parts.length > 0 ? { parts } : {}),
         queuedPromptId,
+      }, {
+        workspaceId: session.workspaceId ? String(session.workspaceId) : null,
+        runtimeKind: (session.runtimeKind as string | null | undefined) ?? null,
       });
+      messageId = String((saved as { id?: unknown; _id?: unknown }).id ?? (saved as { _id?: unknown })._id ?? '');
     } catch (err) {
       await this.failClaimed(sessionId, claimed, err);
       return null;
+    }
+
+    if (normalizeSessionRuntimeKind(session.runtimeKind) === 'HOSTED_TOOL_LOOP') {
+      void hostedRunner
+        .enqueueTurn(sessionId, messageId, { initiatorUserId: String(session.userId) })
+        .catch(() => undefined);
     }
 
     await SessionQueuedPrompt.deleteOne({ _id: claimed._id, sessionId, status: 'DISPATCHING' });
@@ -270,7 +285,7 @@ export class SessionQueueDispatcher {
     if (workspace === null) return false;
     try {
       await runWithWorkspace(workspace, () =>
-        sessionService.assertSessionWritable(sessionId, userId),
+        assertSessionChatWritable(sessionId, userId),
       );
       return true;
     } catch (err) {

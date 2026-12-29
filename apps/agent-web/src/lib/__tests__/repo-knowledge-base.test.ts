@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   decodeRepoKnowledgeBaseId,
+  encodeRepoKnowledgeBaseId,
   isRepoKnowledgeBaseId,
+  projectBotKnowledgeBaseId,
   sourceLabel,
 } from '../repo-knowledge-base';
 
@@ -36,9 +38,27 @@ describe('repo-knowledge-base id（T-RKB-WEB-L1）', () => {
     expect(decodeRepoKnowledgeBaseId('abc')).toBeNull();
   });
 
-  it('sourceLabel 三个来源', () => {
+  it('sourceLabel 四个来源（含 ZAG_BOTS）', () => {
     expect(sourceLabel('ZAG')).toBe('.zag/knowledges');
     expect(sourceLabel('DOCS')).toBe('docs/knowledges');
     expect(sourceLabel('DOCS_ROOT')).toBe('docs（一层文件夹）');
+    expect(sourceLabel('ZAG_BOTS')).toBe('.zag/bots');
+  });
+
+  it('ZAG_BOTS 编解码与项目 Bot 知识库 id 同口径', () => {
+    expect(decodeRepoKnowledgeBaseId('repo:ws-1:zag-bots:ops-bot')).toEqual({
+      workingDirectoryId: 'ws-1',
+      source: 'ZAG_BOTS',
+      folder: 'ops-bot',
+    });
+    expect(
+      encodeRepoKnowledgeBaseId({ workingDirectoryId: 'ws-1', source: 'ZAG_BOTS', folder: 'ops bot' }),
+    ).toBe('repo:ws-1:zag-bots:ops%20bot');
+    expect(projectBotKnowledgeBaseId('ws-1', 'ops-bot')).toBe('repo:ws-1:zag-bots:ops-bot');
+    expect(decodeRepoKnowledgeBaseId(projectBotKnowledgeBaseId('wd-9', 'release-helper'))).toEqual({
+      workingDirectoryId: 'wd-9',
+      source: 'ZAG_BOTS',
+      folder: 'release-helper',
+    });
   });
 });

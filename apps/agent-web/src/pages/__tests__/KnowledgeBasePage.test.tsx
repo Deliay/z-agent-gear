@@ -291,4 +291,52 @@ describe('KnowledgeBasePage', () => {
       window.innerWidth = prevWidth;
     }
   });
+
+  it('ZAG_BOTS 仓库知识库只读说明突出项目 Bot 管理且无编辑入口', () => {
+    router.params = { kbId: 'repo:wd-1:zag-bots:ops-bot', '*': 'SOUL.md' };
+    mockUseQuery.mockImplementation((document: unknown) => {
+      const operation = print(document as never);
+      if (operation.includes('GetRepoKnowledgeBaseDocument')) {
+        return {
+          data: {
+            repoKnowledgeBaseDocument: {
+              path: '/SOUL.md',
+              title: 'SOUL.md',
+              content: '# 人设',
+            },
+          },
+          loading: false,
+        };
+      }
+      if (operation.includes('GetRepoKnowledgeBases')) {
+        return {
+          data: {
+            repoKnowledgeBases: [
+              {
+                id: 'repo:wd-1:zag-bots:ops-bot',
+                name: 'ops-bot',
+                description: '',
+                source: 'ZAG_BOTS',
+                folder: 'ops-bot',
+                workingDirectoryId: 'wd-1',
+                valid: true,
+                errors: [],
+                documentCount: 2,
+                truncated: false,
+              },
+            ],
+          },
+          loading: false,
+        };
+      }
+      return { data: undefined, loading: false };
+    });
+
+    render(<KnowledgeBasePage />);
+    expect(screen.getByTestId('repo-kb-readonly-notice')).toHaveTextContent('项目 Bot');
+    expect(screen.getByTestId('repo-kb-readonly-notice')).toHaveTextContent('.zag/bots/');
+    expect(screen.getByTestId('repo-kb-breadcrumb')).toHaveTextContent('.zag/bots');
+    expect(screen.queryByTestId('knowledge-base-editor')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '编辑文档' })).not.toBeInTheDocument();
+  });
 });

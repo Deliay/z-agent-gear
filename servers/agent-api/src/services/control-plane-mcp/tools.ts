@@ -750,3 +750,42 @@ export async function executeTool(
     return { error };
   }
 }
+
+export function getControlPlaneToolDefinitions(): readonly McpToolDefinition[] {
+  return MCP_TOOL_DEFINITIONS;
+}
+
+/**
+ * 进程内调用入口（供 HostedRunner 与控制器 Bot 平台 MCP 复用；不经过 HTTP/PAT）。
+ * 调用方必须已在当前用户真实 `WorkspaceContext` 内运行。
+ */
+export async function executeControlPlaneToolInProcess(
+  ctx: {
+    userId: string;
+    tenantId: string;
+    workspaceId: string;
+    role: 'admin' | 'developer';
+    readOnly: boolean;
+  },
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<{ data?: unknown; error?: ControlPlaneError }> {
+  const definition = MCP_TOOL_DEFINITIONS.find((tool) => tool.name === toolName);
+  if (!definition) {
+    return { error: new ControlPlaneError('RESOURCE_NOT_FOUND') };
+  }
+  const auth: ControlPlaneAuth = {
+    patId: 'in-process-bot',
+    userId: ctx.userId,
+    tenantId: ctx.tenantId,
+    workspaceIds: [ctx.workspaceId],
+    scopes: definition.requiredScope ? [definition.requiredScope] : [],
+  };
+  try {
+    const data = await definition.handler(auth, args);
+    return { data };
+  } catch (err) {
+    const error = err instanceof ControlPlaneError ? err : toToolError(err);
+    return { error };
+  }
+}

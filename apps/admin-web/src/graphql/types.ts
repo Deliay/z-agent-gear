@@ -189,6 +189,9 @@ export type CloudWorkloadKind = 'STANDARD' | 'HARNESS';
 /** 工作负载可见性（契约 CloudWorkloadVisibility）：PUBLIC 默认；HIDDEN 仅名单内租户可见。 */
 export type CloudWorkloadVisibility = 'PUBLIC' | 'HIDDEN';
 
+/** Harness 运行形态（契约 HarnessProtocolMode）：结构化 ACP 会话 / 通用终端 CLI 托管。 */
+export type HarnessProtocolModeValue = 'ACP' | 'PTY_CLI';
+
 /**
  * 参数值/默认值（JSON scalar）：字符串（TEXT/SELECT）、字符串数组（MULTI_SELECT）或布尔（BOOLEAN）。
  * 服务端为唯一事实源，前端仅做预校验。
@@ -239,6 +242,12 @@ export interface CloudWorkloadData {
   acpCommand?: string | null;
   /** ACP 启动参数（仅 HARNESS） */
   acpArgs?: string[];
+  /** 运行形态（HARNESS 缺省 ACP；STANDARD 恒 ACP） */
+  protocolMode?: HarnessProtocolModeValue;
+  /** 通用终端 CLI 启动命令模板（PTY_CLI 必填；ACP 恒 []） */
+  ptyCliCommand?: string[];
+  /** Hook 环境变量名覆盖（仅 PTY_CLI 可非空） */
+  hookEnvName?: string | null;
   /** 可用性探测命令（仅 HARNESS；空 = 检测 ACP 命令可执行） */
   probeCommand?: string | null;
   /** 可见性（缺省 PUBLIC） */
@@ -262,6 +271,9 @@ export interface CloudWorkloadInputData {
   displayName?: string | null;
   acpCommand?: string;
   acpArgs?: string[];
+  protocolMode?: HarnessProtocolModeValue;
+  ptyCliCommand?: string[];
+  hookEnvName?: string | null;
   probeCommand?: string | null;
   /** 新建/编辑 Harness 时可维护压缩指令；留空不提交 */
   compactCommand?: string;

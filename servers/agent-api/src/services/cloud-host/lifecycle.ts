@@ -24,12 +24,10 @@ import {
 import {
   CloudControllerRequestError,
   CloudControllerUnavailableError,
+  type StartHarnessStorageInput,
 } from '../cloud-controller-client.js';
 import { toHarnessSpec, type HarnessPreset } from '../cloud-workload-reader.js';
 import { evictKeyById } from '../key-cache.js';
-import { modelService } from '../model.js';
-import { providerService } from '../provider.js';
-import { buildModelProvision, projectProvision } from '../model-provision.js';
 import { sessionService } from '../session.js';
 import { actorFilter, getWorkspaceContext } from '../workspace-context.js';
 import { controllerKeyService } from '../controller-key.js';
@@ -59,6 +57,13 @@ import {
   type Doc,
 } from './shared.js';
 import { cleanupOrphanContainers, isUncertainStartHarnessFailure } from './orphan-cleanup.js';
+import {
+  assembleStartHarnessInput,
+  buildStartHarnessSecrets,
+  buildStartHarnessStoragePayload,
+} from './start-payload.js';
+
+export { buildStartHarnessSecrets, buildStartHarnessStoragePayload } from './start-payload.js';
 
 export interface ValidatedCreateCloudHostInput {
   name: string;
@@ -331,11 +336,6 @@ export class LifecycleManager {
         ...specSnapshot,
       });
 
-      const models = await modelService.findAll();
-      const providers = await providerService.findAll();
-      const provision = buildModelProvision(models, providers);
-      const legacy = projectProvision(provision);
-
       const modelKey = await billingClient.createCloudHostApiKey({
         accountId: account.id,
         ownerType: 'tenant',
@@ -344,38 +344,37 @@ export class LifecycleManager {
         cloudHostId,
       });
       modelKeyId = modelKey.apiKey.id;
+      const secrets = await buildStartHarnessSecrets({
+        hostKey: createdKey.rawKey,
+        modelApiKey: modelKey.secret,
+      });
 
       const container = await this.rt.controllerClient
-        .startHarness({
-          hostId: cloudHostId,
-          controllerId,
-          controllerKeyId: keyId,
-          containerApiKeyId: modelKeyId,
-          userId,
-          tenantId: ownerTenantId,
-          workspaceId: ownerWorkspaceId,
-          hostName: name,
-          harnessTypes: harnessKeys,
-          harnessSpecs,
-          expiresAt,
-          billingAccountId: account.id,
-          agentGearMinVersion: resolveAgentGearMinVersion(harnessKeys),
-          workloadPlan,
-          spec: specPayload,
-          ...(attachment
-            ? { storage: this.buildStoragePayload(attachment.storage, attachment.fromStatus) }
-            : {}),
-          secrets: {
-            hostEndpoint: config.controllerApiInternalEndpoint,
-            hostKey: createdKey.rawKey,
-            modelApiKey: modelKey.secret,
-            modelBaseUrl: config.cloudHostModelBaseUrl,
-            modelIds: JSON.stringify(legacy.modelIds),
-            modelContextLengths: JSON.stringify(legacy.modelContextLengths),
-            modelProviders: JSON.stringify(provision),
-            defaultWorkspace: config.cloudHostDefaultWorkspace,
-          },
-        })
+        .startHarness(
+          assembleStartHarnessInput({
+            input: {
+              hostId: cloudHostId,
+              controllerId,
+              controllerKeyId: keyId,
+              containerApiKeyId: modelKeyId,
+              userId,
+              tenantId: ownerTenantId,
+              workspaceId: ownerWorkspaceId,
+              hostName: name,
+              harnessTypes: harnessKeys,
+              harnessSpecs,
+              expiresAt,
+              billingAccountId: account.id,
+              agentGearMinVersion: resolveAgentGearMinVersion(harnessKeys),
+              workloadPlan,
+              spec: specPayload,
+            },
+            storage: attachment
+              ? buildStartHarnessStoragePayload(attachment.storage, attachment.fromStatus)
+              : null,
+            secrets,
+          }),
+        )
         .catch((err) => {
           startHarnessFailure = err;
           if (err instanceof CloudControllerUnavailableError || err instanceof CloudControllerRequestError) {
@@ -498,25 +497,8 @@ export class LifecycleManager {
   private buildStoragePayload(
     storage: Doc,
     fromStatus: 'IDLE' | 'ARCHIVED',
-  ): {
-    id: string;
-    pvcName: string;
-    sizeGi: number;
-    workspaceId: string;
-    storageClass?: string | null;
-    restore?: { archivePath: string } | null;
-  } {
-    const archive = storage.currentArchive as Doc | null;
-    const restorePath =
-      fromStatus === 'ARCHIVED' && archive?.path ? String(archive.path) : null;
-    return {
-      id: String(storage._id),
-      pvcName: String(storage.pvcName),
-      sizeGi: Number(storage.sizeGi),
-      workspaceId: String(storage.resourceWorkspaceId),
-      ...(storage.storageClass ? { storageClass: String(storage.storageClass) } : {}),
-      ...(restorePath ? { restore: { archivePath: restorePath } } : {}),
-    };
+  ): StartHarnessStorageInput {
+    return buildStartHarnessStoragePayload(storage, fromStatus);
   }
 
   async rollback(input: {

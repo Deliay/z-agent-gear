@@ -335,6 +335,8 @@ describe('SessionView 轮次快照与回滚接线（#721）', () => {
 
     const textarea = screen.getByPlaceholderText(/输入消息/) as HTMLTextAreaElement;
     const composer = getPromptComposer('session-1');
+    // 默认折叠：先聚焦展开再输入/发送
+    fireEvent.focus(textarea);
     fireEvent.change(textarea, { target: { value: '回滚期间发送的消息' } });
     act(() => {
       composer.appendPart({ id: 'img-1', type: 'image', data: 'AAAA', mimeType: 'image/png', name: 'one.png' });

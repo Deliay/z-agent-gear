@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
@@ -113,7 +114,7 @@ export default function ConfigureWorkflowDialog({
     ? templates.find((t) => t.id === editing.sourceTemplateId)
     : templates.find((t) => t.id === templateId)
 
-  const availableAcpTypes = (capabilitiesData?.acpCapabilities ?? []).filter(
+  const availableAcpTypes = filterAcpCapabilities(capabilitiesData?.acpCapabilities).filter(
     (c) => c.available && c.type,
   ).map((c) => c.type)
 
@@ -331,7 +332,7 @@ export default function ConfigureWorkflowDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{editing ? '编辑已配置工作流' : '配置工作流'}</DialogTitle>
           {sourceTemplate && (

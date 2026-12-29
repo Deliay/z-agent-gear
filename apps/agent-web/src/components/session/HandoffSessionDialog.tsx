@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useQuery } from '@apollo/client/react';
 import { ArrowLeftRight, Loader2 } from 'lucide-react';
 import { GET_ACP_CAPABILITIES, GET_ACP_SERVER_OPTIONS } from '../../graphql/queries';
@@ -106,16 +107,6 @@ export default function HandoffSessionDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTarget]);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || busy) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [busy, onClose]);
-
   const handleNoteChange = (value: string) => {
     setCustomNote(value);
     setNoteError(value.length > HANDOFF_NOTE_MAX_LENGTH ? validateHandoffNote(value) : null);
@@ -154,14 +145,12 @@ export default function HandoffSessionDialog({
   const emptyTargets = !capabilitiesLoading && targets.length === 0;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="交接到其他 Agent"
-      data-testid="handoff-dialog"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-4"
-    >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
+    <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
+      <DialogContent
+        aria-label="交接到其他 Agent"
+        data-testid="handoff-dialog"
+        className="w-full p-6 sm:max-w-lg"
+      >
         <div className="mb-4 flex items-start gap-2">
           <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
             <ArrowLeftRight className="size-4" aria-hidden />
@@ -353,7 +342,7 @@ export default function HandoffSessionDialog({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

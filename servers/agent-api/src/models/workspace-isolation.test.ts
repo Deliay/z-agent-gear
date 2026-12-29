@@ -14,9 +14,14 @@ import { UserCommitSetting } from './user-commit-setting.js';
 import { Workgroup } from './workgroup.js';
 import { Provider } from './provider.js';
 import { Model } from './model.js';
+import { Bot } from './bot.js';
+import { WorkspaceBotMemory } from './workspace-bot-memory.js';
+import { WorkspaceBotMemoryEvent } from './workspace-bot-memory-event.js';
 import { KnowledgeBase } from './knowledge-base.js';
 import { KnowledgeBaseDocument } from './knowledge-base-document.js';
 import { KnowledgeBaseEvent } from './knowledge-base-event.js';
+import { BotImChannelBinding } from './bot-im-channel-binding.js';
+import { ImConversationMapping } from './im-conversation-mapping.js';
 import { WORKSPACE_ID_COLLECTIONS } from '../migrations/015-team-workspaces.js';
 import { runWithWorkspace, type WorkspaceContext } from '../services/workspace-context.js';
 
@@ -86,6 +91,11 @@ const CASES: Case[] = [
   { name: 'githubaccounts', model: GitHubAccount as unknown as mongoose.Model<unknown>, field: 'workspaceId', shared: true },
   { name: 'providers', model: Provider as unknown as mongoose.Model<unknown>, field: 'workspaceId', shared: true },
   { name: 'models', model: Model as unknown as mongoose.Model<unknown>, field: 'workspaceId', shared: true },
+  { name: 'bots', model: Bot as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'workspacebotmemories', model: WorkspaceBotMemory as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'workspacebotmemoryevents', model: WorkspaceBotMemoryEvent as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'botimchannelbindings', model: BotImChannelBinding as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
+  { name: 'imconversationmappings', model: ImConversationMapping as unknown as mongoose.Model<unknown>, field: 'workspaceId' },
 ];
 
 function isSharedType(name: string): boolean {
@@ -109,13 +119,40 @@ function uniqueSeedFields(name: string, seed: number): Record<string, unknown> {
         providerId: new mongoose.Types.ObjectId(),
         name: `workspace-isolation-model-${seed}`,
       };
+    case 'bots':
+      return {
+        slug: `bot-${seed}`,
+      };
+    case 'workspacebotmemories':
+      return {
+        botId: new mongoose.Types.ObjectId(),
+      };
+    case 'workspacebotmemoryevents':
+      return {
+        botId: new mongoose.Types.ObjectId(),
+        version: seed,
+      };
+    case 'botimchannelbindings':
+      return {
+        appConnectionId: new mongoose.Types.ObjectId(),
+        channelId: `workspace-isolation-channel-${seed}`,
+      };
+    case 'imconversationmappings':
+      return {
+        appConnectionId: new mongoose.Types.ObjectId(),
+        channelBindingId: new mongoose.Types.ObjectId(),
+        botId: new mongoose.Types.ObjectId(),
+        botSessionId: new mongoose.Types.ObjectId(),
+        channelId: `workspace-isolation-channel-${seed}`,
+        conversationKey: `workspace-isolation-conv-${seed}`,
+      };
     default:
       return {};
   }
 }
 
 /**
- * T-WS 矩阵：11 集合 × 真实 Mongoose 查询中间件 × admin/developer 两档。
+ * T-WS 矩阵：15 集合 × 真实 Mongoose 查询中间件 × admin/developer 两档。
  * 断言：普通工作区仅见本工作区；共享型额外见本租户全局；全局上下文仅见全局；
  * 内置模板全工作区可见；角色不放大可见集（admin 通过切换工作区上下文直达）。
  */
@@ -131,7 +168,7 @@ describe('workspace-isolation 矩阵（T-WS，真库）', () => {
       ),
     );
     // user_commit_settings 自本需求起为成员级（键 userId、无工作区维度），不参与工作区隔离矩阵
-    expect(CASES).toHaveLength(10);
+    expect(CASES).toHaveLength(15);
   });
 
   it.each(CASES)('$name：工作区 / 角色两档可见集', async (testCase) => {

@@ -29,7 +29,17 @@ function workload(overrides: Partial<CloudWorkloadEntity> = {}): CloudWorkloadEn
 describe('harness-specs (T-CC-HS)', () => {
   it('validateHarnessSpecs: 集合一致通过；不一致/非法字段拒绝', () => {
     const specs = [
-      { key: 'my_agent', displayName: 'My Agent', command: 'my-agent', args: ['--acp'], probeCommand: null },
+      {
+        key: 'my_agent',
+        displayName: 'My Agent',
+        protocolMode: 'ACP',
+        command: 'my-agent',
+        args: ['--acp'],
+        probeCommand: null,
+        tuiAttachCommand: [],
+        ptyCliCommand: [],
+        hookEnvName: null,
+      },
     ];
     expect(validateHarnessSpecs(['my_agent'], specs)).toEqual({ ok: true, specs });
     expect(validateHarnessSpecs(['a', 'b'], specs)).toMatchObject({ ok: false });

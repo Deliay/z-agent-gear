@@ -33,6 +33,13 @@ export const DELIVERY_REASONS = {
   notPending: 'not-pending',
   referenceGone: 'reference-gone',
   noTargets: 'no-targets',
+  imBindingGone: 'im-binding-gone',
+  imConnectionDisabled: 'im-connection-disabled',
+  wechatContextTokenMissing: 'wechat-context-token-missing',
+  wechatContextTokenExpired: 'wechat-context-token-expired',
+  qqPassiveWindowExpired: 'qq-passive-window-expired',
+  qqActiveQuotaExhausted: 'qq-active-quota-exhausted',
+  imPlatformRejected: 'im-platform-rejected',
 } as const;
 
 export type DeliveryReason = (typeof DELIVERY_REASONS)[keyof typeof DELIVERY_REASONS];
@@ -48,6 +55,8 @@ export const INTERACTION_WINDOWS_MS: Record<NotificationCategory, number> = {
   SESSION_FAILED: 5 * 60 * 1000,
   SESSION_DISCONNECTED: 5 * 60 * 1000,
   SESSION_REVIEW_REQUESTED: 30 * 60 * 1000,
+  AUTOMATION_FAILED: 5 * 60 * 1000,
+  CLI_ATTENTION_REQUEST: 5 * 60 * 1000,
 };
 
 /** 交互类事件（Push urgency=high） */
@@ -58,13 +67,16 @@ export const INTERACTIVE_CATEGORIES: ReadonlySet<NotificationCategory> = new Set
   'WORKFLOW_INTERVENTION',
   'WORKGROUP_INTERVENTION',
   'SESSION_REVIEW_REQUESTED',
+  'CLI_ATTENTION_REQUEST',
 ]);
 
 export const NOTIFICATION_EVENT_TYPES = {
   todoCreated: 'todo.created',
+  humanPending: 'workflow.human.pending',
   sessionStatus: 'session.status',
   reviewRequested: 'session.review.requested',
   workgroupIdleEscalated: 'workgroup.idle.escalated',
+  automationRunFailed: 'automation.run.failed',
 } as const;
 
 export type NotificationEventType =
@@ -90,6 +102,15 @@ export interface NotificationEventEnvelope {
     /** 工作组干预事件（workgroup.idle.escalated）元数据 */
     workgroupId?: string | null;
     memberSlug?: string | null;
+    /** 自动化触发失败事件（automation.run.failed）元数据 */
+    automationTriggerId?: string | null;
+    automationRunId?: string | null;
+    /** 工作流事件元数据（workflow.human.pending 与 AI 失败介入 todo.created） */
+    workflowInstanceId?: string | null;
+    nodeId?: string | null;
+    workflowNodeType?: 'HUMAN' | 'AI' | 'FLAG' | null;
+    /** Needs You 深链稳定键（仅 Outbox payload.data 并由 WEB_PUSH 适配器消费；Webhook 不输出） */
+    needsYouKey?: string | null;
   };
 }
 
@@ -112,6 +133,29 @@ export type DeliveryOutcome =
   | { status: 'FAILED'; error: string; statusCode?: number; durationMs?: number }
   | { status: 'SKIPPED'; reason: DeliveryReason; statusCode?: number; durationMs?: number };
 
+export const OUTBOX_DELIVERY_CHANNELS = [
+  'WEB_PUSH',
+  'WEBHOOK',
+  'SLACK',
+  'FEISHU',
+  'QQ',
+  'WECHAT',
+  'WECOM',
+] as const;
+export type OutboxDeliveryChannel = (typeof OUTBOX_DELIVERY_CHANNELS)[number];
+
+export const IM_DELIVERY_CHANNELS: ReadonlySet<string> = new Set([
+  'SLACK',
+  'FEISHU',
+  'QQ',
+  'WECHAT',
+  'WECOM',
+]);
+
+export const HUMAN_NODE_WINDOW_APPLIES_TO: ReadonlySet<string> = new Set([
+  'workflow.human.pending',
+]);
+
 export interface DeliveryRecipientConfig {
-  channel: 'WEB_PUSH' | 'WEBHOOK';
+  channel: OutboxDeliveryChannel;
 }

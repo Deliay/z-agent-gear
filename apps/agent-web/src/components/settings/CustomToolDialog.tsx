@@ -309,7 +309,7 @@ export default function CustomToolDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next && !submitting ? onClose() : undefined)}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{tool ? '编辑自定义工具' : '新增自定义工具'}</DialogTitle>
           <DialogDescription>

@@ -20,10 +20,13 @@ import { valutResolvers } from './valut.js';
 import { customMcpResolvers } from './custom-mcp.js';
 import { customToolResolvers } from './custom-tool.js';
 import { knowledgeBaseResolvers } from './knowledge-base.js';
+import { botResolvers } from './bot.js';
 import { workgroupResolvers } from './workgroup.js';
 import { notificationResolvers } from './notification.js';
+import { imResolvers } from './im.js';
 import { patResolvers } from './pat.js';
 import { resourceScopeResolvers } from './resource-scope.js';
+import { automationResolvers } from './automation.js';
 
 export const resolvers = {
   JSON: GraphQLJSON,
@@ -49,9 +52,12 @@ export const resolvers = {
     ...customMcpResolvers.Query,
     ...customToolResolvers.Query,
     ...knowledgeBaseResolvers.Query,
+    ...botResolvers.Query,
     ...workgroupResolvers.Query,
     ...notificationResolvers.Query,
+    ...imResolvers.Query,
     ...patResolvers.Query,
+    ...automationResolvers.Query,
   },
   Mutation: {
     ...authResolvers.Mutation,
@@ -73,10 +79,13 @@ export const resolvers = {
     ...customMcpResolvers.Mutation,
     ...customToolResolvers.Mutation,
     ...knowledgeBaseResolvers.Mutation,
+    ...botResolvers.Mutation,
     ...workgroupResolvers.Mutation,
     ...notificationResolvers.Mutation,
+    ...imResolvers.Mutation,
     ...patResolvers.Mutation,
     ...resourceScopeResolvers.Mutation,
+    ...automationResolvers.Mutation,
   },
   User: {
     ...authResolvers.User,
@@ -148,5 +157,8 @@ export const resolvers = {
   },
   WorkspaceMember: {
     ...workspaceResolvers.WorkspaceMember,
+  },
+  Bot: {
+    ...botResolvers.Bot,
   },
 };

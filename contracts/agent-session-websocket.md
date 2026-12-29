@@ -39,6 +39,14 @@
 | Server → Controller | `acp:cancel` | 取消当前生成（不结束 session） |
 | Server → Controller | `acp:stop` | 停止 ACP Session |
 | Controller → Server | `acp:stopped` | ACP Session 已停止 |
+| Server → Controller | `acp:suspend` | 轨道 A 接管专用：优雅终止该会话 ACP 子进程但不结束会话（§2.48.1） |
+| Controller → Server | `acp:suspend:result` | 挂起回执；写结果键 `acp:suspend:{requestId}` EX 60（§2.48.1） |
+| Server → Controller | `cli:start` | 轨道 B：在会话级持久 PTY 中启动受控 CLI（§2.48.2） |
+| Controller → Server | `cli:start:result` | CLI 启动回执；写结果键 `cli:start:{requestId}` EX 60（§2.48.2） |
+| Server → Controller | `cli:stop` | 轨道 B：终止会话级 PTY 进程组并失效 Hook 令牌（§2.48.3） |
+| Controller → Server | `cli:stopped` | CLI 停止回执（§2.48.3） |
+| Controller → Server | `cli:hook:status` | 本地 Hook 状态上报（running/idle/needs_attention，§2.48.4） |
+| controller-api → agent-api（Redis `session:takeover`） | `session:takeover` | 轨道 A 接管生命周期事件（`pty_started` / `pty_exit` / `pty_error`，§2.48.5） |
 | Server → Controller | `acp:list-sessions` | 请求拉取工作目录历史会话列表 |
 | Controller → Server | `acp:list-sessions:result` | 返回历史会话列表 |
 | Server → Controller | `acp:load-session` | 请求加载单个历史会话全量消息 |
@@ -134,7 +142,7 @@
 | `modelId` | `string` | 否 | 初始 LLM 模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `systemPrompt` | `SystemPrompt` | 否 | 系统提示词（canonical `{ mode: 'append', content: [{ type: 'text', text }] }`；仅 Agent 声明 `session.systemPrompt` 时携带） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
-| `context` | `{ handoffPack?: string }` | 否 | 跨 Harness 会话接力交接包（Issue #726）。agent-api 不预判能力位：agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执。非交接启动不携带 |
+| `context` | `{ handoffPack?: string; botContext?: string }` | 否 | 上下文注入载荷：`handoffPack` 为跨 Harness 会话接力交接包（Issue #726）；`botContext` 为常驻 Bot 人设与长期记忆摘要（Issue #889，单通道下发，不再重复塞入 `systemPrompt`）。agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执 |
 | `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略；已声明但本地无元数据时返回 `SPAWN_FAILED` 不静默脱离） |
 
 **ProvidersSyncPayload 结构：**
@@ -424,7 +432,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 
 ### 2.8 `acp:stop`（Server → Controller）
 
-请求停止 ACP Session。与 `acp:cancel` 不同，此操作结束整个 session。
+请求停止 ACP Session。与 `acp:cancel` 不同，此操作结束整个 session。**与 `acp:suspend` 严格区分**：`acp:stop` 会调用 `session/close`、发送 `acp:stopped` 并由服务端收敛 `ended`；`acp:suspend` 仅用于轨道 A 接管准备，不结束会话、不发送 `acp:stopped`、不更新 `Session.status`、不吊销 MCP endpoint（见 §2.48.1）。
 
 **Payload:**
 
@@ -461,6 +469,8 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 1. 更新 Session status = ended
 2. 通过 Redis Pub/Sub 通知 agent-api
 3. 清理 WebSocket 映射
+
+> `acp:suspend` 成功/失败均**不发送** `acp:stopped`、不触发上述 `ended` 收敛；挂起后会话仍保持 `idling` 且保留 `externalSessionId`/MCP endpoint/可恢复会话状态（见 §2.48.1）。
 
 ### 2.10 `acp:cancel`（Server → Controller）
 
@@ -504,6 +514,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 | `modelId` | `string` | 否 | 初始模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（结构同 §2.4） |
 | `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略） |
+| `context` | `{ botContext?: string }` | 否 | 可选 Bot 上下文（Issue #889）；与 `acp:start.context.botContext` 同语义，按 `system_prompt` / `first_message` / `failed` 注入 |
 
 **客户端行为：**
 
@@ -1561,6 +1572,177 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `acpSessionId` | `string` | 否 | 新 ACP Session ID（成功时；controller-api 写回 `Session.externalSessionId` 并刷新 Redis 缓存） |
 | `error` | `string` | 否 | 失败原因（失败不覆盖旧 `externalSessionId`） |
 
+### 2.48 原生 TUI 双轨协议事件（Issue #893）
+
+以下事件均经既有 `session:command`（agent-api → controller-api → 控制器 Socket.IO 定向）或控制器上行 Socket.IO 进入 controller-api；`requestId` 关联的 Redis 结果键统一 `EX 60`。
+
+#### 2.48.1 `acp:suspend` / `acp:suspend:result`（轨道 A 接管准备）
+
+**`acp:suspend`（Server → Controller）Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 请求关联 ID |
+| `sessionId` | `string` | 是 | 会话 ID |
+
+`session:command` 形式：`{ type: 'acp:suspend', requestId, sessionId }`（白名单字段，controller-api 按 `Session.controllerId` 定向到在线控制器；会话不存在/控制器离线时直接写失败结果键 `acp:suspend:{requestId}`：`{ requestId, sessionId, success:false, error:'Session not found' \| 'Controller offline' }`）。
+
+**`acp:suspend:result`（Controller → Server）Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 对应请求 ID |
+| `sessionId` | `string` | 是 | 会话 ID |
+| `success` | `boolean` | 是 | 是否成功挂起（bridge 不存在视为幂等成功 `success:true`） |
+| `error` | `string` | 否 | 失败原因（脱敏，controller-api 截断 ≤200 字符） |
+
+- **结果键**：`acp:suspend:{requestId}`（JSON `{ requestId, sessionId, success, error? }`，`EX 60`）；controller-api 校验 pending 请求（`requestId`/`controllerId`/`sessionId` 匹配且未超过 90s）后写入，不匹配丢弃并 `warn`。
+- **语义（与 `acp:stop` 严格区分）**：
+  1. 仅用于轨道 A 接管准备：关闭该会话 ACP bridge 的 stdio 连接与 SDK 资源，**不调用 ACP `session/close`**（保留 CLI 侧可恢复会话状态）、不发送任何 ACP 会话终止通知、**不发送 `acp:stopped`**、不更新 `Session.status`、不吊销 MCP endpoint、不写 `ended`；
+  2. 先尝试 `connection.cancel()`（仅当存在未完成 prompt），随后对子进程发 `SIGTERM`，5s 存活探测后 `SIGKILL`，复用进程组清理（Windows `taskkill /PID <pid> /T /F`），从进程注册表与 bridge 映射移除；**确保进程完整退出后**才回复 `success:true`；
+  3. bridge 未命中（进程可能已自行退出/不存在）仍视为 `success:true`（幂等），保证接管可继续；
+  4. 失败（无法在约定时限内退出）回复 `success:false` + 脱敏 `error`；agent-api 回滚接管锁并返回错误，不启动 TUI、不签发令牌；
+  5. `acp:reconcile` 语义：被挂起会话仍保留在 `activeSessionIds`（会话活跃但无 ACP 进程），不会被当作待杀进程；重连/重启后若存在残留 ACP bridge，由既有 reconcile 清理，接管状态由 agent-api 扫描兜底释放。
+
+#### 2.48.2 `cli:start` / `cli:start:result`（轨道 B 启动受控 CLI）
+
+**`cli:start`（Server → Controller）Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 请求关联 ID（`session:command` 白名单字段；必须非空） |
+| `sessionId` | `string` | 是 | 会话 ID |
+| `controllerId` | `string` | 是 | 目标控制器 ID（`session:command` 路由字段；不下发 controller payload） |
+| `cwd` | `string` | 是 | 服务端锁定目录（`worktreePath ?? cwd`） |
+| `command` | `string[]` | 是 | agent-api 按 Harness 定义替换占位符后的受控 argv（非空；`{{cwd}}` 等已解析；无 shell 解释器/元字符） |
+| `hookEnvName` | `string \| null` | 否 | 可选 Hook 环境变量别名（非空时注入为同一 endpoint；`ZAG_HOOK_TOKEN` 固定名不变） |
+| `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控满足时携带） |
+| `cols` / `rows` | `number` | 否 | 初始终端尺寸（正整数，agent-gear 钳制 5..500 / 5..300；缺省 120×30） |
+
+**`cli:start:result`（Controller → Server）Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 对应请求 ID |
+| `sessionId` | `string` | 是 | 会话 ID |
+| `success` | `boolean` | 是 | 是否启动成功 |
+| `ptyId` | `string` | 否 | 成功时返回，格式严格 `{sessionId}:{uuid}`（uuid v4 小写/大写十六进制） |
+| `cwd` | `string` | 否 | 实际会话目录 |
+| `error` | `string` | 否 | 失败原因（如 `COMMAND_INVALID` / `PTY_UNAVAILABLE` / `HOOK_UNAVAILABLE` / `pty limit exceeded` / `PTY_CLI_START_FAILED`，截断 ≤200） |
+
+- **结果键**：`cli:start:{requestId}`（JSON `{ requestId, sessionId, success, ptyId?, cwd?, error? }`，`EX 60`）；controller-api 校验 pending 请求（`requestId`/`controllerId`/`sessionId` 匹配 ≤90s），非法 `ptyId` 视为失败（`error:'invalid ptyId'`）；控制器离线/无会话时直接写失败结果键。
+- **事件语义**：`cli:start` 仅发往在线且 `ptyAvailable && ptyFeatures.ptyCliHook` 的控制器；agent-gear 再次校验 argv（同 Harness 校验规则）、`cwd` 存在且为目录、资源进程域双重门控；以 `node-pty.spawn(file, args, { cwd, env, cols, rows })` 启动（无 shell、无字符串拼接）；`env` 剔除 `SECRET_ENV_KEYS`，设 `TERM=xterm-256color`，注入 `ZAG_HOOK_ENDPOINT`、`ZAG_HOOK_TOKEN` 与可选 `hookEnvName` 别名；启动本地 Hook 会话绑定（随机 256-bit token，仅存 agent-gear 内存）。
+- **启动收敛**：controller-api 收到成功回执后原子更新 `Session`：`status='idling'`、`activePtyId=ptyId`、`cliAttentionActive=false`、`cliAttentionMessage=null`、`cliAttentionSeq=0`、`statusSeq++`，并发布 `session:status`（含 `protocolMode:'PTY_CLI'`、`requiresAction:false`）；失败则 `status='ended'`、`endedAt`、`activePtyId=null`、清关注字段、`statusSeq++` 并发布 `session:status`（含 `error`、`protocolMode:'PTY_CLI'`）。
+- **幂等/配额**：同一会话重复 `cli:start` 幂等返回既有 `ptyId`（`success:true`）不双进程；单会话 `PTY_CLI ≤1`、`TUI_ATTACH≤1`、`SHELL≤2`，单控制器总并发 ≤8，超限回 `success:false,error:'pty limit exceeded'` 并收敛启动失败（不静默排队）；`PTY_CLI` 进程持久不按空闲回收。
+- **浏览器附着**：成功后由 `createSessionPtyToken` 签发 `launchMode='PTY_CLI'`、`attach=true` 令牌；`/pty` `pty:open` 由 controller-api 转发 `{ ...openFields, launchMode:'PTY_CLI', attach:true }`（**不携带 `command`**）；agent-gear 命中已有 PTY 不重新 spawn，先 `pty:started(attached:true, replayBytes)` + 64 KiB 有界回放 `pty:data` 再接实时流；多标签最新赢家 `ATTACH_REPLACED` + `socketId` 守卫见 `pty-websocket.md` §2.3/§2.4。
+
+#### 2.48.3 `cli:stop` / `cli:stopped`（轨道 B 停止 CLI）
+
+**`cli:stop`（Server → Controller）Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | controller-api 生成/透传的请求 ID（`cli:stop_{ts}_{rand}` 或调用方提供） |
+| `sessionId` | `string` | 是 | 会话 ID |
+| `ptyId` | `string \| null` | 否 | 会话当前 `activePtyId`（无则 `null`） |
+| `ackRequired` | `boolean` | 否 | 是否等待 `cli:stopped` ack（默认 false；`true` 时控制器必须回复） |
+| `reason` | `string` | 否 | 停止原因（如 `user_close` / `session_ended` / `controller_disconnected`） |
+
+`session:command` 形式：`{ type:'cli:stop', requestId?, sessionId, controllerId?, ptyId?, ackRequired?, reason? }`；controller-api 按会话 `controllerId` 定位并登记 pending（同一控制器校验），离线/无控制器时忽略（会话侧由既有生命周期收敛）。
+
+**`cli:stopped`（Controller → Server）Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | 会话 ID |
+| `requestId` | `string` | 否 | 对应 `cli:stop.requestId`（有 pending 时必须匹配，否则丢弃） |
+| `ptyId` | `string \| null` | 否 | 被停止的 `ptyId`（必须与 pending 记录的 `activePtyId` 一致，否则丢弃） |
+| `killed` | `boolean` | 是 | 是否实际终止存活进程（进程已退出返回 `false`，幂等） |
+| `exitCode` | `number \| null` | 否 | 退出码 |
+| `signal` | `string \| null` | 否 | 终止信号/原因（如 `SIGTERM`） |
+| `reason` | `string` | 否 | 停止原因 |
+| `error` | `string` | 否 | 失败原因（脱敏，截断 ≤200） |
+
+- **语义**：终止进程组（`SIGTERM`→5s→`SIGKILL` / Windows 进程树兜底）、删除 Hook 会话与令牌、清理 `ptyId` 绑定并回 `cli:stopped`；幂等（进程已退出返回 `killed:false`）；会话关闭/删除/控制器离线回收均发 `cli:stop`；`cli:stopped` 触发 controller-api 将会话收敛 `ended`（`activePtyId=null`、清关注字段、`statusSeq++`、发布 `session:status { status:'ended', protocolMode:'PTY_CLI', error?, requiresAction:false }`）。
+- **会话级 PTY 退出**：`pty:exit` 必须无条件上报 controller-api（即使无浏览器连接），用于更新 `Session.status='ended'`、发布 `session:status` 与释放 Hook 会话；`pty:error` 同样按失败收敛（含 `error` 错误码）。
+
+#### 2.48.4 `cli:hook:status`（Controller → Server，Hook 状态边沿）
+
+本地 CLI Hook 通过 loopback HTTP/UDS 接收 `POST /cli-hook/{opaqueRouteId}`（`Authorization: Bearer <ZAG_HOOK_TOKEN>` 或 `X-ZAG-HOOK-Token`；body `{ status: 'running'|'idle'|'needs_attention', message?, seq?, observedAt? }`）后由 agent-gear 上抛：
+
+**Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | 会话 ID |
+| `ptyId` | `string` | 是 | 当前 `activePtyId` |
+| `status` | `'running' \| 'idle' \| 'needs_attention'` | 是 | Hook 状态 |
+| `message` | `string \| null` | 否 | 摘要文案（agent-gear/controller-api 清洗控制字符、trim、截断 ≤500） |
+| `seq` | `number` | 是 | 会话内单调递增序号（非负整数；`> cliAttentionSeq` 才接受） |
+| `observedAt` | `string` | 否 | ISO 8601 采集时间 |
+
+**controller-api 入站校验（唯一写方，失败仅丢弃 + `warn`/`debug`，不改变状态、不写待办/通知/SSE）：**
+
+| 校验项 | 规则 | 失败 reason（日志） |
+|---|---|---|
+| 载荷 | 对象、`sessionId`/`ptyId` 非空字符串、三个状态枚举之一、`seq` 为整数且 `>=0` | `invalid_payload` / `invalid_status` / `invalid_seq` |
+| 会话/归属 | `Session` 存在且 `controllerId` 等于上行 socket 控制器 | `session_not_found` / `controller_mismatch` |
+| 形态/终态 | `Session.protocolMode === 'PTY_CLI'` 且 `status !== 'ended'` 且 `activePtyId === payload.ptyId` | `protocol_not_pty_cli` / `ended` / `pty_mismatch` |
+| 能力 | 控制器 `ptyAvailable === true && ptyFeatures.ptyCliHook === true` | `capability_missing` |
+| 序号 | `seq > Session.cliAttentionSeq`（缺省 0）；历史 seq 丢弃；同态重复仅推进 seq 不写状态/不发事件（`accepted:true, reason:'duplicate_noop'`） | `stale_seq` / `duplicate_noop` |
+| 状态迁移 | `connecting` 仅接受 `idle`（收敛 `idling`，对应 `cli:start:result` 直接收敛）；`connecting` 上报 `running`/`needs_attention` 忽略；`ended`/`creating` 拒绝；`running`/`idling` 互转与转 `needs_attention` 合法 | `illegal_transition_connecting` / `illegal_transition` |
+| 文案清洗 | 非字符串→`null`；`[\u0000-\u001f\u007f]` 替换为空格、trim、截断 500；空串→`null`；不因非法 `message` 拒绝状态本身 | — |
+| 并发 | `findOneAndUpdate`/`updateOne` CAS 以旧 `status`/`cliAttentionActive`/`cliAttentionMessage` + `cliAttentionSeq < seq` 为条件；冲突重读重试 ≤2 次，仍失败丢弃 `cas_conflict` | `cas_conflict` |
+
+**状态映射（controller-api 在 `Session` 同一原子写入口更新 `status` + `statusSeq++` + `cliAttentionActive/Seq/Message` + `activePtyId` 并发布 `session:status`；agent-api 仅只读投影 + 消费边沿）：**
+
+| Hook 上报 | Session.status 目标 | `session:status` 附加字段 | 边沿效果 |
+|---|---|---|---|
+| `running` | `running` | `requiresAction:false`、`protocolMode:'PTY_CLI'`、`cliAttention:null`；从非 `running` 转入时 `promptStarted:true`；此前 `cliAttentionActive=true` 时 `cliAttentionEdge:'left'` | 清关注字段；agent-api 订阅者收敛关注待办 |
+| `idle` | `idling` | `promptCompleted:true`（仅当由 `running` 或关注态转入）、`requiresAction:false`、`protocolMode:'PTY_CLI'`、`cliAttention:null`；此前关注态时 `cliAttentionEdge:'left'` | 清关注字段；收敛关注待办；既有队列派发器对 PTY_CLI 会话不派发（输入走终端） |
+| `needs_attention` | `running`（保持/置为） | `requiresAction:true`、`protocolMode:'PTY_CLI'`、`cliAttention:{ seq, message }`、`cliAttentionEdge:'entered'`（仅 `cliAttentionActive` false→true 首次进入携带；同态重复不带） | 置 `cliAttentionActive=true`、`cliAttentionSeq=seq`、`cliAttentionMessage=message`；agent-api 订阅者据 `cliAttentionEdge='entered'` 幂等创建 `cli_attention_request` 待办 → `todo.created` → 第 11 类离席通知；同一关注周期重复上报不新建/不重复通知 |
+
+**`session:status` 信封新增可选字段（additive，旧消费者忽略）：**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `protocolMode` | `'PTY_CLI'` | PTY_CLI 会话状态事件携带（PTY_CLI 创建/启动/停止/结束时用于投影） |
+| `cliAttention` | `{ seq: number; message: string \| null } \| null` | 当前关注态快照（`needs_attention` 时非空，否则 `null`） |
+| `cliAttentionEdge` | `'entered' \| 'left'` | 关注态边沿（`entered` 仅首次进入携带；`left` 离开关注携带） |
+| `promptStarted` | `boolean` | 进入 `running` 边沿（非 `running` → `running`）携带 `true` |
+| `requiresAction` | `boolean` | 关注态（`needs_attention`）为 `true`，其余 `false` |
+| `promptCompleted` | `boolean` | 既有字段；PTY_CLI 由 `running`/关注态转入 `idling` 边沿携带 `true` |
+
+> **`cli_attention_request` 待办与收敛**：agent-api 订阅 `session:status` 后，`cliAttentionEdge='entered'` 时按 `(sessionId, attentionSeq)` 幂等创建待办（`type='cli_attention_request'`、`priority='urgent'`、`title='终端 CLI 需要关注'`、`description` 清洗摘要、`cliAttentionData { sessionId, attentionSeq, message }`、**不设 `expiresAt`**、唯一索引防重）；`left` 或会话结束/关闭时收敛待办（`resolution='accepted'`、`resolvedAt`）；待办创建旁路失败仅告警不阻塞状态主链路。Hook 高频同态重复不逐条记 info/开 span。
+
+#### 2.48.5 Redis `session:takeover` 频道（controller-api → agent-api）
+
+controller-api 在 `TUI_ATTACH` 令牌绑定的 `/pty` 连接生命周期事件（`pty:started` / `pty:exit` / `pty:error`）及服务端强制关闭 `pty:close` 等待确认时发布；agent-api 订阅并按 `sessionId + ptyId` 匹配当前接管租约处理。
+
+**Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 | 会话 ID |
+| `ptyId` | `string` | 是 | 接管 PTY 标识（`{sessionId}:{uuid}`） |
+| `launchMode` | `'TUI_ATTACH'` | 是 | 本频道仅针对轨道 A 接管 PTY |
+| `event` | `'pty_started' \| 'pty_exit' \| 'pty_error'` | 是 | 生命周期事件 |
+| `exitCode` / `signal` | `number \| string \| null` | 否 | `pty_exit` 退出信息 |
+| `reason` | `string` | 否 | `pty_exit` 退出原因（`user_close` / `client_disconnected` / `cli_exit` / `takeover_cancelled` 等） |
+| `code` / `message` | `string` | 否 | `pty_error` 错误码与脱敏消息（白名单，不泄露终端内容/token） |
+| `at` | `string` | 是 | 事件时间（ISO 8601） |
+
+- controller-api 在 `pty:started` 时发布 `pty_started`（agent-api 更新租约 `ptyStartedAt` 缩短未连接判定）；`pty:exit` / `pty:error` 触发 agent-api 自动释放接管并恢复 ACP（`acp:resume`），写入至多一条 canonical Notice（标题「已结束终端接管」，不含终端原文/击键），重复/迟到/错 `ptyId` 事件幂等忽略。
+- `PTY_CLI` 的启动/退出走 `cli:start:result` / `cli:stopped` / `pty:exit` 更新 Session，**不发布** `session:takeover`。
+- 服务端强制关闭（`session:command pty:close` 且 `launchMode:'TUI_ATTACH'`）由 controller-api 向控制器发 `pty:close` 并登记 `serverCloseRequests`（30s 过期），等待控制器 `pty:exit` 确认后发布 `session:takeover`；`pty:close` 无运行条目且 `ackIfMissing:true` 时控制器立即回 `pty:exit{reason:'takeover_cancelled'}`（同样经该链路确认）；语义详见 `pty-websocket.md` §3。
+
+#### 2.48.6 `session:command`：`pty:close` 与 `harness:specs:sync`
+
+除 `acp:suspend` / `cli:start` / `cli:stop` 外，`session:command` 新增两类服务端命令（controller-api 严格字段白名单，非法字段/类型丢弃并 `warn`）：
+
+- **`pty:close`**（agent-api → controller-api）：`{ type:'pty:close', sessionId, controllerId, ptyId, launchMode?, reason?, ackIfMissing? }`（`sessionId`/`controllerId`/`ptyId` 必填；`launchMode` 仅 `SHELL|TUI_ATTACH|PTY_CLI`；`ackIfMissing` 布尔）。controller-api 向目标控制器定向 emit `pty:close { ptyId, launchMode?, reason?, ackIfMissing? }`，同时终止/关闭关联浏览器 `/pty` 绑定并向浏览器发送 `pty:exit`；`TUI_ATTACH` 登记 `serverCloseRequests` 等待控制器 `pty:exit` 确认（无运行条目 `ackIfMissing:true` 立即回 `takeover_cancelled`；有运行条目异步等待进程组完整退出后才回执），确认后发布 `session:takeover`；`PTY_CLI` 路径仅 detach/清理绑定，进程停止由 `cli:stop` 负责。
+- **`harness:specs:sync`**（agent-api → controller-api）：`{ type:'harness:specs:sync', requestId, controllerId, specs: HarnessSpec[] }`（`requestId`/`controllerId` 必填，`specs` 必须为对象数组）。controller-api 校验控制器归属/在线/非云后向该控制器默认命名空间 emit `harness:specs { requestId, harnessTypes, specs }`；agent-gear 回 `harness:specs:result { requestId, applied:boolean, count, skipped?, error? }`，controller-api 写结果键 `harness:specs:{requestId}`（`EX 60`，Redis 映射 `{ requestId, success: applied, count, skipped?, error? }`）；**Socket.IO `harness:specs:result` 保持 `applied` 字段不变**（不得改为 `success`）；`applied===true` 时 `DEL acp:capability:{controllerId}`。控制器不可用/云控制器走标准通道时直接写失败结果键；`specs` 字段 schema 与 `cloud-controller-websocket.md` §2.15 一致。
+
 ## 3. 文件系统与 Git 事件协议
 
 ### 3.1 事件总览
@@ -1605,6 +1787,8 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | Controller → Server | `workflow-templates:scan:result` | 返回模板文件列表与内容 |
 | Server → Controller | `knowledge-bases:scan` | 请求扫描项目仓库内建知识库目录（`.zag/knowledges/`、`docs/knowledges/` 与 `docs/` 一层文件夹） |
 | Controller → Server | `knowledge-bases:scan:result` | 返回仓库知识库列表与文档内容 |
+| Server → Controller | `github:tracker` | 只读 GitHub Tracker 命令族（Issue/PR 列表详情、check_log；载荷白名单、cwd 与仓库一致校验、禁止写 GitHub/落盘） |
+| Controller → Server | `github:tracker:result` | 返回只读 Tracker 结果（`success/data/code/error/retryAfterSeconds`） |
 
 ### 3.2 `fs:browse`（Server → Controller）
 
@@ -2599,6 +2783,119 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | `session:checkpoint:ingest` | `{ sessionId, event:'created', checkpoint:{...} }` | controller-api → agent-api 上报落库专用；**不经 session-sse** |
 | `session:checkpoint` | `{ sessionId, event:'created'\|'reverted'\|'undone'\|'rebuild-failed', checkpoint?, preRevertCheckpointId?, revertedMessageIds?, error? }` | **仅 agent-api 发布**、session-sse 订阅回环；`created` 仅转发含 `checkpoint.id` 的已落库信封 |
 
+---
+
+### 3.31 `github:tracker` / `github:tracker:result`（Server → Controller / Controller → Server，只读 GitHub Tracker 命令族）
+
+应用内 GitHub Issue / PR 面板在平台 GitHub App 未授权目标仓库且具备工作目录/会话上下文时，
+经既有 `session:command` → controller-api → 控制器 Socket.IO → Redis 结果键模式执行**只读**查询，
+不新增 SSE 通道、不落库、不写入本地仓库/磁盘、不向 GitHub 发起任何写请求。
+
+#### 3.31.1 请求载荷（`session:command` / `github:tracker`）
+
+`session:command` 消息与转发到控制器的 Socket.IO 事件名 `github:tracker` 的载荷严格白名单：
+
+| 字段 | 类型 | 必填 | 形态/范围与语义 |
+|---|---|---|---|
+| `type` | string | 是（session:command / 事件载荷） | 固定 `github:tracker`（控制器 handler 允许并忽略该信封字段） |
+| `requestId` | string | 是 | 每次请求唯一；关联结果键 `github:tracker:{requestId}` 与回执 |
+| `controllerId` | string | 是 | 目标控制器 id（controller-api 解析 `Controller.findById` 与在线 socket） |
+| `path` | string | 是 | 服务端已校验的工作目录/会话路径；非空、长度 ≤4096；控制器侧用作 `cwd` 并校验仓库一致 |
+| `action` | string | 是 | `issue_list` \| `issue_detail` \| `pr_list` \| `pr_detail` \| `check_log` |
+| `repoFullName` | string | 是 | `owner/repo`（正则 `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`）；与 `path` 的 origin 归一仓库一致（大小写不敏感） |
+| `number` | number | 视 action | Issue/PR 编号；正整数；`issue_detail` / `pr_detail` 必填 |
+| `state` | string | 否 | `open` \| `closed` \| `all`（小写；列表 action 有效） |
+| `labels` | string[] | 否 | Issue 标签筛选（AND 语义）；最多 10 项，每项 trim 后非空且长度 ≤50 字符 |
+| `page` | number | 否 | 整数 `1..1000`（controller-api / handler 校验此范围） |
+| `perPage` | number | 否 | 整数 `1..50` |
+| `checkRunId` | string | `check_log` 条件必填 | Check Run id 字符串；trim 后非空、长度 ≤128、字符集 `[A-Za-z0-9_.:-]+` |
+| `jobId` | string \| number | `check_log` 条件必填 | Actions Job id；1~30 位纯数字字符串或正整数值（转发时归一为字符串） |
+| `runId` | string \| number | 否 | Actions Run id；同 `jobId` 形态（转发时归一为字符串） |
+| `_meta` | object | 否 | 平台 W3C Trace Context 保留位（§7.1），消费者必须容忍缺失 |
+
+- `action=check_log` 必须至少提供 `checkRunId` 或 `jobId` 之一，否则拒绝。
+- 控制器/中继必须拒绝未知字段或非法/越界值：controller-api 不抛未处理异常，直接写结果键
+  `{success:false, code:'INVALID_PAYLOAD', error:'invalid payload'}`；agent-controller 返回同码。
+- controller-api 在 `start(io)` 未注入、控制器不存在/离线或 socket 不存在时，不转发并即时写
+  `{success:false, code:'GH_UNAVAILABLE', error:'github cli unavailable'}` 到结果键。
+
+#### 3.31.2 只读与安全约束
+
+- 控制器 handler 仅执行固定只读 `gh` 子命令/API（`issue list/view`、`pr list/view`、`api graphql` 只读 reviewThreads、
+  `api repos/.../check-runs/...`、`api repos/.../actions/jobs/.../logs`）；全部通过 `execFile('gh', argv)` 参数数组调用，
+  **禁止 `shell:true`、字符串拼接命令或执行任意用户输入命令**。
+- 单次 `gh` 调用超时 10,000 ms、stdout 上限 1 MiB；不写 GitHub、不创建/修改 PR/Issue/Check Run、
+  不写磁盘/不改本地仓库/不基于 `path` 之外仓库读取。
+- 每次请求先执行 `git remote get-url origin`（`cwd=path`，同样超时/上限约束）并归一为仅 `github.com` 的
+  `owner/repo`（大小写不敏感）与请求 `repoFullName` 比较；origin 缺失、非 `github.com` 或仓库不一致 → `INVALID_PAYLOAD`，
+  绝不读取其他仓库。
+- 结果、Redis 值、日志与错误文案均不得包含 token/Authorization/环境变量/原始 `gh` stdout·stderr/完整日志正文/
+  内部本地路径；错误统一映射为固定安全短语（见 3.31.3）。handler/relay 日志仅含 `requestId`、`controllerId`、`action`、
+  `code`、`success`、`durationMs` 等安全字段。
+- `check_log` 仅保留 UTF-8 安全尾部窗口 ≤8192 字节，前缀加 `…（日志前部已截断）\n`，并返回
+  `truncated:boolean` 与 `source:'job_logs'|'check_run'`；日志不可得/404/无 job 日志时成功返回 `{text:null, truncated:false, source:'check_run'}`，
+  由 agent-api 降级为 Check output 摘要，不阻塞回传。
+
+#### 3.31.3 结果事件与 Redis 结果键（`github:tracker:result`）
+
+控制器回执 Socket.IO 事件 `github:tracker:result`，载荷：
+
+```json
+{
+  "requestId": "ght_...",
+  "success": true,
+  "data": { "items": [], "page": 1, "perPage": 20, "hasMore": false }
+}
+```
+
+失败载荷：
+
+```json
+{
+  "requestId": "ght_...",
+  "success": false,
+  "code": "GH_SCOPE_INSUFFICIENT",
+  "error": "github scope insufficient"
+}
+```
+
+- `code` 枚举固定为：`GH_UNAVAILABLE` \| `GH_SCOPE_INSUFFICIENT` \| `GH_RATE_LIMITED` \| `GH_NOT_FOUND` \| `INVALID_PAYLOAD`。
+  仅有 `GH_RATE_LIMITED` 可携带非负整数 `retryAfterSeconds`（来源 `Retry-After`）。
+- controller-api `handleTrackerResult` 仅保留 `{success, data?, code?, error?, retryAfterSeconds?}`：忽略控制字段/未知字段；
+  `success:true` 的 `data` 必须为 object/array（或省略），序列化后 >1 MiB 或非法形态归一为 `INVALID_PAYLOAD`；
+  失败时未知 `code` 归一为 `GH_UNAVAILABLE`，`error` 不透传原始文本，由 code 映射固定安全文案：
+  `GH_UNAVAILABLE→github cli unavailable`、`GH_SCOPE_INSUFFICIENT→github scope insufficient`、
+  `GH_RATE_LIMITED→github rate limited`、`GH_NOT_FOUND→github not found`、`INVALID_PAYLOAD→invalid payload`。
+- controller-api 将净化后的 JSON 写入 Redis 键 `github:tracker:{requestId}`，固定 `EX 60`；不写库、不记正文。
+- agent-api 轮询读取该键并在读取后 `DEL`；等待上限约 12s，超时归一 `GITHUB_GH_UNAVAILABLE`；
+  非法 JSON/结构按 `GITHUB_UPSTREAM_ERROR`，失败结果不写缓存。
+- `gh` 错误分类：可执行文件缺失/未登录/超时/被终止/非零退出 → `GH_UNAVAILABLE`；401/认证失败按未登录归
+  `GH_UNAVAILABLE`；403/权限/scope → `GH_SCOPE_INSUFFICIENT`；429/rate limit → `GH_RATE_LIMITED`；
+  404/不存在 → `GH_NOT_FOUND`；若失败=GH_NOT_FOUND 在 agent-api 按 action 映射为 `GITHUB_ISSUE_NOT_FOUND` /
+  `GITHUB_PR_NOT_FOUND` / `GITHUB_REPO_NOT_AUTHORIZED`（列表/仓库上下文）。
+
+各 action 的 `data` 形态（与 `contracts/github.graphql` 读模型字段一致，省略 `source/fetchedAt`，由 agent-api 补齐）：
+
+| action | `data` 形态 |
+|---|---|
+| `issue_list` | `{items: RepoIssueSummary[], page, perPage, hasMore}` |
+| `issue_detail` | `{repoFullName, issue: RepoIssueSummary, body, comments: RepoIssueComment[], commentsTruncated}` |
+| `pr_list` | `{items: RepoPullRequestSummary[], page, perPage, hasMore}` |
+| `pr_detail` | `{repoFullName, pullRequest, body, additions, deletions, changedFiles, commits, comments, reviewThreads, checkRuns, reviewThreadsTruncated, checkRunsTruncated}`（无 `commentsTruncated`） |
+| `check_log` | `{text: string \| null, truncated: boolean, source: 'job_logs' \| 'check_run'}` |
+
+- `pr_detail` 的 `comments` 按时间升序、最多 100 条；`reviewThreads` 最多 100 条、`comments` 升序、`body` 取首条评论正文；
+  `checkRuns` 最多 100 条，失败类结论（`FAILURE/CANCELLED/TIMED_OUT/ACTION_REQUIRED/STARTUP_FAILURE`）优先、
+  同组按 `completedAt` 降序再按名称升序，`failureExcerpt` 为 output summary/text 的 UTF-8 ≤2048 字节有界摘录并带截断标注。
+
+#### 3.31.4 双向协议测试与共享 fixture
+
+`contracts/fixtures/github-tracker-protocol.json` 为跨端唯一协议夹具：controller-api 中继单测、
+agent-controller handler 单测、tests/api 集成套件均直接读取同一份 `requests` / `results` / `errors` /
+`handlerExpectations` / `largeLogTail` 口径，禁止各自复制 mock 载荷；任何字段、范围、错误码、安全文案或
+日志尾部约定变更必须同步更新本详节与 fixture。
+
+
 ## 4. SSE 协议（agent-api → 前端）
 
 SSE 端点定义见 `agent-session.openapi.yaml`。
@@ -2655,9 +2952,13 @@ Session 状态变更时推送。恢复操作失败时携带 `error` 字段。Ses
 | `availableModels` | `AgentModel[]` | 否 | 可用 LLM 模型列表，Session 创建/恢复成功后携带 |
 | `currentModelId` | `string` | 否 | 当前 LLM 模型 ID |
 | `initialConfigError` | `object` | 否 | 初始模式/模型确认失败信息（`{ modeId?, modelId?, error, at }`；确认全部生效时缺省，见 §2.39） |
-| `requiresAction` | `boolean` | 否 | 运行时是否处于等待用户交互阻塞态（对应 ACP v2 `state_update` 的 `requires_action`；`Session.status` 仍保持 `running` 以向后兼容） |
+| `requiresAction` | `boolean` | 否 | 运行时是否处于等待用户交互阻塞态（对应 ACP v2 `state_update` 的 `requires_action`；`Session.status` 仍保持 `running` 以向后兼容；PTY_CLI 关注态为 `true`） |
 | `protocolVersion` | `1 \| 2` | 否 | 当前会话协商的 ACP 协议版本 |
-| `promptCompleted` | `boolean` | 否 | 仅在 `running \| requires_action → idle` 边沿触发完成当前轮次时为 `true` |
+| `promptCompleted` | `boolean` | 否 | 仅在 `running \| requires_action → idle` 边沿触发完成当前轮次时为 `true`（PTY_CLI Hook `idle` 由 running/关注态转入同样携带） |
+| `protocolMode` | `'ACP' \| 'PTY_CLI'` | 否 | 会话运行形态（PTY_CLI 状态事件携带 `PTY_CLI`，旧消费者忽略） |
+| `cliAttention` | `{ seq: number; message: string \| null } \| null` | 否 | PTY_CLI 终端 CLI 关注态快照（`needs_attention` 非空，其余 `null`） |
+| `cliAttentionEdge` | `'entered' \| 'left'` | 否 | 关注态边沿（首次进入 `entered`，离开 `left`；同态重复缺省） |
+| `promptStarted` | `boolean` | 否 | 进入 `running` 边沿（非 running → running）时为 `true` |
 
 #### `message` 事件
 
@@ -3062,3 +3363,30 @@ controller-api Socket.IO 服务端接受握手 `auth.traceparent`（W3C `tracepa
 
 - 控制器（`agent-gear`）在 `io(url, { auth: { token, traceparent } })` 中携带当前活跃 span 的 `traceparent`；重连时重新注入。
 - 服务端在握手 middleware 提取并作为服务端连接 span 的父上下文；缺失 / 非法时按无父上下文处理，不影响鉴权与连接建立。
+
+---
+
+## 8. 常驻 Bot 文件命令协议（Issue #889）
+
+### 8.1 事件总览
+
+| 方向 | 事件名 | 说明 |
+|------|--------|------|
+| Server → Controller | `bot:memory:read` | 读取 `<workingDirectoryPath>/.zag/bots/<slug>/<file>` |
+| Controller → Server | `bot:memory:read:result` | 读取回执 |
+| Server → Controller | `bot:memory:write` | 原子写入 `<workingDirectoryPath>/.zag/bots/<slug>/<file>`（支持 `expectedSha256`） |
+| Controller → Server | `bot:memory:write:result` | 写入回执 |
+
+### 8.2 载荷与回执
+
+- **`bot:memory:read`**：`{ requestId, controllerId, workingDirectoryId, workingDirectoryPath, slug, file: 'SOUL.md' | 'MEMORY.md' }`
+- **`bot:memory:read:result`**：`{ requestId, success, content?, sha256?, path, error? }`
+- **`bot:memory:write`**：`{ requestId, controllerId, workingDirectoryId, workingDirectoryPath, slug, file: 'SOUL.md' | 'MEMORY.md', content, expectedSha256? }`
+- **`bot:memory:write:result`**：`{ requestId, success, sha256?, path, error? }`
+
+### 8.3 结果键与执行侧不变量
+
+- `controller-api` 收到 `bot:memory:read:result` / `bot:memory:write:result` 后写入 Redis `bot:memory:{requestId}`（`EX 60`），`agent-api` 轮询 500ms × 30 消费（与 `fs:read-file` 同型）；控制器离线/不存在时 `controller-api` 直接写失败结果避免空等。
+- `agent-gear` 路径锁定：`slug` 匹配 `^[a-z0-9][a-z0-9-]{0,63}$`、`file` 仅允许 `SOUL.md` / `MEMORY.md`，目标固定 `<workingDirectoryPath>/.zag/bots/<slug>/<file>`；逐级 `realpath` 校验防符号链接逃逸；原子写（同目录临时文件 + rename）；单文件 ≤ 1 MiB（UTF-8）；提供 `expectedSha256` 且文件存在时先校验不匹配返回 `sha256_mismatch`。
+- 失败文案白名单：`invalid slug` / `invalid file` / `path out of bounds` / `file too large` / `sha256_mismatch` / `permission denied` / `not found`。
+- 托管会话隔离：`controller-api` 的 `session:message` input 订阅对 `runtimeKind === 'HOSTED_TOOL_LOOP'` 或无 `controllerId` 的会话直接忽略，不转发至控制器。

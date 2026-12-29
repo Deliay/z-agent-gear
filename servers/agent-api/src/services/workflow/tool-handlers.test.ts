@@ -11,6 +11,8 @@ vi.mock('./engine.js', () => ({
     transition: vi.fn(),
     withInstanceLock: vi.fn(),
   },
+  captureExecutionEpochSnapshot: vi.fn((instance: any) => ({ snapshotOf: instance._id?.toString?.() })),
+  saveInstanceWithFence: vi.fn(async () => ({ modifiedCount: 1 })),
 }));
 
 vi.mock('./pr-handler-registry.js', async (importOriginal) => {
@@ -37,7 +39,7 @@ import {
   WorkflowToolError,
   type WorkflowToolScope,
 } from './tool-handlers.js';
-import { workflowEngine } from './engine.js';
+import { workflowEngine, captureExecutionEpochSnapshot, saveInstanceWithFence } from './engine.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { syncNodeStatus } from './pr-check-run-sync.js';
@@ -244,13 +246,19 @@ describe('workflow tool-handlers', () => {
       );
     });
 
-    it('removeBlackboardKey 移除后黑板无、垃圾桶有（实例锁内重新读取后写入）', async () => {
+    it('removeBlackboardKey 移除后黑板无、垃圾桶有（实例锁内重新读取后字段级围栏保存，不整文档 save）', async () => {
       const instance = loadInstance();
       await expect(
         callWorkflowTool(SCOPE, 'removeBlackboardKey', { key: 'n1-产品需求-产物-输入' }),
       ).resolves.toEqual({ removed: true, key: 'n1-产品需求-产物-输入' });
       expect(workflowEngine.withInstanceLock).toHaveBeenCalledWith('inst-1', expect.any(Function));
       expect(WorkflowInstance.findById).toHaveBeenCalledTimes(2);
+      expect(captureExecutionEpochSnapshot).toHaveBeenCalledWith(instance);
+      expect(saveInstanceWithFence).toHaveBeenCalledWith(instance, expect.anything(), {
+        nodeIds: [],
+        topLevel: ['blackboard', 'blackboardTrash', 'blackboardUpdatedAt'],
+      });
+      expect(instance.save).not.toHaveBeenCalled();
       expect(instance.blackboard.has('n1-产品需求-产物-输入')).toBe(false);
       expect(instance.blackboardTrash.get('n1-产品需求-产物-输入')).toBe('做一个工作流功能');
     });

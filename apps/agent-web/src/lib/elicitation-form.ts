@@ -62,3 +62,71 @@ export function collectElicitationValues(
 ): Record<string, unknown> {
   return { ...values };
 }
+
+/**
+ * 收件箱卡片支持的问询 schema 子集校验：仅顶层 object + 标量/枚举/标量多选；
+ * 嵌套 object、anyOf/oneOf/allOf、无枚举 array 等复杂 schema 必须降级前往会话处理，
+ * 否则 ElicitationFields 会退化为文本输入产生不合法值。
+ */
+function isPrimitiveOptionValue(value: unknown): boolean {
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function hasConstOptions(options: unknown): boolean {
+  if (!Array.isArray(options) || options.length === 0) return false;
+  return options.every((option) => {
+    if (!option || typeof option !== 'object') return false;
+    const record = option as Record<string, unknown>;
+    return isPrimitiveOptionValue(record.const);
+  });
+}
+
+export function isSupportedElicitationSchema(schema: ElicitationRequestedSchema): boolean {
+  if (!schema || schema.type !== 'object') return false;
+  const root = schema as unknown as Record<string, unknown>;
+  if ('anyOf' in root || 'oneOf' in root || 'allOf' in root) return false;
+  const properties = schema.properties;
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return false;
+  for (const prop of Object.values(properties)) {
+    if (!prop || typeof prop !== 'object') return false;
+    const candidate = prop as Record<string, unknown>;
+    if ('allOf' in candidate || 'anyOf' in candidate) return false;
+    if ('oneOf' in candidate) {
+      if (candidate.type !== 'string' || !hasConstOptions(candidate.oneOf)) return false;
+      continue;
+    }
+    if (candidate.type === 'object') return false;
+    if (candidate.type === 'string') {
+      if (candidate.enum !== undefined) {
+        if (!Array.isArray(candidate.enum) || candidate.enum.length === 0) return false;
+        if (!candidate.enum.every(isPrimitiveOptionValue)) return false;
+      }
+      continue;
+    }
+    if (candidate.type === 'number' || candidate.type === 'integer' || candidate.type === 'boolean') continue;
+    if (candidate.type === 'array') {
+      const items = candidate.items as Record<string, unknown> | undefined;
+      if (!items || typeof items !== 'object') return false;
+      if (items.type === 'object' || items.type === 'array' || items.properties || items.oneOf && !hasConstOptions(items.oneOf) || items.anyOf && !hasConstOptions(items.anyOf)) {
+        return false;
+      }
+      if (items.enum !== undefined) {
+        if (!Array.isArray(items.enum) || items.enum.length === 0) return false;
+        if (!items.enum.every(isPrimitiveOptionValue)) return false;
+      } else if (items.oneOf !== undefined) {
+        if (!hasConstOptions(items.oneOf)) return false;
+      } else if (items.anyOf !== undefined) {
+        if (!hasConstOptions(items.anyOf)) return false;
+      } else {
+        return false;
+      }
+      continue;
+    }
+    if (!candidate.type) {
+      if (candidate.properties || candidate.items) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}

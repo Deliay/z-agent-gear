@@ -57,14 +57,14 @@ export default defineConfig({
   server: {
     // 平台域名需放行，否则 Vite 会拦截 Host 头
     allowedHosts: ['<平台域名>'],
-    // 网关不支持 WebSocket upgrade，HMR 长连接必然失败，必须关闭
+    // 新版控制器支持 WebSocket / HMR 透传；旧版控制器不支持时请保留 hmr: false 回退为手动刷新
     hmr: false,
   },
 });
 \`\`\`
 
 - \`base: '<basePath>'\`：静态资源与路由前缀跟随网关路径（开发与 \`vite build\` 同效）。
-- \`server.hmr: false\`：网关**不支持 WebSocket upgrade**，HMR 长连接会失败；可改为轮询（\`server.watch.usePolling\`）或直接关闭 HMR。
+- **WebSocket / HMR 透传**：新版控制器支持开发服务器热更新长连接透传；旧版控制器不支持 WebSocket upgrade 时，可配置 \`server.hmr: false\` 回退为手动刷新（或改为轮询 \`server.watch.usePolling\`）。
 - \`server.allowedHosts\`：放行平台域名（或按部署配置关闭 Host 校验）。
 - 前端路由与静态资源一律使用**相对路径**（或以 \`basePath\` 为前缀），避免绕过网关前缀。
 - 仅修改开发服务器不足以保证生产可用：构建产物同样需要以 basePath 为前缀部署/访问。
@@ -82,9 +82,10 @@ export default defineConfig({
 
 - **需要登录访问**：网关代理要求平台登录态（Bearer token 或登录 Cookie），匿名请求返回 401；
   分享地址时说明访问者需先登录平台。
+- **多租户 / 工作区访问控制**：仅目标控制器所属租户且具备对应工作区权限的成员可访问；跨租户或跨工作区请求返回 403 拒绝，且不泄露网关是否存在。
+- **支持 WebSocket / HMR 透传**：新版控制器支持开发服务器 WebSocket / HMR 长连接透传；旧版控制器不支持时仍可配置 \`server.hmr: false\` 回退为手动刷新（不阻塞 HTTP 应用预览）。
 - **单请求 30 秒超时**：超时返回 502，长轮询 / 流式响应 / 长时间任务请改用轮询或异步任务模式。
-- **不支持 WebSocket upgrade**：实时推送请走 SSE 之外的轮询，或由平台会话通道承载。
-- **每个控制器最多 5 个端点**（以实际部署配置为准）；名称规则 \`[a-zA-Z0-9_-]{1,50}\`，控制器内唯一。
+- **每个控制器最多 5 个端点**（按控制器级计数，以实际部署配置为准）；名称规则 \`[a-zA-Z0-9_-]{1,50}\`，控制器内唯一。
 - 端点删除后立即失效（代理返回 404 \`Gateway not found or not active\`）。
 
 ### 5. 使用纪律
@@ -104,7 +105,7 @@ export const GATEWAY_PROMPT_RESOURCES: readonly GatewayPromptResourceDefinition[
     uri: `${GATEWAY_PROMPT_RESOURCE_URI_PREFIX}gateway-exposure-guidance`,
     name: 'gateway-exposure-guidance',
     description:
-      '服务暴露指引：以工具返回的 endpoint/basePath 配置服务（Vite base/allowedHosts/关闭 HMR），覆盖登录鉴权、30s 超时、不支持 WebSocket upgrade、上限与命名规则、禁止自行拼接地址。',
+      '服务暴露指引：以工具返回的 endpoint/basePath 配置服务（Vite base/allowedHosts/HMR 回退），覆盖登录鉴权与多租户/工作区 403 访问控制、WebSocket / HMR 透传与旧版 hmr:false 回退、30s 超时、控制器上限与命名规则、禁止自行拼接地址。',
     mimeType: 'text/markdown',
   },
 ];

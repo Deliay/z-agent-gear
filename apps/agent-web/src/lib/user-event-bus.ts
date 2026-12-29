@@ -23,6 +23,7 @@ export interface UserSessionReviewEvent {
 export interface UserEventMap {
   'session-review': UserSessionReviewEvent;
   'session-interaction': SessionInteractionEventPayload;
+  'needs-you-invalidate': { reason: 'interaction' | 'review' | 'local-resolve' | 'action-conflict' };
 }
 
 type Listener<K extends keyof UserEventMap> = (payload: UserEventMap[K]) => void;
@@ -30,6 +31,7 @@ type Listener<K extends keyof UserEventMap> = (payload: UserEventMap[K]) => void
 const listeners: { [K in keyof UserEventMap]: Set<Listener<K>> } = {
   'session-review': new Set(),
   'session-interaction': new Set(),
+  'needs-you-invalidate': new Set(),
 };
 
 export function emitUserEvent<K extends keyof UserEventMap>(event: K, payload: UserEventMap[K]): void {

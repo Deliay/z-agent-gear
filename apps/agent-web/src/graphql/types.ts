@@ -534,6 +534,11 @@ export interface ControllerData {
   lastHeartbeatAt: string | null
   createdAt: string
   updatedAt: string
+  ptyAvailable?: boolean;
+  ptyFeatures?: {
+    tuiAttach: boolean;
+    ptyCliHook: boolean;
+  } | null;
   /** 新建会话默认注入的 MCP（历史控制器归一为 useAllEnabled=true） */
   defaultMcp?: ControllerDefaultMcpData | null
   /** cloud 类型主机返回其云容器；local/github 为 null */
@@ -759,6 +764,9 @@ export interface LogoutAcpSessionMutation {
   logoutAcpSession: boolean
 }
 
+export type HarnessProtocolModeValue = 'ACP' | 'PTY_CLI';
+export type SessionPtyLaunchModeValue = 'SHELL' | 'TUI_ATTACH' | 'PTY_CLI';
+
 /** 会话只读原因（服务端字段 resolver 实时计算；null/缺失 = 可写） */
 export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
@@ -825,13 +833,20 @@ export interface DispatchQueuedPromptMutation {
 export interface SessionData {
   id: string
   userId: string
-  controllerId: string
-  controllerName: string
+  /** 托管会话（HOSTED_TOOL_LOOP）为 null */
+  controllerId: string | null
+  /** 托管会话（HOSTED_TOOL_LOOP）为 null */
+  controllerName: string | null
   /** 控制器类型；云容器软删除后 controller 可能不在列表结果中，以此判定只读 */
   controllerType?: string | null
   /** 会话所属云容器（含软删除留档）；普通主机为 null */
   cloudHost?: CloudHostData | null
-  acpServerType: string
+  /** 托管会话（HOSTED_TOOL_LOOP）为 null */
+  acpServerType: string | null
+  /** 运行时类型（存量会话读侧归一 ACP_CONTROLLER） */
+  runtimeKind?: SessionRuntimeKindValue
+  /** 归属 Bot（Bot 会话才有；普通会话为 null） */
+  botId?: string | null
   status: string
   title: string | null
   externalSessionId: string | null
@@ -846,6 +861,16 @@ export interface SessionData {
   readOnlyReason?: SessionReadOnlyReason | null
   /** 所属控制器是否支持交互式 PTY 终端（服务端派生：Controller.ptyAvailable 且已配置 endpoint） */
   ptyAvailable?: boolean
+  /** 运行形态（缺省归一 ACP） */
+  protocolMode?: HarnessProtocolModeValue
+  /** 轨道 A：当前是否处于终端接管中 */
+  terminalTakeoverActive?: boolean
+  /** 服务端派生：当前会话是否可发起原生终端接管 */
+  tuiAttachAvailable?: boolean
+  /** 轨道 B：终端 CLI 是否需要关注 */
+  cliAttentionActive?: boolean
+  /** 轨道 B：需要关注摘要（已由服务端清洗截断） */
+  cliAttentionMessage?: string | null
   /** 模型接入方式（controller-api 收敛写入；旧会话为 null） */
   modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
@@ -893,6 +918,28 @@ export interface SessionPtyTokenData {
   controllerId: string
   cwd: string
   expiresAt: string
+  launchMode: SessionPtyLaunchModeValue
+  attach: boolean
+}
+
+export interface BeginSessionTerminalTakeoverPayloadData {
+  session: SessionData
+  ptyToken: SessionPtyTokenData
+}
+
+export interface BeginSessionTerminalTakeoverMutation {
+  beginSessionTerminalTakeover: BeginSessionTerminalTakeoverPayloadData;
+}
+
+export interface EndSessionTerminalTakeoverPayloadData {
+  success: boolean
+  resumed: boolean
+  error: string | null
+  session: SessionData | null
+}
+
+export interface EndSessionTerminalTakeoverMutation {
+  endSessionTerminalTakeover: EndSessionTerminalTakeoverPayloadData;
 }
 
 /** 只读终端流（contracts/agent-session.graphql SessionTerminal；输出为 base64 字节） */
@@ -1013,6 +1060,9 @@ export interface AcpCapabilityData {
   available: boolean
   version: string | null
   checkedAt: string | null
+  protocolMode: HarnessProtocolModeValue;
+  displayName: string;
+  tuiAttachAvailable: boolean;
 }
 
 export interface RefreshAcpCapabilitiesMutation {
@@ -1307,6 +1357,24 @@ export interface CreateGatewayMutation {
   createGateway: GatewayData
 }
 
+export interface GatewayPreviewTokenData {
+  token: string
+  previewNonce: string
+  basePath: string
+  endpoint: string
+  expiresAt: string
+}
+
+export interface CreateGatewayPreviewTokenVariables {
+  sessionId?: string | null
+  controllerId: string
+  gatewayName: string
+}
+
+export interface CreateGatewayPreviewTokenMutation {
+  createGatewayPreviewToken: GatewayPreviewTokenData
+}
+
 export interface DeleteGatewayMutation {
   deleteGateway: boolean
 }
@@ -1470,6 +1538,12 @@ export interface TodoItemData {
   elicitationData?: ElicitationRequestDataFields | null
   /** type=harness_login_request 时存在 */
   harnessLoginData?: HarnessLoginRequestDataFields | null
+  /** type=cli_attention_request 时存在 */
+  cliAttentionData?: {
+    sessionId: string
+    attentionSeq: number
+    message: string
+  } | null
   resolution?: ElicitationResolution | null
   resolvedAt?: string | null
   expiresAt?: string | null
@@ -1610,6 +1684,9 @@ export interface WorkingDirectoryWorktreeSessionData {
   title: string | null
   status: string
   worktreePath: string | null
+  protocolMode?: HarnessProtocolModeValue
+  cliAttentionActive?: boolean
+  cliAttentionMessage?: string | null
 }
 
 export interface WorkingDirectoryWorktreeData {
@@ -1663,6 +1740,8 @@ export interface HomeOverviewData {
   /** 未归档活跃会话（服务端已按未归档过滤，D12） */
   sessions: SessionData[]
   sessionTotalCount: number
+  /** Needs You 待处理总数（与 needsYouInbox.totalCount 同口径；单分支失败降级 0） */
+  needsYouCount: number
   workingDirectories: HomeOverviewWorkingDirectoryData[]
   workflowInstances: WorkflowInstanceSummaryData[]
   todos: TodoItemData[]
@@ -2201,6 +2280,8 @@ export type NotificationCategoryValue =
   | 'SESSION_FAILED'
   | 'SESSION_DISCONNECTED'
   | 'SESSION_REVIEW_REQUESTED'
+  | 'AUTOMATION_FAILED'
+  | 'CLI_ATTENTION_REQUEST'
 
 export type SuppressionModeValue = 'OFF' | 'DELAY' | 'SUPPRESS'
 
@@ -2324,4 +2405,581 @@ export interface NotificationPreferencesInputData {
   categories: NotificationCategorySettingInputData[]
   quietHours: QuietHoursData
   webActiveSuppression: WebActiveSuppressionData
+}
+
+// ---------- 常驻 Bot（contracts/bot.graphql） ----------
+
+export type SessionRuntimeKindValue = 'ACP_CONTROLLER' | 'HOSTED_TOOL_LOOP'
+
+export type BotScopeValue = 'WORKSPACE' | 'PROJECT'
+
+export type BotRuntimeModeValue = 'HOSTED' | 'CONTROLLER'
+
+export type WorkspaceBotMemoryEventActionValue = 'CREATE' | 'UPDATE' | 'APPEND' | 'REVERT' | 'DISTILL'
+
+export interface BotData {
+  id: string
+  workspaceId: string
+  scope: BotScopeValue
+  slug: string
+  name: string
+  description: string | null
+  avatar: string | null
+  soulMarkdown: string
+  runtimeMode: BotRuntimeModeValue
+  controllerId: string | null
+  workingDirectoryId: string | null
+  controllerName: string | null
+  workingDirectoryName: string | null
+  controllerOnline: boolean | null
+  soulSyncedAt: string | null
+  memorySyncedAt: string | null
+  defaultHarnessKey: string | null
+  defaultModelId: string | null
+  defaultModeId: string | null
+  enabledToolGroups: string[]
+  autoDistillMemory: boolean
+  autoWakeCloudHost: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BotToolGroupMetaData {
+  key: string
+  label: string
+  description: string
+  defaultEnabled: boolean
+  reserved: boolean
+}
+
+export interface WorkspaceBotMemoryData {
+  botId: string
+  contentMarkdown: string
+  version: number
+  updatedAt: string
+}
+
+export interface WorkspaceBotMemoryEventData {
+  id: string
+  botId: string
+  version: number
+  action: WorkspaceBotMemoryEventActionValue
+  contentMarkdown: string
+  actorName: string
+  summary: string | null
+  sourceSessionId: string | null
+  createdAt: string
+}
+
+export interface ProjectBotMemoryData {
+  botId: string
+  contentMarkdown: string
+  sha256: string | null
+  syncedAt: string | null
+  isOfflineSnapshot: boolean
+  notice: string | null
+}
+
+export type BotOpenSessionErrorCodeValue =
+  | 'CONTROLLER_OFFLINE'
+  | 'CLOUD_HOST_WAKE_IN_PROGRESS'
+  | 'CLOUD_HOST_WAKE_FAILED'
+  | 'CONTROLLER_NOT_FOUND'
+  | 'WORKING_DIRECTORY_NOT_FOUND'
+  | 'HARNESS_NOT_AVAILABLE'
+  | 'WORKSPACE_READ_ONLY'
+
+export interface BotSessionSummaryData {
+  id: string
+  title: string | null
+  status: string
+  runtimeKind: SessionRuntimeKindValue
+  botId: string | null
+  controllerId: string | null
+  controllerName: string | null
+  acpServerType: string | null
+  archived: boolean
+  createdAt: string
+  updatedAt: string
+  endedAt: string | null
+}
+
+export interface OpenBotSessionPayloadData {
+  session: BotSessionSummaryData | null
+  reused: boolean
+  errorCode: BotOpenSessionErrorCodeValue | null
+  errorMessage: string | null
+}
+
+export interface DistillBotMemoryPayloadData {
+  proposalId: string | null
+  previewOnly: boolean
+  applied: boolean
+  target: BotScopeValue
+  baseVersion: number | null
+  proposedContentMarkdown: string | null
+  diff: string | null
+  notice: string | null
+}
+
+export interface CreateBotInputData {
+  scope: BotScopeValue
+  slug: string
+  name: string
+  description?: string | null
+  avatar?: string | null
+  soulMarkdown?: string | null
+  runtimeMode?: BotRuntimeModeValue | null
+  controllerId?: string | null
+  workingDirectoryId?: string | null
+  defaultHarnessKey?: string | null
+  defaultModelId?: string | null
+  defaultModeId?: string | null
+  enabledToolGroups?: string[] | null
+  autoDistillMemory?: boolean
+  autoWakeCloudHost?: boolean
+  repoWriteAcknowledged?: boolean
+}
+
+export interface UpdateBotInputData {
+  name?: string | null
+  description?: string | null
+  avatar?: string | null
+  soulMarkdown?: string | null
+  runtimeMode?: BotRuntimeModeValue | null
+  controllerId?: string | null
+  workingDirectoryId?: string | null
+  defaultHarnessKey?: string | null
+  defaultModelId?: string | null
+  defaultModeId?: string | null
+  enabledToolGroups?: string[] | null
+  autoDistillMemory?: boolean
+  autoWakeCloudHost?: boolean
+  repoWriteAcknowledged?: boolean
+}
+
+export interface GetBotsQuery {
+  bots: BotData[]
+}
+
+export interface GetBotQuery {
+  bot: BotData | null
+}
+
+export interface GetBotToolGroupsQuery {
+  botToolGroups: BotToolGroupMetaData[]
+}
+
+export interface GetWorkspaceBotMemoryQuery {
+  workspaceBotMemory: WorkspaceBotMemoryData | null
+}
+
+export interface GetWorkspaceBotMemoryEventsQuery {
+  workspaceBotMemoryEvents: WorkspaceBotMemoryEventData[]
+}
+
+export interface GetProjectBotMemoryQuery {
+  projectBotMemory: ProjectBotMemoryData
+}
+
+export interface CreateBotMutation {
+  createBot: BotData
+}
+
+export interface UpdateBotMutation {
+  updateBot: BotData
+}
+
+export interface DeleteBotMutation {
+  deleteBot: boolean
+}
+
+export interface OpenBotSessionMutation {
+  openBotSession: OpenBotSessionPayloadData
+}
+
+export interface UpdateWorkspaceBotMemoryMutation {
+  updateWorkspaceBotMemory: WorkspaceBotMemoryData
+}
+
+export interface RevertWorkspaceBotMemoryMutation {
+  revertWorkspaceBotMemory: WorkspaceBotMemoryData
+}
+
+export interface UpdateProjectBotMemoryMutation {
+  updateProjectBotMemory: ProjectBotMemoryData
+}
+
+export interface DistillBotMemoryMutation {
+  distillBotMemory: DistillBotMemoryPayloadData
+}
+
+
+// ---------- 工作台快速跳转与 Needs You（contracts/home.graphql 增量） ----------
+
+export type QuickJumpKind =
+  | 'SESSION'
+  | 'BOT'
+  | 'CONTROLLER'
+  | 'WORKING_DIRECTORY'
+  | 'WORKFLOW_INSTANCE'
+  | 'WORKGROUP'
+  | 'KNOWLEDGE_BASE_DOCUMENT'
+
+export interface QuickJumpItemData {
+  id: string
+  kind: QuickJumpKind
+  title: string
+  subtitle?: string | null
+  route: string
+  workspaceId?: string | null
+  updatedAt?: string | null
+}
+
+export interface QuickJumpResultData {
+  items: QuickJumpItemData[]
+  truncated: boolean
+  partial: boolean
+}
+
+export type NeedsYouKind =
+  | 'PERMISSION'
+  | 'ELICITATION'
+  | 'SESSION_REVIEW'
+  | 'WORKFLOW_HUMAN_NODE'
+  | 'WORKGROUP_STALLED'
+
+export interface NeedsYouPermissionToolCallData {
+  toolCallId: string
+  title?: string | null
+  kind?: string | null
+  rawInput?: unknown
+  locations?: unknown
+}
+
+export interface NeedsYouPermissionOptionData {
+  optionId: string
+  name: string
+  kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+}
+
+export interface NeedsYouPermissionPayloadData {
+  requestId: string
+  toolCall?: NeedsYouPermissionToolCallData | null
+  options: NeedsYouPermissionOptionData[]
+}
+
+export interface NeedsYouElicitationPayloadData {
+  requestId: string
+  mode?: string | null
+  message?: string | null
+  requestedSchema?: ElicitationRequestedSchema | null
+  url?: string | null
+}
+
+export interface NeedsYouReviewPayloadData {
+  reviewId: string
+  files: string[]
+  summary?: string | null
+}
+
+export interface NeedsYouWorkflowHumanNodePayloadData {
+  instanceId: string
+  nodeId: string
+  instanceName: string
+  nodeName: string
+  nodeDescription?: string | null
+  nodeStatus: 'INITIALIZING' | 'READY' | 'QUEUED' | 'RUNNING' | 'DONE' | 'REJECT' | 'REWORK' | 'FAILED' | 'RETRY_FAILED'
+  canReject: boolean
+  unavailableReason?: string | null
+}
+
+export interface NeedsYouWorkgroupStalledPayloadData {
+  workgroupId: string
+  workgroupName: string
+  memberId: string
+  memberSlug: string
+  memberSubject?: string | null
+  statusSubject?: string | null
+  statusDescription?: string | null
+  lastSessionActivityAt?: string | null
+  idleActionAt?: string | null
+}
+
+export interface NeedsYouItemData {
+  key: string
+  kind: NeedsYouKind
+  sourceId: string
+  title: string
+  subtitle?: string | null
+  route: string
+  createdAt: string
+  expiresAt?: string | null
+  sessionId?: string | null
+  permission?: NeedsYouPermissionPayloadData | null
+  elicitation?: NeedsYouElicitationPayloadData | null
+  review?: NeedsYouReviewPayloadData | null
+  workflowHumanNode?: NeedsYouWorkflowHumanNodePayloadData | null
+  workgroupStalled?: NeedsYouWorkgroupStalledPayloadData | null
+}
+
+export interface NeedsYouInboxData {
+  items: NeedsYouItemData[]
+  totalCount: number
+  truncated: boolean
+  partial: boolean
+}
+
+export interface QuickJumpSearchQuery {
+  quickJumpSearch: QuickJumpResultData
+}
+
+export interface QuickJumpSearchQueryVariables {
+  query: string
+  limit?: number | null
+}
+
+export interface NeedsYouInboxQuery {
+  needsYouInbox: NeedsYouInboxData
+}
+
+export interface NeedsYouInboxQueryVariables {
+  limit?: number | null
+}
+
+// ---------- IM 双向交互闭环（contracts/im-integration.graphql） ----------
+
+export type ImPlatform = 'SLACK' | 'FEISHU' | 'QQ' | 'WECHAT' | 'WECOM';
+
+export type ImConnectionMode =
+  | 'EVENTS_API'
+  | 'SOCKET_MODE'
+  | 'WEBHOOK'
+  | 'LONG_CONNECTION'
+  | 'WEBSOCKET'
+  | 'WECOM_WS'
+  | 'ILINK_POLLING';
+
+export type ImConnectionStatus =
+  | 'DISABLED'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'DISCONNECTED'
+  | 'ERROR';
+
+export type ImChannelRouteType = 'DM' | 'GROUP' | 'CHANNEL';
+
+export type ImBindingMethod = 'LINK_CODE' | 'OAUTH' | 'QR';
+
+export type ImUserBindingStatus = 'ACTIVE' | 'REVOKED';
+
+export type WechatQrAuthStatus = 'PENDING' | 'SCANNED' | 'CONFIRMED' | 'EXPIRED' | 'FAILED';
+
+export interface ImCallbackEndpointData {
+  purpose: string;
+  url: string;
+}
+
+export interface ImAppConnectionData {
+  id: string;
+  platform: ImPlatform;
+  name: string;
+  mode: ImConnectionMode;
+  enabled: boolean;
+  publicConfig: unknown;
+  configuredCredentials: string[];
+  callbackEndpoints: ImCallbackEndpointData[];
+  status: ImConnectionStatus;
+  lastEventAt: string | null;
+  lastErrorCode: string | null;
+  healthUpdatedAt: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImBindableAppData {
+  appConnectionId: string;
+  platform: ImPlatform;
+  name: string;
+  mode: ImConnectionMode;
+  bindMethods: ImBindingMethod[];
+}
+
+export interface ImUserBindingData {
+  id: string;
+  platform: ImPlatform;
+  appConnectionId: string;
+  appName: string;
+  externalUserId: string;
+  displayName: string | null;
+  bindMethod: ImBindingMethod;
+  status: ImUserBindingStatus;
+  credentialSet: boolean;
+  boundAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface ImLinkCodePayloadData {
+  code: string;
+  expiresAt: string;
+  instruction: string;
+  platform: ImPlatform;
+  appConnectionId: string;
+}
+
+export interface WechatQrAuthPayloadData {
+  qrId: string;
+  status: WechatQrAuthStatus;
+  qrContent: string | null;
+  qrImageDataUrl: string | null;
+  expiresAt: string;
+  errorCode: string | null;
+}
+
+export interface ImOAuthStartPayloadData {
+  authorizeUrl: string;
+  expiresAt: string;
+}
+
+export interface ImConnectivityTestResultData {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  durationMs: number;
+}
+
+export interface ImChannelTestResultData {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  durationMs: number;
+}
+
+export interface BotImChannelBindingData {
+  id: string;
+  botId: string;
+  workspaceId: string;
+  appConnectionId: string;
+  platform: ImPlatform;
+  appName: string;
+  routeType: ImChannelRouteType;
+  channelId: string;
+  channelName: string | null;
+  enabled: boolean;
+  redactSensitiveContent: boolean;
+  lastMessageAt: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImCredentialInputData {
+  key: string;
+  secret: string;
+}
+
+export interface CreateImAppConnectionInputData {
+  platform: ImPlatform;
+  name: string;
+  mode: ImConnectionMode;
+  enabled?: boolean;
+  publicConfig?: unknown;
+  credentials: ImCredentialInputData[];
+}
+
+export interface UpdateImAppConnectionInputData {
+  name?: string | null;
+  mode?: ImConnectionMode | null;
+  enabled?: boolean | null;
+  publicConfig?: unknown;
+  credentials?: ImCredentialInputData[] | null;
+}
+
+export interface CreateBotImChannelBindingInputData {
+  appConnectionId: string;
+  routeType: ImChannelRouteType;
+  channelId: string;
+  channelName?: string | null;
+  enabled?: boolean;
+  redactSensitiveContent?: boolean;
+}
+
+export interface UpdateBotImChannelBindingInputData {
+  channelName?: string | null;
+  enabled?: boolean;
+  redactSensitiveContent?: boolean;
+}
+
+export interface GetImAppConnectionsQuery {
+  imAppConnections: ImAppConnectionData[];
+}
+
+export interface GetImAppConnectionQuery {
+  imAppConnection: ImAppConnectionData | null;
+}
+
+export interface GetImBindableAppsQuery {
+  imBindableApps: ImBindableAppData[];
+}
+
+export interface GetImUserBindingsQuery {
+  imUserBindings: ImUserBindingData[];
+}
+
+export interface GetBotImChannelBindingsQuery {
+  botImChannelBindings: BotImChannelBindingData[];
+}
+
+export interface GetWechatQrAuthSessionQuery {
+  wechatQrAuthSession: WechatQrAuthPayloadData;
+}
+
+export interface CreateImAppConnectionMutation {
+  createImAppConnection: ImAppConnectionData;
+}
+
+export interface UpdateImAppConnectionMutation {
+  updateImAppConnection: ImAppConnectionData;
+}
+
+export interface DeleteImAppConnectionMutation {
+  deleteImAppConnection: boolean;
+}
+
+export interface TestImAppConnectionMutation {
+  testImAppConnection: ImConnectivityTestResultData;
+}
+
+export interface GenerateImUserLinkCodeMutation {
+  generateImUserLinkCode: ImLinkCodePayloadData;
+}
+
+export interface RevokeImUserBindingMutation {
+  revokeImUserBinding: boolean;
+}
+
+export interface StartWechatQrAuthMutation {
+  startWechatQrAuth: WechatQrAuthPayloadData;
+}
+
+export interface StartImOAuthBindingMutation {
+  startImOAuthBinding: ImOAuthStartPayloadData;
+}
+
+export interface CreateBotImChannelBindingMutation {
+  createBotImChannelBinding: BotImChannelBindingData;
+}
+
+export interface UpdateBotImChannelBindingMutation {
+  updateBotImChannelBinding: BotImChannelBindingData;
+}
+
+export interface DeleteBotImChannelBindingMutation {
+  deleteBotImChannelBinding: boolean;
+}
+
+export interface TestBotImChannelBindingMutation {
+  testBotImChannelBinding: ImChannelTestResultData;
 }

@@ -6,6 +6,11 @@ export const harnessConfigTypeDefs = `#graphql
   }
 
   # 历史大写枚举（deprecated；无 Query/Mutation 再使用，供旧客户端 codegen 过渡）
+  enum HarnessProtocolMode {
+    ACP
+    PTY_CLI
+  }
+
   enum HarnessType {
     OPENCODE
     KIMI_CODE
@@ -20,7 +25,18 @@ export const harnessConfigTypeDefs = `#graphql
     displayName: String!
     source: HarnessConfigSource!
     compactCommand: String!
+    protocolMode: HarnessProtocolMode!
+    tuiAttachCommand: [String!]!
+    ptyCliCommand: [String!]!
+    hookEnvName: String
     updatedAt: String!
+  }
+
+  input HarnessRuntimeConfigInput {
+    protocolMode: HarnessProtocolMode
+    tuiAttachCommand: [String!]
+    ptyCliCommand: [String!]
+    hookEnvName: String
   }
 
   extend type Query {
@@ -30,6 +46,6 @@ export const harnessConfigTypeDefs = `#graphql
 
   extend type Mutation {
     # 按 harnessKey upsert；key 非法/不存在返回 invalid harness key
-    upsertHarnessConfig(harnessKey: String!, compactCommand: String!): HarnessConfig!
+    upsertHarnessConfig(harnessKey: String!, compactCommand: String!, runtime: HarnessRuntimeConfigInput): HarnessConfig!
   }
 `;

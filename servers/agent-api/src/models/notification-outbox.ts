@@ -15,8 +15,12 @@ const { Schema } = mongoose;
  */
 const deliverySchema = new Schema(
   {
-    channel: { type: String, enum: ['WEB_PUSH', 'WEBHOOK'], required: true },
-    /** `PushSubscription._id` 或 `WebhookEndpoint._id` */
+    channel: {
+      type: String,
+      enum: ['WEB_PUSH', 'WEBHOOK', 'SLACK', 'FEISHU', 'QQ', 'WECHAT', 'WECOM'],
+      required: true,
+    },
+    /** `PushSubscription._id` / `WebhookEndpoint._id` / IM 渠道 `ImUserBinding._id` */
     targetId: { type: Schema.Types.ObjectId, required: true },
     status: {
       type: String,

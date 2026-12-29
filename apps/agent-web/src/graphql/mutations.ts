@@ -148,6 +148,11 @@ export const CREATE_SESSION = gql`
         controllerName
         acpServerType
         status
+        protocolMode
+        terminalTakeoverActive
+        tuiAttachAvailable
+        cliAttentionActive
+        cliAttentionMessage
         externalSessionId
         cwd
         archived
@@ -323,6 +328,56 @@ export const CREATE_SESSION_PTY_TOKEN = gql`
       controllerId
       cwd
       expiresAt
+      launchMode
+      attach
+    }
+  }
+`
+
+/** 轨道 A：开始终端接管（服务端挂起原 ACP 进程后签发 TUI_ATTACH 一次性令牌） */
+export const BEGIN_SESSION_TERMINAL_TAKEOVER = gql`
+  mutation BeginSessionTerminalTakeover($sessionId: ID!) {
+    beginSessionTerminalTakeover(sessionId: $sessionId) {
+      session {
+        id
+        protocolMode
+        terminalTakeoverActive
+        tuiAttachAvailable
+        cliAttentionActive
+        cliAttentionMessage
+        status
+      }
+      ptyToken {
+        token
+        endpoint
+        ptyId
+        sessionId
+        controllerId
+        cwd
+        expiresAt
+        launchMode
+        attach
+      }
+    }
+  }
+`
+
+/** 轨道 A：结束终端接管（服务端清理 TUI 进程并恢复 Chat） */
+export const END_SESSION_TERMINAL_TAKEOVER = gql`
+  mutation EndSessionTerminalTakeover($sessionId: ID!) {
+    endSessionTerminalTakeover(sessionId: $sessionId) {
+      success
+      resumed
+      error
+      session {
+        id
+        protocolMode
+        terminalTakeoverActive
+        tuiAttachAvailable
+        cliAttentionActive
+        cliAttentionMessage
+        status
+      }
     }
   }
 `
@@ -602,6 +657,20 @@ export const CREATE_GATEWAY = gql`
       port
       status
       createdAt
+      endpoint
+    }
+  }
+`
+
+/** 为会话内「应用预览」签发绑定当前用户/租户/工作区与目标网关的短时预览令牌 */
+export const CREATE_GATEWAY_PREVIEW_TOKEN = gql`
+  mutation CreateGatewayPreviewToken($sessionId: ID, $controllerId: ID!, $gatewayName: String!) {
+    createGatewayPreviewToken(sessionId: $sessionId, controllerId: $controllerId, gatewayName: $gatewayName) {
+      token
+      previewNonce
+      basePath
+      endpoint
+      expiresAt
     }
   }
 `

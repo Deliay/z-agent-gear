@@ -24,6 +24,8 @@ export default defineConfig({
       '/api': {
         target: proxyTarget,
         changeOrigin: true,
+        // 应用预览的 HMR WebSocket / Upgrade 与 REST 共用 /api 同源代理
+        ws: true,
       },
     },
   },
@@ -33,6 +35,8 @@ export default defineConfig({
         // 裁决 7：monaco 单列独立 chunk（动态 import 隔离，首屏不加载）
         manualChunks(id: string) {
           if (id.includes('node_modules') && id.includes('monaco-editor')) return 'monaco';
+          // 裁决 C9：元素局部截图库仅按需懒加载，独立分包不进入首屏主 bundle
+          if (id.includes('node_modules') && id.includes('html-to-image')) return 'html-to-image';
           return undefined;
         },
       },

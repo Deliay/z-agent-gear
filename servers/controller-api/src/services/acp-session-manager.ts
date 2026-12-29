@@ -362,8 +362,8 @@ export class ACPSessionManager {
     opts?: {
       /** 调用方预生成 requestId（跨 Harness 会话接力回执中转用；缺省自生成） */
       requestId?: string;
-      /** 跨 Harness 会话接力交接包（`acp:start.context.handoffPack`） */
-      context?: { handoffPack?: string };
+      /** 跨 Harness 会话接力交接包与常驻 Bot 上下文（`acp:start.context`） */
+      context?: { handoffPack?: string; botContext?: string };
       /** 资源进程域 ID（仅非空字符串时下发；旧控制器忽略） */
       resourceScopeId?: string;
     },
@@ -408,8 +408,11 @@ export class ACPSessionManager {
       if (systemPrompt) {
         startPayload.systemPrompt = systemPrompt;
       }
-      if (opts?.context?.handoffPack) {
-        startPayload.context = { handoffPack: opts.context.handoffPack };
+      if (opts?.context?.handoffPack || opts?.context?.botContext) {
+        const ctx: Record<string, string> = {};
+        if (opts.context.handoffPack) ctx.handoffPack = opts.context.handoffPack;
+        if (opts.context.botContext) ctx.botContext = opts.context.botContext;
+        startPayload.context = ctx;
       }
       const resourceScopeId = nonEmptyString(opts?.resourceScopeId);
       if (resourceScopeId) {
@@ -2105,6 +2108,7 @@ export class ACPSessionManager {
     additionalDirectories?: string[],
     providersSync?: ProvidersSyncPayload,
     resourceScopeId?: string,
+    context?: { botContext?: string },
   ): Promise<{ success: boolean; error?: string }> {
     const settleStarting = this.trackStarting(sessionId);
     try {
@@ -2137,6 +2141,9 @@ export class ACPSessionManager {
       }
       if (providersSync) {
         resumePayload.providersSync = providersSync;
+      }
+      if (context?.botContext) {
+        resumePayload.context = { botContext: context.botContext };
       }
       const scopeId = nonEmptyString(resourceScopeId);
       if (scopeId) {

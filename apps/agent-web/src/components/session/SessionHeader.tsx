@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { STATUS_LABELS, getStatusDotColor } from './status-colors';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import MobileBackButton from '../MobileBackButton';
@@ -10,26 +10,30 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight } from 'lucide-react';
+import { AppWindow, GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight, Code2, MonitorPlay, FileCheck2, Focus } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
 import SessionAuthPopover from './SessionAuthPopover';
 import { AGENT_FEATURE_ORDER } from '../../constants/agentFeatures';
 import type { AgentCapabilitiesController } from '../../hooks/useAgentCapabilities';
-import type { SessionData, AuthMethodInfoData, SessionReadOnlyReason } from '../../graphql/types';
+import type { SessionData, AuthMethodInfoData, SessionReadOnlyReason, HarnessProtocolModeValue } from '../../graphql/types';
 import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
+import type { PresetId } from '../../lib/workbench-layout';
 
 interface Session {
   id: string;
   userId: string;
-  controllerId: string;
-  controllerName: string;
+  controllerId: string | null;
+  controllerName: string | null;
   /** 会话标题（契约 Session.title；缺失时回退控制器名/「会话」） */
   title?: string | null;
-  acpServerType: string;
+  acpServerType: string | null;
+  /** 运行时类型（托管会话隐藏控制器专属入口） */
+  runtimeKind?: 'ACP_CONTROLLER' | 'HOSTED_TOOL_LOOP' | null;
+  botId?: string | null;
   status: string;
   externalSessionId: string | null;
   cwd: string | null;
@@ -92,6 +96,10 @@ interface SessionHeaderProps {
   /** 分屏布局模式（chat/horizontal/vertical；偏好按会话记忆） */
   splitMode?: SplitMode;
   onSplitModeChange?: (mode: SplitMode) => void;
+  /** 当前布局预设（编码/前端调试/Review/专注对话） */
+  presetId?: PresetId | null;
+  /** 应用布局预设（保留既有标签，不丢标签） */
+  onApplyPreset?: (presetId: PresetId) => void;
   /** 实况跟随开关（仅非 chat 渲染） */
   live?: boolean;
   onLiveChange?: (live: boolean) => void;
@@ -136,23 +144,55 @@ interface SessionHeaderProps {
   reviewRecords?: { pending: number; hasAny: boolean } | null;
   /** 打开「评审记录」弹层 */
   onOpenReviewRecords?: () => void;
+  /** 当前控制器活跃端口网关数量（应用预览按钮角标；0 不展示角标） */
+  activeGatewayCount?: number;
+  /** 打开/激活分屏「应用预览」页签 */
+  onOpenAppPreview?: () => void;
+  /** Bot 对话顶栏扩展槽（BotSessionControls） */
+  botHeader?: ReactNode;
+  /** 服务端托管会话：隐藏控制器专属入口（终端/Git/分叉/交接/继续/控制器环境） */
+  hosted?: boolean;
+  /** 托管会话保留的模型信息展示（当前/默认模型名） */
+  modelLabel?: string | null;
+  /** 移动端返回按钮目标（默认 /sessions；Bot 对话传 /bots） */
+  mobileBackTo?: string;
+  /** 会话运行形态（缺省 ACP；PTY_CLI 隐藏终端/接管入口） */
+  protocolMode?: HarnessProtocolModeValue;
+  /** 轨道 A：当前是否处于终端接管中 */
+  terminalTakeoverActive?: boolean;
+  /** 轨道 A：服务端派生的是否可发起接管 */
+  tuiAttachAvailable?: boolean;
+  /** 轨道 A：接管入口不可用原因（只读/能力/配置/状态） */
+  takeoverUnavailableReason?: string | null;
+  /** 轨道 A：发起终端接管 */
+  onBeginTakeover?: () => void;
+  /** 轨道 A：接管发起中 */
+  takeoverBusy?: boolean;
+  /** 轨道 B：终端 CLI 是否需要关注 */
+  cliAttentionActive?: boolean;
+  /** 轨道 B：需要关注摘要 */
+  cliAttentionMessage?: string | null;
+  /** 轨道 B：终端 CLI 会话保留轮次快照入口（仅空态说明，不提供快照/回滚） */
+  checkpointUnsupported?: boolean;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, presetId, onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions', protocolMode = 'ACP', terminalTakeoverActive = false, tuiAttachAvailable = false, takeoverUnavailableReason, onBeginTakeover, takeoverBusy = false, cliAttentionActive = false, cliAttentionMessage, checkpointUnsupported = false }: SessionHeaderProps) {
   const isMobile = useIsMobile();
+  const isHosted = hosted || session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [titleError, setTitleError] = useState<string | null>(null);
+  const [checkpointEmptyOpen, setCheckpointEmptyOpen] = useState(false);
   const [savingTitle, setSavingTitle] = useState(false);
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
-  const showFork = Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
+  const showFork = !isHosted && Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
   // 交接入口独立于 fork 能力位：目标可用性由弹窗按 acpCapabilities 实时过滤。
-  const showHandoff = Boolean(onHandoff);
+  const showHandoff = !isHosted && Boolean(onHandoff);
   // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
   // （D9：已认证但 authMethods 非空仍可登出；「未登录 / 已认证」持久可见）
   const effectiveAuthMethods = authMethods ?? session?.authMethods ?? [];
@@ -163,8 +203,19 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     && (capabilities?.isBlocked('session.load') ?? false);
   const continueDisabled = resuming || !controllerOnline || continueBlocked;
 
-  const showSplitOptions = Boolean(onSplitModeChange && splitMode);
-  const showTerminal = Boolean(onOpenTerminal) || ptyAvailable !== undefined;
+  // 移动端（<768px）不展示多窗格拆分/预设编排入口；桌面 overflow 仍保留拆分
+  const showSplitOptions = Boolean(onSplitModeChange && splitMode) && !isMobile;
+  const isPtyCli = protocolMode === 'PTY_CLI';
+  const showTerminal = !isHosted && !isPtyCli && !terminalTakeoverActive && (Boolean(onOpenTerminal) || ptyAvailable !== undefined);
+  const showTakeover = !isHosted && !isPtyCli && !terminalTakeoverActive && Boolean(onBeginTakeover);
+  const takeoverDisabledReason = readOnly
+    ? '会话无写权限'
+    : takeoverUnavailableReason
+      ? takeoverUnavailableReason
+      : tuiAttachAvailable
+        ? null
+        : '当前会话暂不可终端接管';
+  const takeoverDisabled = Boolean(takeoverDisabledReason) || takeoverBusy;
   const terminalDisabledReason = readOnly
     ? '会话无写权限'
     : ptyAvailable === false
@@ -181,16 +232,24 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     status === 'disconnected' ||
     (allowContinueWhileReadOnly && !isPositiveStatus);
   const showContinue =
-    (continueAvailable || Boolean(resuming)) && (!readOnly || allowContinueWhileReadOnly);
-  const statusLabel = STATUS_LABELS[status] ?? status;
+    !isHosted && (continueAvailable || Boolean(resuming)) && (!readOnly || allowContinueWhileReadOnly);
+  const statusLabel = cliAttentionActive ? '需要关注' : (STATUS_LABELS[status] ?? status);
   const branchLabel = session?.worktreeBranch ?? null;
   const capabilityCount = capabilities?.hasSnapshot
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
-  const showGitChanges = Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
+  const showGitChanges = !isHosted && Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
   const showReviewRecords = Boolean(onOpenReviewRecords) && Boolean(reviewRecords?.hasAny);
   const reviewPendingCount = reviewRecords?.pending ?? 0;
   const gitChangeCount = gitChanges?.totalCount ?? 0;
+  const showAppPreview = Boolean(onOpenAppPreview);
+  const appPreviewDisabledReason = !session?.controllerId
+    ? '当前会话无可用控制器'
+    : controllerOnline === false
+      ? '控制器离线'
+      : null;
+  const appPreviewDisabled = Boolean(appPreviewDisabledReason);
+  const appPreviewBadgeCount = activeGatewayCount > 0 ? activeGatewayCount : 0;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -236,7 +295,12 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   return (
     <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {isMobile && <MobileBackButton to="/sessions" />}
+        {isMobile && <MobileBackButton to={mobileBackTo} />}
+        {botHeader && (
+          <div data-testid="session-bot-header" className="flex min-w-0 shrink items-center">
+            {botHeader}
+          </div>
+        )}
         {editingTitle ? (
           <form onSubmit={submitTitleEdit} className="flex min-w-0 flex-1 items-center gap-1.5">
             <input
@@ -282,27 +346,57 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             )}
           </h1>
         )}
+        {isHosted && modelLabel && (
+          <span
+            data-testid="session-model-badge"
+            title={`当前模型：${modelLabel}`}
+            className="inline-flex min-w-0 max-w-44 shrink items-center truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
+          >
+            <span className="min-w-0 truncate">{modelLabel}</span>
+          </span>
+        )}
         <span
           data-testid="session-status-badge"
           role="status"
           title={statusLabel}
           aria-label={statusLabel}
+          data-attention={cliAttentionActive || undefined}
           className={cn(
             'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium',
-            isPositiveStatus
-              ? 'border-success/25 bg-success/10 text-success-text'
-              : status === 'error' || status === 'ended'
-                ? 'border-border bg-muted text-muted-foreground'
-                : 'border-warning/25 bg-warning/10 text-warning-text',
+            cliAttentionActive
+              ? 'border-warning/40 bg-warning/15 text-warning-text'
+              : isPositiveStatus
+                ? 'border-success/25 bg-success/10 text-success-text'
+                : status === 'error' || status === 'ended'
+                  ? 'border-border bg-muted text-muted-foreground'
+                  : 'border-warning/25 bg-warning/10 text-warning-text',
           )}
         >
           <span
             data-testid="session-status-dot"
             aria-hidden="true"
-            className={`size-1.5 rounded-full ${getStatusDotColor(status)}`}
+            className={`size-1.5 rounded-full ${cliAttentionActive ? 'bg-warning' : getStatusDotColor(status)}`}
           />
           <span>{statusLabel}</span>
         </span>
+        {cliAttentionActive && cliAttentionMessage && (
+          <span
+            data-testid="session-cli-attention-message"
+            title={cliAttentionMessage}
+            className="min-w-0 max-w-48 shrink truncate text-xs text-warning-text"
+          >
+            {cliAttentionMessage}
+          </span>
+        )}
+        {terminalTakeoverActive && (
+          <span
+            data-testid="session-takeover-active-badge"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text"
+          >
+            <SquareTerminal className="size-3" aria-hidden="true" />
+            终端接管中
+          </span>
+        )}
         {session?.archived && (
           <span data-testid="session-archived-badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
             已归档
@@ -339,7 +433,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             onSubmit={onAuthenticate ?? (() => undefined)}
           />
         )}
-        {branchLabel && !isMobile && (
+        {branchLabel && !isMobile && !isHosted && (
           <span
             data-testid="session-branch"
             className="flex max-w-36 shrink-0 items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 font-mono text-xs text-muted-foreground"
@@ -349,7 +443,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             <span className="truncate">{branchLabel}</span>
           </span>
         )}
-        {(session?.controllerName || session?.acpServerType || session?.cwd || session?.worktreePath || session?.createdAt) && !isMobile && (
+        {!isHosted && (session?.controllerName || session?.acpServerType || session?.cwd || session?.worktreePath || session?.createdAt) && !isMobile && (
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -440,6 +534,43 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Info className="size-4" />
               能力清单
             </DropdownMenuItem>
+            {showTakeover && (
+              <DropdownMenuItem
+                data-testid="overflow-terminal-takeover"
+                onClick={() => {
+                  if (takeoverDisabled) return;
+                  onBeginTakeover?.();
+                }}
+                disabled={takeoverDisabled}
+                title={takeoverDisabledReason ?? '在终端接管（TUI）'}
+              >
+                {takeoverBusy ? <Loader2 className="size-4 animate-spin" /> : <SquareTerminal className="size-4" />}
+                {takeoverBusy ? '接管中...' : '在终端接管（TUI）'}
+              </DropdownMenuItem>
+            )}
+            {showAppPreview && (
+              <DropdownMenuItem data-testid="overflow-app-preview" disabled={appPreviewDisabled} onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}>
+                <AppWindow className="size-4" />
+                应用预览
+                {appPreviewBadgeCount > 0 && (
+                  <span
+                    className="ml-auto inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                    data-testid="overflow-app-preview-badge"
+                  >
+                    {appPreviewBadgeCount}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )}
+            {checkpointUnsupported && (
+              <DropdownMenuItem
+                data-testid="overflow-checkpoints"
+                onClick={() => setCheckpointEmptyOpen(true)}
+              >
+                <Activity className="size-4" />
+                轮次快照（不支持）
+              </DropdownMenuItem>
+            )}
             {showGitChanges && (
               <DropdownMenuItem data-testid="overflow-git-changes" onClick={onOpenGitChanges}>
                 <GitBranch className="size-4" />
@@ -511,6 +642,27 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                   <Rows2 className="size-4" />
                   上下分栏
                 </DropdownMenuItem>
+                {!isMobile && wideEnoughForHorizontal !== false && onApplyPreset && (
+                  <>
+                    <DropdownMenuSeparator />
+                    {([
+                      { id: 'coding' as const, label: '编码', icon: Code2 },
+                      { id: 'frontend' as const, label: '前端调试', icon: MonitorPlay },
+                      { id: 'review' as const, label: 'Review', icon: FileCheck2 },
+                      { id: 'focus' as const, label: '专注对话', icon: Focus },
+                    ]).map(({ id, label, icon: Icon }) => (
+                      <DropdownMenuItem
+                        key={id}
+                        data-testid={`overflow-preset-${id}`}
+                        onClick={() => onApplyPreset(id)}
+                        className={cn(presetId === id && 'bg-secondary font-medium text-secondary-foreground')}
+                      >
+                        <Icon className="size-4" />
+                        {label}
+                      </DropdownMenuItem>
+                    ))}
+                  </>
+                )}
                 {splitMode !== 'chat' && onLiveChange && (
                   <DropdownMenuItem
                     data-testid="overflow-live-toggle"
@@ -594,6 +746,37 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
       </div>
       {/* 桌面端完整工具栏（≥md 常驻） */}
       <div className="hidden shrink-0 items-center gap-1.5 md:flex" data-testid="session-header-toolbar">
+        {showTakeover && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="在终端接管（TUI）"
+            aria-describedby={takeoverDisabledReason ? 'session-takeover-reason' : undefined}
+            aria-disabled={takeoverDisabled || undefined}
+            title={takeoverDisabledReason ?? '在终端接管（TUI）'}
+            onClick={() => {
+              if (takeoverDisabled) return;
+              onBeginTakeover?.();
+            }}
+            data-testid="session-terminal-takeover"
+            className={cn(
+              'h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground',
+              takeoverDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
+            )}
+          >
+            {takeoverBusy ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <SquareTerminal className="size-3.5" aria-hidden="true" />
+            )}
+            <span>在终端接管（TUI）</span>
+          </Button>
+        )}
+        {takeoverDisabledReason && showTakeover && (
+          <span id="session-takeover-reason" className="sr-only">
+            {takeoverDisabledReason}
+          </span>
+        )}
         {showTerminal && (
           <>
             <Button
@@ -640,6 +823,43 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
           </span>
         </Button>
+        {showAppPreview && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="应用预览"
+            title={appPreviewDisabledReason ?? '应用预览'}
+            disabled={appPreviewDisabled}
+            onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}
+            data-testid="session-app-preview"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <AppWindow className="size-3.5" />
+            <span>应用预览</span>
+            {appPreviewBadgeCount > 0 && (
+              <span
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                data-testid="session-app-preview-badge"
+              >
+                {appPreviewBadgeCount}
+              </span>
+            )}
+          </Button>
+        )}
+        {checkpointUnsupported && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="轮次快照"
+            title="终端 CLI 会话不支持自动轮次快照"
+            data-testid="session-checkpoints"
+            onClick={() => setCheckpointEmptyOpen(true)}
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <Activity className="size-3.5" aria-hidden="true" />
+            <span>轮次快照</span>
+          </Button>
+        )}
         {showGitChanges && (
           <Button
             variant="ghost"
@@ -761,6 +981,35 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 <Activity className="size-3.5" />
               </Button>
             )}
+          </div>
+        )}
+        {!isMobile && onApplyPreset && wideEnoughForHorizontal !== false && (
+          <div className="flex items-center gap-1" data-testid="session-presets" aria-label="布局预设">
+            {([
+              { id: 'coding' as const, label: '编码', icon: Code2 },
+              { id: 'frontend' as const, label: '前端调试', icon: MonitorPlay },
+              { id: 'review' as const, label: 'Review', icon: FileCheck2 },
+              { id: 'focus' as const, label: '专注对话', icon: Focus },
+            ]).map(({ id, label, icon: Icon }) => (
+              <Button
+                key={id}
+                variant="ghost"
+                size="icon"
+                onClick={() => onApplyPreset(id)}
+                aria-label={`布局预设：${label}`}
+                aria-pressed={presetId === id}
+                title={label}
+                data-testid={`session-preset-${id}`}
+                className={cn(
+                  'size-7',
+                  presetId === id
+                    ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Icon className="size-3.5" />
+              </Button>
+            ))}
           </div>
         )}
         {onExport && (
@@ -892,6 +1141,38 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
           </DropdownMenuPopup>
         </DropdownMenu>
       </div>
+      {checkpointEmptyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-4"
+          role="presentation"
+          onClick={() => setCheckpointEmptyOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="轮次快照"
+            data-testid="checkpoints-empty-state"
+            className="w-full max-w-sm min-w-0 rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-lg"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">轮次快照</h3>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setCheckpointEmptyOpen(false)}
+                data-testid="checkpoints-empty-close"
+              >
+                关闭
+              </Button>
+            </div>
+            <p className="min-w-0 wrap-anywhere text-xs text-muted-foreground">
+              终端 CLI 会话不支持自动轮次快照，不提供自动快照与回滚。
+            </p>
+          </div>
+        </div>
+      )}
       <AgentCapabilityPanel
         open={capabilityOpen}
         onOpenChange={setCapabilityOpen}

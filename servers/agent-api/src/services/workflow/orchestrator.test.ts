@@ -60,6 +60,17 @@ vi.mock('./compact.js', () => ({
   runCompactPipeline: vi.fn().mockResolvedValue(true),
 }));
 
+vi.mock('../session-idle-waiter.js', () => ({
+  cancelSessionIdleWaiters: vi.fn(),
+  armSessionIdleWaiter: vi.fn(),
+}));
+
+vi.mock('./workflow-system-workspace.js', () => ({
+  runWithInstanceSystemWorkspace: vi.fn(async (_instanceId: string, fn: (pre: { exists: boolean }) => Promise<unknown>) =>
+    fn({ exists: true }),
+  ),
+}));
+
 import { logger as rootLogger } from '../../observability/logger.js';
 import { createTestLogger } from '../../observability/testing.js';
 
@@ -84,6 +95,8 @@ import { scheduleInterruptionRetry, cancelInterruptionRetry } from './interrupt-
 import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
 import { RESUME_CONTINUE_PROMPT } from './prompts.js';
 import { workflowStageBranchSuffix } from './worktree-utils.js';
+import { runWithInstanceSystemWorkspace } from './workflow-system-workspace.js';
+import { cancelSessionIdleWaiters } from '../session-idle-waiter.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -463,6 +476,7 @@ describe('WorkflowOrchestrator', () => {
       nodeId: 'n2',
       sessionId: 'sess-2',
       trigger: 'ENDED',
+      executionEpoch: 0,
     });
     expect(sessionService.resume).not.toHaveBeenCalled();
     expect(sessionService.addMessage).not.toHaveBeenCalled();
@@ -482,6 +496,7 @@ describe('WorkflowOrchestrator', () => {
       nodeId: 'n2',
       sessionId: 'sess-2',
       trigger: 'ENDED',
+      executionEpoch: 0,
     });
     expect(instance.nodes[0].status).toBe('REWORK');
   });
@@ -511,7 +526,7 @@ describe('WorkflowOrchestrator', () => {
     expect(sessionService.resume).not.toHaveBeenCalled();
     expect(instance.nodes[0].status).toBe('FAILED');
     expect(instance.nodes[0].failInfo).toMatchObject({ source: 'SESSION_START_FAILED' });
-    expect(instance.save).toHaveBeenCalled();
+    expect(WorkflowInstance.updateOne).toHaveBeenCalled();
   });
 
   it('O9b: 会话被移除但节点已转移（DONE）→ 忽略', async () => {
@@ -539,6 +554,7 @@ describe('WorkflowOrchestrator', () => {
       nodeId: 'n2',
       sessionId: 'sess-2',
       trigger: 'IDLED',
+      executionEpoch: 0,
     });
     // 是否 resume / 补发由重试管线决定（会话已 idle 时跳过 close 直接 resume）
     expect(sessionService.addMessage).not.toHaveBeenCalled();
@@ -577,9 +593,9 @@ describe('WorkflowOrchestrator', () => {
   it('N-4: 重试策略（mock transition）：re-entrant 一次后下一次尝试继续执行', async () => {
     vi.useFakeTimers();
     const transition = vi
-      .spyOn(workflowEngine, 'transition')
+      .spyOn(workflowEngine, 'transitionFenced')
       .mockRejectedValueOnce(new Error('KeyedMutex re-entrant lock detected for key: inst-1'))
-      .mockResolvedValue({} as never);
+      .mockResolvedValue({ applied: true, node: {} } as never);
     try {
       const instance = makeInstance([
         makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
@@ -601,7 +617,7 @@ describe('WorkflowOrchestrator', () => {
   it('N-4: 重试有上限（3 次）并输出结构化告警，不无退避热循环', async () => {
     vi.useFakeTimers();
     const transition = vi
-      .spyOn(workflowEngine, 'transition')
+      .spyOn(workflowEngine, 'transitionFenced')
       .mockRejectedValue(new Error('KeyedMutex re-entrant lock detected for key: inst-1'));
     testLog.reset();
     try {
@@ -652,9 +668,10 @@ describe('WorkflowOrchestrator', () => {
       onNodeRework: undefined,
       onNodeResume: undefined,
       onNodeDone: undefined,
-      onNodeRestart: async () => {
-        // 锁内 hook 同步触发兜底（re-entrant → 排入 100ms 延迟重试）
-        await workflowOrchestrator.handleSessionRemoved('sess-2');
+      onNodeRestart: async (_instance: any, node: any) => {
+        // 阶段二绑定的新会话在锁内收到 removed（re-entrant → 排入 100ms 延迟重试）
+        node.sessionId = 'sess-new';
+        await workflowOrchestrator.handleSessionRemoved('sess-new');
         // 模拟锁内网络调用/慢写：持有锁超过首轮退避窗口
         await new Promise((resolve) => setTimeout(resolve, 350));
       },
@@ -677,7 +694,7 @@ describe('WorkflowOrchestrator', () => {
       expect(instance.nodes[0].status).toBe('FAILED');
       expect(instance.nodes[0].failInfo).toMatchObject({ source: 'SESSION_START_FAILED' });
       // N-13/N-16：不只看最终状态，直接证明「等待而非误抛 + 无重排」。
-      // ① findById 2 次仅证明「恰一次成功执行」（外层 + 一次成功重试）；R1 形态同样为 2，故不承担「无重排」证明。
+      // ① findById 2 次：外层 restart 读取 + 延迟 transitionFenced 锁内读取。
       expect(vi.mocked(WorkflowInstance.findById)).toHaveBeenCalledTimes(2);
       // ② 调度次数：HEAD 恰 1 次（100ms 等待后成功）；R1 fast-fail 会重排 ≥3 次。
       expect(runOutside).toHaveBeenCalledTimes(1);
@@ -701,9 +718,9 @@ describe('WorkflowOrchestrator', () => {
   it('N-10(b): runDetached 异常时按退避重排，不一次性丢弃兜底链', async () => {
     vi.useFakeTimers();
     const transition = vi
-      .spyOn(workflowEngine, 'transition')
+      .spyOn(workflowEngine, 'transitionFenced')
       .mockRejectedValueOnce(new Error('KeyedMutex re-entrant lock detected for key: inst-1'))
-      .mockResolvedValue({} as never);
+      .mockResolvedValue({ applied: true, node: {} } as never);
     const runOutside = vi
       .spyOn(workflowEngine, 'runOutsideTransitionLock')
       .mockRejectedValueOnce(new Error('runDetached timed out waiting for key: inst-1'))
@@ -1104,6 +1121,7 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
       nodeId: 'n2',
       sessionId: 'sess-2',
       trigger: 'ENDED',
+      executionEpoch: 0,
     });
   });
 
@@ -1141,7 +1159,7 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
 
   it('O15: 受控关闭抑制中连续两次 ended → 不排期且取消已有排期', async () => {
     const instance = makeInstance([
-      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', retryPhase: 'SCHEDULED' }),
     ]);
     vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
     vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
@@ -1155,12 +1173,13 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
       instanceId: 'inst-1',
       nodeId: 'n2',
       sessionId: 'sess-2',
+      executionEpoch: 0,
     });
   });
 
   it('O16: ended 事件 reason=resource_scope_release → 双保险抑制排期', async () => {
     const instance = makeInstance([
-      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', retryPhase: 'RECONNECTING' }),
     ]);
     vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
 
@@ -1171,6 +1190,7 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
       instanceId: 'inst-1',
       nodeId: 'n2',
       sessionId: 'sess-2',
+      executionEpoch: 0,
     });
   });
 });
@@ -1269,6 +1289,13 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.close).toHaveBeenCalledWith('sess-2', 'user-1', {
       suppressFallback: true,
       reason: 'workflow_node_rework',
+      fence: {
+        mode: 'retire',
+        instanceId: 'inst-1',
+        nodeId: 'n2',
+        oldSessionId: 'sess-2',
+        expectedEpoch: 0,
+      },
     });
     expect(sessionService.resume).not.toHaveBeenCalled();
     expect(sessionService.create).toHaveBeenCalledTimes(1);
@@ -1345,6 +1372,13 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.close).toHaveBeenCalledWith('sess-2', 'user-1', {
       suppressFallback: true,
       reason: 'workflow_node_rework',
+      fence: {
+        mode: 'retire',
+        instanceId: 'inst-1',
+        nodeId: 'n2',
+        oldSessionId: 'sess-2',
+        expectedEpoch: 0,
+      },
     });
     expect(sessionService.create).toHaveBeenCalledTimes(1);
     expect(lastInputMessage()).toContain('## 返工说明');
@@ -1359,6 +1393,13 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.close).toHaveBeenCalledWith('sess-3', 'user-1', {
       suppressFallback: true,
       reason: 'workflow_node_resume',
+      fence: {
+        mode: 'retire',
+        instanceId: 'inst-1',
+        nodeId: 'n3',
+        oldSessionId: 'sess-3',
+        expectedEpoch: 0,
+      },
     });
     expect(sessionService.create).toHaveBeenCalledTimes(1);
     expect(sessionService.resume).not.toHaveBeenCalled();
@@ -1417,6 +1458,13 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.close).toHaveBeenCalledWith('sess-3', 'user-1', {
       suppressFallback: true,
       reason: 'workflow_node_resume',
+      fence: {
+        mode: 'retire',
+        instanceId: 'inst-1',
+        nodeId: 'n3',
+        oldSessionId: 'sess-3',
+        expectedEpoch: 0,
+      },
     });
     expect(sessionService.create).toHaveBeenCalledTimes(1);
   });
@@ -1443,6 +1491,13 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.close).toHaveBeenCalledWith('sess-3', 'user-1', {
       suppressFallback: true,
       reason: 'workflow_node_resume',
+      fence: {
+        mode: 'retire',
+        instanceId: 'inst-1',
+        nodeId: 'n3',
+        oldSessionId: 'sess-3',
+        expectedEpoch: 0,
+      },
     });
     expect(sessionService.create).toHaveBeenCalledTimes(1);
   });
@@ -1503,4 +1558,201 @@ describe('WorkflowOrchestrator.closeOrphanedSessions（转移失败清理孤儿�
       reason: 'workflow_transition_rolled_back',
     });
   });
+});
+
+
+describe('WorkflowOrchestrator 执行围栏、上下文与重启 hooks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
+    vi.mocked(cancelInterruptionRetry).mockResolvedValue(undefined);
+    workflowEngine.clearHooks();
+    vi.mocked(ConfiguredWorkflow.findById).mockReturnValue(leanQuery(makeConfigured()));
+    vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
+    vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
+    vi.mocked(McpServer.findOneAndUpdate).mockResolvedValue({ _id: oid('mcp-platform-1') } as never);
+  });
+
+  it('T-ORC-EF1: 旧会话迟到 ended/idled/removed（节点已换绑/解绑）→ 零排期零 fail 零待办', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-new', executionEpoch: 5 }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    const fenceSpy = vi.spyOn(workflowEngine, 'transitionFenced').mockResolvedValue({ applied: true, node: instance.nodes[0] } as never);
+    try {
+      await workflowOrchestrator.handleSessionEnded('sess-old');
+      await workflowOrchestrator.handleSessionIdled('sess-old');
+      await workflowOrchestrator.handleSessionRemoved('sess-old');
+      expect(scheduleInterruptionRetry).not.toHaveBeenCalled();
+      expect(fenceSpy).not.toHaveBeenCalled();
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+    } finally {
+      fenceSpy.mockRestore();
+    }
+  });
+
+  it('T-ORC-EF2: handleSessionRemoved 走 transitionFenced 携带 expectedEpoch/expectedSessionId；失配 applied:false 不抛不建待办', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4 }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    const fenceSpy = vi.spyOn(workflowEngine, 'transitionFenced').mockResolvedValue({ applied: false, reason: 'session_changed' } as never);
+    try {
+      await workflowOrchestrator.handleSessionRemoved('sess-2');
+      expect(fenceSpy).toHaveBeenCalledWith(
+        'inst-1',
+        'n2',
+        'fail',
+        expect.objectContaining({
+          expectedEpoch: 4,
+          expectedSessionId: 'sess-2',
+          source: 'SESSION_START_FAILED',
+        }),
+      );
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+    } finally {
+      fenceSpy.mockRestore();
+    }
+  });
+
+  it('T-ORC-EF3: 受控 ended 取消排期带正确 executionEpoch 并取消旧会话等待器（系统工作区还原内）', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4, retryPhase: 'SCHEDULED' }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+    await workflowOrchestrator.handleSessionEnded('sess-2');
+    expect(runWithInstanceSystemWorkspace).toHaveBeenCalledWith('inst-1', expect.any(Function));
+    expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-2' });
+    expect(cancelInterruptionRetry).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      nodeId: 'n2',
+      sessionId: 'sess-2',
+      executionEpoch: 4,
+    });
+  });
+
+  it('T-ORC-EF4a: 受控 ended 到达时节点非活动重试（REJECT 或 retryPhase 已清）→ 仅清理等待器、不调用 cancelInterruptionRetry 零写推进 epoch', async () => {
+    for (const nodeOverrides of [
+      { status: 'REJECT', retryPhase: 'SCHEDULED' },
+      { status: 'RUNNING', retryPhase: null },
+    ]) {
+      vi.clearAllMocks();
+      const instance = makeInstance([
+        makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4, ...(nodeOverrides as any) }),
+      ]);
+      vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+      vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+      await workflowOrchestrator.handleSessionEnded('sess-2');
+      expect(cancelSessionIdleWaiters).toHaveBeenCalledWith({ sessionId: 'sess-2' });
+      expect(cancelInterruptionRetry).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-ORC-EF4: restartNodeSession 读取 payload.retiredSessionId/newExecutionEpoch 关闭旧会话（不依赖已清 node.sessionId），失败仅 warn 仍启动新会话', async () => {
+    testLog.reset();
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'FAILED', dependsOn: [] }),
+    ]);
+    vi.mocked(sessionService.close).mockRejectedValueOnce(new Error('close failed'));
+    vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
+    vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
+
+    await workflowOrchestrator.restartNodeSession(instance, instance.nodes[0], {
+      retiredSessionId: 'sess-old',
+      newExecutionEpoch: 3,
+      agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+    });
+
+    expect(sessionService.close).toHaveBeenCalledWith(
+      'sess-old',
+      'user-1',
+      expect.objectContaining({
+        suppressFallback: true,
+        reason: 'workflow_node_restart',
+        fence: expect.objectContaining({
+          mode: 'retire',
+          oldSessionId: 'sess-old',
+          expectedEpoch: 3,
+          nodeId: 'n2',
+          instanceId: 'inst-1',
+        }),
+      }),
+    );
+    expect(testLog.records.some((r) => r.event === 'restart-old-session-close-failed')).toBe(true);
+    expect(sessionService.create).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sessionService.addMessage).mock.calls[0][3]).toEqual({ trustedWorkflowHook: true });
+    expect(instance.nodes[0].sessionId).toBe('sess-new');
+  });
+
+  it('T-ORC-EF5: retireNodeRestartSession 仅关闭旧会话不建新会话；失败仅 warn', async () => {
+    testLog.reset();
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'QUEUED', dependsOn: [] }),
+    ]);
+    vi.mocked(sessionService.close).mockRejectedValueOnce(new Error('close failed'));
+    await workflowOrchestrator.retireNodeRestartSession(instance, instance.nodes[0], {
+      retiredSessionId: 'sess-old',
+      newExecutionEpoch: 5,
+    });
+    expect(sessionService.close).toHaveBeenCalledWith(
+      'sess-old',
+      'user-1',
+      expect.objectContaining({
+        fence: expect.objectContaining({ mode: 'retire', oldSessionId: 'sess-old', expectedEpoch: 5 }),
+      }),
+    );
+    expect(sessionService.create).not.toHaveBeenCalled();
+    expect(testLog.records.some((r) => r.event === 'restart-old-session-close-failed')).toBe(true);
+  });
+
+  it('T-ORC-EF6: startNodeSession 首条 addMessage 传 trustedWorkflowHook', async () => {
+    const startInstance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'READY', dependsOn: [] }),
+    ]);
+    vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
+    vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
+    await workflowOrchestrator.startNodeSession(startInstance, startInstance.nodes[0]);
+    expect(vi.mocked(sessionService.addMessage).mock.calls[0][3]).toEqual({ trustedWorkflowHook: true });
+  });
+  it('T-ORC-EF7: 延迟重试期间 epoch 变化（手动重启已接管）→ 锁内 transitionFenced 返回 applied:false 零副作用不建待办', async () => {
+    vi.useFakeTimers();
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2', executionEpoch: 4 }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    const fenceSpy = vi
+      .spyOn(workflowEngine, 'transitionFenced')
+      .mockRejectedValueOnce(new Error('KeyedMutex re-entrant lock detected for key: inst-1'))
+      .mockResolvedValueOnce({ applied: false, reason: 'epoch_mismatch' } as never);
+    testLog.reset();
+    try {
+      await workflowOrchestrator.handleSessionRemoved('sess-2');
+      expect(fenceSpy).toHaveBeenCalledTimes(1);
+      expect(fenceSpy).toHaveBeenCalledWith(
+        'inst-1',
+        'n2',
+        'fail',
+        expect.objectContaining({ expectedEpoch: 4, expectedSessionId: 'sess-2' }),
+      );
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.waitFor(() => {
+        expect(fenceSpy).toHaveBeenCalledTimes(2);
+      });
+      // 延迟重试保留原 expectedEpoch/expectedSessionId；失配 applied:false 不重试不建待办
+      expect(fenceSpy.mock.calls[1][3]).toEqual(
+        expect.objectContaining({ expectedEpoch: 4, expectedSessionId: 'sess-2' }),
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fenceSpy).toHaveBeenCalledTimes(2);
+      expect(todoService.createWorkflowInterventionTodo).not.toHaveBeenCalled();
+      expect(instance.nodes[0].status).toBe('RUNNING');
+    } finally {
+      fenceSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
 });

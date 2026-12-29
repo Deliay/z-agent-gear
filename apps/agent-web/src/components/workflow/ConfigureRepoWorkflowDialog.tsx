@@ -1,3 +1,4 @@
+import { filterAcpCapabilities } from '@/lib/acp-capabilities';
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
@@ -76,7 +77,7 @@ export default function ConfigureRepoWorkflowDialog({
   })
   const [configureRepoWorkflow] = useMutation(CONFIGURE_REPO_WORKFLOW)
 
-  const availableAcpTypes = (capabilitiesData?.acpCapabilities ?? [])
+  const availableAcpTypes = filterAcpCapabilities(capabilitiesData?.acpCapabilities)
     .filter((c) => c.available && c.type)
     .map((c) => c.type)
 
@@ -170,7 +171,7 @@ export default function ConfigureRepoWorkflowDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl" data-testid="configure-repo-workflow-dialog">
+      <DialogContent className="flex flex-col overflow-hidden sm:max-w-2xl" data-testid="configure-repo-workflow-dialog">
         <DialogHeader>
           <DialogTitle>配置项目工作流</DialogTitle>
           {template && (

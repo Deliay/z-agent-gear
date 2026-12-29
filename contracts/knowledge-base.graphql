@@ -132,11 +132,13 @@ input KnowledgeBaseDocumentInput {
 
 # 仓库知识库来源目录：
 #   ZAG = `.zag/knowledges/`，DOCS = `docs/knowledges/`，
-#   DOCS_ROOT = `docs/` 的一层文件夹（跳过 `docs/knowledges` 容器目录）
+#   DOCS_ROOT = `docs/` 的一层文件夹（跳过 `docs/knowledges` 容器目录），
+#   ZAG_BOTS = `.zag/bots/`（项目 Bot 只读来源，含 SOUL.md 或 MEMORY.md 即识别，合成 schema，不进平台知识库 MCP）
 enum RepoKnowledgeBaseSource {
   ZAG
   DOCS
   DOCS_ROOT
+  ZAG_BOTS
 }
 
 # 候选主机骨架（纯 DB 读，不触发仓库扫描）。

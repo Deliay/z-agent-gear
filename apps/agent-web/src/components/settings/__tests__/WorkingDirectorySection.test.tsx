@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import WorkingDirectorySection from '../WorkingDirectorySection';
-import { GET_ACP_CAPABILITIES } from '../../../graphql/queries';
+import { GET_ACP_CAPABILITIES, GET_WORKING_DIRECTORIES } from '../../../graphql/queries';
 import { WORKING_DIRECTORY_ARCHIVE_IMPACT, DELETE_WORKING_DIRECTORY } from '../../../graphql/mutations';
 
 const mockUseQuery = vi.fn();
@@ -249,5 +250,73 @@ describe('工作区删除/清空连带归档确认（T-WEB4）', () => {
     expect(screen.getByText('确定要清空所有工作目录吗？此操作不可撤销。')).toBeDefined();
     await waitFor(() => expect(impactMutate).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/将同时归档其下/)).not.toBeInTheDocument();
+  });
+});
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="wd-location-probe">{`${location.pathname}${location.search}`}</div>;
+}
+
+describe('工作目录行 Issues & PRs 快捷入口', () => {
+  function mockDirectories(directories: unknown[]) {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) return { data: null, loading: false };
+      if (query === GET_WORKING_DIRECTORIES) {
+        return { data: { workingDirectories: directories }, loading: false, refetch: vi.fn() };
+      }
+      return { data: null, loading: false, refetch: vi.fn() };
+    });
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+  }
+
+  function renderWithRouter(controllerOnline = true) {
+    return render(
+      <MemoryRouter initialEntries={['/settings?controllerId=ctrl-1']}>
+        <LocationProbe />
+        <WorkingDirectorySection controllerId="ctrl-1" controllerOnline={controllerOnline} />
+      </MemoryRouter>,
+    );
+  }
+
+  const dirs = [
+    { id: 'ws-enabled', userId: 'user-1', controllerId: 'ctrl-1', name: '已启用 Git 目录', path: '/repo/a', isEnabled: true, isGitRepo: null, createdAt: '', updatedAt: '' },
+    { id: 'ws-true', userId: 'user-1', controllerId: 'ctrl-1', name: '已探测 Git 目录', path: '/repo/b', isEnabled: true, isGitRepo: true, createdAt: '', updatedAt: '' },
+    { id: 'ws-false', userId: 'user-1', controllerId: 'ctrl-1', name: '非 Git 目录', path: '/repo/c', isEnabled: true, isGitRepo: false, createdAt: '', updatedAt: '' },
+    { id: 'ws-disabled', userId: 'user-1', controllerId: 'ctrl-1', name: '禁用目录', path: '/repo/d', isEnabled: false, isGitRepo: true, createdAt: '', updatedAt: '' },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDirectories(dirs);
+  });
+
+  it('仅对已启用且 isGitRepo !== false（含 null 未探测）的目录展示入口', () => {
+    renderWithRouter();
+    expect(screen.getByTestId('working-directory-github-entry-ws-enabled')).toBeInTheDocument();
+    expect(screen.getByTestId('working-directory-github-entry-ws-true')).toBeInTheDocument();
+    expect(screen.queryByTestId('working-directory-github-entry-ws-false')).toBeNull();
+    expect(screen.queryByTestId('working-directory-github-entry-ws-disabled')).toBeNull();
+    const entries = screen.getAllByRole('button', { name: 'Issues & PRs' });
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveAttribute('title', 'Issues & PRs');
+  });
+
+  it('点击快捷入口携带 controllerId/workingDirectoryId 跳转 /github', () => {
+    renderWithRouter();
+    fireEvent.click(screen.getByTestId('working-directory-github-entry-ws-enabled'));
+    expect(screen.getByTestId('wd-location-probe')).toHaveTextContent(
+      '/github?controllerId=ctrl-1&workingDirectoryId=ws-enabled',
+    );
+  });
+
+  it('控制器离线时 App 授权仓库仍可读：快捷入口不禁用且可跳转', () => {
+    renderWithRouter(false);
+    const entry = screen.getByTestId('working-directory-github-entry-ws-true');
+    expect(entry).not.toBeDisabled();
+    fireEvent.click(entry);
+    expect(screen.getByTestId('wd-location-probe')).toHaveTextContent(
+      '/github?controllerId=ctrl-1&workingDirectoryId=ws-true',
+    );
   });
 });

@@ -4,6 +4,7 @@ import { config } from '../config/index.js';
 import { gatewayService } from './gateway.js';
 import { buildGatewayBasePath } from './gateway-endpoint.js';
 import { GATEWAY_PROMPT_RESOURCES, getGatewayPromptResource } from './gateway-prompts.js';
+import { WORKSPACE_READ_ONLY_MESSAGE } from './workspace-context.js';
 
 /**
  * 平台内置 MCP `agent-gateway-tools`（需求 #565 / 提案 §3.1）。
@@ -166,6 +167,7 @@ const GATEWAY_ERRORS = new Set([
   'Name length must be 1-50 characters',
   'Gateway name already exists',
   'Gateway not found or not active',
+  WORKSPACE_READ_ONLY_MESSAGE,
 ]);
 
 function toToolFailure(err: unknown): GatewayToolResult {

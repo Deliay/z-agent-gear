@@ -1,4 +1,5 @@
 import type { AgentModelInfoData } from '../../graphql/types';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 interface ModelSelectDialogProps {
   open: boolean;
@@ -40,24 +41,11 @@ function groupModels(models: AgentModelInfoData[]): ModelGroup[] {
 export function ModelSelectDialog({ open, models, currentModelId, loading, onSelect, onClose }: ModelSelectDialogProps) {
   if (!open) return null;
 
-  const handleOverlayClick = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) onClose();
-  };
-  const handleOverlayKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') onClose();
-  };
-
   const groups = groupModels(models);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50"
-      role="dialog"
-      tabIndex={-1}
-      onClick={handleOverlayClick}
-      onKeyDown={handleOverlayKeyDown}
-    >
-      <div className="w-96 rounded-xl bg-popover p-4 shadow-xl">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent aria-label="切换模型" className="w-full min-w-0 p-4">
         <h3 className="mb-3 text-sm font-semibold text-popover-foreground">切换模型</h3>
         <div className="mb-3 max-h-72 space-y-3 overflow-y-auto">
           {groups.map((group) => (
@@ -76,7 +64,7 @@ export function ModelSelectDialog({ open, models, currentModelId, loading, onSel
                     key={model.id}
                     type="button"
                     onClick={() => onSelect(model.id)}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                    className={`flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors md:min-h-0 ${
                       model.id === currentModelId
                         ? 'bg-primary/10 text-primary'
                         : 'text-popover-foreground hover:bg-accent'
@@ -103,7 +91,7 @@ export function ModelSelectDialog({ open, models, currentModelId, loading, onSel
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
+            className="min-h-11 rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent md:min-h-0"
           >
             取消
           </button>
@@ -111,12 +99,12 @@ export function ModelSelectDialog({ open, models, currentModelId, loading, onSel
             type="button"
             onClick={onClose}
             disabled={loading}
-            className="rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            className="min-h-11 rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50 md:min-h-0"
           >
             {loading ? '切换中...' : '确认'}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

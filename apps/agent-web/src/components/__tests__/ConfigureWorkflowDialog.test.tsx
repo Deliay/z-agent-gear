@@ -74,6 +74,7 @@ function setupQueries(
   extra: {
     workingDirectories?: unknown[];
     availableTypes?: string[];
+    capabilities?: Array<{ type: string; available: boolean; protocolMode?: string }>;
     controllers?: Array<Record<string, unknown>>;
   } = {},
 ) {
@@ -101,7 +102,7 @@ function setupQueries(
     if (doc === GET_ACP_CAPABILITIES) {
       return {
         data: {
-          acpCapabilities: (extra.availableTypes ?? ['opencode']).map((type) => ({
+          acpCapabilities: extra.capabilities ?? (extra.availableTypes ?? ['opencode']).map((type) => ({
             type,
             available: true,
             version: '1.0.0',
@@ -640,5 +641,32 @@ describe('ConfigureWorkflowDialog 优先执行模式与项目来源编辑（T-WC
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(screen.queryByText('放弃未保存的改动？')).not.toBeInTheDocument();
+  });
+});
+
+describe('ConfigureWorkflowDialog ACP-only Harness 过滤', () => {
+  const serverOptions = {
+    acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null },
+  };
+  it('acpCapabilities 同时含 ACP 与 PTY_CLI 时节点 Harness 下拉仅展示 ACP', async () => {
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+    setupQueries(serverOptions, false, {
+      capabilities: [
+        { type: 'opencode', available: true, protocolMode: 'ACP' },
+        { type: 'aider_cli', available: true, protocolMode: 'PTY_CLI' },
+      ],
+    });
+    render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} initialTemplateId="tpl-1" />);
+    const controllerTrigger = screen.getByLabelText('控制器');
+    if (!controllerTrigger.textContent?.includes('本机')) {
+      fireEvent.click(controllerTrigger);
+      const option = await screen.findByRole('option', { name: '本机' });
+      fireEvent.pointerDown(option, { pointerType: 'mouse' });
+      fireEvent.click(option);
+    }
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }));
+    fireEvent.click(screen.getByLabelText('AI执行 Harness 工具'));
+    expect(await screen.findByText('opencode')).toBeInTheDocument();
+    expect(screen.queryByText('aider_cli')).not.toBeInTheDocument();
   });
 });

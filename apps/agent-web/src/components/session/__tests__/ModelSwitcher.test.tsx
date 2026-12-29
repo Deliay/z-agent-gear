@@ -91,6 +91,34 @@ describe('ModelSwitcher', () => {
   });
 });
 
+describe('ModelSwitcher - 弹窗打开态上报', () => {
+  it('onDialogOpenChange 随打开/关闭/卸载清理上报', () => {
+    const onDialogOpenChange = vi.fn();
+    const { unmount } = render(
+      <ModelSwitcher
+        currentModelId="gpt-4"
+        availableModels={defaultModels}
+        status="idling"
+        onSetModel={vi.fn()}
+        onDialogOpenChange={onDialogOpenChange}
+      />,
+    );
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(true);
+    expect(screen.getByText('切换模型')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(true);
+    unmount();
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
 describe('ModelSwitcher - 能力门控', () => {
   it('T-W9: config.model unsupported 时禁用并显示 detail', () => {
     render(

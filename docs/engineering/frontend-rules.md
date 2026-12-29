@@ -64,6 +64,8 @@ apps/agent-web/
 - **flex 行内容器默认不收缩，窄容器必溢出**。`<pre>` 默认不换行、flex 子项默认 `min-width: auto`，把完整视图嵌入窄面板（Dialog/Sheet）前必须系统性检查 `whitespace-pre-wrap break-all` / `min-w-0 truncate` / `shrink-0` 三件套；在 **L2 Vitest Browser Mode**（真实 Chromium）中用 `scrollWidth - clientWidth <= 1`（`expectNoHorizontalOverflow`）直接断言「无横向溢出」，取代纯 UI 全栈 E2E。
 - **CSS Grid 隐式列是横向溢出的隐形炸弹**。`grid` 不显式声明 `grid-cols-1` 时，移动端单列是 `auto` 轨按 max-content 伸展，任何子内容超宽都会撑破整页；显式 `grid-cols-1`（`minmax(0,1fr)`）+ 子级 `min-w-0` + 文本 `wrap-anywhere` 三件套缺一不可，且要在 **L2 Vitest Browser Mode** 中用「超长无空格内容 + 全展开 + 窄视口」极端场景做溢出断言。
 - **Tailwind `prose` 类不是免费午餐**。未装 `@tailwindcss/typography` 时 `prose` 完全不生效，markdown 渲染的表格/链接/行内 code 必须在 components 覆写里自行约束断行与滚动；`break-words` 不缩 min-content，根治不可断长词要用 `break-all`。
+- **动态可用区高度契约**：全屏容器、全屏状态页、导航容器、弹窗/抽屉/底部弹层与手写浮层必须消费 `--app-viewport-height` 与有效视口帧（`app-viewport-frame` / `app-overlay-frame`：`top: var(--app-viewport-offset-top, 0px)` + `height: var(--app-viewport-height)`）；业务代码、组件、测试夹具与内联 style 禁止 `h-screen` / `min-h-screen` / `max-h-screen` 与任意静态 `<n>vh`（唯一白名单为 `src/index.css` 中 `@supports` 之前的单条 `--app-viewport-height: 100vh;` 回退声明，由 L1 静态守卫强制）。内层比例滚动区/预览区用 `calc(var(--app-viewport-height) * ratio)`（必要时叠加 `min()/max()` 固定像素上限），固定像素局部小块（如 `max-h-40`/`max-h-64`）与横向 `vw` 豁免。
+- **浮层与软键盘/安全区**：`DialogContent` / `SheetContent` 等基础原语统一拥有有效视口帧定位、动态最大高度上限、内部滚动与安全边距，业务弹窗只声明业务宽度，不得覆盖静态最大高度；移动端底部导航与输入区/浮层页脚消费 `env(safe-area-inset-bottom)`，底部导航使用最小高度 + 安全区 padding 以保证触控高度 ≥ `44px`；`ViewportHeightSync` 是唯一 `visualViewport` 消费者，软键盘覆盖时同批写入高度与 `offsetTop`；`app-shell-scroll-locked` 仅在主外壳挂载期间生效，认证/登录/改密/回调页不锁定。
 
 ## 数据刷新与表单输入
 

@@ -10,11 +10,18 @@ export const notificationTypeDefs = `#graphql
     SESSION_FAILED
     SESSION_DISCONNECTED
     SESSION_REVIEW_REQUESTED
+    AUTOMATION_FAILED
+    CLI_ATTENTION_REQUEST
   }
 
   enum NotificationChannelKind {
     WEB_PUSH
     WEBHOOK
+    SLACK
+    FEISHU
+    QQ
+    WECHAT
+    WECOM
   }
 
   enum WebhookScope {

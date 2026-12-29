@@ -91,6 +91,34 @@ describe('ModeSwitcher', () => {
   });
 });
 
+describe('ModeSwitcher - 弹窗打开态上报', () => {
+  it('onDialogOpenChange 随打开/关闭/卸载清理上报', () => {
+    const onDialogOpenChange = vi.fn();
+    const { unmount } = render(
+      <ModeSwitcher
+        currentModeId="code"
+        modes={defaultModes}
+        status="idling"
+        onSetMode={vi.fn()}
+        onDialogOpenChange={onDialogOpenChange}
+      />,
+    );
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(true);
+    expect(screen.getByText('切换模式')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(false);
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(true);
+    unmount();
+    expect(onDialogOpenChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
 describe('ModeSwitcher - 能力门控', () => {
   it('T-W10: config.mode unsupported 时禁用并显示 detail', () => {
     render(

@@ -34,6 +34,12 @@ function islandElement(): HTMLElement {
   return element;
 }
 
+async function expandInput() {
+  const textarea = page.getByRole('textbox');
+  await expect.element(textarea).toBeVisible();
+  await textarea.click();
+}
+
 afterEach(() => {
   Reflect.deleteProperty(window, 'SpeechRecognition');
 });
@@ -44,9 +50,10 @@ describe('T-DICT15 InputBox 语音入口（browser）', () => {
     installSpeechRecognition();
   });
 
-  it('窄视口下麦克风与录音状态条可见且不横向溢出，字号不低于 12px', async () => {
+  it('窄视口下展开后麦克风与录音状态条可见且不横向溢出，字号不低于 12px', async () => {
     await setViewport('MOBILE_NARROW');
     await renderWithProviders(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+    await expandInput();
 
     const mic = page.getByTestId('dictation-start');
     await expect.element(mic).toBeVisible();
@@ -63,9 +70,10 @@ describe('T-DICT15 InputBox 语音入口（browser）', () => {
     expect(fontSize).toBeGreaterThanOrEqual(12);
   });
 
-  it('桌面视口麦克风与既有操作并排展示且无溢出', async () => {
+  it('桌面视口展开后麦克风与既有操作并排展示且无溢出', async () => {
     await setViewport('DESKTOP');
     await renderWithProviders(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+    await expandInput();
 
     await expect.element(page.getByTestId('dictation-start')).toBeVisible();
     await expect.element(page.getByTestId('input-send')).toBeVisible();

@@ -738,6 +738,15 @@ export function mapConfiguredNodes(nodes: readonly Doc[] | undefined | null): In
     dependsOn: ((node.dependsOn as string[] | undefined) ?? []).map(String),
     requiresWorktree: Boolean(node.requiresWorktree),
     linkUpstreamPullRequest: Boolean(node.linkUpstreamPullRequest),
+    // 会话行为（仅 AI 节点有值；自动化 WORKFLOW 目标必须透传，D2）
+    reworkSessionBehavior:
+      (node.reworkSessionBehavior as InstantiateNodeInput['reworkSessionBehavior']) ?? null,
+    reworkCompactOriginalContext:
+      (node.reworkCompactOriginalContext as boolean | undefined) ?? null,
+    resumeSessionBehavior:
+      (node.resumeSessionBehavior as InstantiateNodeInput['resumeSessionBehavior']) ?? null,
+    resumeCompactOriginalContext:
+      (node.resumeCompactOriginalContext as boolean | undefined) ?? null,
     agentConfig: (node.agentConfig as InstantiateNodeInput['agentConfig']) ?? null,
     sortOrder: (node.sortOrder as number | null | undefined) ?? null,
   }));

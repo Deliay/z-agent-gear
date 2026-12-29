@@ -23,8 +23,11 @@ function harnessWorkload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkl
     workloadKind: 'HARNESS',
     harnessKey: 'opencode',
     displayName: 'OpenCode',
+    protocolMode: 'ACP',
     acpCommand: 'opencode',
     acpArgs: ['acp'],
+    ptyCliCommand: [],
+    hookEnvName: null,
     probeCommand: 'opencode -v',
     visibility: 'PUBLIC',
     visibleTenantIds: [],
@@ -50,7 +53,7 @@ describe('WorkloadFormDialog（browser）', () => {
     )
 
     await page.getByRole('radio', { name: 'Harness' }).click()
-    await expect.element(page.getByText('Harness 配置')).toBeVisible()
+    await expect.element(page.getByText('Harness 配置', { exact: true })).toBeVisible()
     expect(isSaveDisabled()).toBe(true)
 
     await page.getByLabelText('名称', { exact: true }).fill('My Agent')
@@ -80,6 +83,14 @@ describe('WorkloadFormDialog（browser）', () => {
     )
 
     await expect.element(page.getByText('内置 Harness 的标识与 ACP 命令不可修改。')).toBeVisible()
+    await expect
+      .element(page.getByText('内置 Harness 的运行形态固定为结构化会话（ACP），不可修改。'))
+      .toBeVisible()
+    const acpRadio = page.getByRole('radio', { name: '结构化会话（ACP）' })
+    const ptyRadio = page.getByRole('radio', { name: '终端 CLI（PTY_CLI）' })
+    expect((acpRadio.element() as HTMLInputElement).disabled).toBe(true)
+    expect((acpRadio.element() as HTMLInputElement).checked).toBe(true)
+    expect((ptyRadio.element() as HTMLInputElement).disabled).toBe(true)
     expect(isSaveDisabled()).toBe(false)
 
     await page.getByLabelText('显示名称', { exact: true }).fill('OpenCode Builtin')
@@ -133,6 +144,62 @@ describe('WorkloadFormDialog（browser）', () => {
     await expect.element(page.getByText('可见租户')).toBeVisible()
     expectNoHorizontalOverflow()
     const dialog = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expectNoHorizontalOverflow(dialog)
+  })
+
+  it('T-WL-FORM-B4 自定义 Harness 切换 PTY_CLI：动态字段、长路径/错误文本折行、提交 payload 且窄视口无溢出', async () => {
+    await setViewport('MOBILE_NARROW')
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    await renderWithProviders(
+      <WorkloadFormDialog
+        open
+        onOpenChange={vi.fn()}
+        onSave={onSave}
+        initialData={harnessWorkload({
+          id: 'w-custom',
+          isPreset: false,
+          harnessKey: 'fake_cli',
+          name: 'Fake CLI Workload',
+          displayName: 'Fake CLI',
+          protocolMode: 'PTY_CLI',
+          acpCommand: '',
+          acpArgs: [],
+          ptyCliCommand: ['fake-cli'],
+          hookEnvName: 'bad-name',
+        })}
+      />,
+    )
+
+    await expect.element(page.getByLabelText('终端 CLI 启动命令 第 1 项')).toBeVisible()
+    await expect
+      .element(page.getByText('终端 CLI 形态下结构化启动命令不参与启动，可留空。'))
+      .toBeVisible()
+    await expect.element(page.getByText(/Hook 环境变量名需以大写字母开头/)).toBeVisible()
+    expect(isSaveDisabled()).toBe(true)
+
+    const longArg = `--path=/${'a'.repeat(180)}`
+    await page.getByLabelText('终端 CLI 启动命令 第 1 项').fill(`${LONG_UNBROKEN}${'b'.repeat(80)}`)
+    await page.getByRole('button', { name: '添加命令行' }).click()
+    await page.getByLabelText('终端 CLI 启动命令 第 2 项').fill(longArg)
+    await expect.element(page.getByText(/终端 CLI 启动命令格式无效/)).toBeVisible()
+    const dialog = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expectNoHorizontalOverflow(dialog)
+    expectNoHorizontalOverflow()
+
+    await page.getByLabelText('终端 CLI 启动命令 第 1 项').fill(LONG_UNBROKEN)
+    await page.getByLabelText('终端 CLI 启动命令 第 2 项').fill('--cwd={{cwd}}')
+    await page.getByLabelText('Hook 环境变量名').fill('CLI_HOOK')
+    await expect.poll(isSaveDisabled).toBe(false)
+
+    await saveButton().click()
+    await expect.poll(() => onSave.mock.calls.length).toBe(1)
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      protocolMode: 'PTY_CLI',
+      ptyCliCommand: [LONG_UNBROKEN, '--cwd={{cwd}}'],
+      hookEnvName: 'CLI_HOOK',
+      acpCommand: '',
+    })
+    expectNoHorizontalOverflow()
     expectNoHorizontalOverflow(dialog)
   })
 })

@@ -138,6 +138,9 @@ test.describe('ACP v1 基线修复 E2E（E2E-ACPB1~3）', () => {
     });
     await openSessionPage(page, sessionId);
 
+    // 默认折叠：先聚焦/点击输入框展开完整编辑区，再操作配置项
+    await page.locator('textarea').click();
+    await expect(page.getByTestId('input-box')).toHaveAttribute('data-presentation', 'expanded');
     const toggle = page.getByRole('switch').first();
     await expect(toggle).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
