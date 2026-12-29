@@ -190,6 +190,31 @@ describe('ResourceScopeService 归属与继承（T-WFRS2）', () => {
     expect(await ResourceScope.countDocuments({})).toBe(0);
   });
 
+  it('ISSUE_TRIGGER 顶层根可创建 SUB_WORKER OWNED 根', async () => {
+    const controller = await createController();
+    const rootId = oid().toString();
+    const result = await resourceScopeService.resolveRootForCreation({
+      origin: 'ISSUE_TRIGGER',
+      userId,
+      rootKind: 'WORKFLOW',
+      rootId,
+      rootName: 'issue-trigger',
+      controllerId: controller._id.toString(),
+      isolationMode: 'SUB_WORKER',
+    });
+    expect(result.isolationMode).toBe('SUB_WORKER');
+    expect(result.resourceScopeRelation).toBe('OWNED');
+    expect(result.resourceScopeId).toBeTruthy();
+    const scope = await ResourceScope.findById(result.resourceScopeId).lean();
+    expect(scope).toMatchObject({
+      rootKind: 'WORKFLOW',
+      rootId: expect.anything(),
+      status: 'NONE',
+      controllerId: controller._id,
+      isolationMode: 'SUB_WORKER',
+    });
+  });
+
   it('SESSION 继承同 scopeId 且忽略 isolationMode；跨控制器显式拒绝', async () => {
     const controllerA = await createController();
     const controllerB = await createController();

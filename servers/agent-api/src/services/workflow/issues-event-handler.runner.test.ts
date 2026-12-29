@@ -310,6 +310,24 @@ describe('IssuesTriggerRunner PENDING_INSTANTIATE', () => {
     );
   });
 
+  it('GitHub Issue 触发走 ISSUE_TRIGGER 来源，不以显式模式覆盖已配置工作流偏好', async () => {
+    h.triggerFindById.mockReturnValue(lean(triggerDoc({ status: 'PENDING_INSTANTIATE', workspaceId: WORKSPACE_ID })));
+    h.instantiate.mockResolvedValue({
+      _id: INSTANCE_ID,
+      nodes: [{ nodeId: 'human', type: 'HUMAN', status: 'INITIALIZING', dependsOn: [] }],
+    });
+
+    await runner.advance(TRIGGER_ID);
+
+    const arg = vi.mocked(h.instantiate).mock.calls[0][1] as Record<string, unknown>;
+    expect(arg).toMatchObject({
+      source: 'CONFIGURED',
+      configuredWorkflowId: '507f1f77bcf86cd799439026',
+      creationOrigin: 'ISSUE_TRIGGER',
+    });
+    expect(arg).not.toHaveProperty('isolationMode');
+  });
+
   it('工作流无 HUMAN → COMPLETED 留痕且不阻塞', async () => {
     h.triggerFindById.mockReturnValue(lean(triggerDoc({ status: 'PENDING_INSTANTIATE', workspaceId: WORKSPACE_ID })));
     h.instantiate.mockResolvedValue({
