@@ -114,10 +114,11 @@ flowchart TB
 |---|---|---|
 | `AcpSessionBridge`（agent-gear） | 接收 `acp:message` 输入；维护输入 FIFO 队列与唯一派发所有权；执行 checkpoint 捕获与 `adapter.prompt`；响应 ACP v1/v2 状态边沿 | 所有权同步获取（先于任何 `await`）；派发令牌防旧周期释放新周期；v1 同步返回 / v2 状态驱动两种完成模式；v2 RPC 正常返回但无状态跃迁的短窗口兜底；stop/suspend/关闭清理 |
 | `WorkflowOrchestrator`（agent-api） | 节点返工/复工 hook；会话事件（`idled`/`ended`/`removed`/状态通道）分发；压缩流程与中断重试的衔接 | 压缩路径登记流程而非盲发双消息；`handleSessionIdled` 先经压缩流程裁决压缩轮次空闲；`ended`/`removed`/受控关闭清理流程；异步后续动作在实例系统工作区上下文与节点会话闸门内执行 |
-| `CompactCoordinator`（agent-api 新增内部能力） | 按 `sessionId` 管理压缩流程实例：保存待发后续提示词与节点上下文；压缩完成/兜底下发；压缩后活性观察；超时触发既有中断自动重试 | 进程内单活流程（同会话新流程取代旧流程）；一次性兜底定时器 + 一次性观察定时器 + 流程 TTL 清理；会话状态/活动观测取消观察；流程令牌防过期回调 |
+| `CompactCoordinator`（agent-api 新增内部能力） | 按 `sessionId` 管理压缩流程实例：保存待发后续提示词与节点上下文；压缩完成/兜底下发；压缩后活性观察；超时触发既有中断自动重试 | 进程内单活流程（同会话新流程取代旧流程）；一次性兜底定时器（`running`/未就绪时延后重检、不提前下发）+ 一次性观察定时器（从后续提示词实际下发时刻起算完整窗口）+ 流程 TTL 清理；实时活动观测由 `session:status` 的 `running`/`requires_action` 承担，assistant 新输出仅在观察超时触发重试前做一次只读 `AcpMessage` 补证查询；流程令牌防过期回调 |
 | `InterruptRetryService`（既有） | 接收活性观察超时触发的 `scheduleInterruptionRetry({ trigger: 'IDLED' })`，沿用执行代次围栏、并发槽位与 10 次重试预算 | 不新增第二套重试计数/状态；调用前校验节点仍活跃且会话绑定未变；作废/跳过按既有 CAS 语义处理 |
 | `SessionService`（既有） | 发送压缩指令与后续提示词、会话恢复/关闭、受控关闭与命令围栏；提供会话原始状态查询 | 后台定时器回调需在目标实例系统工作区上下文执行；凭既有 `admitSessionCommand` 与实例/节点绑定校验拒绝已退场会话 |
-| `SessionLifecycleSubscriber` / 会话事件链路（既有） | 将 `session:status` 的 `idling(promptCompleted)`、`running`、`ended`、`removed` 分发给编排器与观察逻辑 | 复用既有边沿语义；新增活动观测仅消费既有状态事件与主会话输出活动信号，不新增 Redis 频道 |
+| `SessionLifecycleSubscriber` / 会话事件链路（既有） | 将 `session:status` 的 `idling(promptCompleted)`、`running`、`ended`、`removed` 分发给编排器与观察逻辑 | 复用既有边沿语义与现有订阅频道；**不新增 `session:message` 订阅**（无人值守工作流无 SSE 连接、IM 投影器仅服务 IM Bot）；主会话 assistant 输出由观察超时触发重试前的一次只读 `AcpMessage` 补证查询确认（利用既有 `{sessionId, createdAt}` 索引，过滤 `direction=output`、`subagentId=null`、排除 `notice`/`compaction`） |
+| `AcpMessage`（既有只读模型） | 活性观察超时触发重试前补证「后续提示词下发后是否已产生主会话 assistant 输出」 | 仅在观察窗口超时触发重试前查询一次，`limit 1` 只读投影 `_id`；不新增索引/字段/写入；排除 `input`、子会话 `subagentId!=null` 与系统 `notice`/`compaction` |
 
 ### 2.4 并发与串行化边界
 
@@ -164,11 +165,11 @@ flowchart LR
 | `acp_v2_prompt_completed_without_state_transition` | ACP v2 `session/prompt` RPC 成功返回，宽限窗口内未观察到任何状态跃迁 | bridge 释放派发所有权并继续 drain 队列；记录 `sessionId`、`dispatchId`、宽限毫秒数 |
 | `compact-flow-registered` | 返工/复工开启自动压缩，压缩流程登记且压缩指令发送在途 | 保存待发后续提示词与实例/节点上下文 |
 | `compact-followup-dispatched` | 压缩回合 `idling` 触发或短超时兜底触发后续提示词下发成功 | 转入活性观察阶段并启动一次性观察定时器 |
-| `compact-idle-fallback` | 压缩指令发出后超过短兜底窗口仍未收到压缩轮次 `idling` | 读取会话当前状态：`running` 时提前排队下发后续提示词（由 bridge 串行等待）；`idling` 时视为压缩已完成/无状态并下发；`connecting` 等未就绪状态延后重试兜底；`ended`/缺失清理流程 |
-| `compact-followup-send-failed` | 后续提示词 `addMessage` 失败（会话结束/围栏拒绝/异常） | 告警并清理流程；节点仍活跃且会话绑定时 best-effort 触发 `scheduleInterruptionRetry({ trigger: 'IDLED' })`，否则交由既有 `ended`/人工流程处理 |
-| `compact-activity-observed` | 后续提示词下发后会话进入 `running`/`requires_action` 或产生新的主会话 assistant 输出 | 取消观察定时器并移除流程（正常进入后续轮次） |
-| `compact-watchdog-timeout` | 活性观察超时：流程仍在、会话仍 `idling` 且节点仍活跃 | `warn` 告警并触发 `scheduleInterruptionRetry({ trigger: 'IDLED' })`，沿用既有重试预算/代次围栏，清理流程 |
-| `compact-flow-superseded` / `compact-flow-cancelled` / `compact-flow-expired` | 同会话新流程登记、会话结束/移除/受控关闭、流程 TTL 到期 | 取消定时器并清理流程；不再补发提示词或触发活性重试 |
+| `compact-idle-fallback` | 压缩指令发出后超过短兜底窗口仍未收到压缩轮次 `idling` | 读取会话当前状态：`running` 时**不提前下发后续提示词**，保持等待压缩结束并延后重检兜底；`idling` 时视为压缩已完成/无状态并下发后续提示词；`creating`/`connecting`/`disconnected` 等未就绪状态延后重检；`ended` 但该会话 `resume` 仍在途（尚未被 `session:status connecting` 替换）按未就绪延后重检；仅 `ended` 且无 resume 在途、或会话缺失时清理流程 |
+| `compact-followup-send-failed` | 后续提示词 `addMessage` 失败（会话结束/围栏拒绝/异常） | 告警并清理流程；在 `NodeSessionGate` 内复核节点活跃/绑定并捕获当前 `executionEpoch`，**释放闸门后**再 best-effort 触发 `scheduleInterruptionRetry({ trigger: 'IDLED', executionEpoch })`，否则交由既有 `ended`/人工流程处理 |
+| `compact-activity-observed` | 后续提示词下发后会话进入 `running`/`requires_action`（实时状态事件），或观察超时触发重试前的一次只读 `AcpMessage` 补证查询发现主会话 assistant 新输出 | 取消观察定时器并移除流程（正常进入后续轮次） |
+| `compact-watchdog-timeout` | 活性观察超时：流程仍在、会话仍 `idling`、未发现活动且节点仍活跃 | 先在 `NodeSessionGate` 内复核最新节点状态/会话绑定并捕获当前 `executionEpoch`，**释放闸门后**记录 `warn` 告警并触发 `scheduleInterruptionRetry({ trigger: 'IDLED', executionEpoch })`，沿用既有重试预算/代次围栏，清理流程 |
+| `compact-flow-superseded` / `compact-flow-cancelled` / `compact-flow-expired` | 同会话新流程登记、会话移除/受控关闭、节点终态/删除、流程 TTL 到期；会话 `ended`（非 `resume` 在途） | 取消定时器并清理流程；不再补发提示词或触发活性重试（`ended` 处于 `resume` 在途窗口时延后兜底重检，不直接清理） |
 
 - 内部触发 `scheduleInterruptionRetry` 的作废/跳过/用尽完全沿用既有结果分类（`scheduled` / `skipped` / `exhausted` / `abandoned`），不产生新的用户可见错误码或直接弹错。
 - 失败不静默：`compact-followup-send-failed`、`compact-watchdog-timeout` 使用 `warn`/`error` 级别；正常的兜底/取消使用 `info`/`debug`。
@@ -205,11 +206,11 @@ flowchart LR
 | `command` | string | 解析得到的压缩指令文本（日志脱敏可不记录正文或仅记录长度/配置 key） |
 | `followUp` | `{ direction: 'input'; type: 'text'; content: string; metadata?: ... }` | 待下发后续提示词（返工指引或继续提示词），不落库 |
 | `phase` | `'AWAITING_COMPACT_IDLE' \| 'AWAITING_FOLLOWUP_ACTIVITY'` | 压缩等待阶段 / 已下发后续提示词的活性观察阶段 |
-| `compactIdleObserved` | boolean | 是否已确认压缩轮次结束（收到压缩轮次 `idling` 或兜底判定压缩已完成/无状态） |
+| `compactIdleObserved` | boolean | 是否已确认压缩轮次结束（收到压缩轮次 `idling` 或兜底读到 `idling` 判定压缩已完成/无状态）；仅在进入 `AWAITING_FOLLOWUP_ACTIVITY` 时置 `true`，此后不再存在 `false` 的观察阶段 |
 | `followUpDispatched` | boolean | 后续提示词是否已成功调用 `addMessage`（防重发） |
-| `activityObserved` | boolean | 后续提示词下发后是否观察到会话开始工作（运行态/新输出） |
-| `compactIdleFallbackTimer` | timer | 压缩等待短兜底（默认 5s；`connecting` 等未就绪状态可延后重试，受流程 TTL 约束） |
-| `activityWatchdogTimer` | timer | 压缩后活性观察（一次性短周期，默认 20s，可重排延后于仍在运行的压缩/FOLLOWUP 阶段，受流程 TTL 约束） |
+| `activityObserved` | boolean | 后续提示词下发后是否观察到会话开始工作（实时 `running`/`requires_action` 状态事件，或超时触发重试前 `AcpMessage` 补证发现主会话 assistant 输出） |
+| `compactIdleFallbackTimer` | timer | 压缩等待短兜底（默认 5s；`running`/`connecting`/resume 在途的 `ended` 等未就绪状态延后重检，受流程 TTL 约束；**不提前下发后续提示词**） |
+| `activityWatchdogTimer` | timer | 压缩后活性观察（一次性短周期，默认 20s；**从后续提示词实际下发成功时刻起算完整窗口**；观察超时看到会话仍 `running` 时按已观察到活动处理，不重排） |
 | `flowTtlTimer` | timer | 流程安全清理上限（默认 5 分钟，防止异常情况下定时器/条目泄漏） |
 | `createdAt` / `followUpDispatchedAt` | Date | 观测与日志耗时字段 |
 
@@ -229,7 +230,7 @@ flowchart LR
 
 1. **单派发所有权**：同一 bridge 任意时刻至多存在一个 `PromptDispatchToken`；所有权必须在 `captureCheckpoint` 等任何 `await` 之前同步取得，`tryStartDispatch` 的条件检查与置位不可被异步操作打断。
 2. **单活压缩流程**：同一 `sessionId` 至多存在一个活跃 `CompactFlow`；新流程登记时取消旧流程（`compact-flow-superseded`），旧流程定时器与迟到回调一律失效。
-3. **后续提示词至多成功下发一次**：`followUpDispatched` 与流程令牌共同保证压缩 `idling` 与兜底定时器竞争时不会重复 `addMessage`；兜底提前下发后，压缩轮次的迟到 `idling` 只标记 `compactIdleObserved`，不再二次下发。
+3. **后续提示词至多成功下发一次**：`followUpDispatched` 与流程令牌共同保证压缩 `idling` 与兜底定时器竞争时不会重复 `addMessage`；`running` 状态不触发提前下发，压缩期间后续提示词不会提前进入会话消息流或控制器队列，确保压缩期间再次打回/人工接管可作废旧流程且不留下重复提示词。
 4. **抑制作用域精确**：仅压缩轮次产生的 `idling` 被流程消费用于推进压缩（不进入停滞重试）；后续提示词轮次的 `idling` 不被抑制，交由既有空闲停滞检测处理。
 5. **流程清理完备**：流程结束时必须清除全部定时器、移除 Map 条目；会话 `ended`/`removed`/受控关闭/流程 TTL 到期均清理，避免泄漏与幽灵提示词。
 6. **无隐藏权威源**：流程状态不作为节点状态权威；节点/实例状态始终以 MongoDB 文档为准，压缩流程只保存调度所需的临时上下文。
@@ -246,9 +247,9 @@ flowchart LR
 #### 5.1.1 单消费者派发规则
 
 - `sendInput` 不再直接调用 `processPrompt`，一律将输入追加到 `inputQueue` 后触发 `tryStartDispatch()`。
-- `tryStartDispatch()` 仅在所有前置条件同时满足时同步取得所有权并启动派发：未停止、adapter/session 已就绪、`lastRunState === 'idle'`、无活跃 `PromptDispatchToken`、无在途配置应用（`configApplyInFlight === 0`）、队列非空。
+- `tryStartDispatch()` 仅在所有前置条件同时满足时同步取得所有权并启动派发：未停止、adapter/session 已就绪、`lastRunState === 'idle'`、无活跃 `PromptDispatchToken`、队列非空，且满足配置应用门条件（`configApplyInFlight === 0` 或当前配置应用周期已超时放行，见下）。
 - 取得所有权（创建令牌、出队、置位）之后才进入 `processPrompt` 的异步流程；`captureCheckpoint` 捕获失败/超时保持既有 best-effort 降级，不阻塞派发。这样 `/compact` 在 checkpoint 让出事件循环的窗口内，后续提示词看到的是已有所有权 → 入队等待，不再并发进入 `adapter.prompt`。
-- 配置应用前置门（`setMode`/`setModel` 在途）沿用既有门控语义，配置链收敛或门超时后统一经 `tryStartDispatch()` 放行，不再有独立路径绕过所有权。
+- **配置应用门超时契约（#762 零回归）**：`setMode`/`setModel` 在途时仍先入队并等待配置链收敛；配置门 5s 定时器到期时设置当前配置应用周期的超时放行标记（`configGateExpired=true`）并告警，调用 `tryStartDispatch({ ignoreConfigGate: true })`。该豁免**仅跳过 `configApplyInFlight === 0` 检查**，仍强制执行「未停止、adapter/session 就绪、`lastRunState === 'idle'`、无活跃 `PromptDispatchToken`」的单派发所有权约束；该周期内后续派发（当前轮次结束后的下一条）同样沿用已过期放行标记，不会因卡住的配置请求永久阻塞输入（保持 #762「超时只告警，永远不阻塞用户输入」）。配置链收敛或 `configApplyInFlight` 归零后清除放行标记并恢复正常门控。不存在绕过所有权的独立 `drain` 路径。
 
 #### 5.1.2 派发完成与状态边沿
 
@@ -292,12 +293,12 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> AWAITING_COMPACT_IDLE: 返工/复工开启自动压缩<br/>登记 CompactFlow（保存后续提示词）→ 发送压缩指令
-    AWAITING_COMPACT_IDLE --> AWAITING_FOLLOWUP_ACTIVITY: 收到压缩轮次 idling<br/>或短兜底超时判定压缩已完成/无状态<br/>下发后续提示词（至多一次）并启动活性观察
-    AWAITING_COMPACT_IDLE --> AWAITING_FOLLOWUP_ACTIVITY: 短兜底读取会话仍为 running<br/>提前排队下发后续提示词（bridge 串行）<br/>compactIdleObserved=false 继续等待压缩 idle
-    AWAITING_FOLLOWUP_ACTIVITY --> [*]: 观察到工作迹象（running/requires_action/新输出）<br/>取消观察，流程正常完成
+    AWAITING_COMPACT_IDLE --> AWAITING_COMPACT_IDLE: 5s 兜底读到 running / 未就绪 / resume 在途 ended<br/>延后重检（不提前下发后续提示词，受 TTL 约束）
+    AWAITING_COMPACT_IDLE --> AWAITING_FOLLOWUP_ACTIVITY: 收到压缩轮次 idling<br/>或兜底读到 idling 判定压缩已完成/无状态<br/>NodeSessionGate 复核后下发后续提示词（至多一次）<br/>从下发成功时刻启动完整 20s 活性观察
+    AWAITING_FOLLOWUP_ACTIVITY --> [*]: 观察到工作迹象（实时 running/requires_action，<br/>或超时触发重试前 AcpMessage 补证发现主会话 assistant 输出）<br/>取消观察，流程正常完成
     AWAITING_FOLLOWUP_ACTIVITY --> [*]: 后续轮次 idling 但节点未推进<br/>清除流程，交回既有空闲停滞检测/自动重试
-    AWAITING_FOLLOWUP_ACTIVITY --> [*]: 活性观察超时且会话仍空闲、节点活跃<br/>告警 + scheduleInterruptionRetry(IDLED)，清理流程
-    AWAITING_COMPACT_IDLE --> [*]: 会话 ended / removed / 受控关闭 / 被新流程取代 / TTL 到期
+    AWAITING_FOLLOWUP_ACTIVITY --> [*]: 活性观察超时且无活动、会话仍空闲、节点活跃<br/>释放闸门后告警 + scheduleInterruptionRetry(IDLED)，清理流程
+    AWAITING_COMPACT_IDLE --> [*]: 会话 ended / removed / 受控关闭 / 被新流程取代 / 节点终态 / TTL 到期
     AWAITING_FOLLOWUP_ACTIVITY --> [*]: 会话 ended / removed / 受控关闭 / 被新流程取代 / 节点终态 / TTL 到期
 ```
 
@@ -307,14 +308,13 @@ stateDiagram-v2
 |---|---|---|
 | `AWAITING_COMPACT_IDLE` | 压缩指令发送成功 | 登记先于发送，避免极快响应竞态；登记后返回，不阻塞引擎转移与落库 |
 | `AWAITING_COMPACT_IDLE` | 压缩指令发送失败（`runCompactPipeline` 返回 false） | 不登记流程，调用方降级直接发送后续提示词（与现状一致），记录 `compact-failed` 告警 |
-| `AWAITING_COMPACT_IDLE` | 会话 `idling`（`promptCompleted`） | 视为压缩轮次结束：`compactIdleObserved=true`；下发后续提示词（校验绑定/通过节点会话闸门），转入 `AWAITING_FOLLOWUP_ACTIVITY` 并启动活性观察；本次 `idling` 被抑制，不触发中断重试 |
-| `AWAITING_COMPACT_IDLE` | 短兜底定时器到期（默认 5s） | 查询会话当前状态：<br/>- `running`：压缩仍在执行，提前将后续提示词入队（bridge 串行，排在压缩之后），`compactIdleObserved=false`，转入观察阶段并继续等压缩 `idling`；<br/>- `idling`：压缩已本地完成/无状态，`compactIdleObserved=true`，下发后续提示词转入观察阶段；<br/>- `creating`/`connecting`/`disconnected`：未就绪，不发送后续提示词，延后重试兜底（受 TTL 约束）；<br/>- `ended`/会话缺失：清理流程（既有 ended 事件负责重试） |
-| `AWAITING_FOLLOWUP_ACTIVITY` | 后续提示词下发成功 | 标记 `followUpDispatched=true`，记录时间，启动/重置观察定时器；流程内不再重复下发 |
-| `AWAITING_FOLLOWUP_ACTIVITY`（`compactIdleObserved=false`） | 会话 `idling` | 视为压缩轮次迟到结束：`compactIdleObserved=true`；抑制本次 `idling`（不触发重试）；后续提示词仍由 bridge 在压缩结束后派发 |
-| `AWAITING_FOLLOWUP_ACTIVITY`（`compactIdleObserved=true`） | 会话 `idling` | 视为后续提示词轮次结束但节点未推进（且未观察到工作迹象或轮次极短）：清理流程，返回未抑制，由 `handleSessionIdled` 既有逻辑做节点活跃校验并 `scheduleInterruptionRetry(trigger: 'IDLED')` |
-| `AWAITING_FOLLOWUP_ACTIVITY` | 会话 `running`/`requires_action` 或新的主会话 assistant 输出 | 若 `compactIdleObserved=true`：视为后续提示词已生效，取消观察并移除流程（`compact-activity-observed`）；若 `compactIdleObserved=false`：该活动属于压缩轮次本身，不结束流程、不取消观察（观察超时检查仍可延后） |
-| `AWAITING_FOLLOWUP_ACTIVITY` | 活性观察定时器到期（默认 20s） | 在系统工作区上下文读取最新实例/节点/会话状态：<br/>- 节点不再活跃/会话已更换/实例删除/节点终态：清理流程，不重试；<br/>- 会话 `running`：存在活跃工作（压缩可能耗时较长），不判定挂起；`compactIdleObserved=true` 视为有活动并清理流程；`false` 时重排观察定时器（受 TTL 约束）；<br/>- 会话 `idling` 且节点活跃、绑定一致：记录 `compact-watchdog-timeout` 告警，调用 `scheduleInterruptionRetry({ trigger: 'IDLED', executionEpoch: 节点当前代次 })`，清理流程；<br/>- `ended`/缺失：清理流程（既有 ended 流程接管）；`disconnected`：清理或等待既有断连/超时流程（不额外重试） |
-| 任意阶段 | 会话 `ended` / `removed` / 受控关闭 / 节点进入终态 / 实例删除 / 新流程登记 / TTL 到期 | 立即清理流程与全部定时器（记录原因）；不再补发提示词、不再触发活性观察重试 |
+| `AWAITING_COMPACT_IDLE` | 会话 `idling`（`promptCompleted`） | 视为压缩轮次结束：`compactIdleObserved=true`；经 `NodeSessionGate` 等待引擎落库完成并复核绑定后下发后续提示词，转入 `AWAITING_FOLLOWUP_ACTIVITY` 并从下发成功时刻启动完整 20s 活性观察；本次 `idling` 被抑制，不触发中断重试 |
+| `AWAITING_COMPACT_IDLE` | 短兜底定时器到期（默认 5s） | 查询会话当前状态并裁决：<br/>- `running`：压缩仍在真实执行（Harness 已上报运行状态），**不提前下发后续提示词**，保持 `AWAITING_COMPACT_IDLE` 并延后重检兜底（受 TTL 约束），等压缩轮次真实 `idling(promptCompleted)` 后再下发；<br/>- `idling`：压缩已本地完成/无状态，`compactIdleObserved=true`，经闸门复核后下发后续提示词并从下发时刻启动完整观察窗口；<br/>- `creating`/`connecting`/`disconnected`：未就绪，不发送后续提示词，延后重检兜底（受 TTL 约束）；<br/>- `ended` 且该会话 `resume` 仍在途（`sessionService` 正在等待 `controller-api` 将状态从 `ended` 改写为 `connecting`，DB 仍短暂为 `ended`）：按未就绪延后重检，不清理流程；<br/>- 仅 `ended` 且无 resume 在途、或会话文档缺失：清理流程（既有 ended 事件/人工流程负责恢复） |
+| `AWAITING_FOLLOWUP_ACTIVITY` | 后续提示词下发成功 | 标记 `followUpDispatched=true`，记录 `followUpDispatchedAt`，**从该时刻起算启动完整观察定时器（默认 20s）**；流程内不再重复下发 |
+| `AWAITING_FOLLOWUP_ACTIVITY` | 会话 `idling`（`promptCompleted`） | 视为后续提示词轮次结束但节点未推进（且未观察到工作迹象或轮次极短）：清理流程，返回未抑制，由 `handleSessionIdled` 既有逻辑做节点活跃校验并 `scheduleInterruptionRetry(trigger: 'IDLED')` |
+| `AWAITING_FOLLOWUP_ACTIVITY` | 会话 `running`/`requires_action`（实时 `session:status` 事件） | 视为后续提示词已生效，取消观察并移除流程（`compact-activity-observed`） |
+| `AWAITING_FOLLOWUP_ACTIVITY` | 活性观察定时器到期（默认 20s，从 `followUpDispatchedAt` 起算） | 在目标实例系统工作区上下文依次裁决：<br/>① 读取最新实例/节点/会话与绑定（节点校验经 `NodeSessionGate` 与引擎落库互斥）：节点不再活跃/会话已更换/实例删除/节点终态 → 清理流程，不重试；<br/>② 会话 `running`（超时前状态事件遗漏/在途）→ 视为已观察到活动，清理流程，不重试；<br/>③ 会话 `ended`/缺失 → 清理流程（既有 ended 流程接管）；`disconnected` → 清理或等待既有断连/超时流程（不额外重试）；<br/>④ 会话 `idling`：做一次只读 `AcpMessage` 补证查询（`sessionId`、`direction='output'`、`subagentId=null`、`createdAt > followUpDispatchedAt`、排除 `notice`/`compaction`，`limit 1`）；命中 → 记录 `compact-activity-observed(source=assistant_output_proof)` 并清理流程，不重试；未命中 → 在闸门内捕获当前 `executionEpoch` 并**释放闸门后**记录 `compact-watchdog-timeout` 告警、调用 `scheduleInterruptionRetry({ trigger: 'IDLED', executionEpoch })`，清理流程 |
+| 任意阶段 | 会话 `removed` / 受控关闭 / 节点进入终态 / 实例删除 / 新流程登记 / TTL 到期；会话 `ended`（非 resume 在途） | 立即清理流程与全部定时器（记录原因）；不再补发提示词、不再触发活性观察重试。例外：`AWAITING_COMPACT_IDLE` 阶段读到/收到会话 `ended` 但该会话 `resume` 仍在途（`sessionService` 的 resume 在途门槛未释放，DB 尚未被 `controller-api` 改写为 `connecting`）时，不清理流程，由兜底重检路径按未就绪延后处理，避免冷唤醒/控制器延迟导致误清理 |
 
 #### 5.2.2 正常与兜底时序
 
@@ -337,7 +337,8 @@ sequenceDiagram
         H-->>G: state_update(running → idle)
         G-->>S: session:status idling(promptCompleted)
         S-->>O: notifySessionIdled
-        O->>C: onSessionIdled(sessionId)
+        O->>C: onSessionIdled(sessionId)（先于无锁 DB 状态守卫）
+        Note over C: 极快 idling 若早于引擎落库到达：<br/>流程在 NodeSessionGate 等待转移/落库完成<br/>再读最新实例/节点复核状态与绑定
         C->>C: 判定压缩轮次结束，compactIdleObserved=true，抑制停滞重试
         C->>S: addMessage(返工指引 / 继续提示词)
         S->>G: 后续提示词经 bridge 队列派发
@@ -352,36 +353,44 @@ sequenceDiagram
         S->>G: 后续提示词派发 → Harness 开始工作
         G-->>S: session:status running
         S-->>C: 观察到活动 → 取消观察、移除流程
+    else 长压缩（running 持续超过 5s）
+        C->>C: 5s 兜底读到 running → 不提前下发，延后重检
+        H-->>G: 压缩结束 state_update(idle)
+        G-->>S: session:status idling(promptCompleted)
+        S-->>O: notifySessionIdled → C 判定压缩完成并下发后续提示词
+        Note over C: 从后续提示词实际下发时刻<br/>起算完整 20s 活性观察
     else 压缩后无响应
-        C->>C: 20s 观察超时，会话仍 idling 且节点活跃
-        C->>O: 告警并触发 scheduleInterruptionRetry(trigger=IDLED)
+        C->>C: 20s 观察超时 + AcpMessage 补证无主会话输出，会话仍 idling 且节点活跃
+        C->>O: 释放 NodeSessionGate 后告警并触发 scheduleInterruptionRetry(trigger=IDLED, executionEpoch)
         O->>S: 既有 close → resume → 等空闲 → 补发提示词
     end
 ```
 
 #### 5.2.3 后续动作的执行围栏与并发安全
 
-- **上下文与绑定校验**：所有异步回调（兜底、观察、`idling`/状态事件）都在 `flow.flowId` 仍为当前活跃流程且流程键匹配的前提下执行；发送后续提示词前在 `NodeSessionGate(instanceId, nodeId)` 短临界区内复核最新实例未删除、节点仍绑定 `flow.sessionId`、节点状态为 `RUNNING`/`REWORK`，通过后在目标实例系统工作区上下文内调用 `SessionService.addMessage`（沿用既有会话命令准入/围栏校验）。
+- **事件路由顺序与引擎落库屏障**：`onNodeRework`/`onNodeResume` 在 `WorkflowEngine` 的 `withNodeGates` 内执行并持有 `NodeSessionGate(instanceId,nodeId)` 直到整段「读最新实例 → hook → 执行代次 finalize → 条件保存」完成，hook 返回后才落库 `node.status=REWORK/RUNNING` 与新 `executionEpoch`；极快压缩完成的 `idling` 可能早于落库到达。因此 `handleSessionIdled` 在受控关闭判定之后、**进入既有 `withSessionInstance` 无锁查库与 `node.status` 守卫之前**，先向 `CompactCoordinator` 查询本会话是否存在活跃压缩流程；命中流程时不依赖无锁 DB 状态守卫，而是进入 `NodeSessionGate(instanceId,nodeId)` 等待引擎转移/落库临界区释放后，再读取最新实例/节点复核状态、会话绑定与执行代次，避免把极快 `idling` 误读为旧状态 `DONE`/`REJECT` 而丢弃或误清理流程。
+- **异步动作的闸门与系统上下文**：所有异步回调（兜底、观察、`idling`/状态事件）都在 `flow.flowId` 仍为当前活跃流程且流程键匹配的前提下执行；发送后续提示词前在目标实例系统工作区上下文内、`NodeSessionGate(instanceId,nodeId)` 短临界区中复核最新实例未删除、节点仍绑定 `flow.sessionId`、节点状态为 `RUNNING`/`REWORK`，通过后在同临界区调用 `SessionService.addMessage`（沿用既有会话命令准入/围栏校验）；不反向等待实例锁，不持有实例锁跨 5s/20s 等待。
+- **`NodeSessionGate` 非重入与重试触发边界**：`nodeSessionGate.runExclusive` 同链重入会抛 `ReentrantLockError`，`scheduleInterruptionRetry` 内部也会申请同节点闸门。因此：
+  - 后续提示词 `addMessage` 失败（`compact-followup-send-failed`）与活性观察超时（`compact-watchdog-timeout`）的重试触发，**必须在释放 `NodeSessionGate` 之后**执行；闸门内复核节点活跃/绑定并捕获当前 `node.executionEpoch`，释放闸门后再以该 `executionEpoch` 调用 `scheduleInterruptionRetry({ trigger: 'IDLED', executionEpoch })`（捕获后节点若已被人工接管/推进，由既有 CAS/代次围栏按 `skipped`/`abandoned` 安全退出）；
+  - 闸门内发现节点非活跃/会话已更换时仅清理流程，不触发重试；后续提示词发送失败异常被协调器捕获（不向事件循环抛未处理拒绝）并记录日志，无有效节点上下文时交由既有 `ended`/人工流程处理。
 - **与人工接管/重启/再次打回并发**：
-  - 手动重启推进执行代次、更换/解绑会话并受控关闭旧会话：流程校验节点绑定失败后清理；旧会话 `ended` 事件触发流程清理，后续不再补发提示词。
-  - 节点再次被打回登记新流程：同会话旧流程被取代（`compact-flow-superseded`），旧定时器与旧提示词作废，仅最新流程生效。
+  - 手动重启推进执行代次、更换/解绑会话并受控关闭旧会话：流程校验节点绑定失败后清理；旧会话 `ended` 事件（非 `resume` 在途）触发流程清理，后续不再补发提示词。
+  - 节点再次被打回登记新流程：因压缩期间不会提前下发后续提示词，旧流程只存在于内存/尚未发出；同会话旧流程被取代（`compact-flow-superseded`），旧定时器与旧提示词作废，仅最新流程生效，不会出现旧返工提示词已进入会话消息流或队列无法撤回的问题。
   - 节点完成/失败/实例删除：流程在事件或观察/兜底回调时发现节点非活跃并清理，不修改终态。
-- **与中断自动重试并发**：压缩期间的会话 `ended` 会清理压缩流程并由既有 `ended` 处理器排期重试；活性观察超时触发的 `scheduleInterruptionRetry` 使用节点当前 `executionEpoch`，其内部 CAS/资源围栏对人工接管、受控关闭、节点推进等场景按既有 `skipped`/`abandoned` 安全退出，不误重排旧会话。
-- **与节点会话闸门/锁顺序**：压缩 hook 在引擎节点闸门内仅做登记与发送压缩指令；异步后续动作获取节点会话闸门后只做短暂 DB 复核 + `addMessage`，不反向等待实例锁；不持有实例锁跨 5s/20s 等待。
-- **后续提示词发送失败**：`addMessage` 异常被协调器捕获（不向事件循环抛未处理拒绝）；记录 `compact-followup-send-failed` 并清理流程，若节点仍活跃且会话绑定一致则 best-effort 调用 `scheduleInterruptionRetry({ trigger: 'IDLED' })`（CAS 失败即安全退出），否则交由既有 `ended`/人工流程处理。
+- **与中断自动重试并发**：压缩期间的会话 `ended`（且非 `resume` 在途窗口）会清理压缩流程并由既有 `ended` 处理器排期重试；活性观察超时触发的 `scheduleInterruptionRetry` 使用闸门内捕获的节点当前 `executionEpoch`，其内部 CAS/资源围栏对人工接管、受控关闭、节点推进等场景按既有 `skipped`/`abandoned` 安全退出，不误重排旧会话。
 
 #### 5.2.4 压缩抑制与停滞检测的职责边界
 
-- 移除现有 `compactInFlight` 一次性布尔消费对 `handleSessionIdled` 的全局短路；`handleSessionIdled` 先向 `CompactCoordinator` 查询本会话是否存在活跃压缩流程：
-  - 命中且属于压缩轮次 `idling`（见 §5.2.1 表）→ 仅执行流程推进/抑制，不进入节点停滞重试；
-  - 命中但属于后续提示词轮次结束 → 清理流程并按既有逻辑做节点状态校验与 `scheduleInterruptionRetry`；
-  - 未命中 → 完全沿用既有逻辑（节点 `RUNNING`/`REWORK`、受控关闭判定、执行代次围栏等不变）。
-- 节点完成（`DONE`）无需额外抑制：`handleSessionIdled` 既有 `node.status !== 'RUNNING' && node.status !== 'REWORK'` 守卫已拦截；压缩流程在观察/事件回调中发现节点终态后清理。
+- 移除现有 `compactInFlight` 一次性布尔消费对 `handleSessionIdled` 的全局短路；`handleSessionIdled` 在受控关闭判定后、无锁 DB 状态守卫前先向 `CompactCoordinator` 查询本会话是否存在活跃压缩流程：
+  - 命中且属于压缩轮次 `idling`（见 §5.2.1 表）→ 流程在 `NodeSessionGate` 内等待引擎落库完成后推进压缩/下发后续提示词，并抑制本次停滞重试；
+  - 命中但属于后续提示词轮次结束 → 清理流程并交回既有逻辑做节点状态校验与 `scheduleInterruptionRetry`；
+  - 未命中 → 完全沿用既有 `withSessionInstance` 无锁查库 + 节点 `RUNNING`/`REWORK` 守卫、受控关闭判定、执行代次围栏等不变。
+- 节点完成（`DONE`）无需额外抑制：流程在观察/事件回调中经闸门复核发现节点终态后清理；非流程路径仍由既有 `node.status !== 'RUNNING' && node.status !== 'REWORK'` 守卫拦截。
 - 压缩流程不修改 `retryCount`、不新增重试来源枚举；活性观察超时触发的重试与既有 `IDLED` 停滞触发完全同源。
 
 ### 5.3 关键边界时序
 
-#### 5.3.1 兜底提前下发（压缩仍在运行）
+#### 5.3.1 长压缩（running 持续超过 5s）兜底重检
 
 ```mermaid
 sequenceDiagram
@@ -392,15 +401,19 @@ sequenceDiagram
 
     Note over B,H: /compact 已派发，Harness 处于长压缩中（state=running）
     C->>S: 5s 兜底到期，读取会话状态=running
-    C->>S: 提前 addMessage(后续提示词)
-    S->>B: acp:message 后续提示词
-    B->>B: 已有派发所有权 → 进入 inputQueue 等待
+    C->>C: 不提前下发后续提示词；保持 AWAITING_COMPACT_IDLE<br/>延后重检兜底（受流程 TTL 约束）
     H-->>B: /compact 完成，state_update(idle)
-    B->>B: 释放所有权，发出 prompt:complete，drain 下一条
-    B->>H: adapter.prompt(后续提示词)
+    B->>B: 释放所有权，发出 prompt:complete，drain 队列
+    B-->>S: session:status idling(promptCompleted)
+    S-->>C: onSessionIdled 命中压缩流程
+    C->>S: NodeSessionGate 内复核后 addMessage(后续提示词)
+    C->>C: 从实际下发成功时刻启动完整 20s 活性观察
+    S->>B: 后续提示词经 bridge 派发
     H-->>B: state_update(running)
-    B-->>C: session:status running → 观察到活动，清理流程
+    B-->>S: session:status running → 观察到活动，清理流程
 ```
+
+> 长压缩路径下后续提示词不会在压缩期间提前进入会话消息流或控制器 `inputQueue`；若压缩期间节点再次被下游打回或用户手动重启，旧流程直接作废即可，不存在无法撤回的重复提示词。若 5s 兜底时 Harness 因极端拥塞尚未上报 `running` 而被读到 `idling`，后续迟到 `running` 可能提前结束观察（见 §6.2 风险表），但仍由后续 `idling` 的既有停滞检测兜底，不会永久挂起。
 
 #### 5.3.2 人工接管/会话结束与流程清理
 
@@ -421,7 +434,10 @@ flowchart TD
 |---|---|---|---|---|
 | Bridge 竞态修复方式 | 仅把 `promptDispatching = true` 前移到 `captureCheckpoint` 之前 | 统一入队 + 同步获取派发所有权令牌的单消费者模型 | **选项 B（单消费者 + 令牌）** | 单一入口彻底消除所有并发调用 `adapter.prompt` 的路径（不只是压缩场景）；令牌确保旧周期迟到回调（状态边沿、RPC settle、定时器）不会释放新周期所有权，`stop/suspend` 清理也更简单 |
 | ACP v2 无状态跃迁指令处理 | 合成一轮 `running→idle` 外部状态事件强制走现有边沿逻辑 | RPC 成功返回且宽限窗口内无状态跃迁时仅释放所有权并 drain 队列，不合成外部事件 | **选项 B（释放 + drain，不合成事件）** | 不歪曲 Agent 真实生命周期事件与契约语义；队列卡死问题已解决；上层压缩流程另有短超时兜底，正常长任务在 `running` 期间仍不设强杀上限 |
-| 压缩与后续提示词下发策略 | 继续盲发两条消息，仅修 bridge 串行化 | 事件驱动两阶段下发（压缩 `idling` 触发后续提示词）+ 短超时兜底 | **选项 B（两阶段 + 兜底）** | 不依赖 Harness 输入队列“恰好顺序执行”的不变量；压缩真正完成后再下发提示词；兜底覆盖无 `idling` 事件/本地处理/长压缩场景，且 bridge 串行化保证兜底提前入队仍按序执行 |
+| 压缩与后续提示词下发策略 | 继续盲发两条消息，仅修 bridge 串行化 | 事件驱动两阶段下发（压缩 `idling` 触发后续提示词）+ 短超时兜底重检（`running` 时**不提前下发**） | **选项 B（两阶段 + 兜底重检）** | 不依赖 Harness 输入队列“恰好顺序执行”的不变量；压缩真正完成后才下发提示词，避免长压缩期间提前入队无法撤回（压缩期间再次打回/人工重启可完全作废旧流程）；短兜底只裁决本地无状态完成（`idling`）或延后重检（`running`/未就绪/resume 在途），并从实际下发时刻起算完整观察窗口，避免长压缩导致 Watchdog 截断误杀 |
+| 主会话 assistant 输出活动信号获取方式 | 在 `SessionLifecycleSubscriber` 新增 `session:message` 订阅（实时解析所有会话消息） | 实时取消仅依赖既有 `session:status`（`running`/`requires_action`）；观察窗口超时前做一次只读 `AcpMessage` 补证查询（`{sessionId, createdAt}` 既有索引、`limit 1`、排除 `input`/子会话/`notice`/`compaction`） | **选项 B（补证查询）** | 工作流无人值守运行无 SSE 连接（`session:message` 仅前端 SSE 与 IM 投影器订阅），新增全局订阅会为全量会话消息引入反序列化/分发开销；补证查询仅在异常超时路径每流程执行一次，零高频成本且过滤口径可控 |
+| 重试触发与 `NodeSessionGate` 关系 | 在持有节点会话闸门时直接调用 `scheduleInterruptionRetry` | 闸门内完成绑定复核并捕获当前 `executionEpoch`，**释放闸门后**调用 `scheduleInterruptionRetry({ trigger: 'IDLED', executionEpoch })` | **选项 B（释放闸门后调用）** | `NodeSessionGate` 基于 `KeyedMutex` 非重入，`scheduleInterruptionRetry` 内部会再次申请同节点闸门，闸门内调用会抛 `ReentrantLockError`；释放后调用仍由 `executionEpoch` 条件更新保证最终一致 |
+| 配置应用门超时放行 | 门超时仍要求 `configApplyInFlight === 0` | 当前配置应用周期超时后置放行标记，仅豁免 `configApplyInFlight === 0` 检查，保留全部单派发所有权约束 | **选项 B（超时标记豁免）** | 保持 #762「超时只告警、永远不阻塞用户输入」契约，同时避免绕过 `tryStartDispatch` 产生第二条并发派发路径 |
 | 压缩流程状态存储 | 持久化到 `workflowinstances.nodes` 或新建集合 | `agent-api` 进程内 `CompactCoordinator`（按 `sessionId` 单活） | **选项 B（进程内）** | 与 `agent-api` 单实例部署、既有进程内空闲等待器/中断重试等待器/原 `compactInFlight` 口径一致；无需迁移与跨服务同步；流程仅用于调度加速与抑制，进程重启后既有 `ended`/人工重启路径可兜底，不引入第二事实源 |
 | 抑制压缩空闲的方式 | 保留单一 `compactInFlight` 布尔一次性消费 | 流程作用域分阶段判定（仅压缩轮次 `idling` 被消费，后续轮次正常停滞检测） | **选项 B（流程作用域）** | 解决“压缩完成空闲被吞导致无重试”的根因；布尔标记无法区分压缩轮次与后续提示词轮次的 `idling`，也无法承载待发提示词与活性观察 |
 | 活性观察超时的补偿动作 | 补发一次续跑提示词 | 复用 `scheduleInterruptionRetry({ trigger: 'IDLED' })` | **选项 B（复用中断自动重试）** | 统一重试预算（10 次）与退避节奏，自带执行代次围栏/受控关闭拒绝/人工接管安全退出；`close → resume → 等空闲 → 补发` 能同时恢复卡死的 bridge 队列，不新增第二套续跑路径 |
@@ -432,18 +448,22 @@ flowchart TD
 
 | 类型 | 内容 | 说明 |
 |---|---|---|
-| 依赖 | 既有 `WorkflowOrchestrator` 返工/复工 hook、`WorkflowEngine` 节点会话闸门与执行代次围栏（Issue #923） | 复用节点会话闸门串行异步后续动作；复用 `executionEpoch` 围栏触发既有重试；不改变状态机 |
-| 依赖 | `SessionService.addMessage` / `resume` / `close` / `getSessionStatusRaw`、`SessionLifecycleSubscriber` 的 `session:status`（`idling + promptCompleted`、`running`、`ended`、`removed`） | 事件驱动两阶段下发与活性观察的事件源；必要时补充主会话 assistant 输出活动信号（复用既有输出消息接收链路，不新增 Redis 频道） |
-| 依赖 | 既有 `InterruptRetryService.scheduleInterruptionRetry`、`session-idle-waiter`、受控关闭抑制与待办服务 | 观察超时/后续发送失败复用既有重试；不新增重试字段与状态 |
-| 依赖 | `agent-gear` `AcpSessionBridge` 的 checkpoint 捕获、配置应用门、ACP v1/v2 adapter 状态回调、`acp:message` 路由 | 串行派发改造位于 bridge 内部；需保持 checkpoint 语义、initial config 应用门与 v1 兼容 |
+| 依赖 | 既有 `WorkflowOrchestrator` 返工/复工 hook、`WorkflowEngine` 节点会话闸门与执行代次围栏（Issue #923） | `WorkflowEngine` 整段转移（读最新实例→hook→代次 finalize→条件保存）持有 `NodeSessionGate`，压缩 `idling` 流程借该闸门等待落库完成后再复核最新节点状态/绑定；复用 `executionEpoch` 围栏触发既有重试；不改变状态机 |
+| 依赖 | `SessionService.addMessage` / `resume` / `close` / `getSessionStatusRaw` 及 resume 在途门槛、`SessionLifecycleSubscriber` 的 `session:status`（`idling + promptCompleted`、`running`、`ended`、`removed`） | 事件驱动两阶段下发与实时活性观测的事件源；**不新增 `session:message` 订阅**；兜底需能只读判断会话 `resume` 是否仍在途，避免 `ended→resume` 异步改状态窗口误清理流程 |
+| 依赖 | `AcpMessage` 既有只读模型与 `{sessionId, createdAt}` 索引 | 观察超时触发重试前一次只读补证查询主会话 assistant 输出（`direction=output`、`subagentId=null`、`createdAt > followUpDispatchedAt`、排除 `notice`/`compaction`，`limit 1`），零新增索引/字段/写入 |
+| 依赖 | 既有 `InterruptRetryService.scheduleInterruptionRetry`、`session-idle-waiter`、受控关闭抑制与待办服务 | 观察超时/后续发送失败复用既有重试；必须在释放 `NodeSessionGate` 后调用并传入闸门内捕获的 `executionEpoch`；不新增重试字段与状态 |
+| 依赖 | `agent-gear` `AcpSessionBridge` 的 checkpoint 捕获、配置应用门（#762 5s 超时放行）、ACP v1/v2 adapter 状态回调、`acp:message` 路由 | 串行派发改造位于 bridge 内部；配置门超时放行豁免 `configApplyInFlight===0` 但仍须走唯一所有权 `tryStartDispatch`，保持 #762 零回归、checkpoint 语义与 v1 兼容 |
 | 约束 | **`agent-api` 单实例部署前提**（与 `transitionMutex`、中断重试等待器相同） | `CompactCoordinator` 内存流程与定时器仅单实例有效；若未来多副本部署需另行引入分布式协调，属于本期范围外 |
 | 约束 | 控制器侧 `inputQueue` 为内存态、不落库不回流 | 保持既有 `inputQueue` 仅并发防重入口径；进程重启后输入队列丢失由平台待发队列/重试与既有会话恢复语义处理 |
 | 约束 | 既有协议与契约形状不变化 | 不新增 WS 事件字段/事件名；`acp:session:state` 仅来自 Agent 真实上报，bridge 兜底不合成外部事件 |
-| 约束 | 不新增索引/迁移；生产 `autoIndex=false` | 无数据库结构变更，无需迁移脚本 |
+| 约束 | 不新增索引/迁移；生产 `autoIndex=false` | 无数据库结构变更，无需迁移脚本；`AcpMessage` 补证查询复用既有 `{sessionId, createdAt}` 索引 |
+| 约束 | `NodeSessionGate` 基于 `KeyedMutex` 不可重入；锁顺序固定「实例锁 → 节点会话闸门 → 会话命令串行」 | 闸门内不做 `scheduleInterruptionRetry`；`handleSessionIdled` 压缩流程路径先经协调器再进入闸门等待引擎落库；不持有实例锁跨等待 |
 | 约束 | 时间参数需可调优（默认值在合理区间） | 建议常量：无状态宽限 1.5s、压缩短兜底 5s、活性观察 20s（15–30s 区间）、流程安全 TTL 5min；下游实现方案确定配置注入方式 |
 | 风险 | 宽限窗口极短时出现“RPC 返回后才到达 running”的迟到状态 | 概率低；迟到状态按正常边沿处理，最坏与下一条派发交错时由上层活性观察/后续消息兜底；宽限窗口可按 Harness 调优 |
 | 风险 | `agent-api` 进程在压缩流程中途重启 | 进程内流程丢失；节点已落库为 `RUNNING`/`REWORK`，由既有中断自动重试（`ended`/调度扫描）或人工重启恢复；不引入错误提示词补发 |
-| 风险 | 兜底判定 `idling` 但 Harness 实际仍在本地压缩 | 后续提示词经 bridge 队列等待本地压缩 RPC 完成后再派发，不会并发；若后续仍未产生活动，观察超时进入既有自动重试 |
+| 风险 | 5s 兜底读到 `idling` 但 Harness 因极端拥塞尚未上报 `running`（实际仍在压缩） | 后续提示词可能在压缩实际完成前进入会话消息流并由 bridge 串行排队/等待本地处理完成；迟到的压缩 `running` 可能提前结束观察，但不会永久挂起：后续 `idling` 仍由既有空闲停滞检测兜底，最坏消耗少量重试预算；该极端窗口仅影响异常拥塞场景 |
+| 风险 | `ended→resume` 异步状态改写窗口被兜底误读为会话已结束 | 兜底读状态同时检查 `resume` 在途门槛（DB 仍为 `ended` 但 `resume` 尚未收到 `session:status connecting`），在途时按未就绪延后重检而非清理流程 |
+| 风险 | 配置门超时后迟到的配置链失败/成功 | 超时仅放行输入派发不取消配置请求；配置链后续 settle 时清除放行标记并触发一次 `tryStartDispatch`，单派发所有权与队列顺序不受影响 |
 | 风险 | 旧版 `agent-gear` 仍存在 `captureCheckpoint` 竞态 | 平台两阶段下发 + 短兜底减少背靠背并发概率；建议随发布升级 `agent-gear`，混合版本不破坏现有契约 |
 | 风险 | 观察超时触发重试消耗既有 10 次预算 | 与既有停滞重试共用预算；正常场景活动即取消观察，不会额外消耗；频繁异常最终进入 `RETRY_FAILED` 与人工介入，符合“兜底必须可感知”规则 |
 
@@ -452,7 +472,8 @@ flowchart TD
 ### 7.1 性能
 
 - 正常路径不增加额外网络往返：压缩指令与后续提示词仍各一次 `addMessage`；仅压缩流程登记、事件分支与定时器管理为内存操作。
-- 后续提示词下发发生在压缩轮次 `idling` 事件处理路径上，不做轮询；兜底查询会话状态仅在异常/无状态跃迁路径每流程一次（未就绪状态按短间隔重试，受 TTL 约束）。
+- 后续提示词下发发生在压缩轮次 `idling` 事件处理路径上，不做轮询；兜底查询会话状态仅在异常/无状态跃迁路径按短兜底间隔重检（`running`/未就绪时延后重检，受 TTL 约束），不提前发送消息。
+- 主会话 assistant 输出补证仅在活性观察超时触发重试前执行一次只读 `AcpMessage` 查询（`limit 1`，复用 `{sessionId, createdAt}` 索引），不新增 `session:message` 高频订阅或消息反序列化开销。
 - 控制器 bridge 输入队列操作为 O(1) 入队/出队；所有权检查同步完成，不引入额外 await 或长任务阻塞事件循环。
 - 压缩流程/令牌/定时器在结束、会话终止、`stop/suspend` 时全部清理；键按 session 粒度，避免长期条目泄漏与定时器持锁。
 
@@ -473,10 +494,10 @@ flowchart TD
 | `acp_dispatch_started` / `acp_queue_length`（按需 debug） | debug | `sessionId`、`dispatchId`、`queueLength` | 高频派发细节走 debug，避免日志放大 |
 | `compact-flow-registered` | info | `sessionId`、`instanceId`、`nodeId`、`flowId`、`kind` | 压缩流程登记（不记录提示词正文） |
 | `compact-followup-dispatched` | info | `sessionId`、`instanceId`、`nodeId`、`flowId`、`phase`、`viaIdleFallback`、`followUpDispatchedAt` | 后续提示词成功下发（区分事件驱动/兜底） |
-| `compact-idle-fallback` | info | `sessionId`、`flowId`、`sessionStatus`、`action`（queued/dispatched/rescheduled/cleaned） | 短兜底到期裁决 |
-| `compact-followup-send-failed` | warn | `sessionId`、`instanceId`、`nodeId`、`flowId`、`err` | 后续提示词发送失败 |
-| `compact-activity-observed` | info | `sessionId`、`workflowInstanceId`、`nodeId`、`flowId`、`source`（running/requires_action/assistant_output） | 观察到工作迹象，取消观察 |
-| `compact-watchdog-timeout` | warn/error | `sessionId`、`workflowInstanceId`、`nodeId`、`flowId`、`waitMs`、`retryAction` | 活性观察超时，告警并触发既有重试；重试触发失败用 error |
+| `compact-idle-fallback` | info | `sessionId`、`flowId`、`sessionStatus`、`action`（dispatched/rescheduled/cleaned）、`deferredReason`（running/not_ready/resume_in_flight） | 短兜底到期裁决（`running`/未就绪延后重检，不提前下发） |
+| `compact-followup-send-failed` | warn | `sessionId`、`instanceId`、`nodeId`、`flowId`、`err` | 后续提示词发送失败（释放闸门后触发重试的结果另记字段） |
+| `compact-activity-observed` | info | `sessionId`、`workflowInstanceId`、`nodeId`、`flowId`、`source`（running/requires_action/assistant_output_proof） | 观察到工作迹象，取消观察 |
+| `compact-watchdog-timeout` | warn/error | `sessionId`、`workflowInstanceId`、`nodeId`、`flowId`、`waitMs`、`proofQueryMs`、`retryAction` | 活性观察超时（已做 `AcpMessage` 补证且未命中），释放闸门后告警并触发既有重试；重试触发失败用 error |
 | `compact-flow-cancelled` / `compact-flow-superseded` / `compact-flow-expired` | info | `sessionId`、`instanceId`、`nodeId`、`flowId`、`reason` | 流程清理审计 |
 | `compact-suppression-expired`（保留语义） | warn | `sessionId`、`flowId` | 流程安全 TTL 到期仍未收敛，记录告警并清理（替代原 5 分钟盲目提示） |
 | `acp_dispatch_released` / `acp_dispatch_stale_completion_ignored` | debug | `sessionId`、`dispatchId`、`reason` | 派发所有权释放/迟到回调忽略审计 |
@@ -492,34 +513,35 @@ packages/agent-controller/src/acp/
 └── adapters/                # v1/v2 adapter 既有 prompt/state 语义不变（设计上不新增适配器能力）
 
 servers/agent-api/src/services/workflow/
-├── compact.ts               # 压缩流程协调器（登记/阶段裁决/兜底/活性观察/清理；由现有紧凑管线演进）
-├── orchestrator.ts          # 返工/复工 hook 登记流程；handleSessionIdled 流程裁决；ended/removed/状态活动事件接入
-├── interrupt-retry.ts       # 既有中断自动重试：被观察超时/发送失败复用（无行为扩展）
-├── node-session-gate.ts     # 既有节点会话闸门：串行异步后续提示词发送
+├── compact.ts               # 压缩流程协调器（登记/阶段裁决/兜底重检/活性观察/超时触发重试前 AcpMessage 补证/清理；由现有紧凑管线演进）
+├── orchestrator.ts          # 返工/复工 hook 登记流程；handleSessionIdled 先流程裁决（先于无锁 DB 守卫）；ended/removed/状态活动事件接入
+├── interrupt-retry.ts       # 既有中断自动重试：被观察超时/发送失败在释放 NodeSessionGate 后复用（无行为扩展）
+├── node-session-gate.ts     # 既有节点会话闸门：串行异步后续提示词发送与引擎落库屏障
 └── engine.ts / execution-fence.ts # 既有状态机与执行代次围栏（不改状态机）
 
 servers/agent-api/src/services/
-├── session.ts               # 既有会话服务：addMessage/resume/close/状态查询与命令准入
-└── session-lifecycle-subscriber.ts # 既有 session:status 事件分发；必要时补充主会话 assistant 输出活动信号
+├── session.ts               # 既有会话服务：addMessage/resume/close/状态查询、resume 在途状态只读判断与命令准入
+└── session-lifecycle-subscriber.ts # 既有 session:status 事件分发（不新增 session:message 订阅；assistant 输出由超时触发重试前 AcpMessage 补证）
 ```
 
 > 本节只描述模块边界与职责；具体文件级新增/改动清单、配置注入方式与实现顺序由下游「实现方案」节点输出。
 
 ## 9. 测试策略（验证方向）
 
-- **控制器单元方向**：`sendInput` 背靠背连发时 `adapter.prompt` 严格串行（`captureCheckpoint` 挂起期间第二条必须入队）；ACP v2 RPC 成功但无状态跃迁时宽限后释放并 drain；已进入 `running` 的长任务不被宽限提前释放；`handleStateUpdate` 同态幂等、`running` 边沿不释放所有权、`idle` 边沿先发事件后 drain；旧令牌迟到回调不释放新周期；`stop/suspend` 清理队列/定时器；v1 同步返回兼容。
-- **平台单元方向**：压缩流程阶段状态机（正常 `idle` 触发、兜底 `running` 提前入队、兜底 `idling` 直发、未就绪延后、后续 `idling` 停滞）、后续提示词至多一次下发、压缩轮次 `idling` 抑制与后续轮次 `idling` 恢复停滞检测、活动观测取消观察、观察超时复用 `scheduleInterruptionRetry(IDLED)`、发送失败降级/重试、流程被新流程/结束/删除/TTL 清理、上下文与绑定校验拒绝过期流程。
-- **并发时序与集成方向**：可控延迟下覆盖「`/compact` 与返工提示词背靠背到达」「Harness 无状态跃迁本地处理压缩」「压缩长耗时跨兜底+观察窗口」「压缩后提示词丢失/队列卡死触发自动恢复」「压缩期间手动重启/再次打回/删除/会话关闭」「连续打回」「重试用尽转 RETRY_FAILED 与人工介入待办」；验证控制器 WS 事件与 `session:status` 顺序、跨版本混合部署场景、既有中断重试与无压缩/新会话路径无回归。
+- **控制器单元方向**：`sendInput` 背靠背连发时 `adapter.prompt` 严格串行（`captureCheckpoint` 挂起期间第二条必须入队）；ACP v2 RPC 成功但无状态跃迁时宽限后释放并 drain；已进入 `running` 的长任务不被宽限提前释放；`handleStateUpdate` 同态幂等、`running` 边沿不释放所有权、`idle` 边沿先发事件后 drain；旧令牌迟到回调不释放新周期；配置应用门超时后仅跳过 `configApplyInFlight===0` 仍走单所有权派发并持续放行后续输入（#762 不回归）；`stop/suspend` 清理队列/定时器；v1 同步返回兼容。
+- **平台单元方向**：压缩流程阶段状态机（正常 `idle` 触发、兜底 `running` 延后重检不提前下发、兜底 `idling` 直发、未就绪/resume 在途 `ended` 延后、后续 `idling` 停滞）、后续提示词至多一次下发、长压缩（15–24s）后不误触发 Watchdog、压缩轮次 `idling` 抑制与后续轮次 `idling` 恢复停滞检测、观察定时器从实际下发时刻起算完整窗口、`AcpMessage` 补证过滤（排除 input/子会话/notice/compaction）命中取消与未命中触发重试、`NodeSessionGate` 非重入（发送失败/观察超时均在释放闸门后调用 `scheduleInterruptionRetry` 并传捕获的 `executionEpoch`）、快速 `idling` 早于引擎落库时经闸门等待后复核、配置门超时放行、流程被新流程/结束/删除/TTL 清理、上下文与绑定校验拒绝过期流程。
+- **并发时序与集成方向**：可控延迟下覆盖「`/compact` 与返工提示词背靠背到达」「Harness 无状态跃迁本地处理压缩」「长压缩超 5s 且在 20s 观察窗口内结束」「压缩后提示词丢失/队列卡死触发自动恢复」「压缩期间手动重启/再次打回/删除/会话关闭」「连续打回」「重试用尽转 RETRY_FAILED 与人工介入待办」「`ended→resume` 异步改写窗口兜底延后」；验证控制器 WS 事件与 `session:status` 顺序、跨版本混合部署场景、既有中断重试与无压缩/新会话路径无回归。
 - 具体测试矩阵、用例落点、覆盖率与执行命令由下游「实现方案」节点展开。
 
 ## 10. 验收标准
 
-- [ ] 控制器 bridge 同会话任意时刻至多一个在途 `adapter.prompt`，`captureCheckpoint` 期间背靠背输入排队不并发；ACP v2 无状态跃迁指令在宽限后释放队列并继续消费；正常长任务不会被误放行。
-- [ ] 节点返工/复工开启自动压缩时，压缩完成后才下发返工/继续提示词；压缩无状态跃迁、长耗时或短兜底场景均能按序执行且不丢失提示词。
-- [ ] 后续提示词下发后无活动迹象超过观察窗口时，自动触发既有中断自动重试并记录告警；有活动迹象时观察取消，不产生额外重试；重试用尽沿用既有 `RETRY_FAILED` 与人工介入待办。
-- [ ] 压缩轮次结束的空闲仅被流程消费，不掩盖后续轮次的真实停滞；流程生命周期在会话结束、删除、人工重启、再次打回、TTL 到期时清理且不向旧会话补发提示词。
-- [ ] 不新增/修改 GraphQL schema、WS 事件载荷、数据库字段/索引/迁移与页面入口；无压缩、新会话、非工作流会话行为零回归。
-- [ ] 结构化日志覆盖压缩登记/兜底/下发/观察/超时/清理与 bridge 无状态跃迁兜底，字段遵循观测契约。
+- [ ] 控制器 bridge 同会话任意时刻至多一个在途 `adapter.prompt`，`captureCheckpoint` 期间背靠背输入排队不并发；ACP v2 无状态跃迁指令在宽限后释放队列并继续消费；正常长任务不会被误放行；配置门 5s 超时后输入仍可派发且不绕过单所有权（#762 零回归）。
+- [ ] 节点返工/复工开启自动压缩时，压缩完成后才下发返工/继续提示词；长压缩（`running` 超过 5s）期间不提前下发后续提示词，压缩结束后再下发并从实际下发时刻起算完整 20s 观察窗口；压缩无状态跃迁、短兜底 `idling` 与 `ended→resume` 在途场景均能正确裁决且不丢失提示词。
+- [ ] 后续提示词下发后无活动迹象超过观察窗口时，先做一次只读 `AcpMessage` 主会话输出补证（排除 input/子会话/notice/compaction），未命中才自动触发既有中断自动重试并记录告警；有活动迹象（实时 `running`/`requires_action` 或补证命中）时观察取消，不产生额外重试；重试用尽沿用既有 `RETRY_FAILED` 与人工介入待办。
+- [ ] 重试触发均在释放 `NodeSessionGate` 后执行并携带闸门内捕获的 `executionEpoch`；极快压缩 `idling` 早于引擎落库到达时，流程先于无锁 DB 守卫被路由并在闸门等待落库完成后复核最新状态/绑定，不误丢弃或误清理。
+- [ ] 压缩轮次结束的空闲仅被流程消费，不掩盖后续轮次的真实停滞；流程生命周期在会话结束（非 resume 在途）、删除、人工重启、再次打回、TTL 到期时清理且不向旧会话补发提示词。
+- [ ] 不新增/修改 GraphQL schema、WS 事件载荷、`session:message` 订阅、数据库字段/索引/迁移与页面入口；无压缩、新会话、非工作流会话行为零回归。
+- [ ] 结构化日志覆盖压缩登记/兜底重检/下发/观察/补证/超时/清理与 bridge 无状态跃迁兜底，字段遵循观测契约。
 - [ ] 领域模型已同步更新（`docs/knowledges/domain/60-工作流/`、`50-会话与交互/`、`02-上下文地图.md`、`00-领域模型库-索引.md`）。
 - [ ] 技术方案与领域模型同分支同 PR 提交。
 
