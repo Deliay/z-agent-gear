@@ -45,7 +45,7 @@ import {
 const log = rootLogger.child({ component: 'resource-scope' });
 const scopeMutex = new KeyedMutex();
 
-export type CreationOrigin = 'USER' | 'SESSION' | 'AUTOMATION';
+export type CreationOrigin = 'USER' | 'SESSION' | 'AUTOMATION' | 'ISSUE_TRIGGER';
 
 export interface ResolveRootInput {
   origin?: CreationOrigin | null;
@@ -81,7 +81,7 @@ function toScopeLike(doc: Record<string, unknown>): ScopeLike {
 }
 
 class ResourceScopeService {
-  /** 归属判定与递归继承：USER 根可建域；SESSION 继承；AUTOMATION 不建域。 */
+  /** 归属判定与递归继承：USER / ISSUE_TRIGGER 根可建域；SESSION 继承；AUTOMATION 不建域。 */
   async resolveRootForCreation(input: ResolveRootInput): Promise<ResolveRootResult> {
     const origin: CreationOrigin = input.origin ?? 'AUTOMATION';
     if (origin === 'AUTOMATION') {
@@ -119,7 +119,7 @@ class ResourceScopeService {
       };
     }
 
-    // USER：仅手动顶层根可创建新进程域
+    // USER / ISSUE_TRIGGER：顶层根可创建新进程域
     const requested = input.isolationMode;
     if (requested === 'SHARED') {
       return { resourceScopeId: null, resourceScopeRelation: null, isolationMode: 'SHARED' };

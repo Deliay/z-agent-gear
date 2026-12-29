@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
 import Redis from 'ioredis';
 import mongoose from 'mongoose';
@@ -544,8 +544,15 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
     const restartBody = await restartRes.json();
     expect(restartBody.errors).toBeUndefined();
     expect(restartBody.data.restartNode.status).toBe('RUNNING');
-    expect(controllerB.starts.length).toBeGreaterThan(startsBefore);
-    expect(controllerB.starts.at(-1)?.serverType).toBe('kimi_code');
+    // acp:start 经 Redis pub/sub 异步送达 controller-api 再转发给 fake controller，
+    // mutation 返回 RUNNING 时事件可能仍在途；轮询等待避免高负载下偶发竞态。
+    await vi.waitFor(
+      () => {
+        expect(controllerB.starts.length).toBeGreaterThan(startsBefore);
+        expect(controllerB.starts.at(-1)?.serverType).toBe('kimi_code');
+      },
+      { timeout: 5_000, interval: 50 },
+    );
   }, 120_000);
 
   it('T-WFC3 校验失败矩阵经 GraphQL 逐字透出', async () => {
