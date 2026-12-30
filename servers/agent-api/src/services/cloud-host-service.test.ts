@@ -157,10 +157,19 @@ const catalogMock = vi.hoisted(() => ({
   findByPresetKey: vi.fn(),
   findGithubPreset: vi.fn(),
   listAll: vi.fn(),
+  listAllUnfiltered: vi.fn(),
+  listContainers: vi.fn(),
+  findContainerByKey: vi.fn(),
   findByIds: vi.fn(),
 }));
 
-vi.mock('./cloud-workload-catalog.js', () => ({ cloudWorkloadCatalog: catalogMock }));
+vi.mock('./cloud-workload-catalog.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cloud-workload-catalog.js')>();
+  return {
+    ...actual,
+    cloudWorkloadCatalog: catalogMock,
+  };
+});
 vi.mock('./cloud-host-issues-linkage.js', () => ({
   cloudHostIssuesLinkageService: { deleteByController: vi.fn().mockResolvedValue(0) },
 }));
@@ -356,6 +365,9 @@ beforeEach(() => {
   h.config.harnessEnabled = true;
   catalogMock.listStandard.mockResolvedValue([]);
   catalogMock.listStandardAll.mockResolvedValue([]);
+  catalogMock.listAllUnfiltered.mockResolvedValue([]);
+  catalogMock.listContainers.mockResolvedValue([]);
+  catalogMock.findContainerByKey.mockResolvedValue(null);
   vi.mocked(CloudHost.findByIdAndUpdate).mockReset();
   vi.mocked(CloudHost.findOneAndUpdate).mockReset();
   vi.mocked(CloudHost.findById).mockReset();
@@ -399,6 +411,7 @@ describe('CloudHostService', () => {
           { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
           { harnessKey: 'my_agent', displayName: 'My Agent', source: 'CUSTOM', available: true },
         ],
+        containerOptions: [],
       });
       expect(cloudWorkloadReader.listHarnessWorkloads).toHaveBeenCalledWith('tenant-1');
     });
@@ -409,6 +422,7 @@ describe('CloudHostService', () => {
         enabled: false,
         supportedHarnesses: [],
         harnessOptions: [],
+        containerOptions: [],
       });
     });
 
@@ -418,6 +432,7 @@ describe('CloudHostService', () => {
         enabled: true,
         supportedHarnesses: [],
         harnessOptions: [],
+        containerOptions: [],
       });
     });
   });
@@ -951,7 +966,7 @@ describe('CloudHostService', () => {
 
     beforeEach(() => {
       catalogMock.listStandard.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
-      catalogMock.listStandardAll.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
+      catalogMock.listAllUnfiltered.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
       catalogMock.findById.mockImplementation((id: string) =>
         Promise.resolve(
           id === HARNESS_ID ? catalogItem({ id: HARNESS_ID, name: 'OpenCode', workloadKind: 'harness' }) : null,
@@ -970,7 +985,7 @@ describe('CloudHostService', () => {
       ]);
       // 仅 Harness 也统一走计划展开（可见集校验 + 依赖全量集 + ≤10 上限）
       expect(catalogMock.listStandard).toHaveBeenCalledWith('user-1');
-      expect(catalogMock.listStandardAll).toHaveBeenCalled();
+      expect(catalogMock.listAllUnfiltered).toHaveBeenCalled();
     });
 
     it('T-CH-C1b: 公开负载依赖隐藏负载时创建成功，plan 含隐藏依赖且目录不暴露', async () => {
@@ -982,7 +997,7 @@ describe('CloudHostService', () => {
       });
       const hiddenB = catalogItem({ id: 'hidden-b', name: 'Hidden B' });
       catalogMock.listStandard.mockResolvedValue([visibleA]);
-      catalogMock.listStandardAll.mockResolvedValue([visibleA, hiddenB]);
+      catalogMock.listAllUnfiltered.mockResolvedValue([visibleA, hiddenB]);
 
       await service.create('user-1', {
         specId: SPEC_ID,
@@ -1004,7 +1019,7 @@ describe('CloudHostService', () => {
     it('T-CH-C1c: 显式选择隐藏负载仍被拒绝', async () => {
       setupCreateSuccess();
       catalogMock.listStandard.mockResolvedValue([]);
-      catalogMock.listStandardAll.mockResolvedValue([catalogItem({ id: 'hidden-b', name: 'Hidden B' })]);
+      catalogMock.listAllUnfiltered.mockResolvedValue([catalogItem({ id: 'hidden-b', name: 'Hidden B' })]);
       catalogMock.findById.mockResolvedValue(null);
 
       await expect(

@@ -35,7 +35,8 @@ RUN mkdir -p /etc/nix /etc/zag-nix /etc/profile.d /etc/pam.d /etc/sudoers.d /run
 COPY flake.nix /etc/zag-nix/flake.nix
 
 # 2) 通过 Flake 安装系统级工具链（含 Docker、buildx、Node.js 24、nix-ld、sudo、git、gh 等）
-RUN nix profile install --no-write-lock-file /etc/zag-nix#worker-env \
+# 基础镜像 nixos/nix 默认 profile 中预装包优先级为 5，指定 --priority 4 让 worker-env 覆盖同名包（如 git/coreutils 等）
+RUN nix profile install --no-write-lock-file --priority 4 /etc/zag-nix#worker-env \
  && nix build --no-write-lock-file -o /etc/zag-nix/nix-ld.env /etc/zag-nix#nix-ld-env \
  && nix-collect-garbage -d
 

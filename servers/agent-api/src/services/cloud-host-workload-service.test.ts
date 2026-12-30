@@ -93,6 +93,7 @@ describe('CloudHostWorkloadService', () => {
             initScript: 'x',
           },
         ]),
+        listAllUnfiltered: vi.fn().mockResolvedValue([]),
       } as never,
     });
 
@@ -137,6 +138,7 @@ describe('CloudHostWorkloadService', () => {
             initScript: 'x',
           },
         ]),
+        listAllUnfiltered: vi.fn().mockResolvedValue([]),
         listStandard,
       } as never,
     });
@@ -166,7 +168,7 @@ describe('CloudHostWorkloadService', () => {
       workloadKind: 'harness',
     });
     const service = new CloudHostWorkloadService({
-      catalog: { findById } as never,
+      catalog: { findById, listAllUnfiltered: vi.fn().mockResolvedValue([]) } as never,
     });
     vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
 
@@ -199,7 +201,7 @@ describe('CloudHostWorkloadService', () => {
     const listAll = vi.fn().mockResolvedValue([]);
     const findByIds = vi.fn().mockResolvedValue([]);
     const service = new CloudHostWorkloadService({
-      catalog: { listAll, findByIds } as never,
+      catalog: { listAll, findByIds, listAllUnfiltered: vi.fn().mockResolvedValue([]) } as never,
     });
 
     const items = await service.list(USER_ID, CONTROLLER_ID);
@@ -228,7 +230,9 @@ describe('CloudHostWorkloadService', () => {
         initScript: 'x',
       },
     ]);
-    const service = new CloudHostWorkloadService({ catalog: { listStandard } as never });
+    const service = new CloudHostWorkloadService({
+      catalog: { listStandard, listAllUnfiltered: vi.fn().mockResolvedValue([]) } as never,
+    });
 
     const items = await service.listCatalog('tenant-1');
 
@@ -246,6 +250,7 @@ describe('CloudHostWorkloadService', () => {
         installedAt: null,
         source: null,
         harnessKey: null,
+        containerKey: null,
       },
     ]);
     expect(CloudContainer.findOne).not.toHaveBeenCalled();
@@ -287,6 +292,7 @@ describe('CloudHostWorkloadService', () => {
           name: 'Github',
           workloadKind: 'standard',
         }),
+        listAllUnfiltered: vi.fn().mockResolvedValue([]),
       } as never,
     });
     vi.spyOn(service, 'updateStep').mockImplementation(updateStep);
