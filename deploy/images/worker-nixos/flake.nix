@@ -2,7 +2,8 @@
   description = "ZeroAsh Agent Gear NixOS Worker Base Image Environment";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
+    # 使用 NixOS 官方 channels tarball，避免在 GitHub Actions 共享 Runner IP 上匿名访问 api.github.com 触发 403 限流
+    nixpkgs.url = "https://channels.nixos.org/nixos-25.05/nixexprs.tar.xz";
   };
 
   outputs = { self, nixpkgs }:
@@ -48,6 +49,7 @@
 
               # User management & privilege escalation
               pkgs.shadow
+              pkgs.su
               pkgs.sudo
 
               # General developer tools

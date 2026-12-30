@@ -70,40 +70,67 @@ RUN . /etc/profile.d/nix-ld.sh \
  && /usr/local/bin/pnpm --version
 
 # 6) 用户、组、setuid sudo 与登录 shell 配置
-RUN printf 'passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n' > /etc/nsswitch.conf \
- && grep -q '^root:' /etc/passwd || printf 'root:x:0:0:root:/root:/bin/bash\n' >> /etc/passwd \
- && grep -q '^root:' /etc/group || printf 'root:x:0:\n' >> /etc/group \
- && [ -f /etc/shadow ] || printf 'root:!:19000:0:99999:7:::\n' > /etc/shadow \
- && groupadd -f docker \
- && groupadd -f -g 1000 worker \
- && (id worker >/dev/null 2>&1 || useradd -m -s /bin/bash -u 1000 -g worker -G docker worker) \
- && usermod -aG docker worker 2>/dev/null || true \
- && cp -L /nix/var/nix/profiles/default/bin/sudo /run/wrappers/bin/sudo \
- && chown root:root /run/wrappers/bin/sudo \
- && chmod 4755 /run/wrappers/bin/sudo \
- && printf '%s\n' \
+# nixos/nix 基础镜像中 /etc/passwd、/etc/group 等可能为指向 /nix/store 的只读软链，
+# shadow 工具（groupadd/useradd）以 O_NOFOLLOW 打开会报 ELOOP，需先物化为可写普通文件。
+RUN set -eu; \
+    for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow; do \
+      if [ -L "$f" ]; then \
+        cat "$f" > "${f}.tmp"; \
+        rm -f "$f"; \
+        mv -f "${f}.tmp" "$f"; \
+      fi; \
+    done; \
+    rm -f /etc/nsswitch.conf; \
+    printf 'passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n' > /etc/nsswitch.conf; \
+    if [ ! -f /etc/passwd ] || ! grep -q '^root:' /etc/passwd; then \
+      printf 'root:x:0:0:root:/root:/bin/bash\n' >> /etc/passwd; \
+    fi; \
+    if [ ! -f /etc/group ] || ! grep -q '^root:' /etc/group; then \
+      printf 'root:x:0:\n' >> /etc/group; \
+    fi; \
+    if [ ! -f /etc/shadow ]; then \
+      printf 'root:!:19000:0:99999:7:::\n' > /etc/shadow; \
+    fi; \
+    chmod 0644 /etc/passwd /etc/group; \
+    chmod 0600 /etc/shadow; \
+    if [ -f /etc/gshadow ]; then chmod 0600 /etc/gshadow; fi; \
+    groupadd -f docker; \
+    groupadd -f -g 1000 worker; \
+    if ! id worker >/dev/null 2>&1; then \
+      useradd -m -s /bin/bash -u 1000 -g worker -G docker worker; \
+    else \
+      usermod -aG docker worker; \
+    fi; \
+    cp -L /nix/var/nix/profiles/default/bin/sudo /run/wrappers/bin/sudo; \
+    chown root:root /run/wrappers/bin/sudo; \
+    chmod 4755 /run/wrappers/bin/sudo; \
+    rm -f /etc/pam.d/sudo /etc/pam.d/su /etc/pam.d/su-l; \
+    printf '%s\n' \
       'auth       sufficient pam_permit.so' \
       'account    sufficient pam_permit.so' \
       'session    sufficient pam_permit.so' \
-      > /etc/pam.d/sudo \
- && cp /etc/pam.d/sudo /etc/pam.d/su \
- && cp /etc/pam.d/sudo /etc/pam.d/su-l \
- && printf '%s\n' \
+      > /etc/pam.d/sudo; \
+    cp /etc/pam.d/sudo /etc/pam.d/su; \
+    cp /etc/pam.d/sudo /etc/pam.d/su-l; \
+    rm -f /etc/sudoers /etc/sudoers.d/90-worker /etc/profile; \
+    printf '%s\n' \
       'Defaults env_keep += "PATH NIX_LD NIX_LD_LIBRARY_PATH NPM_REGISTRY SSL_CERT_FILE NIX_SSL_CERT_FILE"' \
       'root ALL=(ALL:ALL) ALL' \
       '@includedir /etc/sudoers.d' \
-      > /etc/sudoers \
- && chmod 0440 /etc/sudoers \
- && printf 'worker ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-worker \
- && chmod 0440 /etc/sudoers.d/90-worker \
- && printf '%s\n' \
+      > /etc/sudoers; \
+    chmod 0440 /etc/sudoers; \
+    printf 'worker ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-worker; \
+    chmod 0440 /etc/sudoers.d/90-worker; \
+    printf '%s\n' \
       'export PATH="/run/wrappers/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
       'if [ -d /etc/profile.d ]; then' \
       '  for f in /etc/profile.d/*.sh; do' \
       '    [ -r "$f" ] && . "$f"' \
       '  done' \
       'fi' \
-      > /etc/profile
+      > /etc/profile; \
+    id worker; \
+    su - worker -c 'sudo id' | grep -q 'uid=0(root)'
 
 # 7) 入口脚本
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
