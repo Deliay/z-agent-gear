@@ -194,6 +194,8 @@ describe('workload-harness 纯函数', () => {
     expect(toHarnessFormValues(workload)).toEqual({
       workloadKind: 'HARNESS',
       harnessKey: 'my_agent',
+      containerKey: '',
+      containerImage: '',
       displayName: 'My Agent',
       protocolMode: 'ACP',
       acpCommand: 'my-agent',

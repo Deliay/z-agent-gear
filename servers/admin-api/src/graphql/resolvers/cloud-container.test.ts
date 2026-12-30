@@ -154,6 +154,8 @@ describe('cloudContainerResolvers', () => {
           specMemoryGi: null,
           specEphemeralStorageGi: null,
           installedWorkloads: [],
+          containerKey: null,
+          image: null,
         },
       ]);
       // 断言型日志迁移：降级告警落 records（结构化字段而非拼接字符串）
@@ -223,7 +225,7 @@ describe('cloudContainerResolvers', () => {
       (cloudControllerClient.start as any).mockResolvedValue(container);
 
       await expect(Mutation.adminStartCloudContainer({}, { purpose: 'IDLE' }, good())).resolves.toEqual(container);
-      expect(cloudControllerClient.start).toHaveBeenCalledWith('IDLE', undefined, [], 'acct-1');
+      expect(cloudControllerClient.start).toHaveBeenCalledWith('IDLE', undefined, [], 'acct-1', undefined);
     });
 
     it('T-W7: passes the selected workloadIds through to the internal API (no plan)', async () => {
@@ -231,7 +233,7 @@ describe('cloudContainerResolvers', () => {
 
       await Mutation.adminStartCloudContainer({}, { purpose: 'IDLE', workloadIds: ['w2', 'w1'] }, good());
 
-      expect(cloudControllerClient.start).toHaveBeenCalledWith('IDLE', undefined, ['w2', 'w1'], 'acct-1');
+      expect(cloudControllerClient.start).toHaveBeenCalledWith('IDLE', undefined, ['w2', 'w1'], 'acct-1', undefined);
     });
 
     it('PRD §3.5: 冻结账户拒绝启动容器并给出明确提示', async () => {
@@ -310,6 +312,7 @@ describe('cloudContainerResolvers', () => {
         [{ workloadId: 'w2', params: { version: '20' }, implicit: false, required: false }],
         ['w2'],
         'acct-1',
+        undefined,
       );
     });
 
@@ -336,6 +339,7 @@ describe('cloudContainerResolvers', () => {
         ],
         ['docker', 'dotnet', 'aspire'],
         'acct-1',
+        undefined,
       );
     });
 
@@ -365,6 +369,7 @@ describe('cloudContainerResolvers', () => {
         ],
         ['docker', 'dotnet', 'aspire'],
         'acct-1',
+        undefined,
       );
     });
 
@@ -385,6 +390,7 @@ describe('cloudContainerResolvers', () => {
         [{ workloadId: 'w1', params: {}, implicit: false, required: false }],
         ['w1'],
         'acct-1',
+        undefined,
       );
     });
 

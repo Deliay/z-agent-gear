@@ -331,6 +331,7 @@ describe('internal management API', () => {
         'installedWorkloads',
         'connectedAt',
         'containerApiKeyId',
+        'containerKey',
         'controllerKeyId',
         'createdAt',
         'currentWorkloadName',
