@@ -132,12 +132,14 @@ describe('EnvCapsulePopover', () => {
 });
 
 describe('AgentGearLogo', () => {
-  it('renders svg with 1.75 stroke and cerulean core', () => {
+  it('renders brand icon image with requested size', () => {
     const { container } = render(<AgentGearLogo size={32} />);
-    const svg = container.querySelector('svg')!;
-    expect(svg.getAttribute('width')).toBe('32');
-    expect(svg.getAttribute('stroke-width')).toBe('1.75');
-    expect(screen.getByTestId('agent-gear-core').getAttribute('class')).toContain('fill-primary');
+    const img = container.querySelector('img')!;
+    expect(img).not.toBeNull();
+    expect(img.getAttribute('src')).toBe('/favicon.png');
+    expect(img.getAttribute('width')).toBe('32');
+    expect(img.getAttribute('height')).toBe('32');
+    expect(img.getAttribute('alt')).toBe('Agent Gear');
   });
 
   it('shows wordmark when requested', () => {
