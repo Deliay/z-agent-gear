@@ -49,6 +49,7 @@
 
               # User management & privilege escalation
               pkgs.shadow
+              pkgs.su
               pkgs.sudo
 
               # General developer tools
