@@ -32,6 +32,8 @@ export interface CloudContainerDTO {
     installedAt: string;
     source: string;
   }>;
+  containerKey: string | null;
+  image: string | null;
 }
 
 /** 控制面（cloud-controller）不可达时对外统一错误码（裁决 12） */
@@ -153,6 +155,8 @@ export function mapCloudContainer(raw: Record<string, unknown>): CloudContainerD
     specMemoryGi: toNullableNumber(raw.specMemoryGi),
     specEphemeralStorageGi: toNullableNumber(raw.specEphemeralStorageGi),
     installedWorkloads: normalizeInstalledWorkloads(raw.installedWorkloads),
+    containerKey: typeof raw.containerKey === 'string' && raw.containerKey ? raw.containerKey : null,
+    image: typeof raw.image === 'string' && raw.image ? raw.image : null,
   };
 }
 
@@ -224,6 +228,7 @@ export class CloudControllerClient {
     workloadPlan?: WorkloadPlanItemDTO[],
     workloadIds: string[] = [],
     billingAccountId?: string | null,
+    containerOptions?: { image?: string | null; containerKey?: string | null },
   ): Promise<CloudContainerDTO> {
     const body: Record<string, unknown> = {
       purpose: toInternalPurpose(purpose),
@@ -231,6 +236,8 @@ export class CloudControllerClient {
     };
     if (billingAccountId) body.billingAccountId = billingAccountId;
     if (workloadPlan) body.workloadPlan = workloadPlan;
+    if (containerOptions?.image) body.image = containerOptions.image;
+    if (containerOptions?.containerKey) body.containerKey = containerOptions.containerKey;
     const res = await this.request('/internal/containers', {
       method: 'POST',
       body: JSON.stringify(body),

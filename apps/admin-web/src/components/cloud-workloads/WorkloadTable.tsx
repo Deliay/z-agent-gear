@@ -76,6 +76,7 @@ export default function WorkloadTable({
             );
             const paramCount = (workload.paramSchema ?? []).length;
             const isHarness = (workload.workloadKind ?? 'STANDARD') === 'HARNESS';
+            const isContainer = (workload.workloadKind ?? 'STANDARD') === 'CONTAINER';
             const displayName = workload.displayName ?? workload.name;
             const visibility = workload.visibility ?? 'PUBLIC';
             const protocolMode: HarnessProtocolModeValue =
@@ -101,10 +102,18 @@ export default function WorkloadTable({
                       {workload.harnessKey}
                     </span>
                   )}
+                  {isContainer && workload.containerKey && (
+                    <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={workload.containerImage ?? undefined}>
+                      {workload.containerKey}
+                      {workload.containerImage ? ` · ${workload.containerImage}` : ''}
+                    </span>
+                  )}
                 </td>
                 <td className={T.TABLE_CELL_MUTED_CLASS}>
                   <div className="flex min-w-0 flex-wrap items-center gap-1">
-                    <Badge variant="outline">{isHarness ? 'Harness' : '标准'}</Badge>
+                    <Badge variant="outline">
+                      {isHarness ? 'Harness' : isContainer ? '容器镜像' : '标准'}
+                    </Badge>
                     {isHarness && (
                       <Badge variant={protocolMode === 'PTY_CLI' ? 'info' : 'secondary'}>
                         {HARNESS_PROTOCOL_MODE_LABELS[protocolMode]}

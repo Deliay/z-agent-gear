@@ -82,6 +82,12 @@ function getErrorMessage(error: unknown): string {
     if (message.startsWith('harness is not available:')) {
       return '所选 Harness 不可用（可能未对当前租户开放），请刷新后重试'
     }
+    if (message.startsWith('container image is not available:')) {
+      return '所选基础镜像不可用（可能未对当前租户开放），请刷新后重试'
+    }
+    if (message.startsWith('workload is incompatible with selected container:')) {
+      return '所选工作负载与当前基础镜像不兼容，请重新选择'
+    }
     if (message.startsWith('invalid harness key:')) return '所选 Harness 标识无效'
     if (message.startsWith('harnessTypes and harnessKeys')) {
       return 'Harness 选择参数冲突，请刷新后重试'
@@ -114,6 +120,7 @@ export default function NewCloudHostDialog({
   onCreated,
 }: NewCloudHostDialogProps) {
   const [name, setName] = useState('')
+  const [selectedContainerKey, setSelectedContainerKey] = useState('')
   const [selectedSpecId, setSelectedSpecId] = useState('')
   const [selectedHarnesses, setSelectedHarnesses] = useState<string[]>([])
   const [selectedWorkloadIds, setSelectedWorkloadIds] = useState<string[]>([])
@@ -138,12 +145,26 @@ export default function NewCloudHostDialog({
   const setupStartedRef = useRef(false)
   const runningHostRef = useRef<CloudHostData | null>(null)
 
+  const containerOptions = useMemo(
+    () => capabilities.containerOptions ?? [],
+    [capabilities.containerOptions],
+  )
+  const defaultContainerKey = useMemo(
+    () =>
+      containerOptions.find((item) => item.isDefault)?.containerKey ??
+      containerOptions[0]?.containerKey ??
+      'ubuntu-container',
+    [containerOptions],
+  )
+  const effectiveContainerKey = selectedContainerKey || defaultContainerKey
+
   const {
     data: catalogData,
     loading: catalogLoading,
     error: catalogError,
   } = useQuery<CloudHostWorkloadCatalogQuery>(CLOUD_HOST_WORKLOAD_CATALOG, {
     skip: !open,
+    variables: containerOptions.length > 0 ? { containerKey: effectiveContainerKey } : undefined,
     fetchPolicy: 'cache-and-network',
   })
 
@@ -234,6 +255,7 @@ export default function NewCloudHostDialog({
   useEffect(() => {
     if (open) {
       setName('')
+      setSelectedContainerKey(defaultContainerKey)
       setSelectedSpecId('')
       setSelectedHarnesses([])
       setSelectedWorkloadIds([])
@@ -261,10 +283,20 @@ export default function NewCloudHostDialog({
     )
   }, [open, specs])
 
-  const workloads = useMemo(
-    () => catalogData?.cloudHostWorkloadCatalog ?? [],
-    [catalogData],
-  )
+  const workloads = useMemo(() => {
+    const raw = catalogData?.cloudHostWorkloadCatalog ?? []
+    if (containerOptions.length === 0) return raw
+    return raw.filter(
+      (item) => !item.containerKey || item.containerKey === effectiveContainerKey,
+    )
+  }, [catalogData, containerOptions.length, effectiveContainerKey])
+
+  // 切换基础镜像时自动清理与新镜像不兼容的已选工作负载
+  useEffect(() => {
+    if (!open || containerOptions.length === 0) return
+    const validIds = new Set(workloads.map((w) => w.workloadId))
+    setSelectedWorkloadIds((prev) => prev.filter((id) => validIds.has(id)))
+  }, [open, containerOptions.length, effectiveContainerKey, workloads])
   const workloadNames = useMemo(
     () => new Map(workloads.map((workload) => [workload.workloadId, workload.name])),
     [workloads],
@@ -388,6 +420,7 @@ export default function NewCloudHostDialog({
           ...(storageAttachEnabled && selectedStorageId
             ? { storageId: selectedStorageId }
             : {}),
+          ...(containerOptions.length > 0 ? { containerKey: effectiveContainerKey } : {}),
           project: {
             accountId: projectForm.accountId,
             repoFullName: projectForm.repoFullName,
@@ -409,6 +442,7 @@ export default function NewCloudHostDialog({
             name: trimmedName,
             ...harnessSelection,
             specId: selectedSpecId,
+            ...(containerOptions.length > 0 ? { containerKey: effectiveContainerKey } : {}),
             // 未勾选时不传 workloadIds / storageId，保持旧报文形状
             ...(selectedWorkloadIds.length > 0 ? { workloadIds: selectedWorkloadIds } : {}),
             ...(storageAttachEnabled && selectedStorageId
@@ -484,6 +518,44 @@ export default function NewCloudHostDialog({
               <p className="mt-1 text-xs text-destructive-text">{nameError}</p>
             )}
           </div>
+
+          {containerOptions.length > 0 && (
+            <div className="min-w-0">
+              <span className="mb-1 block text-sm font-medium">基础镜像</span>
+              <div
+                role="radiogroup"
+                aria-label="基础镜像"
+                className="flex flex-wrap gap-2 rounded-md border border-border p-3"
+              >
+                {containerOptions.map((option) => {
+                  const checked = option.containerKey === effectiveContainerKey
+                  return (
+                    <label
+                      key={option.containerKey}
+                      className={`flex min-w-0 cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm ${
+                        checked ? 'border-ring bg-muted/40 font-medium' : 'border-border'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cloud-host-container"
+                        aria-label={option.displayName}
+                        checked={checked}
+                        onChange={() => setSelectedContainerKey(option.containerKey)}
+                        className="h-4 w-4 shrink-0"
+                      />
+                      <span className="truncate text-foreground">{option.displayName}</span>
+                      {option.isDefault && (
+                        <Badge variant="secondary" className="shrink-0">
+                          默认
+                        </Badge>
+                      )}
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="min-w-0">
             <span className="mb-1 block text-sm font-medium"><StepBadge step={1} />规格</span>

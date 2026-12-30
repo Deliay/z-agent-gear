@@ -19,9 +19,18 @@ export const cloudHostTypeDefs = `#graphql
   }
 
   # 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness
+  type CloudHostContainerOption {
+    workloadId: ID!
+    containerKey: String!
+    displayName: String!
+    isPreset: Boolean!
+    isDefault: Boolean!
+  }
+
   enum CloudWorkloadKind {
     STANDARD
     HARNESS
+    CONTAINER
   }
 
   enum CloudHostStatus {
@@ -116,6 +125,8 @@ export const cloudHostTypeDefs = `#graphql
     agentGearVersion: CloudHostAgentGearVersion!
     # 创建时规格快照（不回查规格表：规格删除后仍可展示）；旧版云容器为 null
     spec: CloudHostSpec
+    containerKey: String!
+    containerDisplayName: String!
   }
 
   # 云容器创建/运行报价（金额单位 credits，来自 admin-api 价目档）
@@ -156,6 +167,7 @@ export const cloudHostTypeDefs = `#graphql
     installedAt: String
     source: String
     harnessKey: String
+    containerKey: String
   }
 
   type CloudHostSetupStep {
@@ -193,6 +205,7 @@ export const cloudHostTypeDefs = `#graphql
     enabled: Boolean!
     supportedHarnesses: [String!]! @deprecated(reason: "use harnessOptions")
     harnessOptions: [CloudHostHarnessOption!]!
+    containerOptions: [CloudHostContainerOption!]!
   }
 
   # 控制器 GitHub Issues 联动配置（每控制器多条；名称沿用历史 CloudHost 前缀）
@@ -237,6 +250,8 @@ export const cloudHostTypeDefs = `#graphql
     storageId: ID
     # 必填：容器规格 ID（必须对当前租户可见；不可见/不存在抛 spec not found）
     specId: ID!
+    # 可选：容器基础镜像标识（slug，缺省 ubuntu-container）
+    containerKey: String
   }
 
   input InstallCloudHostWorkloadInput {
@@ -267,7 +282,7 @@ export const cloudHostTypeDefs = `#graphql
     cloudHostStopImpact(id: ID!): CloudHostStopImpact!
     cloudHostWorkloads(controllerId: ID!): [CloudHostWorkloadItem!]!
     # 无主机上下文的 standard 负载目录（创建云容器时勾选；installed 固定 false）
-    cloudHostWorkloadCatalog: [CloudHostWorkloadItem!]!
+    cloudHostWorkloadCatalog(containerKey: String): [CloudHostWorkloadItem!]!
     cloudHostSetupOperation(id: ID!): CloudHostSetupOperation
     # 云容器 GitHub Issues 联动配置列表（仅本人云容器；无配置返回 []）
     cloudHostIssuesLinkages(controllerId: ID!): [CloudHostIssuesLinkage!]!

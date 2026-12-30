@@ -353,8 +353,19 @@ export class CloudHostGithubService {
     return running ? String(running.key) : 'workload';
   }
 
+  private async resolveHostContainerKey(hostId: unknown): Promise<string | null> {
+    if (!hostId || !mongoose.isValidObjectId(String(hostId))) return null;
+    const host = (await CloudHost.findById(String(hostId)).select('containerKey').lean()) as
+      | { containerKey?: string | null }
+      | null;
+    return typeof host?.containerKey === 'string' && host.containerKey.trim()
+      ? host.containerKey.trim()
+      : null;
+  }
+
   private async runWorkloadStep(opId: string, op: Doc): Promise<void> {
-    const github = await this.catalog.findGithubPreset();
+    const containerKey = await this.resolveHostContainerKey(op.hostId);
+    const github = await this.catalog.findGithubPreset(containerKey);
     if (!github) throw new Error('Github 工作负载未配置');
     const installed = await this.isInstalled(String(op.hostId), github.id);
     if (installed) {
@@ -445,7 +456,8 @@ export class CloudHostGithubService {
       { upsert: true, returnDocument: 'after' },
     );
 
-    const github = await this.catalog.findGithubPreset();
+    const containerKey = await this.resolveHostContainerKey(op.hostId);
+    const github = await this.catalog.findGithubPreset(containerKey);
     if (!github) throw new Error('Github 工作负载未配置');
     await this.workloadService.updateStep(opId, 'gitSetup', {
       status: 'RUNNING',

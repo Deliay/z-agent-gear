@@ -177,6 +177,8 @@ export const ADMIN_CLOUD_WORKLOADS = gql`
       workloadKind
       harnessType
       harnessKey
+      containerKey
+      containerImage
       displayName
       acpCommand
       acpArgs

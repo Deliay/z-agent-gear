@@ -11,7 +11,12 @@ import {
   CloudControllerRequestError,
   CloudControllerUnavailableError,
 } from './cloud-controller-client.js';
-import { cloudWorkloadCatalog, type CloudWorkloadCatalogItem } from './cloud-workload-catalog.js';
+import {
+  cloudWorkloadCatalog,
+  DEFAULT_CONTAINER_KEY,
+  resolveWorkloadContainerKeyMap,
+  type CloudWorkloadCatalogItem,
+} from './cloud-workload-catalog.js';
 import { actorFilter } from './workspace-context.js';
 import { cloudHostService } from './cloud-host-service.js';
 import { invalidateAcpHarnessInstall } from './acp-options-cache.js';
@@ -32,6 +37,7 @@ export interface CloudHostWorkloadItem {
   installedAt: string | null;
   source: string | null;
   harnessKey: string | null;
+  containerKey: string | null;
 }
 
 interface CloudHostWorkloadServiceDeps {
@@ -177,16 +183,32 @@ export class CloudHostWorkloadService {
   async list(userId: string, controllerId: string): Promise<CloudHostWorkloadItem[]> {
     const host = await this.requireCloudHost(userId, controllerId);
     const tenantId = host.tenantId ? String(host.tenantId) : null;
+    const hostContainerKey =
+      typeof host.containerKey === 'string' && host.containerKey.trim()
+        ? host.containerKey.trim()
+        : DEFAULT_CONTAINER_KEY;
     const installed = await this.installedMap(String(host._id));
-    // 可见目录（standard + harness）∪ 本机已安装（已安装项即使后来隐藏/删除仍保留展示）
-    const visible = await this.catalog.listAll(tenantId);
-    const items = visible.map((item) => this.toItem(item, installed));
-    const visibleIds = new Set(visible.map((item) => item.id));
+    const [visible, allUnfiltered] = await Promise.all([
+      this.catalog.listAll(tenantId),
+      this.catalog.listAllUnfiltered(),
+    ]);
+    const containerKeyMap = resolveWorkloadContainerKeyMap(allUnfiltered);
+    // 仅展示与当前云容器基础镜像兼容的可见负载（无镜像依赖或匹配 hostContainerKey）∪ 本机已安装
+    const compatibleVisible = visible.filter((item) => {
+      const depContainer = containerKeyMap.get(item.id) ?? null;
+      return depContainer === null || depContainer === hostContainerKey || installed.has(item.id);
+    });
+    const items = compatibleVisible.map((item) =>
+      this.toItem(item, installed, containerKeyMap.get(item.id) ?? null),
+    );
+    const visibleIds = new Set(compatibleVisible.map((item) => item.id));
     const missingInstalledIds = [...installed.keys()].filter((id) => !visibleIds.has(id));
     const installedOnly = missingInstalledIds.length > 0
       ? await this.catalog.findByIds(missingInstalledIds)
       : [];
-    for (const item of installedOnly) items.push(this.toItem(item, installed));
+    for (const item of installedOnly) {
+      items.push(this.toItem(item, installed, containerKeyMap.get(item.id) ?? null));
+    }
 
     // 定义已被删除但 installedWorkloads 仍留有记录的项：合成最小展示项（installed=true）。
     const presentIds = new Set([...visibleIds, ...installedOnly.map((item) => item.id)]);
@@ -204,6 +226,7 @@ export class CloudHostWorkloadService {
         installedAt: record.installedAt,
         source: record.source,
         harnessKey: null,
+        containerKey: null,
       });
     }
     return items;
@@ -212,6 +235,7 @@ export class CloudHostWorkloadService {
   private toItem(
     item: CloudWorkloadCatalogItem,
     installed: Map<string, { installedAt: string | null; source: string | null }>,
+    containerKey: string | null,
   ): CloudHostWorkloadItem {
     const record = installed.get(item.id);
     return {
@@ -226,20 +250,36 @@ export class CloudHostWorkloadService {
       installedAt: record?.installedAt ?? null,
       source: record?.source ?? null,
       harnessKey: item.harnessKey ?? null,
+      containerKey,
     };
   }
 
   /**
    * 无主机上下文的 standard 负载目录（创建云容器时可勾选预装）。
    * 无租户上下文返回空集合（不降级为全量）；无容器记录，`installed` 固定 false。
+   * 可选传入 containerKey 过滤与该镜像兼容的负载（依赖该镜像或无镜像依赖通用项）。
    */
-  async listCatalog(tenantId?: string | null): Promise<CloudHostWorkloadItem[]> {
+  async listCatalog(
+    tenantId?: string | null,
+    containerKey?: string | null,
+  ): Promise<CloudHostWorkloadItem[]> {
     if (tenantId === undefined || tenantId === null || String(tenantId).trim() === '') {
       logVisibilityDenied('cloud_host_workload_catalog', tenantId, 'no_tenant');
       return [];
     }
-    const items = await this.catalog.listStandard(tenantId);
-    return items.map((item) => ({
+    const [items, allUnfiltered] = await Promise.all([
+      this.catalog.listStandard(tenantId),
+      this.catalog.listAllUnfiltered(),
+    ]);
+    const containerKeyMap = resolveWorkloadContainerKeyMap(allUnfiltered);
+    const filterKey = containerKey && containerKey.trim() ? containerKey.trim() : null;
+    const filtered = filterKey
+      ? items.filter((item) => {
+          const depContainer = containerKeyMap.get(item.id) ?? null;
+          return depContainer === null || depContainer === filterKey;
+        })
+      : items;
+    return filtered.map((item) => ({
       workloadId: item.id,
       name: item.name,
       displayName: item.displayName,
@@ -251,6 +291,7 @@ export class CloudHostWorkloadService {
       installedAt: null,
       source: null,
       harnessKey: item.harnessKey ?? null,
+      containerKey: containerKeyMap.get(item.id) ?? null,
     }));
   }
 
@@ -301,9 +342,25 @@ export class CloudHostWorkloadService {
       );
       throw new Error('Workload not found');
     }
+    // container 类负载不可在运行期安装
+    const kindLower = String(workload.workloadKind).toLowerCase();
+    if (kindLower === 'container') {
+      throw new Error('container workload cannot be installed at runtime');
+    }
     // 白名单：standard | harness（DB 落库为小写）；其余类别仍按「不存在」处理
-    if (!INSTALLABLE_WORKLOAD_KINDS.has(String(workload.workloadKind).toLowerCase())) {
+    if (!INSTALLABLE_WORKLOAD_KINDS.has(kindLower)) {
       throw new Error('Workload not found');
+    }
+    // 校验待安装负载与当前云容器基础镜像兼容
+    const hostContainerKey =
+      typeof host.containerKey === 'string' && host.containerKey.trim()
+        ? host.containerKey.trim()
+        : DEFAULT_CONTAINER_KEY;
+    const allUnfiltered = await this.catalog.listAllUnfiltered();
+    const containerKeyMap = resolveWorkloadContainerKeyMap(allUnfiltered);
+    const workloadContainerKey = containerKeyMap.get(workload.id) ?? null;
+    if (workloadContainerKey && workloadContainerKey !== hostContainerKey) {
+      throw new Error(`workload is incompatible with selected container: ${workload.name}`);
     }
 
     const operation = await CloudHostSetupOperation.create(({

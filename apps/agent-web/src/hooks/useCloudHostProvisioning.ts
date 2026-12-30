@@ -21,6 +21,8 @@ export interface StartCloudHostProvisioningInput {
   harnessKeys: string[]
   /** 容器规格（必填；服务端校验对当前租户可见） */
   specId: string
+  /** 可选：容器基础镜像标识（如 ubuntu-container / nixos-container） */
+  containerKey?: string
   workloadIds?: string[]
   /** 勾选 Github 项目时锁定帐号（未勾选保持旧报文形状） */
   githubAccountId?: string
@@ -73,6 +75,7 @@ export function useCloudHostProvisioning() {
               name: input.name,
               harnessKeys: input.harnessKeys,
               specId: input.specId,
+              ...(input.containerKey ? { containerKey: input.containerKey } : {}),
               ...(input.workloadIds && input.workloadIds.length > 0
                 ? { workloadIds: input.workloadIds }
                 : {}),

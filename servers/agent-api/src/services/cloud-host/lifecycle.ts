@@ -44,12 +44,17 @@ import { getLatestAgentGearVersion } from '../agent-gear-version.js';
 import { cloudHostSpecService } from '../cloud-host-spec-service.js';
 import { mapAgentGearUpgradeError, mapCloudHost } from './presenter.js';
 import {
+  DEFAULT_CONTAINER_KEY,
+  resolveWorkloadContainerKeyMap,
+} from '../cloud-workload-catalog.js';
+import {
   ACTIVE_STATUSES,
   resolveAgentGearMinVersion,
   resolveHarnessSelection,
   parseWorkloadIds,
   type CloudHostAgentGearVersionInfo,
   type CloudHostCapabilitiesView,
+  type CloudHostContainerOption,
   type CloudHostHarnessOption,
   type CloudHostRuntime,
   type CloudHostStopImpact,
@@ -74,6 +79,7 @@ export interface ValidatedCreateCloudHostInput {
   githubAccountId: string | null;
   storageId: string | null;
   specId: string;
+  containerKey: string | null;
 }
 
 export class LifecycleManager {
@@ -81,22 +87,35 @@ export class LifecycleManager {
 
   async getCapabilities(tenantId?: string | null): Promise<CloudHostCapabilitiesView> {
     if (!config.harnessEnabled) {
-      return { enabled: false, supportedHarnesses: [], harnessOptions: [] };
+      return { enabled: false, supportedHarnesses: [], harnessOptions: [], containerOptions: [] };
     }
     try {
-      const workloads = await this.rt.workloadReader.listHarnessWorkloads(tenantId);
+      const [workloads, containers] = await Promise.all([
+        this.rt.workloadReader.listHarnessWorkloads(tenantId),
+        this.rt.catalog.listContainers(tenantId),
+      ]);
       const harnessOptions: CloudHostHarnessOption[] = workloads.map((workload) => ({
         harnessKey: workload.harnessKey,
         displayName: workload.displayName,
         source: isBuiltinHarnessKey(workload.harnessKey) ? 'BUILTIN' : 'CUSTOM',
         available: true,
       }));
+      const containerOptions: CloudHostContainerOption[] = containers
+        .filter((item) => Boolean(item.containerKey))
+        .map((item) => ({
+          workloadId: item.id,
+          containerKey: item.containerKey as string,
+          displayName: item.displayName,
+          isPreset: item.isPreset,
+          isDefault: item.containerKey === DEFAULT_CONTAINER_KEY,
+        }));
       this.rt.logger.debug(
         {
           component: 'workload-visibility',
           entryPoint: 'cloud_host_capabilities',
           tenantId: tenantId ?? null,
           visibleCount: harnessOptions.length,
+          containerCount: containerOptions.length,
         },
         'harness capabilities filtered',
       );
@@ -104,9 +123,10 @@ export class LifecycleManager {
         enabled: true,
         supportedHarnesses: harnessOptions.map((option) => option.harnessKey),
         harnessOptions,
+        containerOptions,
       };
     } catch {
-      return { enabled: true, supportedHarnesses: [], harnessOptions: [] };
+      return { enabled: true, supportedHarnesses: [], harnessOptions: [], containerOptions: [] };
     }
   }
 
@@ -136,6 +156,7 @@ export class LifecycleManager {
     githubAccountId: string | null;
     storageId: string | null;
     specId: string;
+    containerKey: string | null;
   } {
     const name = (input.name ?? '').trim();
     if (!name) throw new Error('name is required');
@@ -159,6 +180,10 @@ export class LifecycleManager {
     if (!rawSpecId) throw new Error('spec not found');
     if (!mongoose.isValidObjectId(rawSpecId)) throw new Error('spec not found');
     const selection = resolveHarnessSelection(input);
+    const rawContainerKey =
+      input.containerKey === undefined || input.containerKey === null
+        ? ''
+        : String(input.containerKey).trim();
     return {
       name,
       harnessKeys: selection.harnessKeys,
@@ -168,6 +193,7 @@ export class LifecycleManager {
       githubAccountId: rawAccountId || null,
       storageId: rawStorageId || null,
       specId: rawSpecId,
+      containerKey: rawContainerKey || null,
     };
   }
 
@@ -221,11 +247,33 @@ export class LifecycleManager {
       githubAccountId,
       storageId,
       specId,
+      containerKey: requestedContainerKey,
     } = prepared;
 
     const workspaceContext = getWorkspaceContext();
     const ownerTenantId = workspaceContext?.tenantId ?? userId;
     const ownerWorkspaceId = workspaceContext?.id ?? null;
+
+    // 解析容器基础镜像（显式传入时严格校验存在与租户可见；缺省回落 ubuntu-container）
+    const targetContainerKey = requestedContainerKey ?? DEFAULT_CONTAINER_KEY;
+    const containerWorkload = await this.rt.catalog.findContainerByKey(
+      targetContainerKey,
+      ownerTenantId,
+    );
+    if (requestedContainerKey && !containerWorkload) {
+      logVisibilityDenied('create_cloud_host', ownerTenantId, 'not_visible', {
+        containerKey: requestedContainerKey,
+      });
+      throw new Error(`container image is not available: ${requestedContainerKey}`);
+    }
+    const containerSnapshot = {
+      containerWorkloadId: containerWorkload ? containerWorkload.id : null,
+      containerKey: containerWorkload?.containerKey ?? targetContainerKey,
+      containerDisplayName:
+        containerWorkload?.displayName ??
+        (targetContainerKey === DEFAULT_CONTAINER_KEY ? 'Ubuntu' : targetContainerKey),
+      containerImage: containerWorkload?.containerImage ?? null,
+    };
 
     const presets: HarnessPreset[] = [];
     for (const key of harnessKeys) {
@@ -238,7 +286,12 @@ export class LifecycleManager {
       }
       presets.push(found);
     }
-    const workloadPlan = await this.resolveWorkloadPlan(presets, workloadIds, ownerTenantId);
+    const workloadPlan = await this.resolveWorkloadPlan(
+      presets,
+      workloadIds,
+      ownerTenantId,
+      containerSnapshot.containerKey,
+    );
     const harnessSpecs = presets.map(toHarnessSpec);
 
     let account: { id: string };
@@ -334,6 +387,7 @@ export class LifecycleManager {
         storageId,
         startedAt: new Date(),
         ...specSnapshot,
+        ...containerSnapshot,
       });
 
       const modelKey = await billingClient.createCloudHostApiKey({
@@ -368,6 +422,8 @@ export class LifecycleManager {
               agentGearMinVersion: resolveAgentGearMinVersion(harnessKeys),
               workloadPlan,
               spec: specPayload,
+              ...(containerSnapshot.containerImage ? { image: containerSnapshot.containerImage } : {}),
+              containerKey: containerSnapshot.containerKey,
             },
             storage: attachment
               ? buildStartHarnessStoragePayload(attachment.storage, attachment.fromStatus)
@@ -533,6 +589,7 @@ export class LifecycleManager {
     presets: HarnessPreset[],
     workloadIds: string[],
     tenantId: string,
+    selectedContainerKey?: string | null,
   ): Promise<CreateWorkloadPlanEntry[]> {
     const visibleStandard = await this.rt.catalog.listStandard(tenantId);
     const visibleIds = new Set(visibleStandard.map((item) => item.id));
@@ -546,14 +603,24 @@ export class LifecycleManager {
       }
       throw new Error(`workload is not installable: ${visible.name}`);
     }
-    const allStandard = await this.rt.catalog.listStandardAll();
+    const allWorkloads = await this.rt.catalog.listAllUnfiltered();
+    const containerKeyMap = resolveWorkloadContainerKeyMap(allWorkloads);
+    if (selectedContainerKey) {
+      for (const preset of presets) {
+        const harnessContainerKey = containerKeyMap.get(preset.id) ?? null;
+        if (harnessContainerKey && harnessContainerKey !== selectedContainerKey) {
+          throw new Error(`workload is incompatible with selected container: ${preset.displayName}`);
+        }
+      }
+    }
     return resolveCreateWorkloadPlan({
       harnessPresets: presets.map((preset) => ({
         id: preset.id,
         paramSchema: preset.paramSchema,
       })),
       selectedIds: workloadIds,
-      standardCatalog: allStandard,
+      standardCatalog: allWorkloads,
+      selectedContainerKey,
     });
   }
 

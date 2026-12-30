@@ -105,10 +105,17 @@ export default function WorkloadFormDialog({
     );
   };
 
-  // 前端预校验（服务端仍强制）：名称 1~64 字符、至少一个脚本非空、单脚本 ≤16 KiB
+  const isHarness = harness.workloadKind === 'HARNESS';
+  const isContainer = harness.workloadKind === 'CONTAINER';
+  const containerKeyValid = isEditing || /^[a-z][a-z0-9_-]{0,31}$/.test(harness.containerKey.trim());
+  const containerImageValid =
+    harness.containerImage.trim().length > 0 && !/\s/.test(harness.containerImage.trim());
+  const containerValid = !isContainer || (containerKeyValid && containerImageValid);
+
+  // 前端预校验（服务端仍强制）：名称 1~64 字符、非 CONTAINER 至少一个脚本非空、单脚本 ≤16 KiB
   const trimmedName = name.trim();
   const nameTooLong = trimmedName.length > WORKLOAD_NAME_MAX_LENGTH;
-  const hasScript = initScript.trim().length > 0 || postScript.trim().length > 0;
+  const hasScript = isContainer || initScript.trim().length > 0 || postScript.trim().length > 0;
   const initScriptTooLarge = byteLength(initScript) > WORKLOAD_SCRIPT_MAX_BYTES;
   const postScriptTooLarge = byteLength(postScript) > WORKLOAD_SCRIPT_MAX_BYTES;
   const baseValid =
@@ -125,11 +132,10 @@ export default function WorkloadFormDialog({
   }));
   const cycle = detectDependencyCycle(
     initialData?.id ?? null,
-    dependsOnWorkloadIds,
+    isContainer ? [] : dependsOnWorkloadIds,
     definitions,
   );
 
-  const isHarness = harness.workloadKind === 'HARNESS';
   const harnessErrors: HarnessFieldErrors = isHarness
     ? validateHarnessFields(harness, {
         mode: isEditing ? 'update' : 'create',
@@ -137,7 +143,7 @@ export default function WorkloadFormDialog({
       })
     : {};
   const harnessValid = Object.keys(harnessErrors).length === 0;
-  const isValid = baseValid && paramErrors.length === 0 && cycle === null && harnessValid;
+  const isValid = baseValid && paramErrors.length === 0 && cycle === null && harnessValid && containerValid;
 
   // 依赖候选项：排除自身；勾选顺序即初始化顺序
   const dependencyOptions = dependencyCandidates.filter(
@@ -201,29 +207,32 @@ export default function WorkloadFormDialog({
             <p className="text-sm font-medium text-foreground">类型</p>
             {isEditing ? (
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">{isHarness ? 'Harness' : '标准'}</Badge>
+                <Badge variant="outline">
+                  {isHarness ? 'Harness' : isContainer ? '容器镜像' : '标准'}
+                </Badge>
                 <span className="text-xs text-muted-foreground">
-                  类型与 Harness 标识创建后不可修改
+                  类型与标识创建后不可修改
                 </span>
               </div>
             ) : (
               <div role="radiogroup" aria-label="类型" className="flex flex-wrap gap-4">
-                {(['STANDARD', 'HARNESS'] as CloudWorkloadKind[]).map((kind) => (
-                  <label key={kind} className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="radio"
-                      name="workload-kind"
-                      value={kind}
-                      aria-label={kind === 'HARNESS' ? 'Harness' : '标准'}
-                      checked={harness.workloadKind === kind}
-                      onChange={() => updateHarness('workloadKind', kind)}
-                      className="h-4 w-4"
-                    />
-                    <span className="text-sm text-foreground">
-                      {kind === 'HARNESS' ? 'Harness' : '标准'}
-                    </span>
-                  </label>
-                ))}
+                {(['STANDARD', 'HARNESS', 'CONTAINER'] as CloudWorkloadKind[]).map((kind) => {
+                  const label = kind === 'HARNESS' ? 'Harness' : kind === 'CONTAINER' ? '容器镜像' : '标准';
+                  return (
+                    <label key={kind} className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="radio"
+                        name="workload-kind"
+                        value={kind}
+                        aria-label={label}
+                        checked={harness.workloadKind === kind}
+                        onChange={() => updateHarness('workloadKind', kind)}
+                        className="h-4 w-4"
+                      />
+                      <span className="text-sm text-foreground">{label}</span>
+                    </label>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -243,6 +252,52 @@ export default function WorkloadFormDialog({
               </p>
             )}
           </div>
+
+          {isContainer && (
+            <div className="min-w-0 space-y-3 rounded-lg border p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-medium text-foreground">容器镜像配置</p>
+                {isPreset && <Badge variant="info">内置</Badge>}
+              </div>
+              <div className="min-w-0 space-y-2">
+                <Label htmlFor="workload-container-key">镜像标识（Slug）</Label>
+                <Input
+                  id="workload-container-key"
+                  value={harness.containerKey}
+                  onChange={(e) => updateHarness('containerKey', e.target.value)}
+                  placeholder="例如: nixos-container"
+                  readOnly={isEditing}
+                  className={isEditing ? 'bg-muted/40' : undefined}
+                />
+                {!containerKeyValid && (
+                  <p className="text-xs text-destructive-text">
+                    小写字母开头，仅含小写字母/数字/下划线/连字符，长度 1~32
+                  </p>
+                )}
+              </div>
+              <div className="min-w-0 space-y-2">
+                <Label htmlFor="workload-container-image">容器镜像地址</Label>
+                <Input
+                  id="workload-container-image"
+                  value={harness.containerImage}
+                  onChange={(e) => updateHarness('containerImage', e.target.value)}
+                  placeholder="例如: core.harbor.internal.fffdan.com/zero-tools/worker-nixos:latest"
+                />
+                {!containerImageValid && (
+                  <p className="text-xs text-destructive-text">请输入合法的容器镜像地址（不含空白）</p>
+                )}
+              </div>
+              <div className="min-w-0 space-y-2">
+                <Label htmlFor="workload-container-display-name">显示名称</Label>
+                <Input
+                  id="workload-container-display-name"
+                  value={harness.displayName}
+                  onChange={(e) => updateHarness('displayName', e.target.value)}
+                  placeholder="缺省使用工作负载名称"
+                />
+              </div>
+            </div>
+          )}
 
           {isHarness && (
             <div className="min-w-0 space-y-3 rounded-lg border p-3">

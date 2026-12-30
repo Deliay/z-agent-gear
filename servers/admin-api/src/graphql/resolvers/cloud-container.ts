@@ -136,6 +136,7 @@ export const cloudContainerResolvers = {
         workloadIds?: string[];
         workloads?: Array<{ workloadId: string; params?: unknown; required?: boolean }>;
         billingAccountId?: string;
+        containerKey?: string;
       },
       context: AdminAuthContext,
     ) => {
@@ -176,6 +177,19 @@ export const cloudContainerResolvers = {
         throw new GraphQLError('workloadIds and workloads cannot both be provided');
       }
 
+      let containerOptions: { image?: string | null; containerKey?: string | null } | undefined;
+      if (args.containerKey && args.containerKey.trim().length > 0) {
+        const key = args.containerKey.trim();
+        const containerWorkload = await cloudWorkloadService.findContainerByKey(key);
+        if (!containerWorkload || !containerWorkload.containerImage) {
+          throw new GraphQLError(`container image is not available: ${key}`);
+        }
+        containerOptions = {
+          image: containerWorkload.containerImage,
+          containerKey: containerWorkload.containerKey,
+        };
+      }
+
       try {
         if (workloads.length > 0) {
           const selectedIds = workloads.map((selection) => String(selection.workloadId));
@@ -188,7 +202,10 @@ export const cloudContainerResolvers = {
           // 一次批量查询全部定义快照（含依赖链目标）→ 纯函数展开
           // （显式参数优先、隐式依赖用默认值、去重、拓扑排序）
           const definitions = await cloudWorkloadService.list();
-          const plan = resolveWorkloadPlan(
+          const containerIds = new Set(
+            definitions.filter((d) => d.workloadKind === 'CONTAINER').map((d) => d.id),
+          );
+          const rawPlan = resolveWorkloadPlan(
             workloads.map((selection) => ({
               workloadId: String(selection.workloadId),
               params:
@@ -204,8 +221,15 @@ export const cloudContainerResolvers = {
               dependsOnWorkloadIds: definition.dependsOnWorkloadIds,
             })),
           );
+          const plan = rawPlan.filter((item) => !containerIds.has(item.workloadId));
           const derivedIds = plan.map((item) => item.workloadId);
-          return await cloudControllerClient.start(args.purpose, plan, derivedIds, billingAccountId);
+          return await cloudControllerClient.start(
+            args.purpose,
+            plan,
+            derivedIds,
+            billingAccountId,
+            containerOptions,
+          );
         }
 
         // 兼容旧调用：仅传 workloadIds，不携带 workloadPlan，由 cloud-controller 兜底展开；
@@ -215,6 +239,7 @@ export const cloudContainerResolvers = {
           undefined,
           workloadIds,
           billingAccountId,
+          containerOptions,
         );
       } catch (err) {
         throw toGraphQLError(err);

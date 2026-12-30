@@ -413,6 +413,8 @@ export interface CloudHostWorkloadItemData {
   source?: string | null
   /** HARNESS 类返回其 harnessKey；standard 为 null */
   harnessKey?: string | null
+  /** 派生：直接/传递依赖的容器基础镜像 slug；null 表示通用 */
+  containerKey?: string | null
 }
 
 export interface CloudHostSetupStepData {
@@ -456,12 +458,22 @@ export interface RetryCloudHostSetupOperationMutation {
   retryCloudHostSetupOperation: CloudHostSetupOperationData
 }
 
+export interface CloudHostContainerOptionData {
+  workloadId: string
+  containerKey: string
+  displayName: string
+  isPreset: boolean
+  isDefault: boolean
+}
+
 export interface CloudHostCapabilitiesData {
   enabled: boolean
   /** @deprecated 返回 harnessKey 列表；新代码只读 harnessOptions */
   supportedHarnesses: string[]
   /** 受租户可见性过滤后的 Harness 选项（纯目录）；旧服务端缺省 */
   harnessOptions?: CloudHostHarnessOptionData[]
+  /** 受租户可见性过滤后的容器基础镜像选项（纯目录）；旧服务端缺省 */
+  containerOptions?: CloudHostContainerOptionData[]
 }
 
 export interface CloudHostSessionSummaryData {

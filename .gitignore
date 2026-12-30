@@ -14,3 +14,4 @@ coverage/
 *.user
 *.suo
 test-results/
+.commandcode/

@@ -1,0 +1,119 @@
+# NixOS 工作容器镜像（nixos-container）
+#
+# 构建期使用官方公网 cache.nixos.org 与 npm 官方源，可在 GitHub Actions 等公网环境构建。
+# 与 Ubuntu 镜像不同，NixOS 镜像在系统层（/nix/store + /usr/local，位于 /home/worker 之外）
+# 预装 Docker（含 dockerd/buildx/containerd/Sysbox 运行时依赖）、Node.js 24 与 pnpm 12.16.1，
+# 即使云存储 PVC 挂载并遮蔽 /home/worker，预装工具链仍立即可用。
+# agent-gear 仍由 entrypoint.sh 运行期安装与周期自升级（不进镜像层）。
+#
+# 运行期源（构建完成后写入镜像，均可通过同名 build-arg 覆盖）：
+#   NIX_SUBSTITUTERS          Nix 二进制缓存镜像（默认内网 Nexus → 清华 TUNA → 官方 cache.nixos.org）
+#   NIX_TRUSTED_PUBLIC_KEYS   Nix 缓存公钥
+#   NPM_REGISTRY              npm/pnpm registry（默认内网 Nexus npm-proxy）
+#   PNPM_VERSION              固定预装 pnpm 版本（默认 12.16.1）
+
+FROM nixos/nix:2.28.3
+
+ARG NPM_REGISTRY=https://nexus.internal.fffdan.com/repository/npm-proxy/
+ARG PNPM_VERSION=12.16.1
+ARG NIX_SUBSTITUTERS="https://nexus.internal.fffdan.com/repository/nixos/ https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://cache.nixos.org"
+ARG NIX_TRUSTED_PUBLIC_KEYS="cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+
+ENV NPM_REGISTRY=${NPM_REGISTRY} \
+    PNPM_VERSION=${PNPM_VERSION} \
+    PATH="/run/wrappers/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# 1) 构建期启用 flakes，使用官方公网 cache.nixos.org（关闭 seccomp filter-syscalls 兼容容器构建）
+RUN mkdir -p /etc/nix /etc/zag-nix /etc/profile.d /etc/pam.d /etc/sudoers.d /run/wrappers/bin /usr/local/bin /usr/bin /bin /usr/local/lib/docker/cli-plugins \
+ && printf '%s\n' \
+      'experimental-features = nix-command flakes' \
+      'filter-syscalls = false' \
+      'substituters = https://cache.nixos.org' \
+      'trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=' \
+      > /etc/nix/nix.conf
+
+COPY flake.nix /etc/zag-nix/flake.nix
+
+# 2) 通过 Flake 安装系统级工具链（含 Docker、buildx、Node.js 24、nix-ld、sudo、git、gh 等）
+RUN nix profile install --no-write-lock-file /etc/zag-nix#worker-env \
+ && nix build --no-write-lock-file -o /etc/zag-nix/nix-ld.env /etc/zag-nix#nix-ld-env \
+ && nix-collect-garbage -d
+
+# 3) 系统级预装固定版本 pnpm（安装到 /usr/local，位于 /home/worker 之外，不受 PVC 遮蔽）
+RUN npm install -g --prefix /usr/local "pnpm@${PNPM_VERSION}" --no-fund --no-audit --registry=https://registry.npmjs.org/ \
+ && npm cache clean --force \
+ && /usr/local/bin/pnpm --version
+
+# 4) 配置 nix-ld 动态链接兼容层（支持外部预编译 Linux 二进制：Harness CLI / Aspire / node-pty 等）
+RUN set -eu; \
+    . /etc/zag-nix/nix-ld.env; \
+    ARCH="$(uname -m)"; \
+    if [ "$ARCH" = "x86_64" ]; then \
+      mkdir -p /lib64; \
+      ln -sfn "$NIX_LD_SHIM" /lib64/ld-linux-x86-64.so.2; \
+    elif [ "$ARCH" = "aarch64" ]; then \
+      mkdir -p /lib; \
+      ln -sfn "$NIX_LD_SHIM" /lib/ld-linux-aarch64.so.1; \
+    fi; \
+    printf 'export NIX_LD="%s"\nexport NIX_LD_LIBRARY_PATH="%s"\n' \
+      "$NIX_LD" "$NIX_LD_LIBRARY_PATH" > /etc/profile.d/nix-ld.sh; \
+    chmod 0644 /etc/profile.d/nix-ld.sh
+
+# 5) FHS 路径兼容软链 + Docker 兼容软链（/usr/bin/docker 与 /usr/bin/dockerd 兼容现有工作负载锚点）
+RUN ln -sfn /nix/var/nix/profiles/default/bin/bash /bin/bash \
+ && ln -sfn /nix/var/nix/profiles/default/bin/bash /bin/sh \
+ && ln -sfn /nix/var/nix/profiles/default/bin/env /usr/bin/env \
+ && ln -sfn /nix/var/nix/profiles/default/bin/docker /usr/bin/docker \
+ && ln -sfn /nix/var/nix/profiles/default/bin/dockerd /usr/bin/dockerd \
+ && ln -sfn /nix/var/nix/profiles/default/libexec/docker/cli-plugins/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx
+
+# 6) 用户、组、setuid sudo 与登录 shell 配置
+RUN printf 'passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n' > /etc/nsswitch.conf \
+ && grep -q '^root:' /etc/passwd || printf 'root:x:0:0:root:/root:/bin/bash\n' >> /etc/passwd \
+ && grep -q '^root:' /etc/group || printf 'root:x:0:\n' >> /etc/group \
+ && [ -f /etc/shadow ] || printf 'root:!:19000:0:99999:7:::\n' > /etc/shadow \
+ && groupadd -f docker \
+ && groupadd -f -g 1000 worker \
+ && (id worker >/dev/null 2>&1 || useradd -m -s /bin/bash -u 1000 -g worker -G docker worker) \
+ && usermod -aG docker worker 2>/dev/null || true \
+ && cp -L /nix/var/nix/profiles/default/bin/sudo /run/wrappers/bin/sudo \
+ && chown root:root /run/wrappers/bin/sudo \
+ && chmod 4755 /run/wrappers/bin/sudo \
+ && printf '%s\n' \
+      'auth       sufficient pam_permit.so' \
+      'account    sufficient pam_permit.so' \
+      'session    sufficient pam_permit.so' \
+      > /etc/pam.d/sudo \
+ && printf '%s\n' \
+      'Defaults env_keep += "PATH NIX_LD NIX_LD_LIBRARY_PATH NPM_REGISTRY SSL_CERT_FILE NIX_SSL_CERT_FILE"' \
+      'root ALL=(ALL:ALL) ALL' \
+      '@includedir /etc/sudoers.d' \
+      > /etc/sudoers \
+ && chmod 0440 /etc/sudoers \
+ && printf 'worker ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-worker \
+ && chmod 0440 /etc/sudoers.d/90-worker \
+ && printf '%s\n' \
+      'export PATH="/run/wrappers/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
+      'if [ -d /etc/profile.d ]; then' \
+      '  for f in /etc/profile.d/*.sh; do' \
+      '    [ -r "$f" ] && . "$f"' \
+      '  done' \
+      'fi' \
+      > /etc/profile
+
+# 7) 入口脚本
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# 8) 构建完成后切换为运行期内网优先镜像源（npm / Nix）
+RUN printf 'registry=%s\n' "$NPM_REGISTRY" > /etc/npmrc \
+ && printf '%s\n' \
+      'experimental-features = nix-command flakes' \
+      'filter-syscalls = false' \
+      "substituters = ${NIX_SUBSTITUTERS}" \
+      "trusted-public-keys = ${NIX_TRUSTED_PUBLIC_KEYS}" \
+      'fallback = true' \
+      'connect-timeout = 5' \
+      > /etc/nix/nix.conf
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
