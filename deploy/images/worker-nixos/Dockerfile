@@ -35,16 +35,12 @@ RUN mkdir -p /etc/nix /etc/zag-nix /etc/profile.d /etc/pam.d /etc/sudoers.d /run
 COPY flake.nix /etc/zag-nix/flake.nix
 
 # 2) 通过 Flake 安装系统级工具链（含 Docker、buildx、Node.js 24、nix-ld、sudo、git、gh 等）
-RUN nix profile install --no-write-lock-file /etc/zag-nix#worker-env \
+# 基础镜像 nixos/nix 默认 profile 中预装包优先级为 5，指定 --priority 4 让 worker-env 覆盖同名包（如 git/coreutils 等）
+RUN nix profile install --no-write-lock-file --priority 4 /etc/zag-nix#worker-env \
  && nix build --no-write-lock-file -o /etc/zag-nix/nix-ld.env /etc/zag-nix#nix-ld-env \
  && nix-collect-garbage -d
 
-# 3) 系统级预装固定版本 pnpm（安装到 /usr/local，位于 /home/worker 之外，不受 PVC 遮蔽）
-RUN npm install -g --prefix /usr/local "pnpm@${PNPM_VERSION}" --no-fund --no-audit --registry=https://registry.npmjs.org/ \
- && npm cache clean --force \
- && /usr/local/bin/pnpm --version
-
-# 4) 配置 nix-ld 动态链接兼容层（支持外部预编译 Linux 二进制：Harness CLI / Aspire / node-pty 等）
+# 3) 配置 nix-ld 动态链接兼容层（支持外部预编译 Linux 二进制：Harness CLI / Aspire / node-pty / pnpm 等）
 RUN set -eu; \
     . /etc/zag-nix/nix-ld.env; \
     ARCH="$(uname -m)"; \
@@ -59,13 +55,19 @@ RUN set -eu; \
       "$NIX_LD" "$NIX_LD_LIBRARY_PATH" > /etc/profile.d/nix-ld.sh; \
     chmod 0644 /etc/profile.d/nix-ld.sh
 
-# 5) FHS 路径兼容软链 + Docker 兼容软链（/usr/bin/docker 与 /usr/bin/dockerd 兼容现有工作负载锚点）
+# 4) FHS 路径兼容软链 + Docker 兼容软链（/usr/bin/env 需早于 pnpm 等 #!/usr/bin/env 脚本执行）
 RUN ln -sfn /nix/var/nix/profiles/default/bin/bash /bin/bash \
  && ln -sfn /nix/var/nix/profiles/default/bin/bash /bin/sh \
  && ln -sfn /nix/var/nix/profiles/default/bin/env /usr/bin/env \
  && ln -sfn /nix/var/nix/profiles/default/bin/docker /usr/bin/docker \
  && ln -sfn /nix/var/nix/profiles/default/bin/dockerd /usr/bin/dockerd \
  && ln -sfn /nix/var/nix/profiles/default/libexec/docker/cli-plugins/docker-buildx /usr/local/lib/docker/cli-plugins/docker-buildx
+
+# 5) 系统级预装固定版本 pnpm（安装到 /usr/local，位于 /home/worker 之外，不受 PVC 遮蔽）
+RUN . /etc/profile.d/nix-ld.sh \
+ && npm install -g --prefix /usr/local "pnpm@${PNPM_VERSION}" --no-fund --no-audit --registry=https://registry.npmjs.org/ \
+ && npm cache clean --force \
+ && /usr/local/bin/pnpm --version
 
 # 6) 用户、组、setuid sudo 与登录 shell 配置
 RUN printf 'passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n' > /etc/nsswitch.conf \
@@ -84,6 +86,8 @@ RUN printf 'passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n' > /e
       'account    sufficient pam_permit.so' \
       'session    sufficient pam_permit.so' \
       > /etc/pam.d/sudo \
+ && cp /etc/pam.d/sudo /etc/pam.d/su \
+ && cp /etc/pam.d/sudo /etc/pam.d/su-l \
  && printf '%s\n' \
       'Defaults env_keep += "PATH NIX_LD NIX_LD_LIBRARY_PATH NPM_REGISTRY SSL_CERT_FILE NIX_SSL_CERT_FILE"' \
       'root ALL=(ALL:ALL) ALL' \

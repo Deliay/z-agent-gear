@@ -83,6 +83,8 @@ describe('CloudControllerClient', () => {
           specMemoryGi: null,
           specEphemeralStorageGi: null,
           installedWorkloads: [],
+          containerKey: null,
+          image: null,
         },
       ]);
     });
@@ -348,6 +350,8 @@ describe('CloudControllerClient', () => {
         specMemoryGi: null,
         specEphemeralStorageGi: null,
         installedWorkloads: [],
+        containerKey: null,
+        image: null,
       });
     });
 
