@@ -13,6 +13,9 @@ const cloudWorkloadSchema = new mongoose.Schema(
     harnessType: { type: String, default: null },
     // Harness 标识（小写 slug，同时是 ACP server type）
     harnessKey: { type: String, default: null },
+    // 容器基础镜像标识与 OCI 地址（仅 workloadKind='container'）
+    containerKey: { type: String, default: null },
+    containerImage: { type: String, default: null },
     displayName: { type: String, default: null },
     acpCommand: { type: String, default: null },
     acpArgs: { type: [String], default: [] },

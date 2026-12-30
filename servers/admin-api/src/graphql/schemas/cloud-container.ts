@@ -21,6 +21,10 @@ export const cloudContainerTypeDefs = `#graphql
     billingStartedAt: String
     # 容器内已安装的工作负载（只增不删）；历史容器为 null/空数组
     installedWorkloads: [CloudContainerInstalledWorkload!]
+    # 容器基础镜像标识（如 ubuntu-container / nixos-container）；历史容器为 null
+    containerKey: String
+    # 容器实际使用的 OCI 镜像地址
+    image: String
   }
 
   type CloudContainerInstalledWorkload {
@@ -74,6 +78,7 @@ export const cloudContainerTypeDefs = `#graphql
       workloadIds: [ID!]
       workloads: [CloudWorkloadSelectionInput!]
       billingAccountId: ID
+      containerKey: String
     ): CloudContainer!
     adminDestroyCloudContainer(id: ID!): Boolean!
   }

@@ -118,6 +118,7 @@ const cloudContainerSchema = new mongoose.Schema(
     expiresAt: { type: Date, default: null },
     tokenHash: { type: String, default: null },
     image: { type: String, required: true },
+    containerKey: { type: String, default: null },
     connectedAt: { type: Date, default: null },
     exitedAt: { type: Date, default: null },
     exitReason: { type: String, default: null },

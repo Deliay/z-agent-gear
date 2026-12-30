@@ -31,12 +31,16 @@ export interface CloudWorkloadDTO {
   paramSchema: CloudWorkloadParamFieldDTO[];
   dependsOnWorkloadIds: string[];
   isPreset: boolean;
-  /** STANDARD / HARNESS；历史数据缺省 STANDARD */
+  /** STANDARD / HARNESS / CONTAINER；历史数据缺省 STANDARD */
   workloadKind: string;
-  /** 历史 harness 类型列（deprecated；standard 为 null） */
+  /** 历史 harness 类型列（deprecated；standard/container 为 null） */
   harnessType: string | null;
-  /** Harness 标识（小写 slug）；standard 为 null */
+  /** Harness 标识（小写 slug）；standard/container 为 null */
   harnessKey: string | null;
+  /** 容器基础镜像标识（小写 slug）；仅 CONTAINER 有值 */
+  containerKey: string | null;
+  /** 容器 OCI 镜像地址；仅 CONTAINER 有值 */
+  containerImage: string | null;
   /** 展示名称；缺省回退 name */
   displayName: string;
   /** ACP 启动命令与参数（仅 HARNESS） */
@@ -92,6 +96,8 @@ export interface CreateCloudWorkloadInput {
   dependsOnWorkloadIds?: string[] | null;
   workloadKind?: string | null;
   harnessKey?: string | null;
+  containerKey?: string | null;
+  containerImage?: string | null;
   displayName?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[] | null;
@@ -113,6 +119,8 @@ export interface UpdateCloudWorkloadInput {
   /** 不可变字段（GraphQL 不暴露；服务层防御性校验） */
   workloadKind?: string | null;
   harnessKey?: string | null;
+  containerKey?: string | null;
+  containerImage?: string | null;
   displayName?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[] | null;
@@ -154,6 +162,9 @@ export const PROBE_COMMAND_MAX_LENGTH = 512;
 export const DISPLAY_NAME_MAX_LENGTH = 64;
 /** 可见租户名单上限 */
 export const MAX_VISIBLE_TENANTS = 200;
+/** 容器基础镜像标识正则与镜像地址长度上限 */
+export const CONTAINER_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+export const CONTAINER_IMAGE_MAX_LENGTH = 512;
 
 /** 内部小写阶段 → GraphQL 大写枚举 */
 const PHASE_TO_GQL: Record<string, string> = { init: 'INIT', post: 'POST' };
@@ -205,8 +216,14 @@ function assertName(name: string): void {
   }
 }
 
-function assertScripts(initScript: string | null, postScript: string | null): void {
-  if (!initScript && !postScript) throw new Error('at least one script is required');
+function assertScripts(
+  initScript: string | null,
+  postScript: string | null,
+  kind: 'standard' | 'harness' | 'container' = 'standard',
+): void {
+  if (kind !== 'container' && !initScript && !postScript) {
+    throw new Error('at least one script is required');
+  }
   if (initScript && byteLength(initScript) > WORKLOAD_SCRIPT_MAX_BYTES) {
     throw new Error('initScript must be at most 16 KiB');
   }
@@ -361,12 +378,53 @@ function optionalString(value: unknown): string | null {
   return text.length > 0 ? text : null;
 }
 
-/** 工作负载类型归一：STANDARD / HARNESS（拒绝其他值）。 */
-function normalizeWorkloadKind(raw: unknown): 'standard' | 'harness' {
+/** 工作负载类型归一：STANDARD / HARNESS / CONTAINER（拒绝其他值）。 */
+function normalizeWorkloadKind(raw: unknown): 'standard' | 'harness' | 'container' {
   if (raw === undefined || raw === null) return 'standard';
   const value = String(raw).toLowerCase();
-  if (value === 'standard' || value === 'harness') return value;
+  if (value === 'standard' || value === 'harness' || value === 'container') return value;
   throw new Error('invalid workload kind');
+}
+
+function assertContainerKey(raw: unknown): string {
+  const key = optionalString(raw);
+  if (!key) throw new Error('container key is required');
+  if (!CONTAINER_KEY_PATTERN.test(key)) throw new Error('invalid container key');
+  return key;
+}
+
+function assertContainerImage(raw: unknown): string {
+  const image = optionalString(raw);
+  if (!image) throw new Error('container image is required');
+  if (image.length > CONTAINER_IMAGE_MAX_LENGTH || /[\s\0-\x1f]/.test(image)) {
+    throw new Error('invalid container image');
+  }
+  return image;
+}
+
+function assertNonContainerHasNoContainerConfig(
+  input: CreateCloudWorkloadInput | UpdateCloudWorkloadInput,
+): void {
+  if (optionalString(input.containerKey) !== null || optionalString(input.containerImage) !== null) {
+    throw new Error('container config is only allowed for container workload');
+  }
+}
+
+function assertContainerHasNoHarnessConfig(
+  input: CreateCloudWorkloadInput | UpdateCloudWorkloadInput,
+): void {
+  const hasHarnessField =
+    optionalString(input.harnessKey) !== null ||
+    optionalString(input.acpCommand) !== null ||
+    optionalString(input.probeCommand) !== null ||
+    (Array.isArray(input.acpArgs) && input.acpArgs.length > 0) ||
+    optionalString(input.compactCommand) !== null ||
+    (input.protocolMode !== undefined && input.protocolMode !== null) ||
+    (input.ptyCliCommand !== undefined && input.ptyCliCommand !== null) ||
+    (input.hookEnvName !== undefined && input.hookEnvName !== null);
+  if (hasHarnessField) {
+    throw new Error('harness config is only allowed for harness workload');
+  }
 }
 
 /** 展示名称：trim 后 1~64；空 → null。 */
@@ -569,8 +627,16 @@ function normalizeVisibilityListFromDoc(raw: unknown): string[] {
  * 校验依赖（裁决 6）：≤5、存在、非自身、数组内去重；更新时 DFS 检测依赖环并返回环路径。
  * 返回去重后的依赖 ID 列表（保持首次出现顺序）。
  */
-async function validateDependencies(rawIds: string[], selfId: string | null): Promise<string[]> {
+async function validateDependencies(
+  rawIds: string[],
+  selfId: string | null,
+  kind: 'standard' | 'harness' | 'container' = 'standard',
+): Promise<string[]> {
   const ids = [...new Set(rawIds.map((id) => String(id)))];
+  if (kind === 'container') {
+    if (ids.length > 0) throw new Error('container workload cannot have dependencies');
+    return [];
+  }
   if (ids.length > WORKLOAD_MAX_DEPENDENCIES) throw new Error('too many dependencies');
   if (selfId && ids.includes(selfId)) throw new Error('workload cannot depend on itself');
   if (ids.length === 0) return [];
@@ -581,24 +647,35 @@ async function validateDependencies(rawIds: string[], selfId: string | null): Pr
     if (!foundIds.has(id)) throw new Error('dependency workload not found');
   }
 
-  if (selfId) await assertNoDependencyCycle(selfId, ids);
+  await assertDependencyGraphValid(selfId, ids);
   return ids;
 }
 
-/** DFS 检测依赖环（从当前工作负载出发，回到自身即视为环），错误含环路径。 */
-async function assertNoDependencyCycle(selfId: string, depIds: string[]): Promise<void> {
-  const all = await CloudWorkload.find({}, { dependsOnWorkloadIds: 1 }).lean();
+/**
+ * 依赖图双检：
+ * 1) selfId 非空时 DFS 检测依赖环（回到自身即视为环）；
+ * 2) 校验从本节点出发直接或传递可达的 `workloadKind === 'container'` 节点最多 1 个。
+ */
+async function assertDependencyGraphValid(selfId: string | null, depIds: string[]): Promise<void> {
+  const all = await CloudWorkload.find({}, { dependsOnWorkloadIds: 1, workloadKind: 1 }).lean();
   const graph = new Map<string, string[]>();
+  const kindById = new Map<string, string>();
   for (const doc of all as Array<Record<string, unknown>>) {
+    const id = String(doc._id);
     const deps = Array.isArray(doc.dependsOnWorkloadIds) ? (doc.dependsOnWorkloadIds as unknown[]) : [];
-    graph.set(String(doc._id), deps.map(String));
+    graph.set(id, deps.map(String));
+    kindById.set(id, String(doc.workloadKind ?? 'standard').toLowerCase());
   }
-  // 以「更新后的依赖列表」为准
-  graph.set(selfId, depIds);
+  const rootId = selfId ?? '__new__';
+  graph.set(rootId, depIds);
 
   const stack: string[] = [];
   const visited = new Set<string>();
+  const reachableContainers = new Set<string>();
   const dfs = (id: string): void => {
+    if (kindById.get(id) === 'container') {
+      reachableContainers.add(id);
+    }
     if (visited.has(id)) return;
     const cycleStart = stack.indexOf(id);
     if (cycleStart !== -1) {
@@ -609,7 +686,11 @@ async function assertNoDependencyCycle(selfId: string, depIds: string[]): Promis
     stack.pop();
     visited.add(id);
   };
-  dfs(selfId);
+  dfs(rootId);
+
+  if (reachableContainers.size > 1) {
+    throw new Error('workload cannot depend on multiple containers');
+  }
 }
 
 /**
@@ -681,15 +762,18 @@ export class CloudWorkloadService {
     assertName(name);
     const initScript = normalizeScript(input.initScript);
     const postScript = normalizeScript(input.postScript);
-    assertScripts(initScript, postScript);
+    assertScripts(initScript, postScript, kind);
 
     const paramSchema = normalizeParamSchema(input.paramSchema);
     const dependsOnWorkloadIds = await validateDependencies(
       (input.dependsOnWorkloadIds ?? []).map(String),
       null,
+      kind,
     );
 
     let harnessKey: string | null = null;
+    let containerKey: string | null = null;
+    let containerImage: string | null = null;
     let displayName: string | null = null;
     let acpCommand: string | null = null;
     let acpArgs: string[] = [];
@@ -701,7 +785,16 @@ export class CloudWorkloadService {
 
     if (kind === 'standard') {
       assertStandardHasNoHarnessConfig(input);
+      assertNonContainerHasNoContainerConfig(input);
+    } else if (kind === 'container') {
+      assertContainerHasNoHarnessConfig(input);
+      containerKey = assertContainerKey(input.containerKey);
+      const conflict = await CloudWorkload.findOne({ containerKey }).select('_id').lean();
+      if (conflict) throw new Error('container key already exists');
+      containerImage = assertContainerImage(input.containerImage);
+      displayName = normalizeDisplayName(input.displayName);
     } else {
+      assertNonContainerHasNoContainerConfig(input);
       harnessKey = assertHarnessKey(input.harnessKey);
       const conflict = await CloudWorkload.findOne({ harnessKey }).select('_id').lean();
       if (conflict) throw new Error('harness key already exists');
@@ -740,6 +833,8 @@ export class CloudWorkloadService {
       workloadKind: kind,
       harnessType: kind === 'harness' && isBuiltinHarnessKey(harnessKey ?? '') ? harnessKey : null,
       harnessKey,
+      containerKey,
+      containerImage,
       displayName,
       acpCommand,
       acpArgs,
@@ -769,11 +864,15 @@ export class CloudWorkloadService {
     if (!existing) return null;
     const current = existing as unknown as Record<string, unknown>;
 
-    const currentKind: 'standard' | 'harness' =
-      String(current.workloadKind ?? 'standard').toLowerCase() === 'harness'
+    const rawCurrentKind = String(current.workloadKind ?? 'standard').toLowerCase();
+    const currentKind: 'standard' | 'harness' | 'container' =
+      rawCurrentKind === 'harness'
         ? 'harness'
-        : 'standard';
+        : rawCurrentKind === 'container'
+          ? 'container'
+          : 'standard';
     const currentKey = optionalString(current.harnessKey);
+    const currentContainerKey = optionalString(current.containerKey);
     if (
       input.workloadKind !== undefined &&
       input.workloadKind !== null &&
@@ -788,10 +887,21 @@ export class CloudWorkloadService {
     ) {
       throw new Error('harness key is immutable');
     }
+    if (
+      input.containerKey !== undefined &&
+      input.containerKey !== null &&
+      optionalString(input.containerKey) !== currentContainerKey
+    ) {
+      throw new Error('container key is immutable');
+    }
 
     if (currentKind === 'standard') {
       assertStandardHasNoHarnessConfig(input);
+      assertNonContainerHasNoContainerConfig(input);
+    } else if (currentKind === 'container') {
+      assertContainerHasNoHarnessConfig(input);
     } else {
+      assertNonContainerHasNoContainerConfig(input);
       assertPresetHarnessCommandImmutable(Boolean(current.isPreset), current, input);
       if (
         current.isPreset === true &&
@@ -818,7 +928,7 @@ export class CloudWorkloadService {
       input.postScript === undefined
         ? ((current.postScript as string | null | undefined) ?? null)
         : normalizeScript(input.postScript);
-    assertScripts(initScript, postScript);
+    assertScripts(initScript, postScript, currentKind);
 
     const paramSchema =
       input.paramSchema === undefined
@@ -829,7 +939,14 @@ export class CloudWorkloadService {
         ? (Array.isArray(current.dependsOnWorkloadIds)
             ? (current.dependsOnWorkloadIds as unknown[]).map(String)
             : [])
-        : await validateDependencies((input.dependsOnWorkloadIds ?? []).map(String), id);
+        : await validateDependencies((input.dependsOnWorkloadIds ?? []).map(String), id, currentKind);
+
+    const containerImage =
+      currentKind === 'container'
+        ? input.containerImage === undefined
+          ? assertContainerImage(current.containerImage)
+          : assertContainerImage(input.containerImage)
+        : null;
 
     const displayName =
       input.displayName === undefined
@@ -917,6 +1034,7 @@ export class CloudWorkloadService {
           postScript,
           paramSchema,
           dependsOnWorkloadIds,
+          containerImage,
           displayName,
           acpCommand,
           acpArgs,
@@ -966,6 +1084,12 @@ export class CloudWorkloadService {
     return result.deletedCount > 0;
   }
 
+  /** 按 containerKey 查找容器基础镜像工作负载。 */
+  async findContainerByKey(containerKey: string): Promise<CloudWorkloadDTO | null> {
+    const doc = await CloudWorkload.findOne({ workloadKind: 'container', containerKey }).lean();
+    return doc ? this.mapWorkload(doc as unknown as Record<string, unknown>) : null;
+  }
+
   /** 按 harnessKey 查找 Harness 工作负载（供刷新与配置服务使用）。 */
   async findHarnessByKey(harnessKey: string): Promise<CloudWorkloadDTO | null> {
     const doc = await CloudWorkload.findOne({ harnessKey }).lean();
@@ -1002,7 +1126,12 @@ export class CloudWorkloadService {
         ? (doc.dependsOnWorkloadIds as unknown[]).map(String)
         : [],
       isPreset: Boolean(doc.isPreset),
-      workloadKind: doc.workloadKind === 'harness' ? 'HARNESS' : 'STANDARD',
+      workloadKind:
+        doc.workloadKind === 'harness'
+          ? 'HARNESS'
+          : doc.workloadKind === 'container'
+            ? 'CONTAINER'
+            : 'STANDARD',
       harnessType:
         typeof doc.harnessType === 'string' && doc.harnessType.trim().length > 0
           ? doc.harnessType
@@ -1010,6 +1139,14 @@ export class CloudWorkloadService {
       harnessKey:
         typeof doc.harnessKey === 'string' && doc.harnessKey.trim().length > 0
           ? doc.harnessKey
+          : null,
+      containerKey:
+        typeof doc.containerKey === 'string' && doc.containerKey.trim().length > 0
+          ? doc.containerKey
+          : null,
+      containerImage:
+        typeof doc.containerImage === 'string' && doc.containerImage.trim().length > 0
+          ? doc.containerImage
           : null,
       displayName:
         typeof doc.displayName === 'string' && doc.displayName.trim().length > 0

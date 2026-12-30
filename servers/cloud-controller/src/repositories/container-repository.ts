@@ -41,6 +41,7 @@ export interface CloudContainerEntity {
   expiresAt: Date | null;
   tokenHash: string | null;
   image: string;
+  containerKey?: string | null;
   connectedAt: Date | null;
   exitedAt: Date | null;
   exitReason: string | null;
@@ -98,6 +99,7 @@ export interface CreateContainerInput {
   namespace: string;
   purpose: CloudContainerPurpose;
   image: string;
+  containerKey?: string | null;
   refId?: string | null;
   userId?: string | null;
   tenantId?: string | null;
@@ -231,6 +233,7 @@ interface RawDoc {
   expiresAt?: Date | null;
   tokenHash?: string | null;
   image: string;
+  containerKey?: string | null;
   connectedAt?: Date | null;
   exitedAt?: Date | null;
   exitReason?: string | null;
@@ -343,6 +346,7 @@ function toEntity(doc: RawDoc): CloudContainerEntity {
     expiresAt: doc.expiresAt ?? null,
     tokenHash: doc.tokenHash ?? null,
     image: doc.image,
+    containerKey: doc.containerKey ?? null,
     connectedAt: doc.connectedAt ?? null,
     exitedAt: doc.exitedAt ?? null,
     exitReason: doc.exitReason ?? null,
@@ -404,6 +408,7 @@ export class MongoContainerRepository implements ContainerRepository {
       namespace: input.namespace,
       purpose: input.purpose,
       image: input.image,
+      containerKey: input.containerKey ?? null,
       status: input.status ?? 'creating',
       refId: input.refId ?? null,
       userId: input.userId ?? null,
@@ -646,6 +651,7 @@ export class InMemoryContainerRepository implements ContainerRepository {
       expiresAt: input.expiresAt ?? null,
       tokenHash: input.tokenHash ?? null,
       image: input.image,
+      containerKey: input.containerKey ?? null,
       connectedAt: input.connectedAt ?? null,
       exitedAt: input.exitedAt ?? null,
       exitReason: input.exitReason ?? null,

@@ -90,6 +90,7 @@ export interface CloudContainerJson {
   refId: string | null;
   userId: string | null;
   image: string;
+  containerKey: string | null;
   createdAt: string;
   connectedAt: string | null;
   exitedAt: string | null;
@@ -145,6 +146,7 @@ export function toCloudContainerJson(entity: CloudContainerEntity): CloudContain
     refId: entity.refId ?? null,
     userId: entity.userId ?? null,
     image: entity.image,
+    containerKey: entity.containerKey ?? null,
     createdAt: entity.createdAt.toISOString(),
     connectedAt: entity.connectedAt ? entity.connectedAt.toISOString() : null,
     exitedAt: entity.exitedAt ? entity.exitedAt.toISOString() : null,
@@ -902,6 +904,34 @@ export function createInternalRouter(
     const billingAccountId =
       typeof rawBillingAccountId === 'string' ? rawBillingAccountId : null;
 
+    let imageOverride: string | null = null;
+    if (body.image !== undefined && body.image !== null) {
+      if (typeof body.image !== 'string') {
+        res.status(400).json({ error: 'INVALID_BODY', message: 'image 非法（须为有效 OCI 镜像字符串）' });
+        return;
+      }
+      const trimmedImage = body.image.trim();
+      if (!trimmedImage || trimmedImage.length > 512 || /[\s\0-\x1f]/.test(trimmedImage)) {
+        res.status(400).json({ error: 'INVALID_BODY', message: 'image 非法（须为有效 OCI 镜像字符串）' });
+        return;
+      }
+      imageOverride = trimmedImage;
+    }
+
+    let containerKey: string | null = null;
+    if (body.containerKey !== undefined && body.containerKey !== null) {
+      if (typeof body.containerKey !== 'string') {
+        res.status(400).json({ error: 'INVALID_BODY', message: 'containerKey 非法' });
+        return;
+      }
+      const trimmedKey = body.containerKey.trim();
+      if (!trimmedKey || trimmedKey.length > 64) {
+        res.status(400).json({ error: 'INVALID_BODY', message: 'containerKey 非法' });
+        return;
+      }
+      containerKey = trimmedKey;
+    }
+
     let workloadIds: string[];
     let plan: WorkloadPlanEntry[];
     try {
@@ -983,6 +1013,8 @@ export function createInternalRouter(
       const created = await containerService.start(purpose, refId, workloadIds, effectivePlan, {
         deriveWorkloadIdsFromPlan: hadExplicitPlan,
         billingAccountId,
+        image: imageOverride,
+        containerKey,
         ...harnessOptions,
       });
       res.status(201).json(toCloudContainerJson(created));

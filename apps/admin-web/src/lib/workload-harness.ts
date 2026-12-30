@@ -112,6 +112,8 @@ export function validateVisibleTenants(
 export interface HarnessFormValues {
   workloadKind: CloudWorkloadKind;
   harnessKey: string;
+  containerKey: string;
+  containerImage: string;
   displayName: string;
   protocolMode: HarnessProtocolModeValue;
   acpCommand: string;
@@ -239,13 +241,14 @@ export function toWorkloadInput(
   options: ToWorkloadInputOptions,
 ): CloudWorkloadInputData {
   const isHarness = harness.workloadKind === 'HARNESS';
+  const isContainer = harness.workloadKind === 'CONTAINER';
   const visibility = harness.visibility;
   const input: CloudWorkloadInputData = {
     name: base.name.trim(),
     initScript: base.initScript.trim() ? base.initScript : null,
     postScript: base.postScript.trim() ? base.postScript : null,
     paramSchema: base.paramSchema,
-    dependsOnWorkloadIds: base.dependsOnWorkloadIds,
+    dependsOnWorkloadIds: isContainer ? [] : base.dependsOnWorkloadIds,
     visibility,
     visibleTenantIds:
       visibility === 'PUBLIC' ? [] : normalizeTenantIds(harness.visibleTenantIds),
@@ -253,6 +256,16 @@ export function toWorkloadInput(
 
   if (options.mode === 'create') {
     input.workloadKind = harness.workloadKind;
+  }
+
+  if (isContainer) {
+    if (options.mode === 'create') {
+      input.containerKey = harness.containerKey.trim();
+    }
+    input.containerImage = harness.containerImage.trim();
+    const displayName = harness.displayName.trim();
+    input.displayName = displayName.length > 0 ? displayName : null;
+    return input;
   }
 
   if (!isHarness) return input;
@@ -297,6 +310,8 @@ export function toHarnessFormValues(
     return {
       workloadKind: 'STANDARD',
       harnessKey: '',
+      containerKey: '',
+      containerImage: '',
       displayName: '',
       protocolMode: 'ACP',
       acpCommand: '',
@@ -319,6 +334,8 @@ export function toHarnessFormValues(
   return {
     workloadKind: workload.workloadKind ?? 'STANDARD',
     harnessKey: workload.harnessKey ?? '',
+    containerKey: workload.containerKey ?? '',
+    containerImage: workload.containerImage ?? '',
     displayName: workload.displayName ?? workload.name,
     protocolMode,
     acpCommand: workload.acpCommand ?? '',

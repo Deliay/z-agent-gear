@@ -31,6 +31,9 @@ function mapDuplicateKeyMessage(err: unknown): string {
   if (keyPattern && Object.prototype.hasOwnProperty.call(keyPattern, 'harnessKey')) {
     return 'harness key already exists';
   }
+  if (keyPattern && Object.prototype.hasOwnProperty.call(keyPattern, 'containerKey')) {
+    return 'container key already exists';
+  }
   return 'Workload name already exists';
 }
 

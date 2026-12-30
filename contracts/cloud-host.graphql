@@ -58,10 +58,20 @@ type CloudHostHarnessOption {
 # - `cloudHostWorkloads` 返回「可见目录 ∪ 本机已安装」，已安装项即使后来隐藏仍返回并标记 installed=true；
 # - `installCloudHostWorkload` 目标负载不可见/不存在统一 `Workload not found`。
 
-# 工作负载分类：standard = 运行环境/工具（Aspire/Docker/.NET/Github 等），harness = 云容器 harness（如 OpenCode / Kimi Code / DeepSeek Harness）
+# 前台展示的基础镜像选项（纯目录语义，受租户可见性过滤）
+type CloudHostContainerOption {
+  workloadId: ID!
+  containerKey: String!
+  displayName: String!
+  isPreset: Boolean!
+  isDefault: Boolean!
+}
+
+# 工作负载分类：standard = 运行环境/工具（Aspire/Docker/.NET/Github 等），harness = 云容器 harness，container = 容器基础镜像
 enum CloudWorkloadKind {
   STANDARD
   HARNESS
+  CONTAINER
 }
 
 enum CloudHostStatus {
@@ -179,6 +189,9 @@ type CloudHost {
   # 创建时的规格快照（依据 cloudhosts.spec* 字段装配，不回查规格表：规格删除后仍可展示）；
   # 旧版云容器（无规格快照）返回 null
   spec: CloudHostSpec
+  # 创建时的容器基础镜像标识与展示名快照（历史无快照回退 ubuntu-container / Ubuntu）
+  containerKey: String!
+  containerDisplayName: String!
 }
 
 # 云容器创建/运行报价（金额单位 credits，来自 admin-api 价目档）
@@ -225,6 +238,8 @@ type CloudHostWorkloadItem {
   source: String
   # HARNESS 类返回其 harnessKey；standard 为 null
   harnessKey: String
+  # 派生：该负载直接或传递依赖的容器基础镜像 slug；null 表示不限镜像通用负载
+  containerKey: String
 }
 
 type CloudHostSetupStep {
@@ -265,6 +280,8 @@ type CloudHostCapabilities {
   supportedHarnesses: [String!]! @deprecated(reason: "use harnessOptions")
   # 受租户可见性过滤后的 Harness 选项（纯目录）
   harnessOptions: [CloudHostHarnessOption!]!
+  # 受租户可见性过滤后的基础镜像选项（纯目录；ubuntu-container 标记 isDefault=true）
+  containerOptions: [CloudHostContainerOption!]!
 }
 
 # 控制器 GitHub Issues 联动配置（每控制器多条；名称沿用历史 CloudHost 前缀）
@@ -328,6 +345,10 @@ input CreateCloudHostInput {
   # 必填：容器规格 ID，必须对当前租户可见（不可见/不存在抛 `spec not found`）。
   # 规格以快照方式随云容器落库并贯通到容器资源下发与分段计费（旧版云容器无该字段）。
   specId: ID!
+  # 可选：容器基础镜像标识（slug，缺省 ubuntu-container）；必须存在且对当前租户可见，
+  # 不可见/不存在抛 `container image is not available: <key>`；所选工作负载与镜像冲突抛
+  # `workload is incompatible with selected container: <name>`。
+  containerKey: String
 }
 
 # 支持 `workloadKind=HARNESS` 负载（可选工作负载；幂等：已安装返回 SKIPPED；不提供卸载入口）
@@ -362,8 +383,9 @@ extend type Query {
   # `installed` 口径与 standard 一致（成功安装后回填）
   cloudHostWorkloads(controllerId: ID!): [CloudHostWorkloadItem!]!
   # 无主机上下文的 **standard** 负载目录（创建云容器时勾选；installed 固定 false）。
-  # 创建期 harness 选择走 `harnessTypes` 多选（不在此目录，避免双入口）
-  cloudHostWorkloadCatalog: [CloudHostWorkloadItem!]!
+  # 可选传 containerKey 按基础镜像过滤兼容项（依赖该镜像或无镜像依赖的通用项）；缺省返回全量可见 standard 负载。
+  # 创建期 harness 选择走 `harnessKeys` 多选（不在此目录，避免双入口）
+  cloudHostWorkloadCatalog(containerKey: String): [CloudHostWorkloadItem!]!
   cloudHostSetupOperation(id: ID!): CloudHostSetupOperation
   # 控制器 GitHub Issues 联动配置列表（云容器与本地控制器；无配置返回 []）
   cloudHostIssuesLinkages(controllerId: ID!): [CloudHostIssuesLinkage!]!

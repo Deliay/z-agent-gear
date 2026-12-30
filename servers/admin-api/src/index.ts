@@ -77,6 +77,7 @@ import * as migration024GithubGhWrapper from './migrations/024-github-gh-wrapper
 import * as migration025PresetCloudHostSpecs from './migrations/025-preset-cloud-host-specs.js';
 import * as migration026CloudWorkloadHarnessRegistry from './migrations/026-cloud-workload-harness-registry.js';
 import * as migration027HarnessRuntimeConfig from './migrations/027-harness-runtime-config.js';
+import * as migration028ContainerWorkloadsAndNixos from './migrations/028-container-workloads-and-nixos.js';
 import { CloudHost } from './models/cloud-host.js';
 import { CloudBillingCursor } from './models/cloud-billing-cursor.js';
 import { StorageBillingCursor } from './models/storage-billing-cursor.js';
@@ -217,6 +218,7 @@ async function start() {
       // 同时完成 harnessconfigs 主键从大写 harnessType 到小写 harnessKey 的迁移。
       migration026CloudWorkloadHarnessRegistry,
       migration027HarnessRuntimeConfig,
+      migration028ContainerWorkloadsAndNixos,
     ]);
   } catch (err) {
     logger.error({ err }, 'runMigrations failed (non-fatal)');

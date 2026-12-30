@@ -518,6 +518,8 @@ export const CLOUD_HOST_FIELDS = gql`
       hourlyCredits
     }
     storageRestoring
+    containerKey
+    containerDisplayName
     spec {
       id
       name
@@ -589,6 +591,13 @@ export const CLOUD_HOST_CAPABILITIES = gql`
         displayName
         source
         available
+      }
+      containerOptions {
+        workloadId
+        containerKey
+        displayName
+        isPreset
+        isDefault
       }
     }
   }
@@ -686,6 +695,7 @@ export const CLOUD_HOST_WORKLOADS = gql`
       displayName
       workloadKind
       harnessKey
+      containerKey
       paramSchema
       dependsOnWorkloadIds
       isPreset
@@ -698,13 +708,14 @@ export const CLOUD_HOST_WORKLOADS = gql`
 
 /** 无主机上下文的 standard 负载目录（新建云容器时勾选预装） */
 export const CLOUD_HOST_WORKLOAD_CATALOG = gql`
-  query CloudHostWorkloadCatalog {
-    cloudHostWorkloadCatalog {
+  query CloudHostWorkloadCatalog($containerKey: String) {
+    cloudHostWorkloadCatalog(containerKey: $containerKey) {
       workloadId
       name
       displayName
       workloadKind
       harnessKey
+      containerKey
       paramSchema
       dependsOnWorkloadIds
       isPreset

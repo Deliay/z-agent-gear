@@ -548,6 +548,8 @@ Content-Type: application/json
 ```
 
 - `billingAccountId` 可选（费用中心）：非空时容器参与计费，`markOnline` 首次就绪写入 `billingStartedAt` 并经 outbox 投递 `container.ready`；为空表示不计费（存量/未接入计费调用方），不投递计费事件。
+- `image` 可选（多基础镜像支持）：本次容器使用的 OCI 镜像地址（trim 后 1..512 字符、不含空白与控制字符；缺省回落控制面 `WORKER_IMAGE`；非法返回 `400 INVALID_BODY`）。
+- `containerKey` 可选（留档字段）：本次容器所属基础镜像标识（如 `ubuntu-container` / `nixos-container`；缺省 `null`）。
 - 云容器（`purpose=harness`）额外字段：
 
 ```jsonc

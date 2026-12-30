@@ -55,6 +55,10 @@ export interface StartHarnessInput {
     memoryGi: number;
     ephemeralStorageGi: number;
   } | null;
+  /** 可选：覆盖容器 OCI 镜像地址（缺省回落控制面 WORKER_IMAGE）。 */
+  image?: string | null;
+  /** 可选：本次容器所属基础镜像标识（如 ubuntu-container / nixos-container）。 */
+  containerKey?: string | null;
   secrets: {
     hostEndpoint: string;
     hostKey: string;
@@ -340,6 +344,8 @@ export class CloudControllerClient {
       workloadPlan: input.workloadPlan,
       ...(storage ? { storage } : {}),
       ...(input.spec ? { spec: input.spec } : {}),
+      ...(input.image ? { image: input.image } : {}),
+      ...(input.containerKey ? { containerKey: input.containerKey } : {}),
     };
     const result = await this.request<{ id?: string; status?: string }>('/internal/containers', {
       method: 'POST',

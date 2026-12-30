@@ -93,6 +93,8 @@ export interface CreateJobInput {
   jobName: string;
   containerId: string;
   token: string;
+  /** 可选覆盖基础镜像（缺省回落 JobManagerConfig.image）。 */
+  image?: string;
   /**
    * 追加 env（`ZAG_*`）：仅 harness 使用；基础两项 `ZAG_SERVER_ENDPOINT` /
    * `ZAG_CONTROLLER_KEY` 始终由本模块注入且顺序在前。
@@ -192,7 +194,7 @@ export class K8sJobManager {
           containers: [
             {
               name: 'worker',
-              image: this.cfg.image,
+              image: input.image?.trim() || this.cfg.image,
               env: [
                 { name: 'ZAG_SERVER_ENDPOINT', value: serverEndpoint },
                 { name: 'ZAG_CONTROLLER_KEY', value: input.token },

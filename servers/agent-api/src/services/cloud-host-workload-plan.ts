@@ -31,8 +31,10 @@ export interface CreateWorkloadPlanInput {
   harnessPresets: Array<{ id: string; paramSchema?: WorkloadParamField[] }>;
   /** 创建时显式勾选的 standard 负载 ID（去重后 ≤5）。 */
   selectedIds: string[];
-  /** standard 负载目录（显式校验用可见集；依赖展开可传全量集）。 */
+  /** standard（及可选 container）负载目录（显式校验用可见集；依赖展开可传全量集）。 */
   standardCatalog: CloudWorkloadCatalogItem[];
+  /** 本次选中的容器基础镜像标识（可选；提供时校验所选负载及传递依赖不跨镜像冲突）。 */
+  selectedContainerKey?: string | null;
 }
 
 function normalizeType(field: WorkloadParamField): string {
@@ -133,14 +135,25 @@ export function resolveCreateWorkloadPlan(
     });
   }
 
-  const visit = (item: CloudWorkloadCatalogItem): void => {
+  const visit = (item: CloudWorkloadCatalogItem, rootName: string): void => {
+    if (item.workloadKind.toLowerCase() === 'container') {
+      if (
+        input.selectedContainerKey &&
+        item.containerKey &&
+        item.containerKey !== input.selectedContainerKey
+      ) {
+        throw new Error(`workload is incompatible with selected container: ${rootName}`);
+      }
+      // container 节点仅表达镜像依赖，不推入执行计划（不占 10 条配额）
+      return;
+    }
     if (emitted.has(item.id)) return;
     if (visiting.has(item.id)) throw new Error('dependency cycle detected');
     visiting.add(item.id);
     for (const depId of item.dependsOnWorkloadIds ?? []) {
       const dep = byId.get(depId);
       if (!dep) throw new Error(`dependency workload not found: ${depId}`);
-      visit(dep);
+      visit(dep, rootName);
     }
     visiting.delete(item.id);
     emitted.add(item.id);
@@ -154,7 +167,8 @@ export function resolveCreateWorkloadPlan(
   };
 
   for (const id of selected) {
-    visit(byId.get(id)!);
+    const item = byId.get(id)!;
+    visit(item, item.name);
   }
 
   plan.push(...entries);
