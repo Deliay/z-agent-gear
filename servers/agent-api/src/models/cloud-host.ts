@@ -111,6 +111,11 @@ const cloudHostSchema = new mongoose.Schema(
     specCpu: { type: Number, default: null },
     specMemoryGi: { type: Number, default: null },
     specEphemeralStorageGi: { type: Number, default: null },
+    // 创建时容器基础镜像快照（零迁移，历史行全 null 读侧回退 ubuntu-container / Ubuntu）
+    containerWorkloadId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    containerKey: { type: String, default: null },
+    containerDisplayName: { type: String, default: null },
+    containerImage: { type: String, default: null },
   },
   { collection: 'cloudhosts', timestamps: true },
 );

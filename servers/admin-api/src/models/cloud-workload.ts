@@ -45,13 +45,17 @@ const cloudWorkloadSchema = new mongoose.Schema(
     presetKey: { type: String, default: null },
     // 展示用：是否为预制工作负载
     isPreset: { type: Boolean, default: false },
-    // 工作负载类别：standard（通用初始化）/ harness（云容器 harness 运行环境）
+    // 工作负载类别：standard（通用初始化）/ harness（云容器 harness 运行环境）/ container（容器基础镜像）
     workloadKind: {
       type: String,
-      enum: ['standard', 'harness'],
+      enum: ['standard', 'harness', 'container'],
       default: 'standard',
       index: true,
     },
+    // 容器基础镜像标识（小写 slug，如 ubuntu-container / nixos-container）；仅 container 有值、创建后不可变
+    containerKey: { type: String, default: null },
+    // 容器基础镜像 OCI 地址；仅 container 有值
+    containerImage: { type: String, default: null },
     // 历史 harness 类型列（保留 deprecated，供旧读取方与回滚；新写入不依赖）
     harnessType: { type: String, default: null },
     // Harness 标识（小写 slug，同时是 ACP server type）；仅 harness 有值、创建后不可变
@@ -92,6 +96,16 @@ cloudWorkloadSchema.index(
     unique: true,
     name: 'uniq_cloud_workload_harness_key',
     partialFilterExpression: { harnessKey: { $type: 'string' } },
+  },
+);
+
+// Container key 全局唯一（仅对字符串生效，允许多个 null）
+cloudWorkloadSchema.index(
+  { containerKey: 1 },
+  {
+    unique: true,
+    name: 'uniq_cloud_workload_container_key',
+    partialFilterExpression: { containerKey: { $type: 'string' } },
   },
 );
 

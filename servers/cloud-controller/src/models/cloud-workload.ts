@@ -40,13 +40,15 @@ const cloudWorkloadSchema = new mongoose.Schema(
     postScript: { type: String, default: null },
     paramSchema: { type: [workloadParamFieldSchema], default: [] },
     dependsOnWorkloadIds: { type: [mongoose.Schema.Types.ObjectId], default: [], index: true },
-    // 工作负载类别：standard（通用初始化）/ harness（云容器 harness 运行环境）
+    // 工作负载类别：standard（通用初始化）/ harness（云容器 harness 运行环境）/ container（容器基础镜像）
     workloadKind: {
       type: String,
-      enum: ['standard', 'harness'],
+      enum: ['standard', 'harness', 'container'],
       default: 'standard',
       index: true,
     },
+    containerKey: { type: String, default: null },
+    containerImage: { type: String, default: null },
     // harness 类型（历史列，deprecated）；新读取路径以 harnessKey 为准
     harnessType: { type: String, default: null },
     // Harness 标识（小写 slug，同时是 ACP server type）

@@ -178,6 +178,10 @@ export interface StartHarnessOptions {
   storage?: StartStorageInput | null;
   /** 容器规格快照（可选；缺省时 Job 资源维持现状常量）。 */
   spec?: StartSpecInput | null;
+  /** 可选覆盖容器 OCI 镜像地址（缺省回落 cfg.image）。 */
+  image?: string | null;
+  /** 可选基础镜像标识（如 ubuntu-container / nixos-container；留档）。 */
+  containerKey?: string | null;
 }
 
 /** 兼容既有调用方命名。 */
@@ -387,11 +391,13 @@ export class ContainerService {
         : dedupeWorkloadIds(workloadIds);
 
     const name = `zag-worker-${randomSuffix(6)}`;
+    const effectiveImage = options.image?.trim() || this.cfg.image;
     const created = await this.repo.create({
       name,
       namespace: this.cfg.namespace,
       purpose,
-      image: this.cfg.image,
+      image: effectiveImage,
+      containerKey: options.containerKey ?? null,
       refId: refId ?? null,
       userId: options.userId ?? null,
       tenantId: options.tenantId ?? null,
@@ -475,6 +481,7 @@ export class ContainerService {
                 jobName: name,
                 containerId: created.id,
                 token,
+                image: effectiveImage,
                 // 最长运行时间无限制（不设置 activeDeadlineSeconds）；expiresAt 仅落库留存。
                 ...(purpose === 'harness'
                   ? { env: this.buildHarnessJobEnv(options, created.id, carrier.traceparent) }

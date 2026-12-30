@@ -17,10 +17,11 @@ export const cloudWorkloadTypeDefs = `#graphql
     BOOLEAN # 布尔
   }
 
-  """工作负载分类：standard = 运行环境/工具，harness = 云容器 harness（底层运行实例统一称容器运行时实例）"""
+  """工作负载分类：standard = 运行环境/工具，harness = 云容器 harness，container = 容器基础镜像"""
   enum CloudWorkloadKind {
     STANDARD
     HARNESS
+    CONTAINER
   }
 
   # 可见性：PUBLIC = 所有租户可见（默认）；HIDDEN = 仅 visibleTenantIds 内租户可见
@@ -61,7 +62,9 @@ export const cloudWorkloadTypeDefs = `#graphql
     isPreset: Boolean! # 是否为预制工作负载（仅展示用）
     workloadKind: CloudWorkloadKind! # 历史数据缺省 STANDARD
     harnessType: String @deprecated(reason: "use harnessKey") # 历史/回滚读取列；standard 为 null
-    harnessKey: String # Harness 标识（小写 slug）；standard 为 null；创建后不可变
+    harnessKey: String # Harness 标识（小写 slug）；standard/container 为 null；创建后不可变
+    containerKey: String # 容器基础镜像标识（小写 slug）；仅 CONTAINER 有值；创建后不可变
+    containerImage: String # 容器 OCI 镜像地址；仅 CONTAINER 有值
     displayName: String! # 展示名称；缺省回退 name
     acpCommand: String # ACP 启动命令（仅 HARNESS）
     acpArgs: [String!]!
@@ -83,8 +86,11 @@ export const cloudWorkloadTypeDefs = `#graphql
     dependsOnWorkloadIds: [ID!]
     # 工作负载类型；缺省 STANDARD。创建后不可变。
     workloadKind: CloudWorkloadKind
-    # 仅 HARNESS 生效；STANDARD 传入非空报 harness config is only allowed for harness workload
+    # 仅 HARNESS 生效；STANDARD/CONTAINER 传入非空报 harness config is only allowed for harness workload
     harnessKey: String
+    # 仅 CONTAINER 生效；STANDARD/HARNESS 传入非空报 container config is only allowed for container workload
+    containerKey: String
+    containerImage: String
     displayName: String
     acpCommand: String
     acpArgs: [String!]
@@ -104,8 +110,9 @@ export const cloudWorkloadTypeDefs = `#graphql
     postScript: String
     paramSchema: [CloudWorkloadParamFieldInput!]
     dependsOnWorkloadIds: [ID!]
-    # 可改：displayName / acpCommand / acpArgs / probeCommand / visibility / visibleTenantIds
+    # 可改：displayName / containerImage / acpCommand / acpArgs / probeCommand / visibility / visibleTenantIds
     displayName: String
+    containerImage: String
     acpCommand: String
     acpArgs: [String!]
     protocolMode: HarnessProtocolMode

@@ -184,7 +184,7 @@ export interface GetBaseImageQuery {
 export type CloudWorkloadParamType = 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'BOOLEAN';
 
 /** 工作负载分类（契约 CloudWorkloadKind）：standard = 运行环境/工具，harness = 云容器 */
-export type CloudWorkloadKind = 'STANDARD' | 'HARNESS';
+export type CloudWorkloadKind = 'STANDARD' | 'HARNESS' | 'CONTAINER';
 
 /** 工作负载可见性（契约 CloudWorkloadVisibility）：PUBLIC 默认；HIDDEN 仅名单内租户可见。 */
 export type CloudWorkloadVisibility = 'PUBLIC' | 'HIDDEN';
@@ -234,8 +234,12 @@ export interface CloudWorkloadData {
   workloadKind?: CloudWorkloadKind;
   /** 历史 harness 类型列（deprecated）；standard 为 null */
   harnessType?: string | null;
-  /** Harness 标识（小写 slug，同时是 ACP server type）；standard 为 null */
+  /** Harness 标识（小写 slug，同时是 ACP server type）；standard/container 为 null */
   harnessKey?: string | null;
+  /** 容器基础镜像标识（小写 slug）；仅 CONTAINER 有值 */
+  containerKey?: string | null;
+  /** 容器 OCI 镜像地址；仅 CONTAINER 有值 */
+  containerImage?: string | null;
   /** 展示名称；缺省回退 name */
   displayName?: string;
   /** ACP 启动命令（仅 HARNESS） */
@@ -268,6 +272,10 @@ export interface CloudWorkloadInputData {
   workloadKind?: CloudWorkloadKind;
   /** 新建时可选；更新不提交（不可变） */
   harnessKey?: string;
+  /** 新建时可选；更新不提交（不可变，仅 CONTAINER） */
+  containerKey?: string;
+  /** 容器 OCI 镜像地址（仅 CONTAINER） */
+  containerImage?: string;
   displayName?: string | null;
   acpCommand?: string;
   acpArgs?: string[];

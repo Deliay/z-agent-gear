@@ -171,12 +171,16 @@ export const cloudHostResolvers = {
         toCloudHostSetupGraphQLError(err);
       }
     },
-    cloudHostWorkloadCatalog: async (_parent: unknown, _args: unknown, context: AuthContext) => {
+    cloudHostWorkloadCatalog: async (
+      _parent: unknown,
+      args: { containerKey?: string | null },
+      context: AuthContext,
+    ) => {
       const userId = requireUser(context);
       const tenantId =
         context.workspaceAccess?.tenantId ?? context.currentUser?.tenantId ?? userId;
       try {
-        return await cloudHostWorkloadService.listCatalog(tenantId);
+        return await cloudHostWorkloadService.listCatalog(tenantId, args?.containerKey);
       } catch (err) {
         toCloudHostSetupGraphQLError(err);
       }

@@ -228,6 +228,12 @@ export class CloudHostWakeService {
               billingAccountId: account.id,
               agentGearMinVersion: resolveAgentGearMinVersion(harnessKeys),
               workloadPlan,
+              ...(typeof cas.containerImage === 'string' && cas.containerImage.trim()
+                ? { image: cas.containerImage.trim() }
+                : {}),
+              ...(typeof cas.containerKey === 'string' && cas.containerKey.trim()
+                ? { containerKey: cas.containerKey.trim() }
+                : {}),
               spec: {
                 id: cas.specId ? String(cas.specId) : String(cas._id),
                 name: cas.specName ? String(cas.specName) : 'custom',

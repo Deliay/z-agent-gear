@@ -71,6 +71,7 @@ export interface CreateCloudHostInput {
   githubAccountId?: string | null;
   storageId?: string | null;
   specId: string;
+  containerKey?: string | null;
 }
 
 export interface CloudHostStopImpact {
@@ -103,10 +104,19 @@ export interface CloudHostHarnessOption {
   available: boolean;
 }
 
+export interface CloudHostContainerOption {
+  workloadId: string;
+  containerKey: string;
+  displayName: string;
+  isPreset: boolean;
+  isDefault: boolean;
+}
+
 export interface CloudHostCapabilitiesView {
   enabled: boolean;
   supportedHarnesses: string[];
   harnessOptions: CloudHostHarnessOption[];
+  containerOptions: CloudHostContainerOption[];
 }
 
 export type Doc = Record<string, unknown>;

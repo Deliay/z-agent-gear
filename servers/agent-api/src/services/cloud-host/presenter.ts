@@ -52,6 +52,14 @@ export function mapCloudHost(host: Doc, activeSessionCount = 0): Doc {
     specCpu: host.specCpu ?? null,
     specMemoryGi: host.specMemoryGi ?? null,
     specEphemeralStorageGi: host.specEphemeralStorageGi ?? null,
+    containerKey:
+      typeof host.containerKey === 'string' && host.containerKey.trim()
+        ? host.containerKey
+        : 'ubuntu-container',
+    containerDisplayName:
+      typeof host.containerDisplayName === 'string' && host.containerDisplayName.trim()
+        ? host.containerDisplayName
+        : 'Ubuntu',
   };
 }
 
@@ -109,6 +117,7 @@ const CLOUD_HOST_PUBLIC_ERRORS = new Set(
     'agent-gear upgrade is not supported by the current version',
     'agent-gear upgrade already in progress',
     'harnessTypes and harnessKeys are mutually exclusive',
+    'container workload cannot be installed at runtime',
   ].map((message) => message.toLowerCase()),
 );
 
@@ -116,6 +125,8 @@ const CLOUD_HOST_PUBLIC_ERROR_PREFIXES = [
   'unsupported harness type:',
   'harness is not available:',
   'invalid harness key:',
+  'container image is not available:',
+  'workload is incompatible with selected container:',
   'invalid workload:',
   'workload is not installable:',
   'invalid workload parameter:',
