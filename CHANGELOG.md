@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+### 新增能力（2.36.0）
+
+- 云容器基础镜像选择与 NixOS 镜像支持（PR #955）：新增「容器镜像」工作负载类别与 `ubuntu-container` / `nixos-container` 预制镜像；幂等迁移 028 为存量标准工作负载补充 Ubuntu 镜像依赖并播种 7 条 NixOS 对等预制工作负载；新建云容器支持选择基础镜像并按镜像联动过滤工作负载/Harness，创建、运行期安装、GitHub 项目设置与休眠唤醒均按镜像快照校验和路由，存量未指定镜像的入口默认保持 Ubuntu 语义；新增独立 NixOS Worker 基础镜像（预装 Docker、Node.js 24 与 pnpm，含 `nix-ld` 兼容层）及独立构建流水线；契约与内部接口变更均为追加式兼容（`CloudWorkloadKind` 新增 `CONTAINER`，新增可选字段/参数与内部 `image`/`containerKey` 可选入参）
+
+### 变更（2.36.0）
+
+- README 双语文档重写与品牌图标更新（PR #954）：重写英文 `README.md` 并新增中文 `README.zh-CN.md`（架构图、仓库结构、技术栈、Aspire / Docker Compose / 手动启动与 `agent-gear` CLI / SSH 引导说明）；替换前后台 favicon、PWA 与 iOS 图标及品牌 Logo 引用
+- 忽略 `.commandcode/` 生成目录（PR #944）
+- agent-gear 包版本提升至 `2.36.0`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.35.0`，本次包含新增能力且无破坏性变更，按语义化版本递增 minor）；保留 `release` 分支既有 2.35.0 及更早发版条目与 CHANGELOG 历史
+
+### 文档（2.36.0）
+
+- 新增产品方案：`docs/product/draft/20261230-worker-image-selection.md`
+- 新增技术提案：`docs/engineering/proposals/20261230-feat-worker-image-selection.md`
+- 新增实现计划：`docs/engineering/plan/20261230-feat-worker-image-selection.md`
+- 新增镜像构建说明：`deploy/images/worker-nixos/BUILD.md`
+- 同步领域模型：`docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`docs/knowledges/domain/40-云资源与Harness/01-聚合与实体.md`
+
+### 测试与验收（2.36.0）
+
+- PR #955 单测与静态校验：worker-nixos `entrypoint.test.sh` 22/22，admin-api 新增单测与 `no-console` 守卫 8/8，cloud-controller 新增单测与 `k8s-job-manager.test.ts` 26/26，agent-api 新增单测与 `cloud-host-workload-plan.test.ts` 28/28，admin-web `tsc --noEmit` 与 `WorkloadFormDialog.test.tsx` 6/6
+- 本次为快速发版流程，集成测试未在发版前运行，上线前验证项见后续上线单
+
 ### 新增能力（2.35.0）
 
 - 常驻 Bot（工作区 Bot + 项目 Bot）与分层长期记忆（Issue #889，方案 PR #900，实现 PR #904 #906）：新增租户/工作区/项目 Bot 管理、托管工具循环运行时与平台模型网关联动计费、分层记忆版本/事件/回滚/提炼预览/自动沉淀及项目 Bot 仓库文件与只读知识库装配；Bot 会话按 `userId` 全链路隔离；新增 `contracts/bot.graphql` 与 Bot/记忆相关集合及迁移索引
