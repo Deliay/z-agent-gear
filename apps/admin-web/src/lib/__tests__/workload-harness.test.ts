@@ -19,6 +19,8 @@ function harnessForm(overrides: Partial<HarnessFormValues> = {}): HarnessFormVal
   return {
     workloadKind: 'HARNESS',
     harnessKey: 'my_agent',
+    containerKey: '',
+    containerImage: '',
     displayName: 'My Agent',
     protocolMode: 'ACP',
     acpCommand: 'my-agent',
