@@ -60,6 +60,18 @@ function initialConfigPendingTimeoutMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 10_000;
 }
 
+/**
+ * ACP v2 `session/prompt` RPC 成功返回后无状态跃迁的宽限窗口（Issue #946）：
+ * 缺省/空白/非法回落 1500ms（与 INITIAL_CONFIG_PENDING_TIMEOUT_MS 同风格，不新增 CLI 配置）。
+ */
+const DEFAULT_ACP_V2_NO_STATE_GRACE_MS = 1_500;
+function acpV2NoStateGraceMs(): number {
+  const rawValue = process.env.ACP_V2_NO_STATE_GRACE_MS;
+  if (rawValue === undefined || rawValue.trim() === '') return DEFAULT_ACP_V2_NO_STATE_GRACE_MS;
+  const raw = Number(rawValue);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_ACP_V2_NO_STATE_GRACE_MS;
+}
+
 export interface AcpBridgeOptions {
   sessionId: string;
   cwd: string;
@@ -113,6 +125,18 @@ interface QueuedInput {
   parts?: AcpPromptPart[];
   /** 该轮 input 消息平台 id（来自 `acp:message.checkpointTurnId`） */
   checkpointTurnId?: string;
+}
+
+/**
+ * 单派发所有权令牌（Issue #946）：所有异步完成/失败/定时器路径都必须按
+ * `dispatchId`/对象身份校验令牌，旧周期的迟到回调不得释放新周期所有权或误 drain。
+ */
+interface PromptDispatchToken {
+  dispatchId: number;
+  message: QueuedInput;
+  rpcSettled: boolean;
+  stateProgressObserved: boolean;
+  noStateGraceTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /** acp:message parts 元素（契约 agent-session-websocket.md §2.6 AcpPromptPart） */
@@ -303,12 +327,16 @@ export class AcpSessionBridge extends EventEmitter {
   private adapter: AcpProtocolAdapter | null = null;
   private acpSessionId: string | null = null;
   private lastRunState: AcpSessionRunState = 'idle';
-  private promptDispatching = false;
+  /** 单派发所有权令牌（Issue #946）：同一 bridge 任意时刻至多一个在途派发 */
+  private activeDispatch: PromptDispatchToken | null = null;
+  private dispatchSeq = 0;
   private inputQueue: QueuedInput[] = [];
   /** 运行期配置应用串行链（#762）：setMode/setModel 依序执行，且作为空闲态首条 prompt 的前置门 */
   private configApplyChain: Promise<void> = Promise.resolve();
   private configApplyInFlight = 0;
   private configGateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 当前配置应用周期 5s 超时后的放行标记（仅豁免 configApplyInFlight === 0 检查） */
+  private configGateExpired = false;
   private textChunkBuffer = '';
   private textChunkMessageId: string | null | undefined;
   /** 文本缓冲所属通知级 scope（子会话流）；避免跨主/子会话合并成同一条消息。 */
@@ -592,8 +620,9 @@ export class AcpSessionBridge extends EventEmitter {
     return this.adapter.setSessionTitle(this.acpSessionId, title);
   }
 
-  async stop(options: { silent?: boolean } = {}): Promise<void> {    if (options.silent) this.silentStop = true;
-    this.promptDispatching = false;
+  async stop(options: { silent?: boolean } = {}): Promise<void> {
+    if (options.silent) this.silentStop = true;
+    this.clearActiveDispatch('stop');
     this.inputQueue = [];
     this.clearConfigApplyGate();
     // 会话关闭：所有在途问询/授权必须先同步收敛（在 cancel/closeSession 的 5s race 之前），
@@ -632,14 +661,14 @@ export class AcpSessionBridge extends EventEmitter {
     if (!pid && !this.spawner.isRunning()) {
       return;
     }
-    if (this.promptDispatching && this.acpSessionId && this.adapter) {
+    if (this.activeDispatch && this.acpSessionId && this.adapter) {
       try {
         await this.adapter.cancelSession(this.acpSessionId);
       } catch {
         // 挂起仍继续清理进程组
       }
     }
-    this.promptDispatching = false;
+    this.clearActiveDispatch('suspend');
     this.inputQueue = [];
     this.clearConfigApplyGate();
     this.settlePendingRequests('session suspended');
@@ -760,6 +789,12 @@ export class AcpSessionBridge extends EventEmitter {
       )
       .finally(() => {
         this.configApplyInFlight -= 1;
+        if (this.configApplyInFlight <= 0) {
+          this.configApplyInFlight = 0;
+          // 配置链收敛（成功或失败）归零后清除 5s 放行标记，恢复正常门控并尝试派发
+          this.clearConfigApplyGate();
+          this.tryStartDispatch();
+        }
       });
     return run;
   }
@@ -767,33 +802,22 @@ export class AcpSessionBridge extends EventEmitter {
   /**
    * 配置应用门（#762）：同会话 setMode/setModel 在途时，空闲态首条 prompt 先排队，
    * 待配置链收敛（或 5s 上限）后再投递；超时只告警，**永远不阻塞用户输入**。
+   * Issue #946：超时仅置 `configGateExpired` 豁免 `configApplyInFlight === 0`，
+   * 仍经唯一 `tryStartDispatch` 取得派发所有权（不绕过单所有权约束）。
    */
   private drainAfterConfigApply(): void {
-    if (this.stopped || this.configGateTimer) return;
+    if (this.stopped || this.configGateTimer || this.configGateExpired) return;
     const timer = setTimeout(() => {
       this.configGateTimer = null;
+      this.configGateExpired = true;
       this.log.warn(
         { event: 'acp_config_apply_gate_timeout', sessionId: this.sessionId },
         'acp config apply gate timeout',
       );
-      this.deliverQueuedAfterConfigApply();
+      this.tryStartDispatch();
     }, CONFIG_APPLY_GATE_TIMEOUT_MS);
     timer.unref?.();
     this.configGateTimer = timer;
-    void this.configApplyChain.then(() => {
-      if (this.configGateTimer === timer) {
-        clearTimeout(timer);
-        this.configGateTimer = null;
-      }
-      this.deliverQueuedAfterConfigApply();
-    });
-  }
-
-  private deliverQueuedAfterConfigApply(): void {
-    if (this.stopped) return;
-    if (this.lastRunState !== 'idle' || this.promptDispatching) return;
-    if (this.inputQueue.length === 0) return;
-    void this.processPrompt(this.inputQueue.shift()!);
   }
 
   private clearConfigApplyGate(): void {
@@ -801,6 +825,7 @@ export class AcpSessionBridge extends EventEmitter {
       clearTimeout(this.configGateTimer);
       this.configGateTimer = null;
     }
+    this.configGateExpired = false;
   }
 
   /**
@@ -1010,17 +1035,104 @@ export class AcpSessionBridge extends EventEmitter {
   }
 
   sendInput(message: { type: string; content: string; attachments?: Array<Record<string, unknown>>; parts?: AcpPromptPart[]; checkpointTurnId?: string }): void {
-    if (this.lastRunState !== 'idle' || this.promptDispatching) {
-      this.inputQueue.push(message);
-      return;
-    }
-    // 同会话模型/模式应用在途：把续跑首条 prompt 排到配置应用之后（有界，永不阻塞）
-    if (this.configApplyInFlight > 0) {
-      this.inputQueue.push(message);
+    // Issue #946：所有输入统一入 FIFO 队列，由唯一消费者按序派发（不得绕过单所有权）
+    this.inputQueue.push(message);
+    this.tryStartDispatch();
+  }
+
+  /**
+   * 同步检查并取得单派发所有权（Issue #946）：条件判断与 `activeDispatch` 置位之间
+   * 没有任何 `await`，所有权取得先于 checkpoint 捕获 / adapter.prompt。
+   */
+  private tryStartDispatch(options: { ignoreConfigGate?: boolean } = {}): void {
+    if (this.stopped) return;
+    if (!this.adapter || !this.acpSessionId) return;
+    if (this.lastRunState !== 'idle') return;
+    if (this.activeDispatch !== null) return;
+    if (this.inputQueue.length === 0) return;
+    if (!options.ignoreConfigGate && this.configApplyInFlight > 0 && !this.configGateExpired) {
       this.drainAfterConfigApply();
       return;
     }
-    void this.processPrompt(message);
+    const message = this.inputQueue.shift()!;
+    const dispatchId = ++this.dispatchSeq;
+    const token: PromptDispatchToken = {
+      dispatchId,
+      message,
+      rpcSettled: false,
+      stateProgressObserved: false,
+      noStateGraceTimer: null,
+    };
+    this.activeDispatch = token;
+    this.log.debug(
+      {
+        event: 'acp_dispatch_started',
+        sessionId: this.sessionId,
+        dispatchId,
+        queueLength: this.inputQueue.length,
+      },
+      'acp dispatch started',
+    );
+    void this.processPrompt(token);
+  }
+
+  private isActiveToken(token: PromptDispatchToken): boolean {
+    return !this.stopped && this.activeDispatch === token;
+  }
+
+  private clearNoStateGraceTimer(token: PromptDispatchToken): void {
+    if (token.noStateGraceTimer) {
+      clearTimeout(token.noStateGraceTimer);
+      token.noStateGraceTimer = null;
+    }
+  }
+
+  /**
+   * 按令牌身份释放派发所有权；令牌不匹配的迟到回调只记 stale 日志，
+   * 不触碰当前令牌/队列（Issue #946 防串扰）。
+   */
+  private completeDispatch(token: PromptDispatchToken, reason: string): boolean {
+    this.clearNoStateGraceTimer(token);
+    if (this.activeDispatch !== token) {
+      this.log.debug(
+        {
+          event: 'acp_dispatch_stale_completion_ignored',
+          sessionId: this.sessionId,
+          dispatchId: token.dispatchId,
+          reason,
+        },
+        'stale acp dispatch completion ignored',
+      );
+      return false;
+    }
+    this.activeDispatch = null;
+    this.log.debug(
+      {
+        event: 'acp_dispatch_released',
+        sessionId: this.sessionId,
+        dispatchId: token.dispatchId,
+        reason,
+      },
+      'acp dispatch released',
+    );
+    return true;
+  }
+
+  /** stop/suspend/emitStopped/handleError 清理：取消定时器并使当前令牌失效 */
+  private clearActiveDispatch(reason: string): void {
+    const token = this.activeDispatch;
+    if (!token) return;
+    this.clearNoStateGraceTimer(token);
+    this.activeDispatch = null;
+    this.log.debug(
+      {
+        event: 'acp_dispatch_released',
+        sessionId: this.sessionId,
+        dispatchId: token.dispatchId,
+        reason,
+      },
+      'acp dispatch released',
+    );
   }
 
   private handleStateUpdate(update: { state: AcpSessionRunState; stopReason?: string | null }): void {
@@ -1033,9 +1145,21 @@ export class AcpSessionBridge extends EventEmitter {
 
     const prev = this.lastRunState;
     this.lastRunState = next;
-    this.promptDispatching = false;
+    const activeToken = this.activeDispatch;
+
+    // 离开 idle 的边沿：标记已观察到状态跃迁并取消 v2 无状态宽限；不释放所有权
+    if (prev === 'idle' && (next === 'running' || next === 'requires_action')) {
+      if (activeToken) {
+        activeToken.stateProgressObserved = true;
+        this.clearNoStateGraceTimer(activeToken);
+      }
+    }
 
     if ((prev === 'running' || prev === 'requires_action') && next === 'idle') {
+      // 先完成当前令牌终态判定（释放所有权），再刷文本并发出状态/完成事件
+      if (activeToken) {
+        this.completeDispatch(activeToken, 'state_idle');
+      }
       this.flushTextBuffer();
     }
 
@@ -1053,17 +1177,49 @@ export class AcpSessionBridge extends EventEmitter {
         sessionId: this.sessionId,
         stopReason: update.stopReason ?? 'end_turn',
       });
-      if (this.inputQueue.length > 0) {
-        void this.processPrompt(this.inputQueue.shift()!);
-      }
+      // 事件顺序保证：状态/完成事件先于下一条 prompt 启动
+      this.tryStartDispatch();
     }
   }
 
-  private async processPrompt(message: QueuedInput): Promise<void> {
+  /**
+   * ACP v2 无状态跃迁兜底（Issue #946）：RPC 成功返回且宽限窗口内无任何状态跃迁时，
+   * 仅本地释放派发所有权并 drain，不合成任何外部 `acp:session:state`/`acp:prompt:*` 事件。
+   */
+  private scheduleNoStateGrace(token: PromptDispatchToken): void {
+    if (!this.isActiveToken(token)) return;
+    this.clearNoStateGraceTimer(token);
+    const graceMs = acpV2NoStateGraceMs();
+    const timer = setTimeout(() => {
+      token.noStateGraceTimer = null;
+      if (!this.isActiveToken(token)) {
+        this.completeDispatch(token, 'v2_no_state_transition_stale');
+        return;
+      }
+      if (token.stateProgressObserved || this.lastRunState !== 'idle') return;
+      if (!this.completeDispatch(token, 'v2_no_state_transition')) return;
+      this.log.info(
+        {
+          event: 'acp_v2_prompt_completed_without_state_transition',
+          sessionId: this.sessionId,
+          dispatchId: token.dispatchId,
+          graceMs,
+        },
+        'acp v2 prompt completed without state transition',
+      );
+      this.tryStartDispatch();
+    }, graceMs);
+    timer.unref?.();
+    token.noStateGraceTimer = timer;
+  }
+
+  private async processPrompt(token: PromptDispatchToken): Promise<void> {
+    const message = token.message;
     if (!this.adapter || !this.acpSessionId || this.stopped) return;
 
     if (this.checkpointHandler) {
       await this.captureCheckpoint(message);
+      if (!this.isActiveToken(token)) return;
     }
 
     const prompt: acp.ContentBlock[] = [];
@@ -1086,45 +1242,59 @@ export class AcpSessionBridge extends EventEmitter {
       prompt.push({ type: 'text' as const, text: message.content });
     }
 
+    const adapter = this.adapter;
+    const acpSessionId = this.acpSessionId;
+    if (!adapter || !acpSessionId || !this.isActiveToken(token)) return;
+
     // session.prompt：一条 prompt 一个 span（流式 chunk 不逐条开 span）
     await withSpan('session.prompt', { sessionId: this.sessionId }, async (span) => {
-      this.promptDispatching = true;
       let stopReason = 'end_turn';
       try {
-        const result = await this.adapter!.prompt({
-          sessionId: this.acpSessionId!,
+        const result = await adapter.prompt({
+          sessionId: acpSessionId,
           prompt,
         });
+        if (!this.isActiveToken(token)) {
+          this.completeDispatch(token, 'rpc_resolved_after_release');
+          return;
+        }
         if (result.stopReason) {
           stopReason = result.stopReason;
         }
-        if (this.adapter?.protocolVersion === 2) {
+        token.rpcSettled = true;
+        if (adapter.protocolVersion === 2) {
           // v2 session/prompt resolves asynchronously with { messageId }; completion
-          // will arrive via state_update(idle).
+          // normally arrives via state_update(idle); 无状态跃迁时由宽限窗口本地释放
           span.setAttribute('acp.message_id', result.messageId ?? '');
+          if (!token.stateProgressObserved && this.lastRunState === 'idle') {
+            this.scheduleNoStateGrace(token);
+          }
         } else {
           span.setAttribute('acp.stop_reason', stopReason);
+          // v1：RPC 返回即轮次结束（adapter 通常已上报 running→idle 边沿并释放过令牌）
+          if (this.completeDispatch(token, 'v1_rpc_resolved')) {
+            this.tryStartDispatch();
+          }
         }
       } catch {
         stopReason = 'error';
         span.setAttribute('acp.stop_reason', stopReason);
-        // If v2 prompt RPC failed before state_update(running) ever arrived,
-        // release dispatch lock and emit prompt:complete(error) if we had transitioned.
-        if (this.adapter?.protocolVersion === 2) {
-          this.promptDispatching = false;
+        token.rpcSettled = true;
+        if (!this.isActiveToken(token)) {
+          this.completeDispatch(token, 'rpc_rejected_after_release');
+          return;
+        }
+        if (adapter.protocolVersion === 2) {
+          this.completeDispatch(token, 'v2_rpc_rejected');
           if (this.lastRunState !== 'idle') {
             this.handleStateUpdate({ state: 'idle', stopReason: 'error' });
           } else if (!this.stopped) {
             this.socket.emit('acp:prompt:start', { sessionId: this.sessionId });
             this.socket.emit('acp:prompt:complete', { sessionId: this.sessionId, stopReason: 'error' });
-            if (this.inputQueue.length > 0) {
-              void this.processPrompt(this.inputQueue.shift()!);
-            }
+            this.tryStartDispatch();
           }
-        }
-      } finally {
-        if (this.adapter?.protocolVersion !== 2) {
-          this.promptDispatching = false;
+        } else if (this.completeDispatch(token, 'v1_rpc_rejected')) {
+          this.tryStartDispatch();
         }
       }
     });
@@ -1507,9 +1677,7 @@ export class AcpSessionBridge extends EventEmitter {
   }
 
   private flushInputQueue(): void {
-    if (this.lastRunState === 'idle' && !this.promptDispatching && this.inputQueue.length > 0) {
-      void this.processPrompt(this.inputQueue.shift()!);
-    }
+    this.tryStartDispatch();
   }
 
   // ── acp.Client implementation ──
@@ -1962,6 +2130,7 @@ export class AcpSessionBridge extends EventEmitter {
       'acp session stopped',
     );
     this.stopped = true;
+    this.clearActiveDispatch('stopped');
     this.clearConfigApplyGate();
     this.inputQueue = [];
     if (this.textChunkTimer) {
@@ -1984,6 +2153,7 @@ export class AcpSessionBridge extends EventEmitter {
     );
     const wasStopped = this.stopped || this.silentStop;
     this.stopped = true;
+    this.clearActiveDispatch('error');
     this.clearConfigApplyGate();
     this.inputQueue = [];
     this.flushAllTerminalOutputs();

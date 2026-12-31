@@ -71,6 +71,25 @@
 - 追踪（OTel）：仅在会话生命周期（接管 begin/end、恢复、PTY 启动/附着/退出、Hook 状态边沿批次、通知入站）开 span；`pty:data` 与 Hook 高频重复不逐条开 span；`session_id` / `controller_id` / `pty_id` 作 span 属性；traceparent 经既有 `_meta` 在 `session:status` / `session:takeover` 信封透传。
 - 同步口径：`packages/observability/src/logger.ts` 为 `REDACT_PATHS` 单源，5 份运行时副本由 `node scripts/sync-observability.mjs` 生成；`--check` 必须通过。
 
+### 2.2 工作流压缩与 ACP 派发日志元数据（Issue #946）
+
+工作流节点自动压缩上下文与控制器 ACP 输入串行派发的内部日志事件（仅用于检索与排障，不作为对外错误契约）。**所有事件统一使用 `workflowInstanceId` 字段（不使用 `instanceId` 变体）**；`err` 对象一律进 `err` 字段；不记录提示词正文、消息内容、凭据、Token 或敏感请求头：
+
+| 事件字段 `event` | 级别 | 关键字段（脱敏后） | 说明 |
+|---|---|---|---|
+| `acp_v2_prompt_completed_without_state_transition` | info | `component:'acp-bridge'`, `sessionId`, `dispatchId`, `graceMs` | ACP v2 RPC 成功但宽限窗口内无状态跃迁，本地释放派发所有权并继续 drain（不合成外部事件） |
+| `acp_dispatch_started` / `acp_dispatch_released` / `acp_dispatch_stale_completion_ignored` | debug | `sessionId`, `dispatchId`, `reason`, `queueLength?` | 派发所有权取得/释放与旧令牌迟到回调忽略审计 |
+| `acp_config_apply_gate_timeout`（既有） | warn | `sessionId` | 配置应用门 5s 超时（仅置豁免标记，仍走单派发所有权） |
+| `compact-flow-registered` | info | `component:'workflow-compact'`, `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `kind`, `commandLength?`, `followUpLength?` | 压缩流程登记且压缩指令发送成功（不含压缩指令/提示词正文） |
+| `compact-followup-dispatched` | info | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `phase`, `viaIdleFallback`, `followUpDispatchedAt` | 后续提示词成功下发并转入活性观察 |
+| `compact-idle-fallback` | info | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `sessionStatus?`, `action:'dispatched'\|'rescheduled'\|'cleaned'\|'error'`, `deferredReason?:'running'\|'not_ready'\|'resume_in_flight'`, `reason?` | 压缩等待短兜底裁决（`running`/未就绪/resume 在途延后重检，不提前下发） |
+| `compact-followup-send-failed` | warn（重试触发失败 error） | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `executionEpoch`, `retryAction`, `err` | 后续提示词发送失败（释放闸门后触发既有重试的结果） |
+| `compact-activity-observed` | info | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `source:'running'\|'requires_action'\|'assistant_output_proof'` | 观察到工作迹象，取消观察并清理流程 |
+| `compact-watchdog-timeout` | warn / error | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `waitMs`, `proofQueryMs`, `retryAction`, `err?` | 活性观察超时（已做一次只读 `AcpMessage` 主会话输出补证且未命中），释放闸门后告警并复用 `scheduleInterruptionRetry(trigger='IDLED')` |
+| `compact-flow-cancelled` / `compact-flow-superseded` / `compact-flow-expired` | info | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `reason` | 流程清理/被取代/TTL 到期审计 |
+| `compact-suppression-expired` | warn | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `reason` | 流程安全 TTL 到期仍未收敛，记录告警并清理 |
+| `compact-failed` | warn | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId?`, `kind`, `err` | 压缩指令解析/发送失败并降级，不保留流程 |
+
 ---
 
 ## 3. 环境变量契约

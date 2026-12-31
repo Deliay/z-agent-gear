@@ -5994,6 +5994,37 @@ describe('SessionService 同会话命令串行与退场', () => {
     vi.mocked(mcpEndpointService.reissueEndpoint).mockResolvedValue(null);
   });
 
+  it('T-CMP-SES1: isResumeInFlight 无记录 false；resume 在途 true；任意 session:status 后 false', async () => {
+    expect(sessionService.isResumeInFlight('sess-none')).toBe(false);
+
+    stubSession(mockSessionDoc({ status: 'ended', externalSessionId: 'ext-1' }));
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toMatchObject({
+      success: true,
+      status: 'connecting',
+    });
+    expect(sessionService.isResumeInFlight('sess-1')).toBe(true);
+
+    await sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'connecting' });
+    expect(sessionService.isResumeInFlight('sess-1')).toBe(false);
+  });
+
+  it('T-CMP-SES2: isResumeInFlight TTL 过期后惰性清理并返回 false', async () => {
+    stubSession(mockSessionDoc({ status: 'ended', externalSessionId: 'ext-1' }));
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toMatchObject({
+      success: true,
+      status: 'connecting',
+    });
+    expect(sessionService.isResumeInFlight('sess-1')).toBe(true);
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    try {
+      expect(sessionService.isResumeInFlight('sess-1')).toBe(false);
+      expect(sessionService.isResumeInFlight('sess-1')).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('T-SERIAL1: resume 在途时同会话 close 等待其完成，命令到达顺序 resume 先于 stop', async () => {
     stubSession(mockSessionDoc({ status: 'ended', externalSessionId: 'ext-1' }));
     const reissue = deferred<any>();

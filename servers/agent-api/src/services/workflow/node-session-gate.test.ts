@@ -85,6 +85,24 @@ describe('NodeSessionGate', () => {
   it('T-GATE5: 全局单例导出可用', async () => {
     await expect(nodeSessionGate.runExclusive('si', 'sn', async () => 1)).resolves.toBe(1);
   });
+
+  it('T-GATE5b: 闸门内 setTimeout 继承 held 视图时，runDetached 脱离后再次取同闸门不误报 re-entrant', async () => {
+    const gate = new NodeSessionGate();
+    let timerPromise!: Promise<string>;
+    const outer = gate.runExclusive('i1', 'n1', async () => {
+      timerPromise = new Promise<string>((resolve, reject) => {
+        setTimeout(() => {
+          gate
+            .runDetached('i1', 'n1', () => gate.runExclusive('i1', 'n1', async () => 'detached'))
+            .then(resolve, reject);
+        }, 5);
+      });
+      return 'outer';
+    });
+    await expect(outer).resolves.toBe('outer');
+    await expect(timerPromise).resolves.toBe('detached');
+    expect(gate.isHeld('i1', 'n1')).toBe(false);
+  });
   it('T-GATE6: 等待超过阈值记录 debug session-gate-conflict（字段白名单且无敏感信息）', async () => {
     vi.clearAllMocks();
     const gate = new NodeSessionGate();

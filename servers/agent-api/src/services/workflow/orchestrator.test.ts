@@ -54,10 +54,18 @@ vi.mock('./interrupt-retry.js', () => ({
   cancelInterruptionRetry: vi.fn().mockResolvedValue(undefined),
 }));
 
-// 压缩管线：编排层只编排顺序与降级，管线内部由 compact.test.ts 覆盖
+// 压缩协调器：编排层只负责路由/登记/清理，协调器内部行为由 compact.test.ts 覆盖
 vi.mock('./compact.js', () => ({
-  consumeCompactInFlight: vi.fn().mockReturnValue(false),
-  runCompactPipeline: vi.fn().mockResolvedValue(true),
+  compactCoordinator: {
+    startCompactFlow: vi.fn().mockResolvedValue(true),
+    handleSessionIdled: vi.fn().mockResolvedValue(false),
+    onSessionStatusEvent: vi.fn(),
+    onSessionEnded: vi.fn(),
+    onSessionRemoved: vi.fn(),
+    onControlledStop: vi.fn(),
+    cancelFlowBySession: vi.fn(),
+    cancelFlowsByInstance: vi.fn(),
+  },
 }));
 
 vi.mock('../session-idle-waiter.js', () => ({
@@ -92,7 +100,7 @@ import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { McpServer } from '../../models/mcp-server.js';
 import { scheduleInterruptionRetry, cancelInterruptionRetry } from './interrupt-retry.js';
-import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
+import { compactCoordinator } from './compact.js';
 import { RESUME_CONTINUE_PROMPT } from './prompts.js';
 import { workflowStageBranchSuffix } from './worktree-utils.js';
 import { runWithInstanceSystemWorkspace } from './workflow-system-workspace.js';
@@ -184,6 +192,8 @@ describe('WorkflowOrchestrator', () => {
     vi.clearAllMocks();
     vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
     vi.mocked(cancelInterruptionRetry).mockResolvedValue(undefined);
+    vi.mocked(compactCoordinator.startCompactFlow).mockResolvedValue(true);
+    vi.mocked(compactCoordinator.handleSessionIdled).mockResolvedValue(false);
     workflowEngine.clearHooks();
     vi.mocked(ConfiguredWorkflow.findById).mockReturnValue(leanQuery(makeConfigured()));
     vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
@@ -1085,7 +1095,7 @@ describe('assemblePrompt 追加提示词', () => {
 // ---------------------------------------------------------------------------
 
 describe('WorkflowOrchestrator 通用状态通道 ended', () => {
-  type StatusEvent = { sessionId: string; status: string; promptCompleted?: boolean; error?: string; reason?: string };
+  type StatusEvent = { sessionId: string; status: string; promptCompleted?: boolean; requiresAction?: boolean; error?: string; reason?: string };
   let listeners: Array<(event: StatusEvent) => void | Promise<void>>;
 
   beforeEach(() => {
@@ -1193,6 +1203,39 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
       executionEpoch: 0,
     });
   });
+
+  it('O17: running 与裸 idling 路由压缩协调器；promptCompleted idling 不路由；ended 触发压缩流程清理', async () => {
+    await emit({ sessionId: 'sess-2', status: 'running' });
+    expect(compactCoordinator.onSessionStatusEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-2', status: 'running' }),
+    );
+    vi.mocked(compactCoordinator.onSessionStatusEvent).mockClear();
+
+    await emit({ sessionId: 'sess-2', status: 'running', requiresAction: true });
+    expect(compactCoordinator.onSessionStatusEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-2', status: 'running', requiresAction: true }),
+    );
+    vi.mocked(compactCoordinator.onSessionStatusEvent).mockClear();
+
+    await emit({ sessionId: 'sess-2', status: 'idling', promptCompleted: false });
+    expect(compactCoordinator.onSessionStatusEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-2', status: 'idling', promptCompleted: false }),
+    );
+    vi.mocked(compactCoordinator.onSessionStatusEvent).mockClear();
+
+    await emit({ sessionId: 'sess-2', status: 'idling', promptCompleted: true });
+    expect(compactCoordinator.onSessionStatusEvent).not.toHaveBeenCalled();
+
+    // 非受控 ended → onSessionEnded 清理
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(null as never);
+    await emit({ sessionId: 'sess-2', status: 'ended' });
+    expect(compactCoordinator.onSessionEnded).toHaveBeenCalledWith('sess-2');
+
+    // 受控 ended → onControlledStop 清理
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+    await emit({ sessionId: 'sess-2', status: 'ended' });
+    expect(compactCoordinator.onControlledStop).toHaveBeenCalledWith('sess-2');
+  });
 });
 
 // ---- 工作流打回/返工会话行为优化（#525）：四象限分流 ----
@@ -1200,6 +1243,9 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
 describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
+    vi.mocked(compactCoordinator.startCompactFlow).mockResolvedValue(true);
+    vi.mocked(compactCoordinator.handleSessionIdled).mockResolvedValue(false);
     vi.mocked(ConfiguredWorkflow.findById).mockReturnValue(leanQuery(makeConfigured()));
     vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
     vi.mocked(sessionService.close).mockResolvedValue(true);
@@ -1268,7 +1314,7 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.close).not.toHaveBeenCalled();
     expect(sessionService.create).not.toHaveBeenCalled();
     expect(sessionService.resume).toHaveBeenCalledWith('sess-2', 'user-1', undefined);
-    expect(runCompactPipeline).not.toHaveBeenCalled();
+    expect(compactCoordinator.startCompactFlow).not.toHaveBeenCalled();
     expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
     expect(lastInputMessage()).toBe(
       '你的工作流节点产出被下游节点打回，需要返工。打回原因：方案不完整。\n' +
@@ -1310,7 +1356,7 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(instance.nodes[0].sessionId).toBe('sess-new');
   });
 
-  it('T-ORC3: 返工-原始会话+压缩：resume → 压缩 → 空闲 → 返工指引', async () => {
+  it('T-ORC3: 返工-原始会话+压缩：resume → 登记压缩流程；不立即盲发返工指引（后续由协调器两阶段下发）', async () => {
     configuredWith({ reworkCompactOriginalContext: true });
     const instance = makeInstance([reworkNode('sess-2')]);
     vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
@@ -1320,21 +1366,29 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
       fromNodeId: 'n3',
     });
 
-    expect(runCompactPipeline).toHaveBeenCalledWith('sess-2', 'opencode');
-    const resumeOrder = vi.mocked(sessionService.resume).mock.invocationCallOrder[0];
-    const compactOrder = vi.mocked(runCompactPipeline).mock.invocationCallOrder[0];
-    const sendOrder = vi.mocked(sessionService.addMessage).mock.invocationCallOrder[0];
-    expect(resumeOrder).toBeLessThan(compactOrder);
-    expect(compactOrder).toBeLessThan(sendOrder);
-    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
-    expect(lastInputMessage()).toContain('completeCurrentRework');
+    expect(compactCoordinator.startCompactFlow).toHaveBeenCalledWith({
+      sessionId: 'sess-2',
+      workflowInstanceId: 'inst-1',
+      nodeId: 'n2',
+      kind: 'rework',
+      acpServerType: 'opencode',
+      followUp: { content: expect.stringContaining('completeCurrentRework') },
+    });
+    const startCall = vi.mocked(compactCoordinator.startCompactFlow).mock.calls[0][0];
+    expect(startCall.followUp.content).toContain('打回原因：返工');
+    expect(vi.mocked(sessionService.resume).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(compactCoordinator.startCompactFlow).mock.invocationCallOrder[0],
+    );
+    // 两阶段下发：编排层不立即写入返工提示词
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
   });
 
-  it('T-ORC3b: 压缩失败仍发送返工指引（降级不阻断）', async () => {
+  it('T-ORC3b: 压缩流程登记失败 → 降级直发返工指引并 warn（workflowInstanceId 字段）', async () => {
     configuredWith({ reworkCompactOriginalContext: true });
     const instance = makeInstance([reworkNode('sess-2')]);
     vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
-    vi.mocked(runCompactPipeline).mockResolvedValueOnce(false);
+    vi.mocked(compactCoordinator.startCompactFlow).mockResolvedValueOnce(false);
+    testLog.reset();
 
     await workflowOrchestrator.reworkNodeSession(instance, instance.nodes[0], {
       reason: '返工',
@@ -1343,6 +1397,15 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
 
     expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
     expect(lastInputMessage()).toContain('completeCurrentRework');
+    expect(testLog.records).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        event: 'rework-compact-degraded',
+        workflowInstanceId: 'inst-1',
+        nodeId: 'n2',
+        sessionId: 'sess-2',
+      }),
+    );
   });
 
   it('T-ORC4: 返工-原始会话但 sessionId 缺失 → 降级新会话路径（含返工说明段）', async () => {
@@ -1469,18 +1532,25 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.create).toHaveBeenCalledTimes(1);
   });
 
-  it('T-ORC7: 复工-原始会话+压缩：resume → 压缩 → 继续提示词；resume 失败降级新会话链', async () => {
+  it('T-ORC7: 复工-原始会话+压缩：resume → 登记压缩流程；resume 失败降级新会话链', async () => {
     configuredWith({ resumeSessionBehavior: 'ORIGINAL_SESSION', resumeCompactOriginalContext: true }, 'impl');
     const instance = makeInstance([runningAiNode('sess-3')]);
     vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
 
     await workflowOrchestrator.resumeNodeSession(instance, instance.nodes[0]);
 
-    expect(runCompactPipeline).toHaveBeenCalledWith('sess-3', 'opencode');
+    expect(compactCoordinator.startCompactFlow).toHaveBeenCalledWith({
+      sessionId: 'sess-3',
+      workflowInstanceId: 'inst-1',
+      nodeId: 'n3',
+      kind: 'resume',
+      acpServerType: 'opencode',
+      followUp: { content: RESUME_CONTINUE_PROMPT },
+    });
     expect(vi.mocked(sessionService.resume).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(runCompactPipeline).mock.invocationCallOrder[0],
+      vi.mocked(compactCoordinator.startCompactFlow).mock.invocationCallOrder[0],
     );
-    expect(lastInputMessage()).toBe(RESUME_CONTINUE_PROMPT);
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
 
     vi.clearAllMocks();
     configuredWith({ resumeSessionBehavior: 'ORIGINAL_SESSION' }, 'impl');
@@ -1502,33 +1572,103 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     expect(sessionService.create).toHaveBeenCalledTimes(1);
   });
 
-  it('T-ORC8: 压缩指令与继续提示词连续发送（不等待压缩回合空闲，两个独立发送动作）', async () => {
+  it('T-ORC-CLEAN: endNodeSession/restartNodeSession/retireNodeRestartSession/handleSessionRemoved 清理压缩流程', async () => {
+    const instance = makeInstance([runningAiNode('sess-3')]);
+    vi.mocked(sessionService.close).mockResolvedValue(true);
+    await workflowOrchestrator.endNodeSession(instance, instance.nodes[0]);
+    expect(compactCoordinator.cancelFlowBySession).toHaveBeenCalledWith('sess-3', 'node_done');
+
+    vi.clearAllMocks();
+    vi.mocked(sessionService.close).mockResolvedValue(true);
+    vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
+    vi.mocked(ConfiguredWorkflow.findById).mockReturnValue(leanQuery(makeConfigured()));
+    const restartInstance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'impl', type: 'AI', name: '代码实现', stage: 'impl', status: 'FAILED', dependsOn: [], sessionId: 'sess-current' }),
+    ]);
+    await workflowOrchestrator.restartNodeSession(restartInstance, restartInstance.nodes[0], {
+      retiredSessionId: 'sess-old',
+      newExecutionEpoch: 2,
+      agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+    });
+    expect(compactCoordinator.cancelFlowBySession).toHaveBeenCalledWith('sess-old', 'node_restart');
+    expect(compactCoordinator.cancelFlowBySession).toHaveBeenCalledWith('sess-current', 'node_restart');
+
+    vi.clearAllMocks();
+    vi.mocked(sessionService.close).mockResolvedValue(true);
+    const retireInstance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'impl', type: 'AI', name: '代码实现', stage: 'impl', status: 'FAILED', dependsOn: [], sessionId: 'sess-current' }),
+    ]);
+    await workflowOrchestrator.retireNodeRestartSession(retireInstance, retireInstance.nodes[0], {
+      retiredSessionId: 'sess-old',
+      newExecutionEpoch: 2,
+    });
+    expect(compactCoordinator.cancelFlowBySession).toHaveBeenCalledWith('sess-old', 'node_restart');
+    expect(compactCoordinator.cancelFlowBySession).toHaveBeenCalledWith('sess-current', 'node_restart');
+
+    vi.clearAllMocks();
+    const removeInstance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(removeInstance as never);
+    vi.mocked(WorkflowInstance.findById).mockResolvedValue(removeInstance as never);
+    await workflowOrchestrator.handleSessionRemoved('sess-2');
+    expect(compactCoordinator.onSessionRemoved).toHaveBeenCalledWith('sess-2');
+  });
+
+  it('T-ORC8: 复工开启压缩仅登记流程（不立即直发继续提示词）；登记失败才降级直发 + warn', async () => {
     configuredWith({ resumeSessionBehavior: 'ORIGINAL_SESSION', resumeCompactOriginalContext: true }, 'impl');
     const instance = makeInstance([runningAiNode('sess-3')]);
 
     await workflowOrchestrator.resumeNodeSession(instance, instance.nodes[0]);
 
-    expect(runCompactPipeline).toHaveBeenCalledWith('sess-3', 'opencode');
+    expect(compactCoordinator.startCompactFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'sess-3',
+        nodeId: 'n3',
+        kind: 'resume',
+        followUp: { content: RESUME_CONTINUE_PROMPT },
+      }),
+    );
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    vi.mocked(compactCoordinator.startCompactFlow).mockResolvedValueOnce(false);
+    const degradedInstance = makeInstance([runningAiNode('sess-3')]);
+    testLog.reset();
+    await workflowOrchestrator.resumeNodeSession(degradedInstance, degradedInstance.nodes[0]);
+
     expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
     expect(lastInputMessage()).toBe(RESUME_CONTINUE_PROMPT);
-    // 压缩返回后立即发送后续提示词：中间不做实例状态复查（无等待窗口）
-    expect(vi.mocked(runCompactPipeline).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(sessionService.addMessage).mock.invocationCallOrder[0],
+    expect(testLog.records).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        event: 'resume-compact-degraded',
+        workflowInstanceId: 'inst-1',
+        nodeId: 'n3',
+        sessionId: 'sess-3',
+      }),
     );
   });
 
-  it('T-CPCT3: 压缩回合空闲通知被一次性消费；后续回合恢复既有停滞检测', async () => {
+  it('T-CPCT3: handleSessionIdled 先路由压缩协调器；返回 true 直接返回不排期，返回 false 继续既有节点守卫与 IDLED 重试', async () => {
     const instance = makeInstance([runningAiNode('sess-3')]);
-    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance) as never);
 
-    vi.mocked(consumeCompactInFlight).mockReturnValueOnce(true);
+    vi.mocked(compactCoordinator.handleSessionIdled).mockResolvedValueOnce(true);
     await workflowOrchestrator.handleSessionIdled('sess-3');
-    expect(consumeCompactInFlight).toHaveBeenCalledWith('sess-3');
+    expect(compactCoordinator.handleSessionIdled).toHaveBeenCalledWith('sess-3');
+    expect(WorkflowInstance.findOne).not.toHaveBeenCalled();
     expect(scheduleInterruptionRetry).not.toHaveBeenCalled();
 
-    vi.mocked(consumeCompactInFlight).mockReturnValueOnce(false);
+    vi.mocked(compactCoordinator.handleSessionIdled).mockResolvedValueOnce(false);
     await workflowOrchestrator.handleSessionIdled('sess-3');
+    expect(vi.mocked(compactCoordinator.handleSessionIdled).mock.invocationCallOrder[1]).toBeLessThan(
+      vi.mocked(WorkflowInstance.findOne).mock.invocationCallOrder[0],
+    );
     expect(scheduleInterruptionRetry).toHaveBeenCalledTimes(1);
+    expect(scheduleInterruptionRetry).toHaveBeenCalledWith(
+      expect.objectContaining({ nodeId: 'n3', sessionId: 'sess-3', trigger: 'IDLED' }),
+    );
   });
 });
 

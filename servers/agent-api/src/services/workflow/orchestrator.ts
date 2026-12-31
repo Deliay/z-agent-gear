@@ -15,7 +15,7 @@ import { PLATFORM_SERVER_NAME } from './tool-handlers.js';
 import { ADMIN_PLATFORM_SERVER_NAME, ensureAdminToolsServer } from './admin-tools.js';
 import { initialModeModel, loadNodeConfig } from './node-config.js';
 import { cancelInterruptionRetry, scheduleInterruptionRetry } from './interrupt-retry.js';
-import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
+import { compactCoordinator } from './compact.js';
 import { isReentrantLockError } from '../keyed-mutex.js';
 import { workflowStageBranchSuffix } from './worktree-utils.js';
 import { WORKFLOW_SYSTEM_PROMPT, FALLBACK_PROMPT, IDLE_NUDGE_PROMPT, RESUME_CONTINUE_PROMPT, buildReworkSection } from './prompts.js';
@@ -73,8 +73,32 @@ class WorkflowOrchestrator {
     sessionService.onSessionStatus((event) => this.handleSessionStatusEvent(event));
   }
 
-  /** 通用状态通道分流：ended → 中断自动重试排期（其余状态不处理）；受控关闭 ended 直接抑制并清理排期 */
-  private async handleSessionStatusEvent(event: { sessionId: string; status: string; reason?: string }): Promise<void> {
+  /** 通用状态通道分流：ended → 中断自动重试排期；running/裸 idling → 压缩流程观察/兜底重置 */
+  private async handleSessionStatusEvent(event: { sessionId: string; status: string; promptCompleted?: boolean; requiresAction?: boolean; reason?: string }): Promise<void> {
+    if (event.status === 'running') {
+      try {
+        compactCoordinator.onSessionStatusEvent(event);
+      } catch (err) {
+        logger.warn(
+          { event: 'compact-session-status-handle-failed', sessionId: event.sessionId, status: event.status, err },
+          'handle compact session status event failed',
+        );
+      }
+      return;
+    }
+    if (event.status === 'idling') {
+      if (event.promptCompleted !== true) {
+        try {
+          compactCoordinator.onSessionStatusEvent(event);
+        } catch (err) {
+          logger.warn(
+            { event: 'compact-session-status-handle-failed', sessionId: event.sessionId, status: event.status, err },
+            'handle compact session status event failed',
+          );
+        }
+      }
+      return;
+    }
     if (event.status !== 'ended') return;
     const controlled =
       event.reason === 'resource_scope_release' ||
@@ -137,6 +161,11 @@ class WorkflowOrchestrator {
 
   /** 受控关闭（资源域释放/子组收敛）引起的 ended：清除该会话绑定的自动重试排期并复位 retryCount。 */
   private async cancelControlledSessionRetry(sessionId: string): Promise<void> {
+    try {
+      compactCoordinator.onControlledStop(sessionId);
+    } catch (err) {
+      logger.warn({ event: 'compact-controlled-stop-cleanup-failed', sessionId, err }, 'cleanup compact flow on controlled stop failed');
+    }
     await this.withSessionInstance(sessionId, async (instance, node) => {
       const expectedEpoch = normalizeExecutionEpoch(node);
       // 等待器取消不写库；仅清理旧等待器，避免引擎预保存 hook/转移窗口被外部 ended 事件推进 epoch
@@ -181,11 +210,12 @@ class WorkflowOrchestrator {
       await this.cancelControlledSessionRetry(sessionId);
       return;
     }
+    // 压缩流程路由先于无锁 DB 守卫：极快压缩 idling 可能早于引擎落库，由协调器经
+    // NodeSessionGate 等待后复核最新状态；压缩轮次空闲返回 true 直接消费不排期。
+    const consumedByCompact = await compactCoordinator.handleSessionIdled(sessionId);
+    if (consumedByCompact) return;
     await this.withSessionInstance(sessionId, async (instance, node) => {
       if (node.status !== 'RUNNING' && node.status !== 'REWORK') return;
-      // 压缩回合结束（promptCompleted→idling）不应误判为节点停滞而排期中断重试（提案 D1）：
-      // 一次性消费压缩登记，后续回合的空闲通知恢复既有停滞检测行为。
-      if (consumeCompactInFlight(sessionId)) return;
 
       await scheduleInterruptionRetry({
         instanceId: instance._id.toString(),
@@ -205,6 +235,11 @@ class WorkflowOrchestrator {
     attempt = 0,
     expectedSnapshot?: { executionEpoch: number; sessionId: string },
   ): Promise<void> {
+    try {
+      compactCoordinator.onSessionRemoved(sessionId);
+    } catch (err) {
+      logger.warn({ event: 'compact-session-removed-cleanup-failed', sessionId, err }, 'cleanup compact flow on session removed failed');
+    }
     await this.withSessionInstance(sessionId, async (instance, node) => {
       if (node.status !== 'RUNNING' && node.status !== 'REWORK') return;
       const expectedEpoch = expectedSnapshot?.executionEpoch ?? normalizeExecutionEpoch(node);
@@ -400,18 +435,23 @@ class WorkflowOrchestrator {
     }
 
     if (configuredNode.reworkCompactOriginalContext && configuredNode.agentConfig) {
-      // 发送动作 1/2：压缩指令。不等待压缩回合空闲——harness 输入队列保证顺序执行，
-      // 等待压缩回合 idling 会在压缩迟迟不结束时把会话卡住。
-      const dispatched = await runCompactPipeline(sessionId, configuredNode.agentConfig.acpServerType);
-      if (!dispatched) {
-        logger.warn(
-          { event: 'rework-compact-degraded', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId },
-          'rework compact command dispatch failed, sending rework prompt anyway',
-        );
-      }
+      // 压缩流程两阶段：登记流程并发送压缩指令；后续返工提示词由压缩轮次 idling 或短兜底异步下发
+      const started = await compactCoordinator.startCompactFlow({
+        sessionId,
+        workflowInstanceId: instance._id.toString(),
+        nodeId: node.nodeId,
+        kind: 'rework',
+        acpServerType: configuredNode.agentConfig.acpServerType,
+        followUp: { content: reworkPrompt },
+      });
+      if (started) return;
+      logger.warn(
+        { event: 'rework-compact-degraded', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId },
+        'rework compact command dispatch failed, sending rework prompt anyway',
+      );
     }
 
-    // 发送动作 2/2：返工指引（与压缩指令连续发送，两个独立输入消息）
+    // 未开启压缩或压缩流程登记失败降级：直接下发返工指引
     await sessionService.addMessage(sessionId, {
       direction: 'input',
       type: 'text',
@@ -446,16 +486,22 @@ class WorkflowOrchestrator {
           throw new Error(`resume failed: ${resumeResult.error ?? 'unknown'}`);
         }
         if (configuredNode.resumeCompactOriginalContext && configuredNode.agentConfig) {
-          // 发送动作 1/2：压缩指令（同返工链路，不等待压缩回合空闲）
-          const dispatched = await runCompactPipeline(sessionId, configuredNode.agentConfig.acpServerType);
-          if (!dispatched) {
-            logger.warn(
-              { event: 'resume-compact-degraded', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId },
-              'resume compact command dispatch failed, sending continue prompt anyway',
-            );
-          }
+          // 压缩流程两阶段（同返工链路）：后续继续提示词由压缩完成后异步下发
+          const started = await compactCoordinator.startCompactFlow({
+            sessionId,
+            workflowInstanceId: instance._id.toString(),
+            nodeId: node.nodeId,
+            kind: 'resume',
+            acpServerType: configuredNode.agentConfig.acpServerType,
+            followUp: { content: RESUME_CONTINUE_PROMPT },
+          });
+          if (started) return;
+          logger.warn(
+            { event: 'resume-compact-degraded', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId },
+            'resume compact command dispatch failed, sending continue prompt anyway',
+          );
         }
-        // 发送动作 2/2：继续提示词（与压缩指令连续发送，两个独立输入消息）
+        // 未开启压缩或压缩流程登记失败降级：直接下发继续提示词
         await sessionService.addMessage(sessionId, {
           direction: 'input',
           type: 'text',
@@ -517,10 +563,18 @@ class WorkflowOrchestrator {
     if (node.type !== 'AI') {
       return;
     }
+    const currentSessionId = normalizeSessionId(node.sessionId);
     const retiredSessionId =
       payload.retiredSessionId !== undefined
         ? normalizeSessionId(payload.retiredSessionId)
-        : normalizeSessionId(node.sessionId);
+        : currentSessionId;
+    for (const sid of new Set([currentSessionId, retiredSessionId].filter((id): id is string => Boolean(id)))) {
+      try {
+        compactCoordinator.cancelFlowBySession(sid, 'node_restart');
+      } catch (err) {
+        logger.warn({ event: 'compact-node-restart-cleanup-failed', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId: sid, err }, 'cleanup compact flow on node restart failed');
+      }
+    }
     if (retiredSessionId) {
       try {
         await sessionService.close(retiredSessionId, instance.userId.toString(), {
@@ -567,6 +621,14 @@ class WorkflowOrchestrator {
     if (node.type !== 'AI') return;
     const retiredSessionId = normalizeSessionId(payload.retiredSessionId);
     if (!retiredSessionId) return;
+    const currentSessionId = normalizeSessionId(node.sessionId);
+    for (const sid of new Set([currentSessionId, retiredSessionId].filter((id): id is string => Boolean(id)))) {
+      try {
+        compactCoordinator.cancelFlowBySession(sid, 'node_restart');
+      } catch (err) {
+        logger.warn({ event: 'compact-node-restart-cleanup-failed', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId: sid, err }, 'cleanup compact flow on node restart failed');
+      }
+    }
     try {
       await sessionService.close(retiredSessionId, instance.userId.toString(), {
         suppressFallback: true,
@@ -598,6 +660,11 @@ class WorkflowOrchestrator {
   async endNodeSession(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc): Promise<void> {
     if (!node.sessionId) return;
     const sessionId = node.sessionId.toString();
+    try {
+      compactCoordinator.cancelFlowBySession(sessionId, 'node_done');
+    } catch (err) {
+      logger.warn({ event: 'compact-node-done-cleanup-failed', workflowInstanceId: instance._id.toString(), nodeId: node.nodeId, sessionId, err }, 'cleanup compact flow on node done failed');
+    }
     await sessionService.close(sessionId, instance.userId.toString(), {
       suppressFallback: true,
       reason: 'workflow_node_done',
@@ -774,6 +841,11 @@ class WorkflowOrchestrator {
     if (sessionService.isControlledStop?.(sessionId) === true) {
       await this.cancelControlledSessionRetry(sessionId);
       return;
+    }
+    try {
+      compactCoordinator.onSessionEnded(sessionId);
+    } catch (err) {
+      logger.warn({ event: 'compact-session-ended-cleanup-failed', sessionId, err }, 'cleanup compact flow on session ended failed');
     }
     await this.withSessionInstance(sessionId, async (instance, node) => {
       // REWORK 与 RUNNING 同等对待：返工期间会话异常结束同样必须进入自动重试
