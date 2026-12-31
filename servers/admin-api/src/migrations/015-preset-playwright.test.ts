@@ -91,7 +91,7 @@ describe('migration 015-preset-playwright', () => {
       label: 'Playwright 浏览器下载地址',
       type: 'text',
       options: [],
-      defaultValue: 'https://nexus.internal.fffdan.com/repository/playwright-proxy/',
+      defaultValue: 'https://npmmirror.com/mirrors/playwright',
     });
   });
 
@@ -180,9 +180,7 @@ describe('migration 015-preset-playwright', () => {
       'PLAYWRIGHT_DOWNLOAD_HOST="${PLAYWRIGHT_DOWNLOAD_HOST:-${WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST:-}}"',
     );
     expect(script).toContain('exit 2');
-    expect(script).toContain(
-      'https://<nexus-host>/repository/playwright-proxy/',
-    );
+    expect(script).toContain('https://<mirror-host>/playwright');
 
     // 持久化注入 root 与 worker 用户环境（裁决 16）
     expect(script).toContain('/etc/profile.d/playwright.sh');
@@ -198,13 +196,11 @@ describe('migration 015-preset-playwright', () => {
     expect(versionIdx).toBeGreaterThan(-1);
     expect(chromiumIdx).toBeGreaterThan(versionIdx);
 
-    // 脚本不内置默认浏览器下载地址（playwright-proxy 仅出现在失败指引的占位形态中）
-    expect(script).not.toContain(
-      'https://nexus.internal.fffdan.com/repository/playwright-proxy/',
-    );
-    expect(script.match(/playwright-proxy/g) ?? []).toHaveLength(1);
-    // npm 代理默认值属既有约定，允许保留
-    expect(script).toContain('NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/');
+    // 脚本不内置默认浏览器下载地址（仅失败指引含占位形态）
+    expect(script).not.toContain('https://npmmirror.com/mirrors/playwright');
+    expect(script).toContain('https://<mirror-host>/playwright');
+    // npm 镜像默认值属既有约定，允许保留
+    expect(script).toContain('NPM_REGISTRY:-https://registry.npmmirror.com/');
 
     const dir = mkdtempSync(join(tmpdir(), 'zag-mig015-'));
     const file = join(dir, 'playwright.sh');
@@ -258,6 +254,6 @@ describe('migration 015-preset-playwright', () => {
     expect(empty.status).toBe(2);
     expect(empty.stdout).toBe('');
     expect(empty.stderr).toContain('Playwright 浏览器下载地址未设置');
-    expect(empty.stderr).toContain('https://<nexus-host>/repository/playwright-proxy/');
+    expect(empty.stderr).toContain('https://<mirror-host>/playwright');
   });
 });

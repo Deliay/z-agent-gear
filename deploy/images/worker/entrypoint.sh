@@ -66,10 +66,10 @@ NVM_INSTALL_URL="${NVM_INSTALL_URL:-https://git.internal.fffdan.com/nvm-sh/nvm/r
 NVM_SOURCE="${NVM_SOURCE:-https://git.internal.fffdan.com/nvm-sh/nvm.git}"
 NVM_INSTALL_VERSION="${NVM_INSTALL_VERSION:-master}"
 NODE_VERSION="${NODE_VERSION:-24}"
-# nvm 读取的 Node.js 发行包源（内网 Nexus node-proxy），经 run_as_worker 透传给 worker 子进程。
-NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://nexus.internal.fffdan.com/repository/node-proxy}"
+# nvm 读取的 Node.js 发行包源（默认清华 TUNA Node.js 镜像），经 run_as_worker 透传给 worker 子进程。
+NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/nodejs-release}"
 # npm / pnpm registry：镜像仍以 ENV 下发，这里兜底并导出给后续工作负载。
-NPM_REGISTRY="${NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com/}"
 export NPM_REGISTRY
 # pnpm 固定版本与全局 bin 目录（决策 1/2）：与迁移 017/018 脚本内自举回退块同版本。
 PNPM_VERSION="${PNPM_VERSION:-12.16.1}"

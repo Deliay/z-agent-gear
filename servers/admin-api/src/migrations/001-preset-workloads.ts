@@ -61,7 +61,7 @@ nvm use default
 NODE_PREFIX="$(dirname "$(dirname "$(nvm which default)")")"
 ln -sfn "$NODE_PREFIX" "$NVM_DIR/current"
 
-REGISTRY="\${NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/}"
+REGISTRY="\${NPM_REGISTRY:-https://registry.npmmirror.com/}"
 npm config set registry "$REGISTRY"
 
 PACKAGE_MANAGERS="\${WORKLOAD_PARAM_PACKAGE_MANAGER:-[]}"

@@ -3,17 +3,17 @@
 独立于 worker 镜像的一次性任务镜像：`tar` + `pbzip2`（`bzip2` 回退）+ `coreutils`，
 以 root 运行（读取 uid 1000 的 worker 主目录、写入归档 PVC）。
 
-## 构建（内网环境执行）
+## 构建
 
 ```bash
-docker build -t core.harbor.internal.fffdan.com/zero-tools/archiver:latest deploy/images/archiver
+docker build -t registry.cn-hangzhou.aliyuncs.com/zero-tools/archiver:latest deploy/images/archiver
 ```
 
-apt 源默认走内网 Nexus 代理；如不可达可用 `--build-arg` 覆盖：
+apt 源默认走清华 TUNA 国内镜像；如不可达可用 `--build-arg` 覆盖：
 
 ```bash
 docker build \
-  --build-arg UBUNTU_MIRROR=http://<nexus>/repository/ubuntu-proxy/ \
+  --build-arg UBUNTU_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu/ \
   -t archiver:dev deploy/images/archiver
 ```
 

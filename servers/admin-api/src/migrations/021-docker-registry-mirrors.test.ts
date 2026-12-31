@@ -37,7 +37,7 @@ const APT_PARAM = {
   label: 'Docker CE 软件源地址',
   type: 'text',
   options: [],
-  defaultValue: 'https://nexus.internal.fffdan.com/repository/docker-ce-apt',
+  defaultValue: 'https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu',
 };
 
 // ---------------------------------------------------------------------------
@@ -288,7 +288,8 @@ describe('migration 021-docker-registry-mirrors', () => {
     // 以相邻单引号拼接书写，使脚本字面量不含 normalize_image（上方断言），shell 拼接后仍是同一模式。
     expect(script).toContain("grep -q 'normalize''_image'");
     // 不得以 Harbor 地址等宽松标记替代：提及该地址的非平台包装脚本会被误删
-    expect(script).not.toContain("grep -q 'core.harbor.internal.fffdan.com'");
+    expect(script).not.toContain("grep -q 'docker.m.daocloud.io'");
+    expect(script).not.toContain('internal.fffdan.com');
 
     // 历史版本常量只读：V5 仍是完整的 shim 版本，未被 021 改写
     expect(DOCKER_SCRIPT_V5).toContain('normalize_image');
@@ -558,7 +559,7 @@ if [ -e "$LEGACY_SHIM" ]; then echo "EXISTS"; else echo "ABSENT"; fi
     // 仅含 Harbor 地址、无 normalize_image（PRD §3.5 推荐写法的自制包装）→ 保留 + 告警，不得误删
     writeFileSync(
       shimPath,
-      '#!/usr/bin/env bash\n# 转发 ghcr 到内网代理\nexec /usr/bin/docker "$@"  # core.harbor.internal.fffdan.com/ghcr/\n',
+      '#!/usr/bin/env bash\n# 转发 ghcr 到国内镜像代理\nexec /usr/bin/docker "$@"  # ghcr.m.daocloud.io/ghcr/\n',
     );
     const harborOnly = runBash(source);
     expect(harborOnly.status).toBe(0);

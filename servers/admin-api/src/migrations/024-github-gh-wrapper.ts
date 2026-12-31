@@ -87,14 +87,8 @@ if [ -x "$REAL_GH" ] && head -n 2 "$WRAP_PATH" 2>/dev/null | grep -qF "$WRAP_MAR
   exit 0
 fi
 
-# 1) 确保真实 gh（镜像已预装；缺失走内网 apt 代理）
+# 1) 确保真实 gh（镜像已预装；缺失经国内 Ubuntu 镜像源 apt 安装）
 if [ ! -x "$REAL_GH" ]; then
-  \${SUDO} install -m 0755 -d /etc/apt/keyrings
-  \${SUDO} curl -fsSL https://nexus.internal.fffdan.com/repository/github-cli-apt-proxy/githubcli-archive-keyring.gpg \\
-    -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
-  \${SUDO} chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-  printf '%s\\n' 'deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://nexus.internal.fffdan.com/repository/github-cli-apt-proxy/ stable main' \\
-    | \${SUDO} tee /etc/apt/sources.list.d/github-cli.list >/dev/null
   \${SUDO} apt-get update
   \${SUDO} apt-get install -y gh
 fi

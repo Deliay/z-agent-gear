@@ -7,10 +7,10 @@ const log = logger.child({ component: 'migration/003-docker-apt-source' });
 
 /**
  * 003-docker-apt-source：把存量（管理员未定制过的）「Docker」预制工作负载脚本从自包含 v2 刷新为
- * v3，并补齐 `docker_apt_url` 参数（默认值 = 内网 Docker CE 软件源代理地址）。
+ * v3，并补齐 `docker_apt_url` 参数（默认值 = 国内 Docker CE 软件源镜像地址）。
  *
  * 背景：四期把安装来源下沉到脚本、要求运行环境注入 `DOCKER_APT_URL`，但注入链路并不存在，导致
- * 初始化必然失败。本期把内网代理地址做成工作负载参数默认值，脚本 v3 直接消费该参数。
+ * 初始化必然失败。本期把国内镜像地址做成工作负载参数默认值，脚本 v3 直接消费该参数。
  *
  * 刷新口径：
  * - 未定制判定严格相等：`initScript ∈ {V1, V2, V3}` 才处理；其余视为管理员定制，打 `warn`
@@ -28,9 +28,9 @@ const DOCKER_PRESET_KEY = 'docker';
 const DOCKER_PRESET_NAME = 'Docker';
 const DOCKER_APT_URL_KEY = 'docker_apt_url';
 
-/** 内网 Docker CE 软件源代理默认地址（无尾斜杠；实测该仓库根即 apt 源根，见提案 §6.1 决策 5）。 */
+/** 国内 Docker CE 软件源镜像默认地址（无尾斜杠；镜像站该路径即 apt 源根）。 */
 export const DOCKER_APT_URL_DEFAULT =
-  'https://nexus.internal.fffdan.com/repository/docker-ce-apt';
+  'https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu';
 
 interface WorkloadParamDefinition {
   key: string;
@@ -53,8 +53,7 @@ export const DOCKER_APT_PARAM: WorkloadParamDefinition = {
  * Docker 预制工作负载脚本 v3（自包含）：在 v2 基础上仅两处变化——
  * 1) 安装来源取值优先级：显式环境变量 `DOCKER_APT_URL`（最高，兼容四期注入用法）>
  *    工作负载参数 `WORKLOAD_PARAM_DOCKER_APT_URL` > 空（需安装时快速失败），并对尾斜杠归一；
- * 2) 失败指引中的地址形态示例修正为 `https://<nexus-host>/repository/<docker-ce-apt>/`
- *    （实测 `/linux/ubuntu` 子路径 404，仓库根即 apt 源根）。
+ * 2) 失败指引中的地址形态示例修正为 `https://<mirror-host>/docker-ce/linux/ubuntu`。
  *
  * 脚本内不内置任何具体来源地址（默认值唯一来源是 `DOCKER_APT_PARAM`）；安装包列表、幂等锚点、
  * shim 文本、`nohup dockerd` 就绪等待与 `docker version` / `docker buildx version` 校验逐字不变。
@@ -73,7 +72,7 @@ SHIM_PATH="\${ZAG_DOCKER_SHIM_PATH:-/usr/local/bin/docker}"
 #    注意：docker-ce 包提供 /usr/bin/dockerd，docker-ce-cli 仅提供客户端，二者都必须安装。
 if [ ! -x /usr/bin/docker ] || [ ! -x /usr/bin/dockerd ]; then
   if [ -z "\$DOCKER_APT_URL" ]; then
-    echo "DOCKER_APT_URL 未设置：请配置内网 Docker CE apt 代理地址（形如 https://<nexus-host>/repository/<docker-ce-apt>/）后重试" >&2
+    echo "DOCKER_APT_URL 未设置：请配置 Docker CE apt 镜像地址（形如 https://<mirror-host>/docker-ce/linux/ubuntu）后重试" >&2
     exit 2
   fi
   apt-get update
@@ -96,23 +95,24 @@ fi
 # 2) 装配镜像引用规范化 shim（逻辑同一期 entrypoint 版本；exec /usr/bin/docker，故须在 CLI 安装之后）
 cat > "\$SHIM_PATH" <<'SHIM'
 #!/usr/bin/env bash
-HARBOR_PROXY="core.harbor.internal.fffdan.com"
+DOCKER_PROXY="docker.m.daocloud.io"
+GHCR_PROXY="ghcr.m.daocloud.io"
 
 normalize_image() {
   local img="\$1"
   case "\$img" in
-    ghcr.io/*) echo "\${HARBOR_PROXY}/ghcr/\${img#ghcr.io/}" ;;
-    lscr.io/*) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img#lscr.io/}" ;;
-    docker.io/*) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img#docker.io/}" ;;
-    registry-1.docker.io/*) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img#registry-1.docker.io/}" ;;
-    "\${HARBOR_PROXY}"/*) echo "\$img" ;;
+    ghcr.io/*) echo "\${GHCR_PROXY}/\${img#ghcr.io/}" ;;
+    lscr.io/*) echo "\${DOCKER_PROXY}/\${img#lscr.io/}" ;;
+    docker.io/*) echo "\${DOCKER_PROXY}/\${img#docker.io/}" ;;
+    registry-1.docker.io/*) echo "\${DOCKER_PROXY}/\${img#registry-1.docker.io/}" ;;
+    "\${DOCKER_PROXY}"/*|"\${GHCR_PROXY}"/*) echo "\$img" ;;
     */*)
       local first="\${img%%/*}"
       case "\$first" in
         *.*|*:*|localhost) echo "\$img" ;;
-        *) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img}" ;;
+        *) echo "\${DOCKER_PROXY}/\${img}" ;;
       esac ;;
-    *) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img}" ;;
+    *) echo "\${DOCKER_PROXY}/\${img}" ;;
   esac
 }
 

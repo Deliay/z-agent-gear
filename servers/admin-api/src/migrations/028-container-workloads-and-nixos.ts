@@ -13,11 +13,11 @@ export const NIXOS_CONTAINER_KEY = 'nixos-container';
 
 export const DEFAULT_UBUNTU_WORKER_IMAGE =
   process.env.DEFAULT_UBUNTU_WORKER_IMAGE?.trim() ||
-  'core.harbor.internal.fffdan.com/zero-tools/worker:latest';
+  'registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:latest';
 
 export const DEFAULT_NIXOS_WORKER_IMAGE =
   process.env.DEFAULT_NIXOS_WORKER_IMAGE?.trim() ||
-  'core.harbor.internal.fffdan.com/zero-tools/worker-nixos:latest';
+  'registry.cn-hangzhou.aliyuncs.com/zero-tools/worker-nixos:latest';
 
 /** Docker (NixOS)：复用镜像系统层预装 docker/dockerd/buildx，配置 registry-mirrors 并按需拉起 dockerd。 */
 export const DOCKER_NIXOS_SCRIPT = `#!/usr/bin/env bash
@@ -105,7 +105,7 @@ if [ "$CURRENT_MAJOR" != "$VERSION" ]; then
   nix profile install "nixpkgs#nodejs_\${VERSION}"
 fi
 
-REGISTRY="\${NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/}"
+REGISTRY="\${NPM_REGISTRY:-https://registry.npmmirror.com/}"
 npm config set registry "$REGISTRY"
 
 PACKAGE_MANAGERS="\${WORKLOAD_PARAM_PACKAGE_MANAGER:-[]}"
@@ -201,7 +201,7 @@ export const PLAYWRIGHT_NIXOS_SCRIPT = `#!/usr/bin/env bash
 set -euo pipefail
 
 SUDO=sudo; command -v sudo >/dev/null 2>&1 || SUDO=
-DOWNLOAD_HOST="\${WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST:-https://nexus.internal.fffdan.com/repository/playwright-proxy}"
+DOWNLOAD_HOST="\${WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST:-https://npmmirror.com/mirrors/playwright}"
 ENV_LINE="export PLAYWRIGHT_DOWNLOAD_HOST=\\"$DOWNLOAD_HOST\\""
 printf '%s\\n' "$ENV_LINE" | \${SUDO} tee /etc/profile.d/playwright.sh >/dev/null
 \${SUDO} chmod 644 /etc/profile.d/playwright.sh
@@ -326,7 +326,7 @@ const NIXOS_STANDARD_PRESETS: readonly NixosStandardPresetDef[] = [
         label: 'Playwright 下载代理地址',
         type: 'text',
         options: [],
-        defaultValue: 'https://nexus.internal.fffdan.com/repository/playwright-proxy',
+        defaultValue: 'https://npmmirror.com/mirrors/playwright',
       },
     ],
     extraDependsOnPresetKeys: ['nodejs-nixos'],

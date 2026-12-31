@@ -6,11 +6,11 @@ const log = logger.child({ component: 'migration/004-aspire-cli-source' });
 
 /**
  * 004-aspire-cli-source：把存量（管理员未定制过的）「Aspire」预制工作负载脚本从 v1（经官方安装脚本
- * `curl | bash` 安装）刷新为 v2（直连内网缓存代理安装包下载解压安装），并补齐 `aspire_cli_url`
- * 参数（默认值 = 内网缓存代理安装包直链）。
+ * `curl | bash` 安装）刷新为 v2（直连国内 GitHub 加速镜像安装包下载解压安装），并补齐 `aspire_cli_url`
+ * 参数（默认值 = 国内 GitHub 加速镜像安装包直链）。
  *
- * 背景：v1 经官方安装脚本安装，安装包默认从公网官方地址下载，与平台「统一走内网代理」策略不一致，
- * 出网受限时初始化失败。本期把内网代理地址做成工作负载参数默认值，脚本 v2 直接消费该参数。
+ * 背景：v1 经官方安装脚本安装，安装包默认从公网官方地址下载，与平台「统一走镜像源」策略不一致，
+ * 出网受限时初始化失败。本期把国内镜像地址做成工作负载参数默认值，脚本 v2 直接消费该参数。
  *
  * 刷新口径（提案 §5.2 实现点 2、计划期裁决 8/9/10）：
  * - 未定制判定严格相等：`initScript ∈ {V1, V2}` 才处理；其余视为管理员定制，打 `warn`
@@ -28,9 +28,9 @@ const ASPIRE_PRESET_KEY = 'aspire';
 const ASPIRE_PRESET_NAME = 'Aspire';
 const ASPIRE_CLI_URL_KEY = 'aspire_cli_url';
 
-/** 内网缓存代理安装包直链默认地址（实测 200/gzip；见提案 §6.1 决策 5）。 */
+/** 国内 GitHub 加速镜像的安装包直链默认地址（通过 ghfast.top 代理官方 release 资产）。 */
 export const ASPIRE_CLI_URL_DEFAULT =
-  'https://nexus.internal.fffdan.com/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz';
+  'https://ghfast.top/https://github.com/microsoft/aspire/releases/download/v17.0.2/aspire-cli-linux-x64-17.0.2.tar.gz';
 
 interface WorkloadParamDefinition {
   key: string;
@@ -51,7 +51,7 @@ export const ASPIRE_CLI_PARAM: WorkloadParamDefinition = {
 
 /**
  * Aspire 预制工作负载脚本 v2（自包含）：在 v1 基础上仅置换「安装段」——弃用官方安装脚本
- * `curl | bash`，改为按下载地址直连内网缓存代理安装包 → `tar -xzf` 解压到 `$HOME/.aspire/bin`。
+ * `curl | bash`，改为按下载地址直连国内 GitHub 加速镜像安装包 → `tar -xzf` 解压到 `$HOME/.aspire/bin`。
  *
  * 前置检查（.NET / Docker 就绪）、「已安装」幂等分支（`command -v aspire` 或
  * `$HOME/.aspire/bin/aspire` → 补软链 → `aspire --version` → `exit 0`）、PATH 集成与结尾
@@ -93,7 +93,7 @@ fi
 # 下载地址取值优先级：显式环境变量 ASPIRE_CLI_URL（最高）> 工作负载参数 WORKLOAD_PARAM_ASPIRE_CLI_URL > 空（需安装时快速失败）
 ASPIRE_CLI_URL="\${ASPIRE_CLI_URL:-\${WORKLOAD_PARAM_ASPIRE_CLI_URL:-}}"
 if [ -z "$ASPIRE_CLI_URL" ]; then
-  echo "Aspire CLI 下载地址未设置：请在「Aspire」工作负载参数中填写 aspire_cli_url（形如 https://<nexus-host>/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz）后重试" >&2
+  echo "Aspire CLI 下载地址未设置：请在「Aspire」工作负载参数中填写 aspire_cli_url（形如 https://<mirror-host>/aspire-cli-linux-x64.tar.gz）后重试" >&2
   exit 2
 fi
 

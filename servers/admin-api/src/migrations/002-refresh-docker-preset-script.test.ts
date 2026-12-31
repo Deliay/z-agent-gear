@@ -130,7 +130,7 @@ describe('migration 002-refresh-docker-preset-script', () => {
     expect(script).toContain('nohup dockerd');
     expect(script).toContain('docker buildx version');
 
-    // 安装来源必须由环境注入，不设未经证实的默认值；且不硬编码任何具体内网/公网仓库地址
+    // 安装来源必须由环境注入，不设未经证实的默认值；且不硬编码任何具体镜像仓库地址
     expect(script).toContain('DOCKER_APT_URL="${DOCKER_APT_URL:-}"');
     expect(script).toContain('[ -z "$DOCKER_APT_URL" ]');
     expect(script).toContain('DOCKER_APT_URL 未设置');

@@ -10,7 +10,7 @@ const log = logger.child({ component: 'migration/016-preset-mongodb' });
  *
  * 口径（实现计划 Phase 1 / 提案 v1.1 返工口径）：
  * - `workloadKind='standard'`、`isPreset=true`、`presetKey='mongodb'`；
- * - 仅 `initScript`（012 sudo 正典形态：内网 Nexus GPG + apt 源原生安装），`postScript=null`；
+ * - 仅 `initScript`（012 sudo 正典形态：官方 GPG + 清华 TUNA apt 镜像原生安装），`postScript=null`；
  * - 零参数（`paramSchema=[]`）、零依赖（`dependsOnWorkloadIds=[]`）；
  * - 成功判据仅 `mongod --version` 硬校验，**不拉起 mongod 实例**（服务由用户按需自行启动）；
  * - 已存在（presetKey 或精确 name 命中）则跳过并告警，**不覆盖管理员修改**。
@@ -31,14 +31,14 @@ if command -v mongod >/dev/null 2>&1; then
   exit 0
 fi
 
-# 内网 apt 源（需求指定地址；GPG signed-by 校验；不回退公网）
+# 国内镜像 apt 源（清华 TUNA；GPG signed-by 校验；不回退公网）
 \${SUDO} install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://nexus.internal.fffdan.com/repository/misc-cache/mongodb/server-8.0.asc \\
+curl -fsSL https://pgp.mongodb.com/server-8.0.asc \\
   | \${SUDO} tee /etc/apt/keyrings/mongodb-server-8.0.asc >/dev/null
 \${SUDO} chmod a+r /etc/apt/keyrings/mongodb-server-8.0.asc
 . /etc/os-release
 printf '%s\\n' \\
-  "deb [ signed-by=/etc/apt/keyrings/mongodb-server-8.0.asc ] https://nexus.internal.fffdan.com/repository/mongodb-apt-proxy \${VERSION_CODENAME}/mongodb-org/8.0 multiverse" \\
+  "deb [ signed-by=/etc/apt/keyrings/mongodb-server-8.0.asc ] https://mirrors.tuna.tsinghua.edu.cn/mongodb/apt/ubuntu \${VERSION_CODENAME}/mongodb-org/8.0 multiverse" \\
   | \${SUDO} tee /etc/apt/sources.list.d/mongodb-org-8.0.list >/dev/null
 
 \${SUDO} apt-get update

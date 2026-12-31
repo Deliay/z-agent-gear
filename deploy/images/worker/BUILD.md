@@ -2,26 +2,26 @@
 
 > 构建期只使用**官方公网 Ubuntu archive**，因此可在 GitHub Actions 等公网环境构建。
 > 主目录工具链（nvm / Node.js / pnpm / agent-gear）**不在构建期安装**，由入口 `entrypoint.sh` 在容器
-> 启动时以 **worker 用户**从内网源幂等安装——这样云存储 PVC 挂载到 `/home/worker` 后组件不会丢失。
-> 构建完成后镜像内的 apt 源切换为**内网 Nexus**，供容器运行时与预制工作负载使用。
+> 启动时以 **worker 用户**从内网 git / 国内镜像源幂等安装——这样云存储 PVC 挂载到 `/home/worker` 后组件不会丢失。
+> 构建完成后镜像内的 apt 源切换为**清华 TUNA 国内镜像**，供容器运行时与预制工作负载使用。
 
 ## 构建
 
 ```bash
 cd deploy/images/worker
-docker build -t core.harbor.internal.fffdan.com/zero-tools/worker:dev .
+docker build -t registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev .
 
-# 运行期内网源变化时通过 --build-arg 覆盖（不影响构建期使用的官方源）
+# 运行期镜像源变化时通过 --build-arg 覆盖（不影响构建期使用的官方源）
 docker build \
-  --build-arg UBUNTU_MIRROR=https://nexus.internal.fffdan.com/repository/ubuntu-proxy/ \
-  --build-arg NPM_REGISTRY=https://nexus.internal.fffdan.com/repository/npm-proxy/ \
-  -t core.harbor.internal.fffdan.com/zero-tools/worker:dev .
+  --build-arg UBUNTU_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu/ \
+  --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ \
+  -t registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev .
 ```
 
 | 参数 | 生效阶段 | 默认 | 说明 |
 |------|---------|------|------|
-| `UBUNTU_MIRROR` | 运行期 | 内网 `ubuntu-proxy` | 构建完成后写入 `/etc/apt/sources.list.d/ubuntu.sources` |
-| `NPM_REGISTRY` | 运行期 | 内网 `npm-proxy` | 固化为 ENV；entrypoint 安装 pnpm / agent-gear 与运行时工作负载使用 |
+| `UBUNTU_MIRROR` | 运行期 | 清华 TUNA `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/` | 构建完成后写入 `/etc/apt/sources.list.d/ubuntu.sources` |
+| `NPM_REGISTRY` | 运行期 | 国内 `https://registry.npmmirror.com/` | 固化为 ENV；entrypoint 安装 pnpm / agent-gear 与运行时工作负载使用 |
 
 > nvm / Node.js 的安装来源不再通过 `--build-arg` 传入：默认值收敛在 `entrypoint.sh`，可在运行时用
 > 同名环境变量覆盖（见下表「运行时主目录工具链参数」）。
@@ -32,9 +32,9 @@ docker build \
 |---------|------|------|
 | `NVM_INSTALL_URL` | 内网 `git.internal.fffdan.com/nvm-sh/nvm/raw/branch/master/install.sh` | nvm 安装脚本地址 |
 | `NVM_SOURCE` | 内网 `https://git.internal.fffdan.com/nvm-sh/nvm.git` | nvm git 仓库地址（安装脚本 `METHOD=git` 使用） |
-| `NVM_INSTALL_VERSION` | `master` | 安装脚本检出的 git 引用；内网镜像仅同步 master，无 tag |
+| `NVM_INSTALL_VERSION` | `master` | 安装脚本检出的 git 引用；内网 git 镜像仅同步 master，无 tag |
 | `NODE_VERSION` | `24` | 由 nvm 安装的 Node.js 主版本 |
-| `NVM_NODEJS_ORG_MIRROR` | 内网 `node-proxy` | nvm 安装 Node.js 的发行包源 |
+| `NVM_NODEJS_ORG_MIRROR` | 清华 TUNA `https://mirrors.tuna.tsinghua.edu.cn/nodejs-release` | nvm 安装 Node.js 的发行包源 |
 
 ### 运行时自升级参数（entrypoint 读取）
 
@@ -43,7 +43,7 @@ docker build \
 | `ZAG_AGENT_GEAR_AUTO_UPDATE_INTERVAL_MS` | `600000`（10 分钟） | 运行期周期自升级检查间隔（毫秒）；`0` = 禁用周期自升级；非法值（非非负整数）回退默认并 WARN |
 | `ZAG_SKIP_AGENT_GEAR_UPDATE` | 未设置 | 总开关：置 `1` 时跳过全部安装/更新动作（启动、每轮重启前、周期自升级），保活重启不受影响 |
 
-> 周期自升级默认值收敛在 `entrypoint.sh`，cloud-controller 无需注入任何新 env；内网地址/节奏变化时用
+> 周期自升级默认值收敛在 `entrypoint.sh`，cloud-controller 无需注入任何新 env；镜像地址/节奏变化时用
 > 运行时同名环境变量覆盖即可（见下文「agent-gear 周期自升级自验」）。
 
 ### .NET（apt）相关构建参数
@@ -52,9 +52,9 @@ docker build \
 
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `DOTNET_APT_PACKAGE` | build-arg + 运行时 ENV | `dotnet10` | apt 包名；内网源包名不同时覆盖 |
+| `DOTNET_APT_PACKAGE` | build-arg + 运行时 ENV | `dotnet10` | apt 包名；镜像源包名不同时覆盖 |
 | `DOTNET_APT_UPGRADE` | build-arg + 运行时 ENV | `1` | 是否执行 `apt-get -y upgrade`（排障/提速可置 `0`） |
-| `DOTNET_APT_SOURCE` | build-arg（可选） | 空 | 内网 Ubuntu 源不含 `dotnet10` 时的 Microsoft feed 代理源 |
+| `DOTNET_APT_SOURCE` | build-arg（可选） | 空 | Ubuntu 镜像源不含 `dotnet10` 时的 Microsoft feed 镜像源 |
 | `DOTNET_APT_KEY_URL` | build-arg（可选） | 空 | 与 `DOTNET_APT_SOURCE` 配套的签名密钥地址 |
 
 `DOTNET_APT_SOURCE` 与 `DOTNET_APT_KEY_URL` 同时提供时，会写入 `/etc/apt/sources.list.d/dotnet.list`
@@ -62,35 +62,35 @@ docker build \
 
 ```bash
 docker build \
-  --build-arg DOTNET_APT_SOURCE=https://nexus.internal.fffdan.com/repository/dotnet-proxy/ubuntu/24.04/prod \
-  --build-arg DOTNET_APT_KEY_URL=https://nexus.internal.fffdan.com/repository/dotnet-proxy/microsoft.asc \
-  -t core.harbor.internal.fffdan.com/zero-tools/worker:dev .
+  --build-arg DOTNET_APT_SOURCE=https://<mirror-host>/ubuntu/24.04/prod \
+  --build-arg DOTNET_APT_KEY_URL=https://<mirror-host>/microsoft.asc \
+  -t registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev .
 ```
 
-构建完成后将镜像 `WORKER_IMAGE` 配置为 `core.harbor.internal.fffdan.com/zero-tools/worker:dev`（或推送后使用正式 tag）。
+构建完成后将镜像 `WORKER_IMAGE` 配置为 `registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev`（或推送后使用正式 tag）。
 
 > 主目录工具链参数由入口 `bootstrap_home` 读取：首次启动（以及挂载云存储遮蔽 `/home/worker` 后）
-> 会用它们重装 nvm/Node（见下文「云存储主目录自举自验」）。内网地址变化时可用运行时环境变量覆盖，
+> 会用它们重装 nvm/Node（见下文「云存储主目录自举自验」）。镜像地址变化时可用运行时环境变量覆盖，
 > 无需改 `entrypoint.sh`；确需固化新默认值时修改 `entrypoint.sh` 顶部默认值。
 
-## 前置条件（构建期公网 / 首次启动内网）
+## 前置条件（构建期公网 / 首次启动镜像源）
 
 镜像内**不存在** apt 的 `nodejs`/`npm`，也**不预装** nvm / Node.js / pnpm / agent-gear。构建期只需可访问
-`archive.ubuntu.com` / `security.ubuntu.com`；构建完成后镜像内的 apt 源已切换为内网 Nexus。
+`archive.ubuntu.com` / `security.ubuntu.com`；构建完成后镜像内的 apt 源已切换为清华 TUNA 国内镜像。
 
-首次启动（以及挂载云存储后）需要内网可访问：
+首次启动（以及挂载云存储后）需要以下地址可访问：
 
 ```bash
 for u in \
   https://git.internal.fffdan.com/nvm-sh/nvm/raw/branch/master/install.sh \
   https://git.internal.fffdan.com/nvm-sh/nvm.git \
-  https://nexus.internal.fffdan.com/repository/node-proxy/index.tab \
-  https://nexus.internal.fffdan.com/repository/npm-proxy/pnpm; do
+  https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/index.tab \
+  https://registry.npmmirror.com/pnpm; do
   printf '%s  %s\n' "$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$u")" "$u"
 done
 ```
 
-> **不挂载云存储的云容器同样在首次启动时走这套自举**：内网源可达时正常安装并上线，不依赖
+> **不挂载云存储的云容器同样在首次启动时走这套自举**：安装源可达时正常安装并上线，不依赖
 > `ZAG_STORAGE_HOME`。若安装源不可达：挂载云存储（`ZAG_STORAGE_HOME=1`）会快速失败并触发存储回滚；
 > 未挂载存储时入口仅告警并继续保活（等待后续重试，但首次安装失败期间无法上线）。构建阶段不再校验这些地址。
 
@@ -99,7 +99,7 @@ done
 ### 1) 构建产物静态核对（不启动入口）
 
 ```bash
-IMG=core.harbor.internal.fffdan.com/zero-tools/worker:dev
+IMG=registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev
 docker run --rm --entrypoint bash "$IMG" -c '
   for c in node npm pnpm agent-gear nvm; do
     command -v "$c" >/dev/null 2>&1 && { echo "$c unexpectedly preinstalled"; exit 1; } || true
@@ -141,7 +141,7 @@ docker rm -f worker-bootstrap
 - [ ] 首次启动日志依次出现 nvm（自定义 git 仓库）→ Node.js → pnpm → agent-gear 安装锚点
 - [ ] worker 下 `which node` 指向 `/home/worker/.nvm/current/bin/node`，root 环境无 node/npm
 - [ ] `nvm` 可用（登录 shell 通过入口写入的 `/etc/profile.d/nvm.sh` 加载），`node -v` 版本符合 `NODE_VERSION`（默认 24.x）
-- [ ] `npm config get registry` 为内网 npm 代理地址，且运行时 `NPM_REGISTRY` 环境变量已固化（`echo "$NPM_REGISTRY"`，供 Node.js 工作负载脚本读取）
+- [ ] `npm config get registry` 为国内 npm 镜像地址，且运行时 `NPM_REGISTRY` 环境变量已固化（`echo "$NPM_REGISTRY"`，供 Node.js 工作负载脚本读取）
 - [ ] `pnpm -v` 为 `12.16.1`，且 `PATH` 含 `/home/worker/.local/share/pnpm/bin`（pnpm 12 全局 bin 目录）
 - [ ] 运行期全局包仅 `pnpm` 与 `agent-gear`；**不预装** `@agentclientprotocol/claude-agent-acp`（`command -v claude-agent-acp` 应无输出）与 `@agentclientprotocol/codex-acp`（`command -v codex-acp` 应无输出），二者由用户按需安装（agent-controller 仍保留探测与启动能力）；**不预装** `@opencode/cli`（`command -v opencode` 应无输出）、`@moonshot-ai/kimi-code`（`command -v kimi` 应无输出）与 `@deepseek-ai/dsh`（`command -v dsh` 应无输出），三者分别由 OpenCode / Kimi Code / DeepSeek Harness 工作负载安装
 - [ ] `agent-gear --version` ≥ `2.11.0`（`deepseek_harness` 的平台渠道模型注入与 `harness prepare` 分流自 2.9.0 起，`cordis.patch.yml` 的 insert 受管条目 `header-masq`（dsh-header-masq 会话标识请求头注入）自 2.11.0 起；`kimi_code` 使用前登录闸门自 2.8.0 起；云容器双连接与 `harness prepare` 需 ≥ `2.5.0`、参数注入 ≥ `2.3.0`、`items[].required` 短路 ≥ `2.4.0`）
@@ -183,7 +183,7 @@ echo "静态校验通过：镜像不含 Docker/.NET 预装、shim 残留与主�
 
 ```bash
 docker run --rm -it --entrypoint bash \
-  core.harbor.internal.fffdan.com/zero-tools/worker:dev -lc '
+  registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev -lc '
     agent-gear --version && \
     agent-gear harness --help && \
     { command -v kimi || echo "kimi not preinstalled (expected)"; } && \
@@ -212,7 +212,7 @@ docker run --rm --entrypoint bash \
   -e WORKLOAD_PARAM_VERSION=22 \
   -e WORKLOAD_PARAM_PACKAGE_MANAGER='["pnpm"]' \
   -e WORKLOAD_PARAM_DEBUG=true \
-  core.harbor.internal.fffdan.com/zero-tools/worker:dev -lc '
+  registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev -lc '
     echo "params=$WORKLOAD_PARAMS"
     echo "version=$WORKLOAD_PARAM_VERSION"
     echo "debug=$WORKLOAD_PARAM_DEBUG"
@@ -238,7 +238,7 @@ docker run --rm --entrypoint bash \
 `OPENCODE_CLI_VERSION` 锁定口径：
 
 - 迁移 005 脚本内硬编码默认值（当前 `2.1.1`）；**验收以该固定版本为准**。
-- 实施/升级时用 `npm view @opencode/cli versions --json` 实测确认内网 npm 代理可用版本，再把默认值写回迁移脚本与本文档。
+- 实施/升级时用 `npm view @opencode/cli versions --json` 实测确认国内 npm 镜像可用版本，再把默认值写回迁移脚本与本文档。
 - 运行时可经同名 env `OPENCODE_CLI_VERSION` 覆盖（仅排障/临时验证，不作为验收依据）。
 
 真实集群启动一个 harness 云容器后，在容器内自验：
@@ -327,10 +327,10 @@ docker info                          # 脚本执行后 dockerd 已就绪；未�
 pgrep -a dockerd                     # 仅在选择「Docker」工作负载后才有输出
 docker version                       # CLI 可用
 docker buildx version                # 镜像构建能力可用
-docker info --format '{{json .RegistryConfig.Mirrors}}'   # 期望 ["https://core.harbor.internal.fffdan.com/docker-hub-proxy"]
+docker info --format '{{json .RegistryConfig.Mirrors}}'   # 期望 ["https://docker.m.daocloud.io"]
 test ! -e /usr/local/bin/docker      # 历史/默认 shim 环境重跑后已清理（未选择 Docker 时也不存在）
 docker pull ubuntu:24.04             # 经 mirror 拉取 Docker Hub 镜像
-docker pull ghcr.io/<owner>/<image>  # 按原生行为直连；需要代理时显式写 core.harbor.internal.fffdan.com/ghcr/<owner>/<image>
+docker pull ghcr.io/<owner>/<image>  # 按原生行为直连；需要国内镜像时显式写 ghcr.m.daocloud.io/<owner>/<image>
 
 # Node.js（参数 version / package_manager）
 nvm ls && node -v && npm -v && npm config get registry
@@ -342,12 +342,12 @@ command -v dotnet                  # 命中 /usr/bin/dotnet
 bash -c 'test ! -e /tmp/dotnet-install.sh'   # 不再下载 dotnet-install.sh
 
 # Aspire（依赖 Docker + .NET，最后执行；成功判据为 CLI 可执行；下载来源为「Aspire」工作负载参数
-# `aspire_cli_url`——迁移 004 默认填入内网缓存代理安装包直链，启动时可按次调整，运行时
+# `aspire_cli_url`——迁移 004 默认填入国内 GitHub 加速镜像安装包直链，启动时可按次调整，运行时
 # `ASPIRE_CLI_URL` 环境变量可覆盖且优先；脚本本身不内置默认值）
 aspire --version
 
 # Playwright（依赖 Node.js，最后执行；默认仅 Chromium。下载来源为「Playwright」工作负载参数
-# `playwright_download_host`——迁移 015 默认填入内网 playwright-proxy 地址，启动时可按次调整；
+# `playwright_download_host`——迁移 015 默认填入国内 npmmirror Playwright 下载地址，启动时可按次调整；
 # 运行时 `PLAYWRIGHT_DOWNLOAD_HOST` 环境变量可覆盖且优先；脚本本身不内置默认值）
 playwright --version
 ls "$HOME/.cache/ms-playwright" | grep '^chromium-'   # 默认仅 Chromium（Firefox/WebKit 按需补装）
@@ -375,8 +375,8 @@ bash -lc 'command -v pnpm'
 # worker 身份（run_as_worker 口径）可直接使用
 sudo -u worker env HOME=/home/worker PNPM_HOME=/home/worker/.local/share/pnpm \
   PATH="/home/worker/.nvm/current/bin:/home/worker/.local/share/pnpm/bin:/home/worker/.local/share/pnpm:$PATH" pnpm --version
-# 安装来源走内网代理（pnpm 读同一 ~/.npmrc）
-pnpm config get registry             # https://nexus.internal.fffdan.com/repository/npm-proxy/
+# 安装来源走国内 npm 镜像（pnpm 读同一 ~/.npmrc）
+pnpm config get registry             # https://registry.npmmirror.com/
 # 工作负载脚本安装行统一 `pnpm add -g`（OpenCode/Kimi Code/DeepSeek Harness/Playwright）；
 # 存量容器（无 pnpm）由脚本内自举回退块 `npm install -g pnpm@12.16.1` 兜底（迁移 018 刷新）
 # 预装失败仅告警：保活/agent-gear 链路正常，工作负载脚本回退块兜底（无阻断）
@@ -385,10 +385,10 @@ pnpm config get registry             # https://nexus.internal.fffdan.com/reposit
 MongoDB（原生 apt 安装；成功判据仅 `mongod --version`，不拉起实例）：
 
 ```bash
-# MongoDB（零参数零依赖；内网 Nexus GPG + apt 源）
+# MongoDB（零参数零依赖；官方 GPG + 清华 TUNA apt 镜像）
 mongod --version                                   # 输出版本信息（8.0.x）即安装成功
 pgrep -a mongod                                    # 无输出：安装流程不拉起 mongod 实例（服务由用户按需自行启动）
-cat /etc/apt/sources.list.d/mongodb-org-8.0.list   # 指向内网 nexus mongodb-apt-proxy（<codename>/mongodb-org/8.0）
+cat /etc/apt/sources.list.d/mongodb-org-8.0.list   # 指向清华 TUNA mongodb 镜像（<codename>/mongodb-org/8.0）
 ls -l /etc/apt/keyrings/mongodb-server-8.0.asc     # GPG keyring 存在且 world-readable
 ```
 
@@ -397,51 +397,50 @@ ls -l /etc/apt/keyrings/mongodb-server-8.0.asc     # GPG keyring 存在且 world
 - [ ] 未选择「Docker」工作负载时容器内**没有** docker/dockerd（入口不装配 shim、不启动 dockerd，全部由 Docker 脚本负责）；选择后 `docker info` 可用
 - [ ] 选择「Docker」后 `docker version`、`docker buildx version` 均成功；重复执行 Docker 脚本幂等收敛（不重复安装/不重复启动、配置无变化不重启 dockerd）
 - [ ] `docker info --format '{{json .RegistryConfig.Mirrors}}'` 可见 mirror 地址；`docker pull ubuntu:24.04` 与 `docker build`（base image）均经 mirror 完成
-- [ ] 非 Docker Hub 仓库不再自动改写：`docker pull ghcr.io/<owner>/<image>` 按原生行为直连；显式 `core.harbor.internal.fffdan.com/ghcr/<owner>/<image>` 可拉取
+- [ ] 非 Docker Hub 仓库不再自动改写：`docker pull ghcr.io/<owner>/<image>` 按原生行为直连；显式 `ghcr.m.daocloud.io/<owner>/<image>` 可经国内镜像拉取
 - [ ] 清空 `docker_registry_mirrors`：初始化成功、`docker info` 无脚本管理的 mirror、执行记录含「未配置镜像加速」
 - [ ] 历史 shim 环境重跑后 `/usr/local/bin/docker` 消失；同路径为非平台内容时保留并告警
-- [ ] **安装来源默认已填且可达**：「Docker」工作负载参数 `docker_apt_url` 默认已填内网代理地址 `https://nexus.internal.fffdan.com/repository/docker-ce-apt`（实测该仓库根即 apt 源根，地址形态为 `https://<nexus-host>/repository/<docker-ce-apt>/`），并核对 `curl -fsS "<地址>/gpg"` 返回 200
+- [ ] **安装来源默认已填且可达**：「Docker」工作负载参数 `docker_apt_url` 默认已填国内镜像地址 `https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu`，并核对 `curl -fsS "<地址>/gpg"` 返回 200
 - [ ] 清空 `docker_apt_url` 参数（且未提供 `DOCKER_APT_URL`）且组件尚未安装时：该工作负载**快速失败**并在执行记录中给出含正确地址形态的明确指引（容器仍继续后续初始化并上线）
 - [ ] 安装来源不可达时该工作负载记录失败与日志，容器仍继续后续初始化并上线
-- [ ] Node.js 脚本按 `version` 参数安装/切换版本、按 `package_manager` 多选安装包管理器，`npm config get registry` 为内网代理
+- [ ] Node.js 脚本按 `version` 参数安装/切换版本、按 `package_manager` 多选安装包管理器，`npm config get registry` 为国内镜像
 - [ ] .NET 脚本经 **apt** 安装 .NET 10：`dotnet --list-sdks` 显示 `10.x`、`command -v dotnet` 命中 `/usr/bin/dotnet`、**不依赖 `dotnet-install.sh`**；重复执行幂等（已装 .NET 10 直接成功）
 - [ ] `DOTNET_APT_PACKAGE`（默认 `dotnet10`）/`DOTNET_APT_UPGRADE`（默认 `1`）在运行时生效；`DOTNET_APT_UPGRADE=0` 时跳过 `apt-get upgrade`
 - [ ] Aspire 脚本前置检查（`command -v dotnet`）通过，下载安装 CLI 后 `aspire --version` 输出非空（不能仅以下载/安装步骤返回 0 判成功）
-- [ ] **下载来源默认已填且可达**：「Aspire」工作负载参数 `aspire_cli_url` 默认已填内网缓存代理安装包直链 `https://nexus.internal.fffdan.com/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz`；核对 `curl -fsS "<地址>"` 返回 200（`content-type: application/x-gzip`）
+- [ ] **下载来源默认已填且可达**：「Aspire」工作负载参数 `aspire_cli_url` 默认已填国内 GitHub 加速镜像安装包直链 `https://ghfast.top/https://github.com/microsoft/aspire/releases/download/v17.0.2/aspire-cli-linux-x64-17.0.2.tar.gz`；核对 `curl -fsS "<地址>"` 返回 200（`content-type: application/x-gzip`）
 - [ ] 清空 `aspire_cli_url` 参数（且未提供 `ASPIRE_CLI_URL`）且 Aspire 尚未安装时：该工作负载**快速失败**并在执行记录中给出含正确地址形态的明确指引（容器仍继续后续初始化并上线）
 - [ ] 下载地址不可达时该工作负载记录失败与日志，容器仍继续后续初始化并上线
 - [ ] 「MongoDB」安装后 `mongod --version` 输出 8.0.x 版本信息（安装成功硬校验；仅此判据）
 - [ ] 安装流程**不拉起** mongod 实例：安装结束后 `pgrep -a mongod` 无输出（无 `--fork`/`nohup`/`runuser`/`systemctl`）；服务由用户按需自行启动
 - [ ] 已安装环境重复执行「MongoDB」幂等：`command -v mongod` 短路秒回、不重复安装、不触碰既有源文件，用户已在运行的服务不受影响
-- [ ] 安装源为需求指定内网地址：GPG 落 `/etc/apt/keyrings/mongodb-server-8.0.asc`，源文件 `/etc/apt/sources.list.d/mongodb-org-8.0.list` 指向 `https://nexus.internal.fffdan.com/repository/mongodb-apt-proxy`，全程不访问公网 `repo.mongodb.org`
-- [ ] Nexus 不可达（`misc-cache/mongodb/server-8.0.asc` 或 `mongodb-apt-proxy`）时该工作负载记录失败与可读原因、可重试恢复，容器仍继续后续初始化并上线
+- [ ] 安装源为国内清华 TUNA 镜像：GPG 落 `/etc/apt/keyrings/mongodb-server-8.0.asc`，源文件 `/etc/apt/sources.list.d/mongodb-org-8.0.list` 指向 `https://mirrors.tuna.tsinghua.edu.cn/mongodb/apt/ubuntu`，全程不访问公网 `repo.mongodb.org`
+- [ ] 国内镜像源不可达（`pgp.mongodb.com` 或清华 TUNA `mongodb` 镜像）时该工作负载记录失败与可读原因、可重试恢复，容器仍继续后续初始化并上线
 - [ ] Playwright 脚本前置检查（`command -v node`/`npm`）通过，安装后 `playwright --version` 输出非空
 - [ ] **默认仅 Chromium**：`$HOME/.cache/ms-playwright` 下存在 `chromium-*` 目录，默认不存在 `firefox-*`/`webkit-*`（按需补装）
-- [ ] **下载来源默认已填且可达**：「Playwright」工作负载参数 `playwright_download_host` 默认已填内网代理地址 `https://nexus.internal.fffdan.com/repository/playwright-proxy/`；按默认值安装成功，全程走 `npm-proxy` + `playwright-proxy`、不触公网
-- [ ] **地址已持久化到双用户环境**：root 与 worker 用户登录/交互 shell 均能读到 `PLAYWRIGHT_DOWNLOAD_HOST`（`/etc/profile.d/playwright.sh` + 各自 `~/.bashrc` 标记块）；两用户执行 `playwright install firefox` 补装走内网代理
+- [ ] **下载来源默认已填且可达**：「Playwright」工作负载参数 `playwright_download_host` 默认已填国内镜像地址 `https://npmmirror.com/mirrors/playwright`；按默认值安装成功，全程走 npmmirror（npm 包 + 浏览器下载）
+- [ ] **地址已持久化到双用户环境**：root 与 worker 用户登录/交互 shell 均能读到 `PLAYWRIGHT_DOWNLOAD_HOST`（`/etc/profile.d/playwright.sh` + 各自 `~/.bashrc` 标记块）；两用户执行 `playwright install firefox` 补装走国内镜像
 - [ ] 清空 `playwright_download_host` 参数（且未提供 `PLAYWRIGHT_DOWNLOAD_HOST`）且 Playwright 尚未安装时：该工作负载**快速失败**并在执行记录中给出含正确地址形态的明确指引（容器仍继续后续初始化并上线）
 - [ ] 下载地址不可达/Chromium 未就绪时该工作负载记录失败与日志，容器仍继续后续初始化并上线
 - [ ] 新容器 `pnpm --version` 为 `12.16.1`；`PNPM_HOME/bin`（pnpm 12 全局 bin）与 `PNPM_HOME` 经 `WORKER_PATH` 与 `/etc/profile.d/pnpm.sh` 双入口生效
-- [ ] 四个工作负载（OpenCode / Kimi Code / DeepSeek Harness / Playwright）安装行均为 `pnpm add -g`，来源走内网 npm 代理，结尾硬校验通过
+- [ ] 四个工作负载（OpenCode / Kimi Code / DeepSeek Harness / Playwright）安装行均为 `pnpm add -g`，来源走国内 npm 镜像，结尾硬校验通过
 - [ ] 存量容器（镜像无 pnpm）由脚本内自举回退块安装 pnpm 后安装成功
 - [ ] 预装 pnpm 失败仅告警：`agent-gear` 保活/自更新链路正常，工作负载脚本回退块兜底
 - [ ] Playwright 重复执行幂等（已安装直接校验通过、不重复下载）；工具与 Chromium 任一缺失时整体判失败
 
-> **安装来源（重要）**：默认来源由「Docker」工作负载参数 `docker_apt_url` 提供——迁移 003 默认填入内网
-> Docker CE apt 代理地址 `https://nexus.internal.fffdan.com/repository/docker-ce-apt`（实测该仓库根即 apt 源根，
-> 地址形态 `https://<nexus-host>/repository/<docker-ce-apt>/`），启动时可按环境调整；脚本本身**不内置默认值**，
+> **安装来源（重要）**：默认来源由「Docker」工作负载参数 `docker_apt_url` 提供——迁移 003 默认填入国内镜像
+> Docker CE apt 镜像地址 `https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu`，启动时可按环境调整；脚本本身**不内置默认值**，
 > 运行时 `DOCKER_APT_URL` 环境变量可覆盖且优先。清空参数且需安装时快速失败、打印指引并不影响容器其余初始化。
 > 安装包列表为 `docker-ce docker-ce-cli docker-buildx-plugin containerd.io`：其中 `docker-ce` 提供 `dockerd`
 > （守护进程），`docker-ce-cli` 仅提供客户端，四者缺一不可；**默认不指向公网**。
 >
-> **Aspire 安装来源**：默认来源由「Aspire」工作负载参数 `aspire_cli_url` 提供——迁移 004 默认填入内网缓存代理
-> 安装包直链 `https://nexus.internal.fffdan.com/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz`（实测
+> **Aspire 安装来源**：默认来源由「Aspire」工作负载参数 `aspire_cli_url` 提供——迁移 004 默认填入国内 GitHub 加速镜像
+> 安装包直链 `https://ghfast.top/https://github.com/microsoft/aspire/releases/download/v17.0.2/aspire-cli-linux-x64-17.0.2.tar.gz`（实测
 > `application/x-gzip`），启动时可按环境调整；脚本本身**不内置默认值**，运行时 `ASPIRE_CLI_URL` 环境变量可覆盖
 > 且优先。脚本直接下载安装包并解压到 `~/.aspire/bin` 后校验，**不再执行官方安装脚本**（`ASPIRE_INSTALL_URL`
 > 随官方安装脚本退役）。清空参数且需安装时快速失败、打印含地址形态的指引并不影响容器其余初始化。
 >
 > **Playwright 安装来源**：默认来源由「Playwright」工作负载参数 `playwright_download_host` 提供——迁移 015
-> 默认填入内网 `playwright-proxy` 地址 `https://nexus.internal.fffdan.com/repository/playwright-proxy/`，
+> 默认填入国内 npmmirror Playwright 下载地址 `https://npmmirror.com/mirrors/playwright`，
 > 启动时可按次调整；脚本本身**不内置默认值**，运行时 `PLAYWRIGHT_DOWNLOAD_HOST` 环境变量可覆盖且优先。
 > 安装时解析到的地址持久注入 `/etc/profile.d/playwright.sh` 与 root/worker `~/.bashrc`；默认仅安装 Chromium，
 > Firefox / WebKit 由用户按需补装并自动沿用该代理。清空参数且需安装时快速失败、打印含地址形态的指引并不影响
@@ -454,7 +453,7 @@ ls -l /etc/apt/keyrings/mongodb-server-8.0.asc     # GPG keyring 存在且 world
 
 前置：cloud-controller 已部署工作负载三期（支持 `workloadPlan[].required` 与必须失败裁决），worker 镜像内 `agent-gear` ≥ `2.4.0`（当前镜像为 2.11.x）。
 
-内网 K8s 受控验收步骤：
+K8s 受控验收步骤：
 
 1. 在管理后台「云端容器」启动对话框为一个含初始化脚本的工作负载勾选「必须」，并让该脚本**必然失败**（例如 `exit 1`），确认顺序预览出现「必须」标识；
 2. 启动后观察 cloud-controller 日志：出现「必须工作负载初始化失败」相关记录，容器被强制注销；
@@ -528,7 +527,7 @@ bash entrypoint.test.sh
 
 > **镜像升级要求**：云容器（harness）容器门禁为 `agent-gear` ≥ `2.17.1`（`fs:read-file` 会话文件预览 / 有序 `parts` / MCP 按名超时；云容器双连接 / `harness prepare` 自 `2.10.0` 起，`header-masq` 配置注入自 `2.11.0` 起）；工作负载「必须」短路依赖 ≥ `2.4.0`，参数注入依赖 ≥ `2.3.0`。普通容器门禁常量 `MIN_WORKER_VERSION` 仍为 `2.2.0`（2.2.0 worker 仍能执行不带参数的脚本，且必须失败由服务端裁决、旧 worker 忽略 `required` 仍正确），但只有内置 ≥ `2.17.1` 的 worker 镜像才能承载 harness 云容器。变更 `entrypoint.sh`/`Dockerfile` 后必须**重新构建并推送 worker 镜像**，并让新容器指向新 tag；已在运行的旧入口容器需强制销毁重建。
 
-内网 K8s 受控验收（发布顺序见技术提案 §9.1）：
+K8s 受控验收（发布顺序见技术提案 §9.1）：
 
 1. 构建并推送包含新 `entrypoint.sh` 的 worker 镜像，将新工作容器 `WORKER_IMAGE` 指向该镜像；
 2. 部署带版本门禁的 `cloud-controller` 后，启动一个挂载初始化脚本的容器，确认日志出现 `VERSION_MISMATCH`（含当前/最低版本）→ `upgrading agent-gear after VERSION_MISMATCH` → `agent-gear upgraded: <version>` → 重连后初始化脚本被执行；
@@ -547,7 +546,7 @@ bash entrypoint.test.sh
 ### 1) 周期锚点观察（缩间隔起容器）
 
 ```bash
-IMG=core.harbor.internal.fffdan.com/zero-tools/worker:dev
+IMG=registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev
 docker run -d --name worker-auto-update \
   -e ZAG_SERVER_ENDPOINT=wss://example.invalid/worker \
   -e ZAG_CONTROLLER_KEY=dummy \
@@ -594,8 +593,8 @@ docker rm -f worker-auto-update
 ## 已知限制
 
 - sysbox 为**节点级** runtime（`sysbox-runc`），集群节点需预装 sysbox，否则带 `runtimeClassName: sysbox-runc` 的 Pod 无法调度。集群未启用 sysbox 时可将 `RUNTIME_CLASS_NAME` 置空/改用其他 runtime。
-- 镜像加速由 dockerd 原生 `registry-mirrors` 提供（「Docker」工作负载脚本写 `/etc/docker/daemon.json`），仅覆盖 Docker Hub；`ghcr.io`/`lscr.io` 等按原生行为直连，需要代理时显式书写 Harbor 代理项目前缀（如 `core.harbor.internal.fffdan.com/ghcr/<owner>/<image>`）；清空工作负载参数 `docker_registry_mirrors` 即回退直连。配置变更且 dockerd 已运行时脚本会重启 dockerd 生效（初始化阶段执行，无用户容器）。
-- 工作容器基础环境不再预装 Docker / .NET，改由对应预制工作负载脚本在初始化阶段按需安装。安装源：Docker 由工作负载参数 `docker_apt_url` 提供（迁移 003 默认填入内网代理地址 `https://nexus.internal.fffdan.com/repository/docker-ce-apt`，可启动时按次调整；`DOCKER_APT_URL` 环境变量可覆盖且优先），脚本本身不内置默认值，清空参数且需安装时快速失败并给出指引；.NET 脚本经 **apt** 安装（内网 Ubuntu 源，必要时经 `DOTNET_APT_SOURCE`/`DOTNET_APT_KEY_URL` 追加 Microsoft feed 代理源，见上文「.NET（apt）相关构建参数」）；Aspire 由工作负载参数 `aspire_cli_url` 提供内网缓存代理安装包直链（迁移 004 默认填入 `https://nexus.internal.fffdan.com/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz`，可启动时按次调整；`ASPIRE_CLI_URL` 环境变量可覆盖且优先），脚本本身不内置默认值，清空且未安装时快速失败并给出指引。任一来源不可达时该工作负载记录失败并保留日志，容器仍继续后续初始化并上线（沿用一期失败策略）。
+- 镜像加速由 dockerd 原生 `registry-mirrors` 提供（「Docker」工作负载脚本写 `/etc/docker/daemon.json`），仅覆盖 Docker Hub；`ghcr.io`/`lscr.io` 等按原生行为直连，国内镜像代理可显式书写 DaoCloud 前缀（如 `ghcr.m.daocloud.io/<owner>/<image>`）；清空工作负载参数 `docker_registry_mirrors` 即回退直连。配置变更且 dockerd 已运行时脚本会重启 dockerd 生效（初始化阶段执行，无用户容器）。
+- 工作容器基础环境不再预装 Docker / .NET，改由对应预制工作负载脚本在初始化阶段按需安装。安装源：Docker 由工作负载参数 `docker_apt_url` 提供（迁移 003 默认填入国内镜像地址 `https://mirrors.tuna.tsinghua.edu.cn/docker-ce/linux/ubuntu`，可启动时按次调整；`DOCKER_APT_URL` 环境变量可覆盖且优先），脚本本身不内置默认值，清空参数且需安装时快速失败并给出指引；.NET 脚本经 **apt** 安装（Ubuntu 镜像源，必要时经 `DOTNET_APT_SOURCE`/`DOTNET_APT_KEY_URL` 追加 Microsoft feed 代理源，见上文「.NET（apt）相关构建参数」）；Aspire 由工作负载参数 `aspire_cli_url` 提供国内 GitHub 加速镜像安装包直链（迁移 004 默认填入 `https://ghfast.top/https://github.com/microsoft/aspire/releases/download/v17.0.2/aspire-cli-linux-x64-17.0.2.tar.gz`，可启动时按次调整；`ASPIRE_CLI_URL` 环境变量可覆盖且优先），脚本本身不内置默认值，清空且未安装时快速失败并给出指引。任一来源不可达时该工作负载记录失败并保留日志，容器仍继续后续初始化并上线（沿用一期失败策略）。
 
 ## worker 用户与保活自验（agent-gear 2.10.0）
 
@@ -603,7 +602,7 @@ docker rm -f worker-auto-update
 root 环境**没有** nodejs；PID 1 仍为 root，入口经 `setpriv` 以 worker 身份运行 agent-gear。
 
 ```bash
-IMG=core.harbor.internal.fffdan.com/zero-tools/worker:dev
+IMG=registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev
 
 # 1) 身份与工具链归属
 docker run --rm --entrypoint bash "$IMG" -lc 'id worker; ls -ld /home/worker/.nvm; command -v node || echo "root has no node (expected)"'
@@ -642,7 +641,7 @@ docker rm -f worker-keepalive
 用 tmpfs 覆盖 `/home/worker`（等价于首次挂载空卷），保留 uid/gid 1000 可写：
 
 ```bash
-IMG=core.harbor.internal.fffdan.com/zero-tools/worker:dev
+IMG=registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev
 docker run -d --name worker-empty-home \
   --tmpfs /home/worker:rw,exec,uid=1000,gid=1000 \
   -e ZAG_STORAGE_HOME=1 \
@@ -663,7 +662,7 @@ docker rm -f worker-empty-home
 逐项核对：
 
 - [ ] 空主目录下 `bootstrap_home` 依次命中 nvm → Node 两个锚点，`current` 软链由 `nvm which default` 重建
-- [ ] `runuser -l worker` 下 `node -v` 符合 `NODE_VERSION`（默认 24.x）、`npm config get registry` 为内网 npm 代理
+- [ ] `runuser -l worker` 下 `node -v` 符合 `NODE_VERSION`（默认 24.x）、`npm config get registry` 为国内 npm 镜像
 - [ ] `pnpm --version` 为 `12.16.1`、`agent-gear --version` 为运行期安装的最新版（pnpm/agent-gear 由既有链路补齐）
 - [ ] `/home/worker/.nvm`、`/home/worker/.local` 属主为 `worker`（自举以 `run_as_worker` 身份执行，不产生 root 属主文件）
 - [ ] 归档恢复场景（主目录已有完整环境）重跑：无 `bootstrap_home` 日志、无下载、无重复安装（no-op）
@@ -678,7 +677,7 @@ docker run --rm \
   -e NVM_INSTALL_URL=https://unreachable.invalid/install.sh \
   -e ZAG_SERVER_ENDPOINT=wss://example.invalid/worker \
   -e ZAG_CONTROLLER_KEY=dummy \
-  core.harbor.internal.fffdan.com/zero-tools/worker:dev; echo "exit=$?"
+  registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:dev; echo "exit=$?"
 ```
 
 逐项核对：

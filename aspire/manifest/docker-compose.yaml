@@ -142,7 +142,7 @@ services:
       CLOUD_ARCHIVE_STORAGE_CLASS: ""
       CLOUD_ARCHIVE_PVC_SIZE: "100Gi"
       CLOUD_ARCHIVE_ACCESS_MODE: "ReadWriteOnce"
-      ARCHIVER_IMAGE: "core.harbor.internal.fffdan.com/zero-tools/archiver:latest"
+      ARCHIVER_IMAGE: "registry.cn-hangzhou.aliyuncs.com/zero-tools/archiver:latest"
       ARCHIVE_TIMEOUT_MS: "1800000"
       STORAGE_PVC_PREFIX: "zag-storage-"
       ARCHIVE_PVC_PREFIX: "zag-archive-"

@@ -20,8 +20,8 @@ NVM_INSTALL_URL="${NVM_INSTALL_URL:-https://git.internal.fffdan.com/nvm-sh/nvm/r
 NVM_SOURCE="${NVM_SOURCE:-https://git.internal.fffdan.com/nvm-sh/nvm.git}"
 NVM_INSTALL_VERSION="${NVM_INSTALL_VERSION:-master}"
 NODE_VERSION="${NODE_VERSION:-24}"
-NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://nexus.internal.fffdan.com/repository/node-proxy}"
-NPM_REGISTRY="${NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/}"
+NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/nodejs-release}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com/}"
 export NPM_REGISTRY
 PNPM_VERSION="${PNPM_VERSION:-12.16.1}"
 PNPM_CMD="${ZAG_PNPM_CMD:-pnpm}"
