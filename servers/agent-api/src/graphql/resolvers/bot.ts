@@ -4,6 +4,7 @@ import { workspaceBotMemoryService } from '../../services/bot/workspace-bot-memo
 import { listBotToolGroupMetas } from '../../services/bot/bot-tool-groups.js';
 import { projectBotRuntime } from '../../services/bot/project-bot-runtime.js';
 import { botDistillService } from '../../services/bot/bot-distill-service.js';
+import { botModelCatalog } from '../../services/bot/bot-model-catalog.js';
 import { BOT_ERRORS, toBotGraphQLError } from '../../services/bot/bot-errors.js';
 import { ensureBotRuntimeWired } from '../../services/bot/bootstrap.js';
 import type { BotScope } from '../../models/bot.js';
@@ -24,6 +25,14 @@ function requireUser(context: AuthContext): { id: string; name: string } {
 
 export const botResolvers = {
   Query: {
+    botModelCandidates: async (_parent: unknown, _args: unknown, context: AuthContext) => {
+      requireUser(context);
+      try {
+        return await botModelCatalog.listCandidates();
+      } catch (err) {
+        throw toBotGraphQLError(err);
+      }
+    },
     bots: async (
       _parent: unknown,
       args: { scope?: BotScope | null; workingDirectoryId?: string | null },

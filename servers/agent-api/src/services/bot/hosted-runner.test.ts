@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Bot } from '../../models/bot.js';
 import { Session } from '../../models/session.js';
 import { Model } from '../../models/model.js';
+import { Provider } from '../../models/provider.js';
 import { AcpMessage } from '../../models/acp-message.js';
 import { workspaceBotMemoryService } from './workspace-bot-memory-service.js';
 import { HostedRunner, HOSTED_MAX_TOOL_STEPS, parsePermissionResponsePayload, resolvePermissionDecision, truncateRawOutput } from './hosted-runner.js';
@@ -42,6 +43,39 @@ const adminCtx: WorkspaceContext = {
   globalWorkspaceId: String(wsId),
 };
 
+let sharedProviderId: mongoose.Types.ObjectId | null = null;
+
+async function createCallableGlobalModel(name: string): Promise<void> {
+  if (!sharedProviderId) {
+    const existing = await Provider.findOne({ scope: 'global', isEnabled: true }).select('_id').lean();
+    if (existing) {
+      sharedProviderId = existing._id as mongoose.Types.ObjectId;
+    } else {
+      const provider = await Provider.create({
+        name: `test-provider-${Date.now()}`,
+        type: 'OpenAI',
+        endpoint: 'http://127.0.0.1:9999/v1',
+        encryptedCredential: { iv: 'iv', ciphertext: 'ciphertext', tag: 'tag' },
+        isEnabled: true,
+        scope: 'global',
+      });
+      sharedProviderId = provider._id;
+    }
+  }
+  await Model.create({
+    providerId: sharedProviderId,
+    name,
+    scope: 'global',
+    isEnabled: true,
+    pricing: {
+      inputPerMillion: 100,
+      cachedInputPerMillion: 0,
+      outputPerMillion: 100,
+      isBillable: true,
+    },
+  });
+}
+
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri('agent-api-hosted-runner-test'));
@@ -54,6 +88,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
+  sharedProviderId = null;
   const cols = await mongoose.connection.db!.collections();
   await Promise.all(cols.map((c) => c.deleteMany({})));
 });
@@ -67,12 +102,7 @@ describe('HostedRunner', () => {
 
   it('runs a streaming tool loop, revokes billing key in finally, and enforces 16-step limit', async () => {
     vi.spyOn(workspaceService, 'systemWorkspaceContext').mockResolvedValue(adminCtx);
-    await Model.create({
-      providerId: new mongoose.Types.ObjectId(),
-      name: 'mock-stream',
-      scope: 'global',
-      isEnabled: true,
-    });
+    await createCallableGlobalModel('mock-stream');
 
     const { bot, session } = await runWithWorkspace(adminCtx, async () => {
       const b = await Bot.create({
@@ -198,12 +228,7 @@ describe('HostedRunner', () => {
   });
 
   it('pushes SSE session_interaction, accepts nested APPROVED payload, and catches APPROVED tool timeout as TOOL_TIMEOUT', async () => {
-    await Model.create({
-      providerId: new mongoose.Types.ObjectId(),
-      name: 'mock-perm',
-      scope: 'global',
-      isEnabled: true,
-    });
+    await createCallableGlobalModel('mock-perm');
     const { session } = await runWithWorkspace(adminCtx, async () => {
       const b = await Bot.create({
         userId,
@@ -313,12 +338,7 @@ describe('HostedRunner', () => {
   });
 
   it('re-mints session API key once on 401 and succeeds', async () => {
-    await Model.create({
-      providerId: new mongoose.Types.ObjectId(),
-      name: 'mock-401',
-      scope: 'global',
-      isEnabled: true,
-    });
+    await createCallableGlobalModel('mock-401');
     const { session } = await runWithWorkspace(adminCtx, async () => {
       const b = await Bot.create({
         userId,
@@ -393,12 +413,7 @@ describe('HostedRunner', () => {
   });
 
   it('maps approval DENIED / TIMEOUT / CANCELLED outcomes to failed tool cards without crashing the turn', async () => {
-    await Model.create({
-      providerId: new mongoose.Types.ObjectId(),
-      name: 'mock-perm-outcomes',
-      scope: 'global',
-      isEnabled: true,
-    });
+    await createCallableGlobalModel('mock-perm-outcomes');
     const bot = await runWithWorkspace(adminCtx, async () => {
       const b = await Bot.create({
         userId,
@@ -520,12 +535,7 @@ describe('HostedRunner', () => {
   });
 
   it('poll fallback treats ACCEPTED reject_once as DENIED and never executes the tool when Pub/Sub response is lost', async () => {
-    await Model.create({
-      providerId: new mongoose.Types.ObjectId(),
-      name: 'mock-perm-poll',
-      scope: 'global',
-      isEnabled: true,
-    });
+    await createCallableGlobalModel('mock-perm-poll');
     const { bot, session } = await runWithWorkspace(adminCtx, async () => {
       const b = await Bot.create({
         userId,
@@ -627,5 +637,120 @@ describe('HostedRunner', () => {
     expect(JSON.stringify(toolMsgs)).toContain('DENIED');
     expect(await Session.findById(session._id).lean()).toMatchObject({ status: 'idling' });
     expect(String(bot._id)).toBeTruthy();
+  });
+});
+
+describe('HostedRunner 模型错误分类与收敛', () => {
+  async function setupBot(defaultModelId?: string | null) {
+    const { bot } = await runWithWorkspace(adminCtx, async () => {
+      const b = await Bot.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        scope: 'WORKSPACE',
+        slug: `err-bot-${Math.random().toString(36).slice(2, 8)}`,
+        name: 'Err Bot',
+        runtimeMode: 'HOSTED',
+        defaultModelId: defaultModelId ?? null,
+      });
+      await workspaceBotMemoryService.ensureInitialMemory(b, { id: String(userId), name: 'Alice' });
+      return { bot: b };
+    });
+    return bot;
+  }
+
+  async function createSession(botId: mongoose.Types.ObjectId) {
+    return runWithWorkspace(adminCtx, async () => {
+      const s = await Session.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        botId,
+        status: 'idling',
+      });
+      await AcpMessage.create({ sessionId: s._id, direction: 'input', type: 'text', content: 'hi' });
+      return s;
+    });
+  }
+
+  function buildRunner(streamImpl: () => AsyncGenerator<unknown>) {
+    return new HostedRunner({
+      baseUrl: () => 'http://127.0.0.1:9999/v1',
+      workspaceResolver: vi.fn().mockResolvedValue(adminCtx),
+      billing: {
+        getOrCreateAccount: vi.fn().mockResolvedValue({ id: 'acc-1' }),
+        createSessionApiKey: vi.fn().mockResolvedValue({ apiKey: { id: 'key-err' }, secret: 'sk-err' }),
+        revokeApiKeyById: vi.fn().mockResolvedValue(undefined),
+      } as never,
+      registry: {
+        resolveToolsForBot: vi.fn().mockResolvedValue([]),
+        toOpenAITools: vi.fn().mockReturnValue([]),
+        executeTool: vi.fn(),
+      } as never,
+      llm: { streamChatCompletion: streamImpl } as never,
+    });
+  }
+
+  async function runWithError(err: unknown): Promise<Array<Record<string, unknown>>> {
+    const bot = await setupBot(null);
+    const session = await createSession(bot._id);
+    const runner = buildRunner(async function* () {
+      throw err;
+    });
+    await runner.enqueueTurn(String(session._id), 'msg-err', { initiatorUserId: String(userId) });
+    const updated = await Session.findById(session._id).lean();
+    expect(updated?.status).toBe('idling');
+    const msgs = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
+    return msgs as unknown as Array<Record<string, unknown>>;
+  }
+
+  it('maps gateway status/code, 402, and ModelResolutionError to session error text', async () => {
+    await createCallableGlobalModel('mock-errors');
+    const cases: Array<{ err: unknown; expected: string }> = [
+      { err: Object.assign(new Error('404'), { status: 404, code: 'model_not_found' }), expected: 'MODEL_NOT_FOUND' },
+      { err: Object.assign(new Error('400'), { status: 400, error: { code: 'model_not_priced' } }), expected: 'MODEL_NOT_PRICED' },
+      { err: Object.assign(new Error('402'), { status: 402 }), expected: 'INSUFFICIENT_BALANCE' },
+      { err: Object.assign(new Error('429'), { status: 429, code: 'rate_limit_exceeded' }), expected: 'MODEL_UNAVAILABLE' },
+      { err: Object.assign(new Error('500'), { status: 500, code: 'upstream_error' }), expected: 'MODEL_UNAVAILABLE' },
+    ];
+    for (const testCase of cases) {
+      const msgs = await runWithError(testCase.err);
+      expect(msgs).toHaveLength(1);
+      expect((msgs[0].content as { text?: string }).text).toBe(testCase.expected);
+    }
+  });
+
+  it('maps empty callable catalog to MODEL_UNAVAILABLE without calling gateway', async () => {
+    const bot = await setupBot(null);
+    const session = await createSession(bot._id);
+    let called = false;
+    const runner = buildRunner(async function* () {
+      called = true;
+      yield { type: 'done', content: '', toolCalls: [], finishReason: 'stop', model: 'x', usage: null };
+    });
+    await runner.enqueueTurn(String(session._id), 'msg-empty', { initiatorUserId: String(userId) });
+    expect(called).toBe(false);
+    const updated = await Session.findById(session._id).lean();
+    expect(updated?.status).toBe('idling');
+    const msgs = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
+    expect(msgs).toHaveLength(1);
+    expect((msgs[0].content as { text?: string }).text).toBe('MODEL_UNAVAILABLE');
+  });
+
+  it('keeps abort as cancelled notice rather than model error', async () => {
+    await createCallableGlobalModel('mock-abort');
+    const bot = await setupBot(null);
+    const session = await createSession(bot._id);
+    const runner = buildRunner(async function* () {
+      const err = new Error('aborted');
+      err.name = 'APIUserAbortError';
+      throw err;
+    });
+    await runner.enqueueTurn(String(session._id), 'msg-abort', { initiatorUserId: String(userId) });
+    const notices = await AcpMessage.find({ sessionId: session._id, type: 'notice' }).lean();
+    expect(notices.some((m) => (m.content as { text?: string }).text === '已停止生成')).toBe(true);
+    const errors = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
+    expect(errors).toHaveLength(0);
   });
 });

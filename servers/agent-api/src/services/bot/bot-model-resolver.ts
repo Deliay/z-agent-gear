@@ -1,6 +1,7 @@
-import mongoose from 'mongoose';
-import { Model } from '../../models/model.js';
-import { BOT_ERRORS, createBotError } from './bot-errors.js';
+import { botModelCatalog } from './bot-model-catalog.js';
+import { ModelResolutionError } from './model-resolution-error.js';
+
+export { ModelResolutionError };
 
 export interface ResolvedBotModel {
   id: string;
@@ -20,7 +21,7 @@ export interface BotModelCandidate {
 }
 
 /**
- * 确定性默认模型排序：
+ * 确定性默认模型排序（输入应为已判定可调用的候选）：
  * scope='global' 优先 → sortOrder 升序 → createdAt 升序 → _id 升序。
  */
 export function selectDefaultBotModel(candidates: readonly BotModelCandidate[]): ResolvedBotModel | null {
@@ -53,30 +54,9 @@ export function selectDefaultBotModel(candidates: readonly BotModelCandidate[]):
 }
 
 export async function resolveBotModel(defaultModelId?: string | null): Promise<ResolvedBotModel> {
-  if (defaultModelId) {
-    if (!mongoose.isValidObjectId(defaultModelId)) {
-      throw createBotError(BOT_ERRORS.modelNotFound);
-    }
-    const model = await Model.findOne({ _id: defaultModelId, isEnabled: true }).lean();
-    if (!model) {
-      throw createBotError(BOT_ERRORS.modelNotFound);
-    }
-    return {
-      id: String(model._id),
-      name: model.name,
-      providerId: String(model.providerId),
-      scope: model.scope ?? 'user',
-    };
-  }
-
-  const candidates = await Model.find({ isEnabled: true }).lean();
-  const picked = selectDefaultBotModel(candidates as BotModelCandidate[]);
-  if (!picked) {
-    throw createBotError(BOT_ERRORS.modelUnavailable);
-  }
-  return picked;
+  return botModelCatalog.resolveRuntimeModel(defaultModelId);
 }
 
 export async function assertBotModelVisible(modelId: string): Promise<ResolvedBotModel> {
-  return resolveBotModel(modelId);
+  return botModelCatalog.validateDefaultModel(modelId);
 }

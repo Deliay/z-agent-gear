@@ -9,7 +9,7 @@ import { Bot } from '../../models/bot.js';
 import { AcpMessage } from '../../models/acp-message.js';
 import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { SessionInteraction } from '../../models/session-interaction.js';
-import { billingClient, InsufficientBalanceError } from '../billing-client.js';
+import { billingClient } from '../billing-client.js';
 import { llmApiService, type StreamChatMessage } from '../llm-api.js';
 import { resolveWorkspaceContext } from '../../middleware/auth.js';
 import { User } from '../../models/user.js';
@@ -17,6 +17,7 @@ import { runWithRequestAuth, runWithWorkspace, type WorkspaceContext } from '../
 import { sessionSSEService } from '../session-sse.js';
 import { assembleBotContext } from './bot-context.js';
 import { resolveBotModel } from './bot-model-resolver.js';
+import { classifyModelError } from './model-error-classifier.js';
 import { botToolRegistry, type BotRegisteredTool } from './bot-tool-registry.js';
 import { runWithSessionStoreContext } from './session-store-context.js';
 import { sessionInteractionService, PERMISSION_TIMEOUT_MS } from '../session-interaction-service.js';
@@ -118,13 +119,6 @@ function isUnauthorizedError(err: unknown): boolean {
   if (status === 401) return true;
   const msg = err instanceof Error ? err.message : '';
   return /\b401\b/.test(msg);
-}
-
-function isInsufficientBalanceError(err: unknown): boolean {
-  if (err instanceof InsufficientBalanceError) return true;
-  if (!err || typeof err !== 'object') return false;
-  const status = (err as { status?: unknown }).status;
-  return status === 402;
 }
 
 function extractMessageText(content: unknown): string {
@@ -540,6 +534,18 @@ export class HostedRunner {
 
       const baseUrl = this.deps.baseUrl ? this.deps.baseUrl() : config.cloudHostModelBaseUrl;
       if (!baseUrl) {
+        log.warn(
+          {
+            sessionId,
+            botId,
+            turnId,
+            code: 'MODEL_UNAVAILABLE',
+            httpStatus: null,
+            gatewayCode: null,
+            err: null,
+          },
+          'hosted.turn.model_error',
+        );
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:error:${turnId}`,
@@ -655,8 +661,15 @@ export class HostedRunner {
                 doneEvent = evt;
               }
             }
+            // 取消时 SDK 流可能静默结束而不抛 APIUserAbortError：仍按取消处理（写既有 notice）。
+            if (abortController.signal.aborted) {
+              throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+            }
             break;
           } catch (streamErr) {
+            if (abortController.signal.aborted) {
+              throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+            }
             if (!authRetried && !stepText && isUnauthorizedError(streamErr)) {
               authRetried = true;
               log.warn({ sessionId, botId, turnId }, 'hosted.turn.key_401_remint');
@@ -859,24 +872,27 @@ export class HostedRunner {
           type: 'notice',
           content: { text: '已停止生成' },
         }).catch(() => undefined);
-      } else if (isInsufficientBalanceError(err)) {
-        log.warn({ sessionId, botId, turnId, code: 'INSUFFICIENT_BALANCE' }, 'hosted.turn.model_error');
-        await this.upsertMessage({
-          sessionId,
-          messageId: `hosted:error:${turnId}`,
-          type: 'error',
-          content: { text: 'INSUFFICIENT_BALANCE' },
-        }).catch(() => undefined);
       } else {
-        const msg = err instanceof Error && err.message === 'MODEL_UNAVAILABLE'
-          ? 'MODEL_UNAVAILABLE'
-          : 'MODEL_UNAVAILABLE';
-        log.error({ err, sessionId, botId, turnId, code: msg }, 'hosted.turn.model_error');
+        const classification = classifyModelError(err);
+        const logFields = {
+          sessionId,
+          botId,
+          turnId,
+          code: classification.code,
+          httpStatus: classification.httpStatus ?? null,
+          gatewayCode: classification.gatewayCode ?? null,
+          err,
+        };
+        if (classification.severity === 'warn') {
+          log.warn(logFields, 'hosted.turn.model_error');
+        } else {
+          log.error(logFields, 'hosted.turn.model_error');
+        }
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:error:${turnId}`,
           type: 'error',
-          content: { text: msg },
+          content: { text: classification.code },
         }).catch(() => undefined);
       }
     } finally {

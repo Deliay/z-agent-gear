@@ -20,6 +20,9 @@ enum ConfigScope {
   global
 }
 
+# Bot 默认模型候选由 botModelCandidates（contracts/bot.graphql）按模型网关可调用口径投影，
+# 既有 models / modelsByProvider 查询语义不变（模型管理需展示禁用/未定价模型）。
+#
 # Model.provider 摘要：不含 endpoint / 凭据等敏感字段，用户侧可见。
 type ProviderSummary {
   id: ID!

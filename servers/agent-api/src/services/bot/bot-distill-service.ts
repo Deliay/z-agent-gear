@@ -15,7 +15,7 @@ import {
   runWithWorkspace,
 } from '../workspace-context.js';
 import { BOT_ERRORS, createBotError, PROJECT_MEMORY_NOTICE } from './bot-errors.js';
-import { resolveBotModel } from './bot-model-resolver.js';
+import { ModelResolutionError, resolveBotModel } from './bot-model-resolver.js';
 import { workspaceBotMemoryService } from './workspace-bot-memory-service.js';
 import type { ProjectBotMemoryView } from './project-bot-runtime.js';
 
@@ -152,8 +152,8 @@ export class BotDistillService {
     currentMemory: string;
     transcript: string;
   }): Promise<string> {
-    const model = await resolveBotModel(params.botDefaultModelId ?? null);
     try {
+      const model = await resolveBotModel(params.botDefaultModelId ?? null);
       const res = await modelSummaryClient.generateText({
         sessionId: params.sessionId,
         tenantId: params.tenantId,
@@ -173,6 +173,9 @@ export class BotDistillService {
       });
       return res.content.trim();
     } catch (err) {
+      if (err instanceof ModelResolutionError) {
+        throw createBotError(err.code);
+      }
       if (err instanceof ModelSummaryError) {
         throw createBotError(err.code);
       }

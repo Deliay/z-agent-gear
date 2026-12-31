@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   writeProjectMemory: vi.fn(),
   openBotSession: vi.fn(),
   distill: vi.fn(),
+  listCandidates: vi.fn(),
 }));
 
 vi.mock('../../services/bot/bootstrap.js', () => ({
@@ -46,6 +47,9 @@ vi.mock('../../services/bot/project-bot-runtime.js', () => ({
 }));
 vi.mock('../../services/bot/bot-distill-service.js', () => ({
   botDistillService: { distill: mocks.distill },
+}));
+vi.mock('../../services/bot/bot-model-catalog.js', () => ({
+  botModelCatalog: { listCandidates: mocks.listCandidates },
 }));
 
 import { botResolvers } from './bot.js';
@@ -90,6 +94,27 @@ describe('botResolvers', () => {
       proposalId: null,
       summary: null,
     });
+  });
+
+  it('delegates botModelCandidates after auth and sanitizes errors', async () => {
+    mocks.listCandidates.mockResolvedValue([{ id: 'm1', name: 'x' }]);
+    const result = await botResolvers.Query.botModelCandidates({}, {}, ctx);
+    expect(result).toEqual([{ id: 'm1', name: 'x' }]);
+    expect(mocks.listCandidates).toHaveBeenCalledTimes(1);
+
+    await expect(
+      botResolvers.Query.botModelCandidates({}, {}, { currentUser: null }),
+    ).rejects.toThrow(BOT_ERRORS.notAuthenticated);
+
+    mocks.listCandidates.mockRejectedValue(new Error('workspace not found'));
+    await expect(
+      botResolvers.Query.botModelCandidates({}, {}, ctx),
+    ).rejects.toThrow('workspace not found');
+
+    mocks.listCandidates.mockRejectedValue(new Error('unexpected stack'));
+    await expect(
+      botResolvers.Query.botModelCandidates({}, {}, ctx),
+    ).rejects.toThrow('internal error');
   });
 
   it('sanitizes unexpected errors via toBotGraphQLError', async () => {

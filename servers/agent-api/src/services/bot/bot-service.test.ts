@@ -7,6 +7,8 @@ import { WorkingDirectory } from '../../models/working-directory.js';
 import { Session } from '../../models/session.js';
 import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { WorkspaceBotMemoryEvent } from '../../models/workspace-bot-memory-event.js';
+import { Model } from '../../models/model.js';
+import { Provider } from '../../models/provider.js';
 import { BotImChannelBinding } from '../../models/bot-im-channel-binding.js';
 import { ImConversationMapping } from '../../models/im-conversation-mapping.js';
 import { billingClient } from '../billing-client.js';
@@ -307,5 +309,135 @@ describe('BotService.listForQuickJump（QuickJump 轻量投影）', () => {
 
   it('无上下文时 requireContext 拒绝（由 QuickJump 服务跳过）', async () => {
     await expect(botService.listForQuickJump(String(userId))).rejects.toThrow();
+  });
+});
+
+
+describe('BotService defaultModelId 保存校验（网关可调用口径）', () => {
+  it('rejects invisible ids as model not found and visible unavailable as MODEL_UNAVAILABLE with zero writes', async () => {
+    vi.spyOn(workspaceService, 'systemWorkspaceContext').mockResolvedValue(adminCtx);
+    const provider = await Provider.create({
+      name: `p-bot-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: 'http://127.0.0.1:1/v1',
+      encryptedCredential: { iv: 'iv', ciphertext: 'c', tag: 't' },
+      isEnabled: true,
+      scope: 'user',
+      tenantId,
+      workspaceId: wsId,
+    });
+    const disabledProvider = await Provider.create({
+      name: `p-off-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: 'http://127.0.0.1:1/v1',
+      encryptedCredential: { iv: 'iv', ciphertext: 'c', tag: 't' },
+      isEnabled: false,
+      scope: 'user',
+      tenantId,
+      workspaceId: wsId,
+    });
+    const globalProvider = await Provider.create({
+      name: `p-global-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: 'http://127.0.0.1:1/v1',
+      encryptedCredential: { iv: 'iv', ciphertext: 'c', tag: 't' },
+      isEnabled: true,
+      scope: 'global',
+      tenantId: null,
+      workspaceId: null,
+    });
+    const callable = await Model.create({
+      providerId: provider._id,
+      name: 'callable',
+      scope: 'user',
+      isEnabled: true,
+      tenantId,
+      workspaceId: wsId,
+      pricing: null,
+    });
+    const disabled = await Model.create({
+      providerId: provider._id,
+      name: 'disabled',
+      scope: 'user',
+      isEnabled: false,
+      tenantId,
+      workspaceId: wsId,
+    });
+    const badProvider = await Model.create({
+      providerId: disabledProvider._id,
+      name: 'bad-provider',
+      scope: 'user',
+      isEnabled: true,
+      tenantId,
+      workspaceId: wsId,
+    });
+    const unpricedGlobal = await Model.create({
+      providerId: globalProvider._id,
+      name: 'unpriced-global',
+      scope: 'global',
+      isEnabled: true,
+      tenantId: null,
+      workspaceId: null,
+      pricing: null,
+    });
+    const otherWs = new mongoose.Types.ObjectId();
+    const otherWorkspaceModel = await Model.create({
+      providerId: provider._id,
+      name: 'other-ws',
+      scope: 'user',
+      isEnabled: true,
+      tenantId,
+      workspaceId: otherWs,
+    });
+
+    const snapshotBots = await Bot.countDocuments({});
+    const snapshotMem = await WorkspaceBotMemory.countDocuments({});
+
+    await runWithWorkspace(adminCtx, async () => {
+      const existing = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'valid-bot',
+        name: 'Valid',
+        defaultModelId: String(callable._id),
+      });
+      expect(existing.defaultModelId).toBe(String(callable._id));
+
+      for (const id of ['bad-id', String(new mongoose.Types.ObjectId()), String(otherWorkspaceModel._id)]) {
+        await expect(
+          botService.create(String(userId), 'Alice', {
+            scope: 'WORKSPACE',
+            slug: 'invalid-visible-bot',
+            name: 'Invalid',
+            defaultModelId: id,
+          }),
+        ).rejects.toThrow('model not found');
+      }
+      for (const id of [String(disabled._id), String(badProvider._id), String(unpricedGlobal._id)]) {
+        await expect(
+          botService.create(String(userId), 'Alice', {
+            scope: 'WORKSPACE',
+            slug: 'unavailable-bot',
+            name: 'Unavailable',
+            defaultModelId: id,
+          }),
+        ).rejects.toMatchObject({ message: 'MODEL_UNAVAILABLE', extensions: { code: 'MODEL_UNAVAILABLE' } });
+      }
+      const nullBot = await botService.create(String(userId), 'Alice', {
+        scope: 'WORKSPACE',
+        slug: 'null-bot',
+        name: 'Null',
+        defaultModelId: null,
+      });
+      expect(nullBot.defaultModelId).toBeNull();
+
+      await expect(
+        botService.update(String(userId), existing.id, { defaultModelId: String(disabled._id) }),
+      ).rejects.toMatchObject({ message: 'MODEL_UNAVAILABLE', extensions: { code: 'MODEL_UNAVAILABLE' } });
+      const cleared = await botService.update(String(userId), existing.id, { defaultModelId: null });
+      expect(cleared.defaultModelId).toBeNull();
+    });
+
+    expect(await Bot.countDocuments({})).toBe(snapshotBots + 2);
+    expect(await WorkspaceBotMemory.countDocuments({})).toBe(snapshotMem + 2);
   });
 });

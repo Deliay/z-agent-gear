@@ -710,9 +710,32 @@ export async function createFakeBotController(
   };
 }
 
+export interface BotModelMockHttpError {
+  status: number;
+  code?: string;
+  type?: string;
+  message?: string;
+  /** 返回次数；缺省 1，-1 表示持续生效直到 clear/setHttpError(null)。 */
+  times?: number;
+}
+
 export interface BotModelMock {
   close: () => Promise<void>;
-  setMode: (mode: 'text' | '402' | '500' | 'slow' | 'alwaysToolCall' | 'scripted') => void;
+  setMode: (
+    mode:
+      | 'text'
+      | '402'
+      | '500'
+      | 'slow'
+      | 'alwaysToolCall'
+      | 'scripted'
+      | '404_not_found'
+      | '400_not_priced'
+      | '429',
+  ) => void;
+  setHttpError: (error: BotModelMockHttpError | null) => void;
+  /** 登记可调用模型名集合；非 null 时未登记模型的 /chat/completions 返回 404 model_not_found（真实口径自检）。 */
+  setCallableModels: (names: string[] | null) => void;
   setReply: (text: string) => void;
   setToolScript: (steps: Array<{ name: string; args: Record<string, unknown> }>) => void;
   requests: Array<Record<string, unknown>>;
@@ -722,10 +745,22 @@ export interface BotModelMock {
 export async function startBotModelMock(): Promise<BotModelMock | null> {
   if (!LOCAL_MODEL_BASE) return null;
   const port = Number(new URL(LOCAL_MODEL_BASE).port || 80);
-  let mode: 'text' | '402' | '500' | 'slow' | 'alwaysToolCall' | 'scripted' = 'text';
+  let mode:
+    | 'text'
+    | '402'
+    | '500'
+    | 'slow'
+    | 'alwaysToolCall'
+    | 'scripted'
+    | '404_not_found'
+    | '400_not_priced'
+    | '429' = 'text';
   let replyText = 'mock assistant reply';
   let toolScript: Array<{ name: string; args: Record<string, unknown> }> = [];
   let scriptIndex = 0;
+  let pendingHttpError: BotModelMockHttpError | null = null;
+  let pendingHttpErrorRemaining = 0;
+  let callableModels: Set<string> | null = null;
   const requests: Array<Record<string, unknown>> = [];
 
   const server: Server = createServer((req, res) => {
@@ -744,6 +779,37 @@ export async function startBotModelMock(): Promise<BotModelMock | null> {
         // ignore parse failure
       }
       requests.push(body);
+      if (pendingHttpError && (pendingHttpErrorRemaining !== 0)) {
+        const err = pendingHttpError;
+        if (pendingHttpErrorRemaining > 0) {
+          pendingHttpErrorRemaining -= 1;
+          if (pendingHttpErrorRemaining === 0) pendingHttpError = null;
+        }
+        res.writeHead(err.status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: {
+              type: err.type ?? 'invalid_request_error',
+              code: err.code ?? 'mock_error',
+              message: err.message ?? 'mock gateway error',
+            },
+          }),
+        );
+        return;
+      }
+      if (callableModels && typeof body.model === 'string' && !callableModels.has(body.model)) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              code: 'model_not_found',
+              message: 'mock gateway: model not registered as callable',
+            },
+          }),
+        );
+        return;
+      }
       if (mode === '402') {
         res.writeHead(402, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'insufficient balance' } }));
@@ -752,6 +818,33 @@ export async function startBotModelMock(): Promise<BotModelMock | null> {
       if (mode === '500') {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'gateway error' } }));
+        return;
+      }
+      if (mode === '404_not_found') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: { type: 'invalid_request_error', code: 'model_not_found', message: '模型不存在' },
+          }),
+        );
+        return;
+      }
+      if (mode === '400_not_priced') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: { type: 'invalid_request_error', code: 'model_not_priced', message: '模型未定价' },
+          }),
+        );
+        return;
+      }
+      if (mode === '429') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: { type: 'rate_limit_error', code: 'rate_limit_exceeded', message: '限流' },
+          }),
+        );
         return;
       }
       const isStream = body.stream === true;
@@ -815,9 +908,25 @@ export async function startBotModelMock(): Promise<BotModelMock | null> {
   return {
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
     setMode: (m) => { mode = m; },
+    setHttpError: (error) => {
+      pendingHttpError = error;
+      pendingHttpErrorRemaining = error ? (error.times ?? 1) : 0;
+    },
+    setCallableModels: (names) => {
+      callableModels = names ? new Set(names) : null;
+    },
     setReply: (t) => { replyText = t; },
     setToolScript: (s) => { toolScript = s; scriptIndex = 0; },
     requests,
-    reset: () => { mode = 'text'; replyText = 'mock assistant reply'; toolScript = []; scriptIndex = 0; requests.length = 0; },
+    reset: () => {
+      mode = 'text';
+      replyText = 'mock assistant reply';
+      toolScript = [];
+      scriptIndex = 0;
+      pendingHttpError = null;
+      pendingHttpErrorRemaining = 0;
+      callableModels = null;
+      requests.length = 0;
+    },
   };
 }

@@ -1,0 +1,1009 @@
+{
+  "version": 1,
+  "description": "GatewayModelPolicy 共享一致性向量（agent-api / admin-api 同口径）",
+  "cases": [
+    {
+      "id": "callable-filter-and-catalog-order",
+      "description": "启用+供应商+global 定价口径；catalog 按 global→sortOrder→createdAt→_id 排序",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1",
+          "wsg"
+        ],
+        "models": [
+          {
+            "_id": "g-complete",
+            "name": "g-complete",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 5,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "g-free",
+            "name": "g-free",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 0,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 0,
+              "isBillable": false
+            }
+          },
+          {
+            "_id": "g-missing",
+            "name": "g-missing",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": null
+          },
+          {
+            "_id": "g-incomplete",
+            "name": "g-incomplete",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 2,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 0,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 0,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "g-zero",
+            "name": "g-zero",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 3,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 0,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 0,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "g-disabled-provider",
+            "name": "g-disabled-provider",
+            "providerId": "pg-off",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "g-disabled",
+            "name": "g-disabled",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": false,
+            "sortOrder": -1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "u-callable",
+            "name": "u-callable",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-priced",
+            "name": "u-priced",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "u-disabled",
+            "name": "u-disabled",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": false,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-disabled-provider",
+            "name": "u-disabled-provider",
+            "providerId": "pu-off",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 2,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pg",
+            "name": "pg",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "pg-off",
+            "name": "pg-off",
+            "type": "OpenAI",
+            "isEnabled": false,
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "pu",
+            "name": "pu",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          },
+          {
+            "_id": "pu-off",
+            "name": "pu-off",
+            "type": "OpenAI",
+            "isEnabled": false,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "g-free",
+          "g-complete",
+          "u-callable",
+          "u-priced"
+        ],
+        "rejected": {
+          "g-missing": {
+            "reason": "MODEL_NOT_PRICED",
+            "winnerId": "g-missing"
+          },
+          "g-incomplete": {
+            "reason": "MODEL_NOT_PRICED",
+            "winnerId": "g-incomplete"
+          },
+          "g-zero": {
+            "reason": "MODEL_NOT_PRICED",
+            "winnerId": "g-zero"
+          },
+          "g-disabled-provider": {
+            "reason": "MODEL_NOT_FOUND",
+            "winnerId": "g-disabled-provider"
+          },
+          "u-disabled-provider": {
+            "reason": "MODEL_NOT_FOUND",
+            "winnerId": "u-disabled-provider"
+          }
+        }
+      }
+    },
+    {
+      "id": "global-shadow-no-fallback",
+      "description": "同名启用 global 不可调用时遮蔽可调用 user（不回退）；free global 优先",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1"
+        ],
+        "models": [
+          {
+            "_id": "g-shadow-noprov",
+            "name": "shadow-noprovider",
+            "providerId": "missing",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "u-shadow-noprov",
+            "name": "shadow-noprovider",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "g-shadow-unpriced",
+            "name": "shadow-unpriced",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": null
+          },
+          {
+            "_id": "u-shadow-unpriced",
+            "name": "shadow-unpriced",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "g-free",
+            "name": "free-x",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 9,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 0,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 0,
+              "isBillable": false
+            }
+          },
+          {
+            "_id": "u-free",
+            "name": "free-x",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pg",
+            "name": "pg",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "pu",
+            "name": "pu",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "g-free"
+        ],
+        "rejected": {
+          "shadow-noprovider": {
+            "reason": "MODEL_NOT_FOUND",
+            "winnerId": "g-shadow-noprov"
+          },
+          "shadow-unpriced": {
+            "reason": "MODEL_NOT_PRICED",
+            "winnerId": "g-shadow-unpriced"
+          }
+        }
+      }
+    },
+    {
+      "id": "disabled-global-does-not-shadow-user",
+      "description": "已禁用 global 不参与同名解析，user 胜出",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1"
+        ],
+        "models": [
+          {
+            "_id": "g-off",
+            "name": "off-x",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": false,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "u-on",
+            "name": "off-x",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pg",
+            "name": "pg",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "pu",
+            "name": "pu",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "u-on"
+        ],
+        "rejected": {}
+      }
+    },
+    {
+      "id": "user-group-no-fallback-and-tie-break",
+      "description": "同名 user 首条不可用不回退第二条；同排序按 createdAt/_id 决定胜出者",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1"
+        ],
+        "models": [
+          {
+            "_id": "u-y-first",
+            "name": "multi-y",
+            "providerId": "pu-off",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-y-second",
+            "name": "multi-y",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-z-b",
+            "name": "multi-z",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-z-a",
+            "name": "multi-z",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-z-early",
+            "name": "multi-z",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2025-12-31T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-tie-b",
+            "name": "tie-id",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-tie-a",
+            "name": "tie-id",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pu",
+            "name": "pu",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          },
+          {
+            "_id": "pu-off",
+            "name": "pu-off",
+            "type": "OpenAI",
+            "isEnabled": false,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "u-z-early",
+          "u-tie-a"
+        ],
+        "rejected": {
+          "multi-y": {
+            "reason": "MODEL_NOT_FOUND",
+            "winnerId": "u-y-first"
+          }
+        }
+      }
+    },
+    {
+      "id": "cross-tenant-workspace-isolation",
+      "description": "跨租户/跨工作区同名 user 互不可见；仅当前工作区∪租户全局工作区",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1",
+          "wsg"
+        ],
+        "models": [
+          {
+            "_id": "u-ws1",
+            "name": "same",
+            "providerId": "pu1",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-ws2",
+            "name": "same",
+            "providerId": "pu2",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws2",
+            "pricing": null
+          },
+          {
+            "_id": "u-t2",
+            "name": "same",
+            "providerId": "pu3",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t2",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-global-ws",
+            "name": "g-shared",
+            "providerId": "pug",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "wsg",
+            "pricing": null
+          },
+          {
+            "_id": "u-t2-only",
+            "name": "t2-only",
+            "providerId": "pu3",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t2",
+            "workspaceId": "wsg",
+            "pricing": null
+          },
+          {
+            "_id": "u-missing-scope",
+            "name": "legacy-unscoped",
+            "providerId": "pu1",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pu1",
+            "name": "pu1",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          },
+          {
+            "_id": "pu2",
+            "name": "pu2",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws2"
+          },
+          {
+            "_id": "pu3",
+            "name": "pu3",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t2",
+            "workspaceId": "ws1"
+          },
+          {
+            "_id": "pug",
+            "name": "pug",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "wsg"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "u-global-ws",
+          "u-ws1"
+        ],
+        "rejected": {}
+      }
+    },
+    {
+      "id": "missing-scope-fail-closed-global-only",
+      "description": "作用域缺失时仅剩 global 模型可调用",
+      "input": {
+        "tenantId": null,
+        "visibleWorkspaceIds": [],
+        "models": [
+          {
+            "_id": "g-ok",
+            "name": "global-ok",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          },
+          {
+            "_id": "u-ok",
+            "name": "user-ok",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-same",
+            "name": "global-ok",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pg",
+            "name": "pg",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "pu",
+            "name": "pu",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "g-ok"
+        ],
+        "rejected": {}
+      }
+    },
+    {
+      "id": "provider-enabled-defaults-true-and-provider-scope",
+      "description": "provider.isEnabled 缺省按启用；user 模型供应商跨工作区/跨租户视为不可用",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1"
+        ],
+        "models": [
+          {
+            "_id": "g-default-enabled",
+            "name": "g-default",
+            "providerId": "p-no-enabled-field",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 0,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 0,
+              "isBillable": false
+            }
+          },
+          {
+            "_id": "u-provider-default",
+            "name": "u-default",
+            "providerId": "p-u-no-enabled-field",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-provider-other-ws",
+            "name": "u-other-ws",
+            "providerId": "p-other-ws",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-provider-other-tenant",
+            "name": "u-other-tenant",
+            "providerId": "p-other-tenant",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          }
+        ],
+        "providers": [
+          {
+            "_id": "p-no-enabled-field",
+            "name": "p-no-enabled-field",
+            "type": "OpenAI",
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "p-u-no-enabled-field",
+            "name": "p-u-no-enabled-field",
+            "type": "OpenAI",
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          },
+          {
+            "_id": "p-other-ws",
+            "name": "p-other-ws",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws2"
+          },
+          {
+            "_id": "p-other-tenant",
+            "name": "p-other-tenant",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t2",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "g-default-enabled",
+          "u-provider-default"
+        ],
+        "rejected": {
+          "u-other-ws": {
+            "reason": "MODEL_NOT_FOUND",
+            "winnerId": "u-provider-other-ws"
+          },
+          "u-other-tenant": {
+            "reason": "MODEL_NOT_FOUND",
+            "winnerId": "u-provider-other-tenant"
+          }
+        }
+      }
+    },
+    {
+      "id": "global-user-catalog-order-tiebreak",
+      "description": "catalog 排序 tie-break：同 scope 同 sortOrder 按 createdAt，再按 _id 升序",
+      "input": {
+        "tenantId": "t1",
+        "visibleWorkspaceIds": [
+          "ws1"
+        ],
+        "models": [
+          {
+            "_id": "u-b",
+            "name": "u-b",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 2,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-a",
+            "name": "u-a",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 2,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-early",
+            "name": "u-early",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 2,
+            "createdAt": "2025-01-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "u-first",
+            "name": "u-first",
+            "providerId": "pu",
+            "scope": "user",
+            "isEnabled": true,
+            "sortOrder": 1,
+            "createdAt": "2026-06-01T00:00:00.000Z",
+            "tenantId": "t1",
+            "workspaceId": "ws1",
+            "pricing": null
+          },
+          {
+            "_id": "g-late",
+            "name": "g-late",
+            "providerId": "pg",
+            "scope": "global",
+            "isEnabled": true,
+            "sortOrder": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "tenantId": null,
+            "workspaceId": null,
+            "pricing": {
+              "inputPerMillion": 100,
+              "cachedInputPerMillion": 0,
+              "outputPerMillion": 100,
+              "isBillable": true
+            }
+          }
+        ],
+        "providers": [
+          {
+            "_id": "pg",
+            "name": "pg",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "global",
+            "tenantId": null,
+            "workspaceId": null
+          },
+          {
+            "_id": "pu",
+            "name": "pu",
+            "type": "OpenAI",
+            "isEnabled": true,
+            "scope": "user",
+            "tenantId": "t1",
+            "workspaceId": "ws1"
+          }
+        ]
+      },
+      "expected": {
+        "catalogIds": [
+          "g-late",
+          "u-first",
+          "u-early",
+          "u-a",
+          "u-b"
+        ],
+        "rejected": {}
+      }
+    }
+  ]
+}
