@@ -8,20 +8,20 @@
 
 ```bash
 cd deploy/images/worker-nixos
-docker build -t core.harbor.internal.fffdan.com/zero-tools/worker-nixos:dev .
+docker build -t registry.cn-hangzhou.aliyuncs.com/zero-tools/worker-nixos:dev .
 ```
 
 | Build Arg | 生效阶段 | 默认值 | 说明 |
 |---|---|---|---|
-| `NPM_REGISTRY` | 运行期 | `https://nexus.internal.fffdan.com/repository/npm-proxy/` | 写入 `ENV` 与 `/etc/npmrc` |
+| `NPM_REGISTRY` | 运行期 | `https://registry.npmmirror.com/` | 写入 `ENV` 与 `/etc/npmrc` |
 | `PNPM_VERSION` | 构建期 | `12.16.1` | 系统级预装 pnpm 版本 |
-| `NIX_SUBSTITUTERS` | 运行期 | `https://nexus.internal.fffdan.com/repository/nixos/ https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://cache.nixos.org` | 构建完成后写入 `/etc/nix/nix.conf` |
+| `NIX_SUBSTITUTERS` | 运行期 | `https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://cache.nixos.org` | 构建完成后写入 `/etc/nix/nix.conf` |
 | `NIX_TRUSTED_PUBLIC_KEYS` | 运行期 | `cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=` | 写入 `/etc/nix/nix.conf` |
 
 ## 静态与空主目录（模拟云存储 PVC）自验
 
 ```bash
-IMG=core.harbor.internal.fffdan.com/zero-tools/worker-nixos:dev
+IMG=registry.cn-hangzhou.aliyuncs.com/zero-tools/worker-nixos:dev
 docker run --rm --tmpfs /home/worker:rw,exec,uid=1000,gid=1000 --entrypoint bash "$IMG" -lc '
   set -euo pipefail
   id worker

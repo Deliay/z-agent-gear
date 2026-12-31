@@ -8,7 +8,7 @@ const log = logger.child({ component: 'migration/007-preset-github' });
  *
  * 口径（实现计划 Phase 1）：
  * - `workloadKind='standard'`、`isPreset=true`、`presetKey='github'`；
- * - 仅 `initScript`（apt 源指向内部 nexus 代理），`postScript=null`、无依赖；
+ * - 仅 `initScript`（经国内 Ubuntu 镜像源 apt 安装 gh），`postScript=null`、无依赖；
  * - 参数：`repoFullName`（TEXT，默认空）与 `targetPath`（TEXT，默认 `/root/workspaces/{repo}`）；
  * - 已存在（presetKey 或精确 name 命中）则跳过并告警，**不覆盖管理员修改**。
  */
@@ -20,19 +20,12 @@ export const GITHUB_PRESET_NAME = 'Github';
 export const GITHUB_INIT_SCRIPT = `#!/usr/bin/env bash
 set -euo pipefail
 
-# 幂等：镜像已预装 gh 时直接成功（旧镜像走内网 apt 代理安装）
+# 幂等：镜像已预装 gh 时直接成功（旧镜像经国内 Ubuntu 镜像源 apt 安装）
 if command -v gh >/dev/null 2>&1; then
   gh --version
   exit 0
 fi
 
-install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://nexus.internal.fffdan.com/repository/github-cli-apt-proxy/githubcli-archive-keyring.gpg \\
-  -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
-chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-printf '%s\\n' \\
-  'deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://nexus.internal.fffdan.com/repository/github-cli-apt-proxy/ stable main' \\
-  > /etc/apt/sources.list.d/github-cli.list
 apt-get update
 apt-get install -y gh
 gh --version

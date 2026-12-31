@@ -188,12 +188,11 @@ describe('migration 003-docker-apt-source', () => {
       'while [ "${DOCKER_APT_URL%/}" != "$DOCKER_APT_URL" ]; do DOCKER_APT_URL="${DOCKER_APT_URL%/}"; done',
     );
 
-    // 失败指引含正确地址形态，不含已废弃的 /linux/ubuntu 形态
-    expect(script).toContain('https://<nexus-host>/repository/<docker-ce-apt>/');
-    expect(script).not.toContain('/linux/ubuntu');
+    // 失败指引含国内镜像地址形态
+    expect(script).toContain('https://<mirror-host>/docker-ce/linux/ubuntu');
 
     // 脚本内不内置任何具体来源（默认值只在参数定义里）
-    expect(script).not.toContain('nexus.internal');
+    expect(script).not.toContain('internal.fffdan.com');
     expect(script).not.toContain('download.docker.com');
     expect(script).not.toContain('docker-ce-proxy');
 

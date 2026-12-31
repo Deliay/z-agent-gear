@@ -281,7 +281,7 @@ export default function WorkloadFormDialog({
                   id="workload-container-image"
                   value={harness.containerImage}
                   onChange={(e) => updateHarness('containerImage', e.target.value)}
-                  placeholder="例如: core.harbor.internal.fffdan.com/zero-tools/worker-nixos:latest"
+                  placeholder="例如: registry.cn-hangzhou.aliyuncs.com/zero-tools/worker-nixos:latest"
                 />
                 {!containerImageValid && (
                   <p className="text-xs text-destructive-text">请输入合法的容器镜像地址（不含空白）</p>

@@ -110,18 +110,13 @@ describe('migration 007-preset-github', () => {
     expect(existing.save).not.toHaveBeenCalled();
   });
 
-  it('T-MIG5: 脚本使用内部 apt 源且首行幂等短路，不访问公网 cli.github.com', () => {
+  it('T-MIG5: 脚本经国内 Ubuntu 镜像源 apt 安装且首行幂等短路，不访问 cli.github.com', () => {
     const script = migration.GITHUB_INIT_SCRIPT;
     expect(script).toContain('command -v gh >/dev/null 2>&1');
-    expect(script).toContain(
-      'https://nexus.internal.fffdan.com/repository/github-cli-apt-proxy/githubcli-archive-keyring.gpg',
-    );
-    expect(script).toContain(
-      'https://nexus.internal.fffdan.com/repository/github-cli-apt-proxy/',
-    );
     expect(script).toContain('apt-get update');
     expect(script).toContain('apt-get install -y gh');
     expect(script).not.toContain('cli.github.com');
+    expect(script).not.toContain('internal.fffdan.com');
 
     const firstCheck = script.indexOf('command -v gh');
     const aptInstall = script.indexOf('apt-get install -y gh');

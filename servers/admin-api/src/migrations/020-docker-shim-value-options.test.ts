@@ -65,8 +65,9 @@ function runShim(args: string[]): string[] {
   }
 }
 
-const PROXY = 'core.harbor.internal.fffdan.com';
-const proxied = (image: string) => `${PROXY}/docker-hub-proxy/${image}`;
+const PROXY = 'docker.m.daocloud.io';
+const GHCR_PROXY = 'ghcr.m.daocloud.io';
+const proxied = (image: string) => `${PROXY}/${image}`;
 
 describe('migration 020-docker-shim-value-options', () => {
   beforeEach(() => {
@@ -231,7 +232,7 @@ describe('migration 020-docker-shim-value-options', () => {
     expect(runShim(['pull', '-q', 'ghcr.io/acme/app:1.0'])).toEqual([
       'pull',
       '-q',
-      `${PROXY}/ghcr/acme/app:1.0`,
+      `${GHCR_PROXY}/acme/app:1.0`,
     ]);
   });
 

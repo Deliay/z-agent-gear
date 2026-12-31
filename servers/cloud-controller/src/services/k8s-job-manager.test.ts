@@ -12,7 +12,7 @@ function setup(
   const client = new InMemoryK8sClient();
   const manager = new K8sJobManager(client, {
     namespace: 'zag-workers',
-    image: 'core.harbor.internal.fffdan.com/zero-tools/zag-worker:1.0.0',
+    image: 'registry.cn-hangzhou.aliyuncs.com/zero-tools/zag-worker:1.0.0',
     runtimeClassName: 'sysbox-runc',
     publicWsEndpoint,
     ...overrides,
@@ -43,7 +43,7 @@ describe('K8sJobManager', () => {
     expect(manifest.spec.template.spec.automountServiceAccountToken).toBe(false);
     expect(manifest.spec.template.spec.runtimeClassName).toBe('sysbox-runc');
     expect(manifest.spec.template.spec.containers[0]?.image).toBe(
-      'core.harbor.internal.fffdan.com/zero-tools/zag-worker:1.0.0',
+      'registry.cn-hangzhou.aliyuncs.com/zero-tools/zag-worker:1.0.0',
     );
   });
 
@@ -63,7 +63,7 @@ describe('K8sJobManager', () => {
     const client = new InMemoryK8sClient();
     const manager = new K8sJobManager(client, {
       namespace: 'zag-workers',
-      image: 'core.harbor.internal.fffdan.com/zero-tools/zag-worker:1.0.0',
+      image: 'registry.cn-hangzhou.aliyuncs.com/zero-tools/zag-worker:1.0.0',
       publicWsEndpoint: 'cloud.example.com:4003',
     });
     const manifest = manager.buildManifest({

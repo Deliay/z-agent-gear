@@ -33,7 +33,7 @@ export const PLAYWRIGHT_DOWNLOAD_HOST_PARAM: WorkloadParamDefinition = {
   label: 'Playwright 浏览器下载地址',
   type: 'text',
   options: [],
-  defaultValue: 'https://nexus.internal.fffdan.com/repository/playwright-proxy/',
+  defaultValue: 'https://npmmirror.com/mirrors/playwright',
 };
 
 /**
@@ -45,7 +45,7 @@ export const PLAYWRIGHT_DOWNLOAD_HOST_PARAM: WorkloadParamDefinition = {
  * - 下载地址取值：显式环境变量 `PLAYWRIGHT_DOWNLOAD_HOST`（最高）> 工作负载参数
  *   `WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST` > 空（`exit 2` + 含地址形态的指引）；
  * - 持久化：`/etc/profile.d/playwright.sh`（经 sudo，登录 shell 全局生效）+ root 与 worker
- *   的 `~/.bashrc`（幂等标记块，先清旧块再追加），后续补装浏览器自动沿用内网代理；
+ *   的 `~/.bashrc`（幂等标记块，先清旧块再追加），后续补装浏览器自动沿用同一镜像地址；
  * - npm 包来源沿用 `NPM_REGISTRY` 约定；默认仅安装 Chromium；
  * - 结尾硬校验 `playwright --version` + `$BROWSERS_CACHE` 下存在 `chromium-*` 目录。
  */
@@ -71,12 +71,12 @@ fi
 # > 工作负载参数 WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST > 空（需安装时快速失败）
 PLAYWRIGHT_DOWNLOAD_HOST="\${PLAYWRIGHT_DOWNLOAD_HOST:-\${WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST:-}}"
 if [ -z "$PLAYWRIGHT_DOWNLOAD_HOST" ]; then
-  echo "Playwright 浏览器下载地址未设置：请在「Playwright」工作负载参数中填写 playwright_download_host（形如 https://<nexus-host>/repository/playwright-proxy/）后重试" >&2
+  echo "Playwright 浏览器下载地址未设置：请在「Playwright」工作负载参数中填写 playwright_download_host（形如 https://<mirror-host>/playwright）后重试" >&2
   exit 2
 fi
 
 # 持久化下载地址到用户环境：/etc/profile.d/playwright.sh（登录 shell 全局生效）
-# + root/worker 各自 ~/.bashrc（交互 shell 生效），后续按需补装浏览器自动沿用内网代理。
+# + root/worker 各自 ~/.bashrc（交互 shell 生效），后续按需补装浏览器自动沿用同一镜像地址。
 # 采用幂等标记块（# >>> playwright download host >>>），重装/改地址时先清旧块再写新块。
 ENV_LINE="export PLAYWRIGHT_DOWNLOAD_HOST=\\"$PLAYWRIGHT_DOWNLOAD_HOST\\""
 printf '%s\\n' "$ENV_LINE" | \${SUDO} tee /etc/profile.d/playwright.sh >/dev/null
@@ -89,8 +89,8 @@ for RC in /root/.bashrc /home/worker/.bashrc; do
 done
 export PLAYWRIGHT_DOWNLOAD_HOST="$PLAYWRIGHT_DOWNLOAD_HOST"
 
-# npm 包来源沿用 NPM_REGISTRY 约定（内网 npm 代理）
-REGISTRY="\${NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/}"
+# npm 包来源沿用 NPM_REGISTRY 约定（国内 npm 镜像）
+REGISTRY="\${NPM_REGISTRY:-https://registry.npmmirror.com/}"
 npm config set registry "$REGISTRY"
 npm install -g playwright
 

@@ -173,8 +173,8 @@ async function start() {
   // 013-preset-harness-deepseek-header-masq——把未定制过的 DeepSeek harness 预置脚本刷新为 V4
   //   （固定版本 0.2.1-rc.2 + `dsh plugin --profile acp add Deliay/dsh-header-masq` 会话标识插件）
   // 014-billing-owner-tenant——前台计费归属 ownerType front_user→tenant（admin_user 行零改动、金额零改动）
-  // 015-preset-playwright——写入 Playwright 预制工作负载（工具 + Chromium，参数化内网下载地址）
-  // 016-preset-mongodb——写入 MongoDB 预制工作负载（内网 Nexus apt 原生安装 mongodb-org 8.0；015 已被 Playwright 占用，顺延）
+  // 015-preset-playwright——写入 Playwright 预制工作负载（工具 + Chromium，参数化国内镜像下载地址）
+  // 016-preset-mongodb——写入 MongoDB 预制工作负载（清华 TUNA apt 镜像原生安装 mongodb-org 8.0；015 已被 Playwright 占用，顺延）
   // 017-workload-pnpm-scripts——预置工作负载全局安装 npm → pnpm（含缺失自举回退）
   // 018-pnpm-12-upgrade——四条 Harness/Playwright 脚本 pnpm 9.15.9 → 12.16.1
   // 019-workload-idempotent-anchors——预制工作负载「锚点 + 结尾硬校验 + 可重入」核查与刷新（标准版本已含 018 的 pnpm 12）

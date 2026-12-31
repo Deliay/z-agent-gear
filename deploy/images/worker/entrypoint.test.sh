@@ -73,7 +73,7 @@ if [ "${1:-}" = "config" ]; then
     echo "$*" >> "$STUB_DIR/npm_config"
     exit 0
   fi
-  echo "https://npm.internal.fffdan.com/repository/npm-proxy/"
+  echo "https://registry.npmmirror.com/"
   exit 0
 fi
 # 分桶记录：完整参数（区分 pnpm 自举与 agent-gear 自更新）
@@ -99,7 +99,7 @@ latest_version() {
 }
 if [ "${1:-}" = "--version" ]; then echo "12.16.1"; exit 0; fi
 if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then
-  echo "https://npm.internal.fffdan.com/repository/npm-proxy/"
+  echo "https://registry.npmmirror.com/"
   exit 0
 fi
 if [ "${1:-}" = "view" ] && [ "${2:-}" = "agent-gear" ] && [ "${3:-}" = "version" ]; then
@@ -250,7 +250,7 @@ setup_env() {
   export NVM_SOURCE="https://git.internal.fffdan.com/nvm-sh/nvm.git"
   export NVM_INSTALL_VERSION="master"
   export NODE_VERSION=24
-  export NPM_REGISTRY="https://nexus.internal.fffdan.com/repository/npm-proxy/"
+  export NPM_REGISTRY="https://registry.npmmirror.com/"
   export STUB_DIR TMPDIR="$RUN_TMP"
   export PATH="$STUB_DIR:$ORIGINAL_PATH"
   export ZAG_SERVER_ENDPOINT="wss://cloud.example.invalid/worker"
@@ -640,7 +640,7 @@ assert_contains "$STUB_DIR/nvm_install_env" "NVM_SOURCE=https://git.internal.fff
 assert_contains "$STUB_DIR/nvm_install_env" "NVM_INSTALL_VERSION=master" "T-EP16 安装自定义仓库的 master 引用"
 assert_eq 1 "$(grep -c '^nvm install --default 24$' "$STUB_DIR/nvm_invocations" 2>/dev/null || true)" "T-EP16 nvm install --default \$NODE_VERSION 一次"
 assert_eq 1 "$(grep -c '^nvm alias default 24$' "$STUB_DIR/nvm_invocations" 2>/dev/null || true)" "T-EP16 nvm alias default 一次"
-assert_eq 1 "$(grep -c '^config set registry https://nexus.internal.fffdan.com/repository/npm-proxy/$' "$STUB_DIR/npm_config" 2>/dev/null || true)" "T-EP16 以 worker 身份设置 npm registry"
+assert_eq 1 "$(grep -c '^config set registry https://registry.npmmirror.com/$' "$STUB_DIR/npm_config" 2>/dev/null || true)" "T-EP16 以 worker 身份设置 npm registry"
 if [ -L "$ZAG_WORKER_NVM_DIR/current" ] && [ -x "$ZAG_WORKER_NVM_DIR/current/bin/node" ]; then
   pass "T-EP16 重建 current 软链且 node 可执行"
 else
@@ -666,7 +666,7 @@ rc=$(run_entrypoint)
 assert_eq 0 "$rc" "T-EP17 入口正常退出"
 assert_eq 0 "$(count_lines "$STUB_DIR/curl_invocations")" "T-EP17 nvm 在时不重复下载安装脚本"
 assert_eq 1 "$(grep -c '^nvm install --default 24$' "$STUB_DIR/nvm_invocations" 2>/dev/null || true)" "T-EP17 补装 Node 一次"
-assert_eq 1 "$(grep -c '^config set registry https://nexus.internal.fffdan.com/repository/npm-proxy/$' "$STUB_DIR/npm_config" 2>/dev/null || true)" "T-EP17 重新设置 npm registry"
+assert_eq 1 "$(grep -c '^config set registry https://registry.npmmirror.com/$' "$STUB_DIR/npm_config" 2>/dev/null || true)" "T-EP17 重新设置 npm registry"
 if [ -L "$ZAG_WORKER_NVM_DIR/current" ] && [ -x "$ZAG_WORKER_NVM_DIR/current/bin/node" ]; then
   pass "T-EP17 重建 current 软链且 node 可执行"
 else

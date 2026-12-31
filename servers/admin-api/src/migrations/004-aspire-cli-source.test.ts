@@ -183,12 +183,10 @@ describe('migration 004-aspire-cli-source', () => {
     expect(script).toContain('$HOME/.aspire/bin/aspire');
 
     // 失败指引含地址形态示例
-    expect(script).toContain(
-      'https://<nexus-host>/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz',
-    );
+    expect(script).toContain('https://<mirror-host>/aspire-cli-linux-x64.tar.gz');
 
     // 脚本内不内置任何具体来源，也不再引用已退役的官方安装脚本变量
-    expect(script).not.toContain('nexus.internal');
+    expect(script).not.toContain('internal.fffdan.com');
     expect(script).not.toContain('aka.ms');
     expect(script).not.toContain('aspire.dev');
     expect(script).not.toContain('install.sh');
@@ -241,8 +239,6 @@ describe('migration 004-aspire-cli-source', () => {
     expect(empty.status).toBe(2);
     expect(empty.stdout).toBe('');
     expect(empty.stderr).toContain('Aspire CLI 下载地址未设置');
-    expect(empty.stderr).toContain(
-      'https://<nexus-host>/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz',
-    );
+    expect(empty.stderr).toContain('https://<mirror-host>/aspire-cli-linux-x64.tar.gz');
   });
 });

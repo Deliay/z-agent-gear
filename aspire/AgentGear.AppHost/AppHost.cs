@@ -93,7 +93,7 @@ if (!rabbitmqDisabled)
         .PublishAsDockerComposeService((resource, service) =>
         {
             service.Name = "rabbitmq";
-            // D-5：与 mongo/redis 同口径走内网镜像源（受限网络直接拉 Docker Hub 会失败，
+            // D-5：与 mongo/redis 同口径走国内镜像源 registry.cn-hangzhou.aliyuncs.com（直接拉 Docker Hub 可能失败，
             // 计费事件骨干将整体空转）。可用 RABBITMQ_IMAGE 覆盖。
             service.Image = builder.Configuration["RABBITMQ_IMAGE"]
                 ?? "registry.cn-hangzhou.aliyuncs.com/zero-tools/rabbitmq:3-management";
@@ -207,7 +207,7 @@ var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/i
     });
 
 var internalApiToken = builder.AddParameter("internal-api-token", secret: true, value: SecretOrDefault("internal-api-token"));
-var workerImage = builder.AddParameter("worker-image", value: "core.harbor.internal.fffdan.com/zero-tools/worker:latest");
+var workerImage = builder.AddParameter("worker-image", value: "registry.cn-hangzhou.aliyuncs.com/zero-tools/worker:latest");
 var publicWsEndpoint = builder.AddParameter("public-ws-endpoint", value: "localhost:10004");
 // 前台云电脑开关：publish 默认关闭（灰度时置 true）；dev 固定 true 便于联调。
 var harnessEnabled = builder.AddParameter("harness-enabled", value: "false");
@@ -235,7 +235,7 @@ var cloudController = builder.AddNodeApp("cloud-controller", "../../servers/clou
     .WithEnvironment("CLOUD_ARCHIVE_STORAGE_CLASS", "")
     .WithEnvironment("CLOUD_ARCHIVE_PVC_SIZE", "100Gi")
     .WithEnvironment("CLOUD_ARCHIVE_ACCESS_MODE", "ReadWriteOnce")
-    .WithEnvironment("ARCHIVER_IMAGE", "core.harbor.internal.fffdan.com/zero-tools/archiver:latest")
+    .WithEnvironment("ARCHIVER_IMAGE", "registry.cn-hangzhou.aliyuncs.com/zero-tools/archiver:latest")
     .WithEnvironment("ARCHIVE_TIMEOUT_MS", "1800000")
     .WithEnvironment("STORAGE_PVC_PREFIX", "zag-storage-")
     .WithEnvironment("ARCHIVE_PVC_PREFIX", "zag-archive-")
