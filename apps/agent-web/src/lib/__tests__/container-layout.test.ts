@@ -26,12 +26,11 @@ describe('container-layout 纯函数（T-SHC-CL）', () => {
   });
 
   it('T-SHC-CL3 wide 紧边界密度仅影响呈现密度，不改变档位', () => {
-    expect(WIDE_DENSE_MAX).toBe(1400);
+    expect(WIDE_DENSE_MAX).toBe(1104);
     expect(resolveLayoutMetrics(1024)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'dense' });
     expect(resolveLayoutMetrics(1103)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'dense' });
-    expect(resolveLayoutMetrics(1104)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'dense' });
-    expect(resolveLayoutMetrics(1399)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'dense' });
-    expect(resolveLayoutMetrics(1400)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'full' });
+    expect(resolveLayoutMetrics(1104)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'full' });
+    expect(resolveLayoutMetrics(1264)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'full' });
     expect(resolveLayoutMetrics(1440)).toEqual({ tier: 'wide', allowHorizontal: true, density: 'full' });
     expect(resolveLayoutMetrics(1023)).toEqual({ tier: 'compact', allowHorizontal: false, density: 'full' });
     expect(resolveLayoutMetrics(639)).toEqual({ tier: 'narrow', allowHorizontal: false, density: 'full' });

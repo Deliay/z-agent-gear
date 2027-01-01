@@ -4,7 +4,6 @@ import { page } from 'vitest/browser';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import { useContainerLayout } from '@/hooks/useContainerLayout';
 import SessionHeader from '../SessionHeader';
-import { WIDE_DENSE_MAX } from '@/lib/container-layout';
 
 interface HostProps {
   width: number;
@@ -129,14 +128,14 @@ function renderAt(width: number, props: Record<string, unknown> = {}) {
 }
 
 describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () => {
-  it('1024/1104/1440 wide：完整工具栏；1024 full 操作无横向溢出且标题保留截断空间', async () => {
-    await setViewport({ width: 1440, height: 900 });
-    for (const width of [1440, 1104, 1024]) {
+  it('1104/1264/1440 wide：完整文本标签工具栏与分支胶囊可见，标题可截断且满载无溢出', async () => {
+    await setViewport({ width: 1600, height: 900 });
+    for (const width of [1440, 1264, 1104]) {
       const screen = await renderAt(width);
       await waitHost(width, 'wide');
       const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
       expect(header.dataset.layout).toBe('wide');
-      expect(header.dataset.dense).toBe(width < WIDE_DENSE_MAX ? 'true' : 'false');
+      expect(header.dataset.dense).toBe('false');
       await expect.element(screen.getByTestId('session-header-toolbar')).toBeVisible();
       expect(document.querySelector('[data-testid="session-header-overflow"]')).toBeNull();
 
@@ -145,10 +144,13 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       expect(title.clientWidth).toBeGreaterThan(0);
       expect(title.className).toContain('truncate');
 
+      // 完整文本标签工具栏（非 icon-only）
       await expect.element(screen.getByTestId('session-terminal')).toBeVisible();
-      await expect.element(screen.getByTestId('session-app-preview')).toBeVisible();
-      await expect.element(screen.getByTestId('session-git-changes')).toBeVisible();
-      await expect.element(screen.getByTestId('session-review-records')).toBeVisible();
+      await expect.element(screen.getByTestId('session-terminal-takeover')).toHaveTextContent('在终端接管（TUI）');
+      await expect.element(screen.getByRole('button', { name: '能力清单' })).toHaveTextContent('能力');
+      await expect.element(screen.getByTestId('session-app-preview')).toHaveTextContent('应用预览');
+      await expect.element(screen.getByTestId('session-git-changes')).toHaveTextContent('Git 变更');
+      await expect.element(screen.getByTestId('session-review-records')).toHaveTextContent('评审记录');
       await expect.element(screen.getByTestId('split-mode-chat')).toBeVisible();
       await expect.element(screen.getByTestId('split-mode-vertical')).toBeVisible();
       await expect.element(screen.getByTestId('session-preset-coding')).toBeVisible();
@@ -156,23 +158,52 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       await expect.element(screen.getByTestId('session-handoff')).toBeVisible();
       await expect.element(screen.getByTestId('session-auth-status-badge')).toBeVisible();
 
-      if (width < WIDE_DENSE_MAX) {
-        // 紧边界：分支胶囊末级隐藏，但环境浮层仍展示分支信息
-        expect(document.querySelector('[data-testid="session-branch"]')).toBeNull();
-        await page.getByTestId('session-env-capsule').click();
-        await expect.element(page.getByTestId('session-env-popover')).toBeVisible();
-        await expect.element(page.getByTestId('session-env-popover')).toHaveTextContent(
-          'feature/20270101-session-header-container-responsive-frontend',
-        );
-        await page.getByTestId('session-env-capsule').click();
-      } else {
-        await expect.element(screen.getByTestId('session-branch')).toBeVisible();
-      }
+      // 标准宽档保留分支胶囊（极紧 full 宽可由 flex 收缩截断，但不被 dense 隐藏）
+      await expect.element(screen.getByTestId('session-branch')).toBeVisible();
 
       expectNoHorizontalOverflow(header);
       expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
       await screen.unmount();
     }
+  });
+
+  it('1024 wide 紧边界 dense：工具栏降级为图标按钮但承载全部操作，满载无溢出且分支信息在环境浮层可达', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const screen = await renderAt(1024);
+    await waitHost(1024, 'wide');
+    const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+    expect(header.dataset.layout).toBe('wide');
+    expect(header.dataset.dense).toBe('true');
+    await expect.element(screen.getByTestId('session-header-toolbar')).toBeVisible();
+    expect(document.querySelector('[data-testid="session-header-overflow"]')).toBeNull();
+
+    const title = document.querySelector('[data-testid="session-title"]') as HTMLElement;
+    expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
+    expect(title.clientWidth).toBeGreaterThan(0);
+    expect(title.className).toContain('truncate');
+
+    await expect.element(screen.getByTestId('session-terminal')).toBeVisible();
+    await expect.element(screen.getByTestId('session-app-preview')).toBeVisible();
+    await expect.element(screen.getByTestId('session-git-changes')).toBeVisible();
+    await expect.element(screen.getByTestId('session-review-records')).toBeVisible();
+    await expect.element(screen.getByTestId('split-mode-chat')).toBeVisible();
+    await expect.element(screen.getByTestId('split-mode-vertical')).toBeVisible();
+    await expect.element(screen.getByTestId('session-preset-coding')).toBeVisible();
+    await expect.element(screen.getByTestId('session-fork')).toBeVisible();
+    await expect.element(screen.getByTestId('session-handoff')).toBeVisible();
+    await expect.element(screen.getByTestId('session-auth-status-badge')).toBeVisible();
+    expect(document.querySelector('[data-testid="session-branch"]')).toBeNull();
+
+    await page.getByTestId('session-env-capsule').click();
+    await expect.element(page.getByTestId('session-env-popover')).toBeVisible();
+    await expect.element(page.getByTestId('session-env-popover')).toHaveTextContent(
+      'feature/20270101-session-header-container-responsive-frontend',
+    );
+    await page.getByTestId('session-env-capsule').click();
+
+    expectNoHorizontalOverflow(header);
+    expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+    await screen.unmount();
   });
 
   it('896/768/640 compact：顶栏保留继续与环境紧凑图标，工具栏/分支/左右分栏入口不渲染且无溢出', async () => {

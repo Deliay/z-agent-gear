@@ -675,11 +675,11 @@ export default function SessionHeader({
     createdAt: session.createdAt,
   } : null;
 
-  const denseButtonClass = isDenseWide ? 'size-7 px-0' : 'h-7 gap-1.5 px-2 text-xs';
+  const denseButtonClass = isDenseWide ? 'size-7 px-0' : 'h-7 gap-1 px-1 text-xs';
 
   return (
-    <div className="flex h-[52px] min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header" data-layout={effectiveLayout} data-dense={isDenseWide ? 'true' : 'false'}>
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+    <div className="flex h-[52px] min-w-0 shrink-0 items-center justify-between gap-1 border-b border-border bg-card/70 px-3 backdrop-blur-xs md:h-12" data-testid="session-header" data-layout={effectiveLayout} data-dense={isDenseWide ? 'true' : 'false'}>
+      <div className="flex min-w-0 flex-1 items-center gap-0.5">
         {isMobile && <MobileBackButton to={mobileBackTo} />}
         {botHeader && (
           <div data-testid="session-bot-header" className="flex min-w-0 shrink items-center">
@@ -747,7 +747,7 @@ export default function SessionHeader({
           aria-label={statusLabel}
           data-attention={cliAttentionActive || undefined}
           className={cn(
-            'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium',
+            'inline-flex shrink-0 items-center gap-1 rounded-full border px-1 py-0.5 text-xs font-medium',
             cliAttentionActive
               ? 'border-warning/40 bg-warning/15 text-warning-text'
               : isPositiveStatus
@@ -799,28 +799,32 @@ export default function SessionHeader({
             已归档
           </span>
         )}
-        {headerActions.forkedFrom && forkedFromSessionId && (
-          <span
-            data-testid="session-forked-from"
-            title={forkedFromTitle ?? undefined}
-            className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
-          >
-            <GitFork className="size-3 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
-          </span>
-        )}
-        {headerActions.handedOffFrom && handedOffFromSessionId && (
-          <button
-            type="button"
-            data-testid="session-handed-off-from"
-            title={handedOffFromTitle ?? undefined}
-            onClick={() => onOpenHandedOffFrom?.(handedOffFromSessionId)}
-            className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
-          </button>
-        )}
+        {(headerActions.forkedFrom && forkedFromSessionId) || (headerActions.handedOffFrom && handedOffFromSessionId) ? (
+          <div className="flex min-w-0 shrink items-center gap-1 overflow-hidden" data-testid="session-source-group">
+            {headerActions.forkedFrom && forkedFromSessionId && (
+              <span
+                data-testid="session-forked-from"
+                title={forkedFromTitle ?? undefined}
+                className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
+              >
+                <GitFork className="size-3 shrink-0" aria-hidden />
+                <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
+              </span>
+            )}
+            {headerActions.handedOffFrom && handedOffFromSessionId && (
+              <button
+                type="button"
+                data-testid="session-handed-off-from"
+                title={handedOffFromTitle ?? undefined}
+                onClick={() => onOpenHandedOffFrom?.(handedOffFromSessionId)}
+                className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
+                <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
+              </button>
+            )}
+          </div>
+        ) : null}
         {hasAuthMethods && authRequired && (
           <SessionAuthPopover
             authRequired
@@ -836,7 +840,7 @@ export default function SessionHeader({
         {effectiveLayout === 'wide' && hasBranch && !isDenseWide && (
           <span
             data-testid="session-branch"
-            className="flex min-w-0 max-w-36 shrink items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 font-mono text-xs text-muted-foreground"
+            className="flex min-w-7 max-w-36 shrink items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
             title={branchLabel ?? undefined}
           >
             <GitBranch className="size-3 shrink-0" />
@@ -844,7 +848,7 @@ export default function SessionHeader({
           </span>
         )}
         {headerActions.envCapsule && hasEnvInfo && !isMobile && (
-          <div className="flex min-w-0 shrink items-center">
+          <div className="flex min-w-0 shrink items-center overflow-hidden">
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -933,7 +937,7 @@ export default function SessionHeader({
 
       {headerActions.toolbar && (
         <div
-          className={cn('flex shrink-0 items-center', isDenseWide ? 'gap-1' : 'gap-1.5')}
+          className="flex shrink-0 items-center gap-0"
           data-testid="session-header-toolbar"
         >
           {showTakeover && (
@@ -951,7 +955,7 @@ export default function SessionHeader({
               data-testid="session-terminal-takeover"
               className={cn(
                 'text-muted-foreground hover:text-foreground',
-                isDenseWide ? 'size-7 px-0' : 'h-7 gap-1.5 px-2 text-xs',
+                isDenseWide ? 'size-7 px-0' : 'h-7 gap-1 px-1 text-xs',
                 takeoverDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
               )}
             >
@@ -983,7 +987,7 @@ export default function SessionHeader({
                 }}
                 data-testid="session-terminal"
                 className={cn(
-                  'size-7 text-muted-foreground hover:text-foreground',
+                  'size-6 text-muted-foreground hover:text-foreground',
                   terminalDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
                 )}
               >
@@ -1012,7 +1016,7 @@ export default function SessionHeader({
             {!isDenseWide && (
               <span>
                 能力
-                {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
+                {capabilityCount > 0 && <span className="ml-0.5 tabular-nums">({capabilityCount})</span>}
               </span>
             )}
           </Button>
@@ -1099,9 +1103,8 @@ export default function SessionHeader({
               )}
             </Button>
           )}
-          <span className="mx-0.5 h-4 w-px bg-border/60" aria-hidden="true" />
           {onSplitModeChange && splitMode && (
-            <div className="flex items-center gap-1" data-testid="split-mode-buttons">
+            <div className="flex items-center gap-0.5" data-testid="split-mode-buttons">
               <Button
                 variant="ghost"
                 size="icon"
@@ -1111,7 +1114,7 @@ export default function SessionHeader({
                 title="仅会话"
                 data-testid="split-mode-chat"
                 className={cn(
-                  'size-7',
+                  'size-6',
                   splitMode === 'chat'
                     ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                     : 'text-muted-foreground hover:text-foreground',
@@ -1129,7 +1132,7 @@ export default function SessionHeader({
                   title="左右分栏"
                   data-testid="split-mode-horizontal"
                   className={cn(
-                    'size-7',
+                    'size-6',
                     splitMode === 'horizontal'
                       ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                       : 'text-muted-foreground hover:text-foreground',
@@ -1147,7 +1150,7 @@ export default function SessionHeader({
                 title="上下分栏"
                 data-testid="split-mode-vertical"
                 className={cn(
-                  'size-7',
+                  'size-6',
                   splitMode === 'vertical'
                     ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                     : 'text-muted-foreground hover:text-foreground',
@@ -1165,7 +1168,7 @@ export default function SessionHeader({
                   title="实况跟随"
                   data-testid="live-toggle"
                   className={cn(
-                    'size-7',
+                    'size-6',
                     live
                       ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                       : 'text-muted-foreground hover:text-foreground',
@@ -1177,7 +1180,7 @@ export default function SessionHeader({
             </div>
           )}
           {!isMobile && onApplyPreset && canHorizontal && (
-            <div className="flex items-center gap-1" data-testid="session-presets" aria-label="布局预设">
+            <div className="flex items-center gap-0.5" data-testid="session-presets" aria-label="布局预设">
               {PRESETS.map(({ id, label, icon: Icon }) => (
                 <Button
                   key={id}
@@ -1189,7 +1192,7 @@ export default function SessionHeader({
                   title={label}
                   data-testid={`session-preset-${id}`}
                   className={cn(
-                    'size-7',
+                    'size-6',
                     presetId === id
                       ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                       : 'text-muted-foreground hover:text-foreground',
@@ -1207,7 +1210,7 @@ export default function SessionHeader({
               aria-label="导出对话"
               title="导出对话"
               onClick={onExport}
-              className="size-7 text-muted-foreground hover:text-foreground"
+              className="size-6 text-muted-foreground hover:text-foreground"
             >
               <Download className="size-3.5" />
             </Button>
@@ -1221,7 +1224,7 @@ export default function SessionHeader({
               onClick={() => void onFork?.()}
               disabled={forking}
               data-testid="session-fork"
-              className="size-7 text-muted-foreground hover:text-foreground"
+              className="size-6 text-muted-foreground hover:text-foreground"
             >
               {forking ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -1239,7 +1242,7 @@ export default function SessionHeader({
               onClick={onHandoff}
               disabled={handoffing}
               data-testid="session-handoff"
-              className="size-7 text-muted-foreground hover:text-foreground"
+              className="size-6 text-muted-foreground hover:text-foreground"
             >
               {handoffing ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -1256,7 +1259,7 @@ export default function SessionHeader({
               title={session?.archived ? '取消归档' : '归档'}
               onClick={onArchiveToggle}
               disabled={archiving}
-              className="size-7 text-muted-foreground hover:text-foreground"
+              className="size-6 text-muted-foreground hover:text-foreground"
             >
               {archiving ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -1273,7 +1276,7 @@ export default function SessionHeader({
               onClick={onContinue}
               disabled={continueDisabled}
               title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
-              className="h-7 px-2.5 text-xs"
+              className="h-7 px-2 text-xs"
             >
               {resuming ? '继续中...' : '继续'}
             </Button>
@@ -1286,7 +1289,7 @@ export default function SessionHeader({
                   size="icon"
                   aria-label="更多操作"
                   data-testid="session-header-desktop-more"
-                  className="size-7 text-muted-foreground hover:text-foreground"
+                  className="size-6 text-muted-foreground hover:text-foreground"
                 />
               }
             >

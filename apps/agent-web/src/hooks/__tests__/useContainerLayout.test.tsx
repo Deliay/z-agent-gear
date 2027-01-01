@@ -158,9 +158,17 @@ describe('useContainerLayout（T-SHC-HK）', () => {
     expect(screen.getByTestId('host').dataset.density).toBe('dense');
 
     act(() => {
-      observer.emit(1400);
+      observer.emit(1103);
     });
     flushRaf();
+    expect(renderCount.current).toBe(afterMount + 1);
+    expect(screen.getByTestId('host').dataset.density).toBe('dense');
+
+    act(() => {
+      observer.emit(1104);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount + 2);
     expect(screen.getByTestId('host').dataset.density).toBe('full');
   });
 
@@ -246,11 +254,32 @@ describe('useContainerLayout（T-SHC-HK）', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('T-SHC-HK8 1024 紧边界实测进入 wide dense；1440 进入 wide full', () => {
+  it('T-SHC-HK8 1024 紧边界实测进入 wide dense；1104/1264 进入 wide full', () => {
     rectWidth = 1024;
     render(<Harness renderCount={{ current: 0 }} />);
+    const observer = MockResizeObserver.instances[0];
     expect(screen.getByTestId('host').dataset.tier).toBe('wide');
     expect(screen.getByTestId('host').dataset.density).toBe('dense');
     expect(screen.getByTestId('host').dataset.horizontal).toBe('true');
+
+    act(() => {
+      observer.emit(1103);
+    });
+    flushRaf();
+    expect(screen.getByTestId('host').dataset.density).toBe('dense');
+
+    act(() => {
+      observer.emit(1104);
+    });
+    flushRaf();
+    expect(screen.getByTestId('host').dataset.tier).toBe('wide');
+    expect(screen.getByTestId('host').dataset.density).toBe('full');
+    expect(screen.getByTestId('host').dataset.horizontal).toBe('true');
+
+    act(() => {
+      observer.emit(1264);
+    });
+    flushRaf();
+    expect(screen.getByTestId('host').dataset.density).toBe('full');
   });
 });

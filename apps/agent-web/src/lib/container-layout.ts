@@ -12,7 +12,7 @@
 export const LAYOUT_WIDE_MIN = 1024;
 export const LAYOUT_COMPACT_MIN = 640;
 /** wide 紧边界内部密度上限（含下界不含上界）；>= 该值使用完整文本工具栏 */
-export const WIDE_DENSE_MAX = 1400;
+export const WIDE_DENSE_MAX = 1104;
 
 export type LayoutTier = 'wide' | 'compact' | 'narrow';
 export type ToolbarDensity = 'full' | 'dense';
