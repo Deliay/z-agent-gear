@@ -17,6 +17,14 @@ import {
   setViewport,
 } from '@/test/browser'
 
+function BoundedTrackerPage() {
+  return (
+    <div className="flex h-app-viewport min-h-0 min-w-0 flex-col">
+      <GitHubTrackerPage />
+    </div>
+  )
+}
+
 const mockUseQuery = vi.fn()
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -182,7 +190,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
   it('375px 移动端全屏单列钻取：列表→详情切换与超长标题/表格/链接无横向溢出', async () => {
     await setViewport({ width: 375, height: 820 })
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
     })
 
@@ -213,7 +221,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
   it('桌面端列表 + 详情分栏可见且无横向溢出；详情创建按钮可访问名称清晰', async () => {
     await setViewport('DESKTOP')
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
     })
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
@@ -233,7 +241,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
   it('375px 移动端打开标签选择器：浮层完整落视口、长名称/描述不撑破、列表内部滚动且无横向溢出', async () => {
     await setViewport({ width: 375, height: 820 })
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
     })
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
@@ -264,7 +272,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
   it('软键盘有效视口帧下浮层/搜索框/列表位于有效视口内，列表最大高度随视口缩放，加载→错误切换保留搜索框与焦点', async () => {
     await setViewport({ width: 375, height: 820 })
     labelQueryState = { noData: true, loading: true }
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
     })
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
@@ -284,7 +292,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
     // 加载 → 错误：重渲染后搜索框保持同一节点、输入值与焦点不丢
     labelQueryState = { noData: true, error: { graphQLErrors: [{ message: 'error', extensions: { code: 'GITHUB_UPSTREAM_ERROR' } }] } }
-    await screen.rerender(<GitHubTrackerPage />)
+    await screen.rerender(<BoundedTrackerPage />)
     await expect.element(screen.getByTestId('github-label-query-error')).toBeVisible()
     const afterSearch = screen.getByTestId('github-label-search')
     expect(afterSearch.element()).toBe(searchEl)
@@ -296,7 +304,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
     // 恢复数据（保留输入 Alpha 仍能过滤出列表）并注入软键盘有效视口：最大高度 = min(16rem, 480 * 0.45) = 216px
     labelQueryState = {}
-    await screen.rerender(<GitHubTrackerPage />)
+    await screen.rerender(<BoundedTrackerPage />)
     await expect.element(screen.getByTestId('github-label-list')).toBeVisible()
     const list = screen.getByTestId('github-label-list').element() as HTMLElement
     await expect.poll(() => Number.parseFloat(getComputedStyle(list).maxHeight)).toBeCloseTo(216, 0)
@@ -318,7 +326,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
   it('暗色主题下标签选择器浮层与列表文字/颜色点可读', async () => {
     await setViewport('MOBILE')
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
       theme: 'dark',
     })
@@ -343,7 +351,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
   it('标签校验提示位于浮层内容区内且可见未被遮挡、可被无障碍播报（10 上限/超长输入）', async () => {
     await setViewport('DESKTOP')
     const tenLabels = Array.from({ length: 10 }, (_, index) => `label-${index}`)
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: [`/github?repo=owner/repo&labels=${tenLabels.join(',')}`],
     })
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
@@ -394,7 +402,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
   it('键盘在过滤态下可遍历自定义添加与匹配标签并回车确认，Esc/点击外部关闭后焦点归还触发按钮', async () => {
     await setViewport('DESKTOP')
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
     })
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
@@ -451,7 +459,7 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
   it('移动端点击「创建工作流」打开 Issue 模式弹窗且窄视口无横向溢出', async () => {
     await setViewport({ width: 375, height: 820 })
-    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+    const screen = await renderWithProviders(<BoundedTrackerPage />, {
       initialEntries: ['/github?repo=owner/repo'],
     })
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
