@@ -1,8 +1,14 @@
 const STORAGE_PREFIX = 'workflow-node-draft:'
+const PREFILL_SEEN_PREFIX = 'workflow-node-prefill-seen:'
 
 /** 草稿存储键：沿用既有持久化键格式，保证刷新后草稿可恢复、无数据迁移 */
 export function workflowNodeDraftKey(instanceId: string, nodeId: string): string {
   return `${STORAGE_PREFIX}${instanceId}:${nodeId}`
+}
+
+/** 预填「已水合/已主动清空」标记键：持久化以承受刷新，避免回填被用户清空的内容 */
+export function workflowNodePrefillSeenKey(instanceId: string, nodeId: string): string {
+  return `${PREFILL_SEEN_PREFIX}${instanceId}:${nodeId}`
 }
 
 const cache = new Map<string, string>()
@@ -66,6 +72,28 @@ export const workflowNodeDrafts = {
     cache.set(key, '')
     if (hasStorage()) localStorage.removeItem(key)
     emit(key)
+  },
+
+  /** 是否已记录该节点预填水合/清空标记（直接读 localStorage，刷新后仍生效） */
+  hasPrefillSeen(instanceId: string, nodeId: string): boolean {
+    if (!hasStorage()) return false
+    return localStorage.getItem(workflowNodePrefillSeenKey(instanceId, nodeId)) !== null
+  },
+
+  markPrefillSeen(instanceId: string, nodeId: string): void {
+    if (!hasStorage()) return
+    localStorage.setItem(workflowNodePrefillSeenKey(instanceId, nodeId), '1')
+  },
+
+  clearPrefillSeen(instanceId: string, nodeId: string): void {
+    if (!hasStorage()) return
+    localStorage.removeItem(workflowNodePrefillSeenKey(instanceId, nodeId))
+  },
+
+  /** 完成/打回成功或服务端清空预填后，一并清理草稿与预填标记 */
+  clearDraftAndPrefillSeen(instanceId: string, nodeId: string): void {
+    workflowNodeDrafts.clearDraft(instanceId, nodeId)
+    workflowNodeDrafts.clearPrefillSeen(instanceId, nodeId)
   },
 
   /** 测试隔离：清空内存缓存与订阅（不影响 localStorage，调用方按需自行清理） */

@@ -1792,7 +1792,7 @@ controller-api 在 `TUI_ATTACH` 令牌绑定的 `/pty` 连接生命周期事件�
 | Controller → Server | `workflow-templates:scan:result` | 返回模板文件列表与内容 |
 | Server → Controller | `knowledge-bases:scan` | 请求扫描项目仓库内建知识库目录（`.zag/knowledges/`、`docs/knowledges/` 与 `docs/` 一层文件夹） |
 | Controller → Server | `knowledge-bases:scan:result` | 返回仓库知识库列表与文档内容 |
-| Server → Controller | `github:tracker` | 只读 GitHub Tracker 命令族（Issue/PR 列表详情、check_log；载荷白名单、cwd 与仓库一致校验、禁止写 GitHub/落盘） |
+| Server → Controller | `github:tracker` | 只读 GitHub Tracker 命令族（Issue/PR 列表详情、仓库标签列表 label_list、check_log；载荷白名单、cwd 与仓库一致校验、禁止写 GitHub/落盘） |
 | Controller → Server | `github:tracker:result` | 返回只读 Tracker 结果（`success/data/code/error/retryAfterSeconds`） |
 
 ### 3.2 `fs:browse`（Server → Controller）
@@ -2806,7 +2806,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | `requestId` | string | 是 | 每次请求唯一；关联结果键 `github:tracker:{requestId}` 与回执 |
 | `controllerId` | string | 是 | 目标控制器 id（controller-api 解析 `Controller.findById` 与在线 socket） |
 | `path` | string | 是 | 服务端已校验的工作目录/会话路径；非空、长度 ≤4096；控制器侧用作 `cwd` 并校验仓库一致 |
-| `action` | string | 是 | `issue_list` \| `issue_detail` \| `pr_list` \| `pr_detail` \| `check_log` |
+| `action` | string | 是 | `issue_list` \| `issue_detail` \| `pr_list` \| `pr_detail` \| `check_log` \| `label_list` |
 | `repoFullName` | string | 是 | `owner/repo`（正则 `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`）；与 `path` 的 origin 归一仓库一致（大小写不敏感） |
 | `number` | number | 视 action | Issue/PR 编号；正整数；`issue_detail` / `pr_detail` 必填 |
 | `state` | string | 否 | `open` \| `closed` \| `all`（小写；列表 action 有效） |
@@ -2819,6 +2819,8 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | `_meta` | object | 否 | 平台 W3C Trace Context 保留位（§7.1），消费者必须容忍缺失 |
 
 - `action=check_log` 必须至少提供 `checkRunId` 或 `jobId` 之一，否则拒绝。
+- `action=label_list` 不新增任何载荷字段（仅使用 `type`/`requestId`/`controllerId`/`path`/`action`/`repoFullName`/`_meta`），
+  不要求也不消费 `number`/`state`/`labels`/`page`/`perPage`/`checkRunId`/`jobId`/`runId`；若携带上述白名单字段由执行侧忽略不消费。
 - 控制器/中继必须拒绝未知字段或非法/越界值：controller-api 不抛未处理异常，直接写结果键
   `{success:false, code:'INVALID_PAYLOAD', error:'invalid payload'}`；agent-controller 返回同码。
 - controller-api 在 `start(io)` 未注入、控制器不存在/离线或 socket 不存在时，不转发并即时写
@@ -2827,8 +2829,12 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 #### 3.31.2 只读与安全约束
 
 - 控制器 handler 仅执行固定只读 `gh` 子命令/API（`issue list/view`、`pr list/view`、`api graphql` 只读 reviewThreads、
-  `api repos/.../check-runs/...`、`api repos/.../actions/jobs/.../logs`）；全部通过 `execFile('gh', argv)` 参数数组调用，
+  `api repos/.../check-runs/...`、`api repos/.../actions/jobs/.../logs`、`label list`）；全部通过 `execFile('gh', argv)` 参数数组调用，
   **禁止 `shell:true`、字符串拼接命令或执行任意用户输入命令**。
+- `label_list` 固定只读 argv：`gh label list --repo <repoFullName> --limit 501 --json name,color,description --sort name --order asc`；
+  解析 stdout JSON 数组后过滤非法项（非对象/空名/名称超 50 Unicode 字符）、颜色归一（6 位十六进制小写，否则 `null`）、
+  描述 trim 并 UTF-8 安全截断至 ≤200 字符（带 `…（已截断）` 标注）、按名称大小写不敏感去重保留首次、按名称升序稳定排序，
+  仅保留前 500 项，`truncated = 解析数组长度 > 500`；返回 `{ items, truncated }`。解析失败/非数组 → `GH_UNAVAILABLE`。
 - 单次 `gh` 调用超时 10,000 ms、stdout 上限 1 MiB；不写 GitHub、不创建/修改 PR/Issue/Check Run、
   不写磁盘/不改本地仓库/不基于 `path` 之外仓库读取。
 - 每次请求先执行 `git remote get-url origin`（`cwd=path`，同样超时/上限约束）并归一为仅 `github.com` 的
@@ -2888,6 +2894,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 | `pr_list` | `{items: RepoPullRequestSummary[], page, perPage, hasMore}` |
 | `pr_detail` | `{repoFullName, pullRequest, body, additions, deletions, changedFiles, commits, comments, reviewThreads, checkRuns, reviewThreadsTruncated, checkRunsTruncated}`（无 `commentsTruncated`） |
 | `check_log` | `{text: string \| null, truncated: boolean, source: 'job_logs' \| 'check_run'}` |
+| `label_list` | `{items: RepoIssueLabel[], truncated: boolean}`（`source` / `fetchedAt` 由 agent-api 补齐） |
 
 - `pr_detail` 的 `comments` 按时间升序、最多 100 条；`reviewThreads` 最多 100 条、`comments` 升序、`body` 取首条评论正文；
   `checkRuns` 最多 100 条，失败类结论（`FAILURE/CANCELLED/TIMED_OUT/ACTION_REQUIRED/STARTUP_FAILURE`）优先、
@@ -2897,7 +2904,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 
 `contracts/fixtures/github-tracker-protocol.json` 为跨端唯一协议夹具：controller-api 中继单测、
 agent-controller handler 单测、tests/api 集成套件均直接读取同一份 `requests` / `results` / `errors` /
-`handlerExpectations` / `largeLogTail` 口径，禁止各自复制 mock 载荷；任何字段、范围、错误码、安全文案或
+`handlerExpectations` / `largeLogTail` 口径（含 `label_list` 请求/结果/固定 argv 样例），禁止各自复制 mock 载荷；任何字段、范围、错误码、安全文案或
 日志尾部约定变更必须同步更新本详节与 fixture。
 
 

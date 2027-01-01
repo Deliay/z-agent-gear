@@ -5,7 +5,14 @@ import { Controller } from '../models/controller.js';
 import { sessionService } from './session.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 
-const ACTIONS = new Set(['issue_list', 'issue_detail', 'pr_list', 'pr_detail', 'check_log']);
+const ACTIONS = new Set([
+  'issue_list',
+  'issue_detail',
+  'pr_list',
+  'pr_detail',
+  'check_log',
+  'label_list',
+]);
 const ALLOWED_KEYS = new Set([
   'action',
   'path',

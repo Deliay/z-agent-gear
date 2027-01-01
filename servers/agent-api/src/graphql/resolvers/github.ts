@@ -173,6 +173,23 @@ export const githubResolvers = {
         mapTrackerQueryError(err, 'repoPullRequestDetail', githubTrackerService);
       }
     },
+    repoLabels: async (
+      _parent: unknown,
+      args: {
+        repoFullName: string;
+        refresh?: boolean | null;
+        controllerId?: string | null;
+        workingDirectoryId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      const user = requireUser(context);
+      try {
+        return await githubTrackerService.repoLabels(user.id, args);
+      } catch (err) {
+        mapTrackerQueryError(err, 'repoLabels', githubTrackerService);
+      }
+    },
   },
   Mutation: {
     unbindGitHubAccount: async (_parent: unknown, args: { accountId: string }, context: AuthContext) => {

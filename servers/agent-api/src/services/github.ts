@@ -17,6 +17,11 @@ import {
   normalizeGitHubHttpError,
 } from './github-tracker-errors.js';
 import {
+  hasNextLinkHeader,
+  TRACKER_LABEL_REST_MAX_PAGES,
+  TRACKER_LABEL_REST_PAGE_SIZE,
+} from './github-tracker-labels.js';
+import {
   CHECK_LOG_TAIL_MAX_BYTES,
   excerptFailureText,
   FAILURE_CHECK_CONCLUSIONS,
@@ -1530,6 +1535,51 @@ export class GitHubService {
       .slice(0, options.perPage)
       .map((row) => mapPullRequestFromREST(row as Record<string, any>, repoFullName));
     return { items, page: options.page, perPage: options.perPage, hasMore };
+  }
+
+  /**
+   * 仓库标签列表（只读 REST，固定 per_page=100，最多 5 页）：
+   * 仅使用只读权限档案 token（issues:read 覆盖 labels），返回原始映射项与截断标记，统一归一等由调用方完成。
+   */
+  async fetchRepoLabelsREST(
+    accountId: string,
+    repoFullName: string,
+    options?: { managementUrl?: string },
+  ): Promise<{ items: RepoIssueLabelData[]; truncated: boolean }> {
+    const items: RepoIssueLabelData[] = [];
+    let truncated = false;
+    for (let page = 1; page <= TRACKER_LABEL_REST_MAX_PAGES; page += 1) {
+      const response = await this.readREST(
+        accountId,
+        repoFullName,
+        `/repos/${repoFullName}/labels?per_page=${TRACKER_LABEL_REST_PAGE_SIZE}&page=${page}`,
+        'repo',
+        options?.managementUrl,
+      );
+      let rows: unknown;
+      try {
+        rows = await response.json();
+      } catch {
+        throw new GitHubTrackerError('GITHUB_UPSTREAM_ERROR');
+      }
+      if (!Array.isArray(rows)) {
+        throw new GitHubTrackerError('GITHUB_UPSTREAM_ERROR');
+      }
+      for (const row of rows) {
+        const record = row && typeof row === 'object' && !Array.isArray(row)
+          ? (row as Record<string, unknown>)
+          : {};
+        items.push({
+          name: typeof record.name === 'string' ? record.name : '',
+          color: typeof record.color === 'string' ? record.color : null,
+          description: typeof record.description === 'string' ? record.description : null,
+        });
+      }
+      const hasNext = hasNextLinkHeader(response.headers.get('link'));
+      if (rows.length < TRACKER_LABEL_REST_PAGE_SIZE || !hasNext) break;
+      if (page === TRACKER_LABEL_REST_MAX_PAGES) truncated = true;
+    }
+    return { items, truncated };
   }
 
   async fetchRepoPullRequestDetail(

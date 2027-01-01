@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  APP_VIEWPORT_FRAME_CHANGE_EVENT,
   applyViewportOverride,
   clearViewportOverride,
   deriveSoftKeyboardSignal,
@@ -122,6 +123,25 @@ describe('applyViewportOverride / clearViewportOverride', () => {
       throw new Error('style failed');
     });
     expect(() => applyViewportOverride({ height: 480, offsetTop: 0 })).not.toThrow();
+  });
+
+  it('高度/偏移值实际变化时派发 app-viewport-frame-change，值未变化不重复派发', () => {
+    const listener = vi.fn();
+    window.addEventListener(APP_VIEWPORT_FRAME_CHANGE_EVENT, listener);
+    try {
+      applyViewportOverride({ height: 480, offsetTop: 40 });
+      expect(listener).toHaveBeenCalledTimes(1);
+      applyViewportOverride({ height: 480, offsetTop: 40 });
+      expect(listener).toHaveBeenCalledTimes(1);
+      applyViewportOverride({ height: 460, offsetTop: 40 });
+      expect(listener).toHaveBeenCalledTimes(2);
+      clearViewportOverride();
+      expect(listener).toHaveBeenCalledTimes(3);
+      clearViewportOverride();
+      expect(listener).toHaveBeenCalledTimes(3);
+    } finally {
+      window.removeEventListener(APP_VIEWPORT_FRAME_CHANGE_EVENT, listener);
+    }
   });
 });
 

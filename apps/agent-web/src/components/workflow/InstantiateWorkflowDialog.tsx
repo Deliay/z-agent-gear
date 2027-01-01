@@ -26,14 +26,21 @@ import {
 import { DETECT_GIT_REPO, GET_ACP_CAPABILITIES, GET_VISIBLE_WORKING_DIRECTORIES } from '@/graphql/queries'
 import type { DetectGitRepoQuery, GetAcpCapabilitiesQuery, GetVisibleWorkingDirectoriesQuery } from '@/graphql/types'
 import {
+  CREATE_WORKFLOW_FROM_ISSUE,
   INSTANTIATE_WORKFLOW,
+  type CreateWorkflowFromIssueInput,
   type InstantiateSource,
   type InstantiateWorkflowInput,
   type ResourceScopeIsolationMode,
 } from '@/graphql/workflow'
 import { useHomeOverview } from '@/stores/homeOverview'
 import { HOME_OVERVIEW } from '@/graphql/home'
-import { validateWorkflowName } from '@/lib/workflow-name'
+import { deriveIssueWorkflowName, validateWorkflowName } from '@/lib/workflow-name'
+import {
+  extractGitHubTrackerError,
+  isGitHubTrackerErrorCode,
+  resolveGitHubManagementUrl,
+} from '@/lib/github-tracker-errors'
 import { cn } from '@/lib/utils'
 import {
   degradeHint,
@@ -60,6 +67,16 @@ interface InstantiateWorkflowMutation {
   instantiateWorkflow: { id: string }
 }
 
+interface CreateWorkflowFromIssueMutation {
+  createWorkflowFromIssue: { id: string }
+}
+
+export interface InstantiateIssueContext {
+  repoFullName: string
+  issueNumber: number
+  title: string
+}
+
 const SOURCES: { value: InstantiateSource; label: string; desc: string }[] = [
   { value: 'CONFIGURED', label: '已配置工作流', desc: '从已配置的副本实例化' },
   { value: 'TEMPLATE', label: '模板', desc: '从模板实例化，不落地已配置工作流' },
@@ -69,8 +86,49 @@ const SOURCES: { value: InstantiateSource; label: string; desc: string }[] = [
 interface InstantiateWorkflowDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  workingDirectoryId?: string
-  controllerId: string
+  workingDirectoryId?: string | null
+  /** 非 Issue 模式为必填调用方上下文；Issue 模式下作为可选默认控制器 */
+  controllerId?: string | null
+  /** 存在时进入 Issue 模式：默认名称取 Issue 标题派生、可选控制器并调用 createWorkflowFromIssue */
+  issueContext?: InstantiateIssueContext
+  /** GITHUB_SCOPE_INSUFFICIENT 缺少 extensions.managementUrl 时的兜底授权管理地址 */
+  fallbackManagementUrl?: string | null
+  /** 传入时由调用方处理创建成功后的 toast/关闭/跳转 */
+  onCreated?: (instance: { id: string }) => void
+}
+
+function isControllerSelectable(controller: {
+  status?: string | null
+  type?: string | null
+  cloudHost?: { status?: string | null; deletedAt?: string | null } | null
+}): boolean {
+  if (controller.status !== 'online') return false
+  if (controller.type !== 'cloud') return true
+  const host = controller.cloudHost
+  return Boolean(host && host.status === 'RUNNING' && !host.deletedAt)
+}
+
+function resolveIssueMutationError(
+  err: unknown,
+  fallbackManagementUrl?: string | null,
+): { message: string; managementUrl: string | null } {
+  const info = extractGitHubTrackerError(err)
+  if (info.code && isGitHubTrackerErrorCode(info.code)) {
+    const managementUrl =
+      info.code === 'GITHUB_SCOPE_INSUFFICIENT'
+        ? resolveGitHubManagementUrl(
+            info,
+            fallbackManagementUrl
+              ? [{ installations: [{ managementUrl: fallbackManagementUrl }] }]
+              : undefined,
+          ) ?? null
+        : null
+    return { message: info.message, managementUrl }
+  }
+  return {
+    message: info.rawMessage || (err instanceof Error ? err.message : '实例化失败，请重试'),
+    managementUrl: null,
+  }
 }
 
 export default function InstantiateWorkflowDialog({
@@ -78,12 +136,16 @@ export default function InstantiateWorkflowDialog({
   onOpenChange,
   workingDirectoryId,
   controllerId,
+  issueContext,
+  fallbackManagementUrl = null,
+  onCreated,
 }: InstantiateWorkflowDialogProps) {
   const navigate = useNavigate()
   // 来源与目标
   const [source, setSource] = useState<InstantiateSource>('CONFIGURED')
   const [sourceId, setSourceId] = useState('')
   const [name, setName] = useState('')
+  const [selectedControllerId, setSelectedControllerId] = useState('')
   const [selectedWorkingDirectoryId, setSelectedWorkingDirectoryId] = useState<string>(workingDirectoryId || '')
   // 节点草稿：TEMPLATE/BLANK 第二步编辑；CONFIGURED 一步直达摘要 / 快速覆盖 / 高级微调共用
   const [draftNodes, setDraftNodes] = useState<EditableNode[]>([])
@@ -98,6 +160,7 @@ export default function InstantiateWorkflowDialog({
   const autoFilledNameRef = useRef('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorManagementUrl, setErrorManagementUrl] = useState<string | null>(null)
   const [refreshFailed, setRefreshFailed] = useState(false)
 
   const { data: homeData, refetch: refetchHome } = useHomeOverview()
@@ -105,28 +168,35 @@ export default function InstantiateWorkflowDialog({
     GET_VISIBLE_WORKING_DIRECTORIES,
     { fetchPolicy: 'cache-and-network' },
   )
+  const allControllers = useMemo(() => homeData?.controllers ?? [], [homeData?.controllers])
+  const selectableControllers = useMemo(
+    () => (issueContext ? allControllers.filter((controller) => isControllerSelectable(controller)) : []),
+    [allControllers, issueContext],
+  )
+  const effectiveControllerId = issueContext ? selectedControllerId : (controllerId ?? '')
   const { data: gitData } = useQuery<DetectGitRepoQuery>(DETECT_GIT_REPO, {
-    variables: { controllerId, workingDirectoryId: selectedWorkingDirectoryId },
-    skip: !selectedWorkingDirectoryId,
+    variables: { controllerId: effectiveControllerId, workingDirectoryId: selectedWorkingDirectoryId },
+    skip: !effectiveControllerId || !selectedWorkingDirectoryId,
   })
   const {
     data: capabilitiesData,
     loading: capabilitiesLoading,
   } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
-    variables: { controllerId },
-    skip: !controllerId,
+    variables: { controllerId: effectiveControllerId },
+    skip: !effectiveControllerId,
   })
   const [instantiateWorkflow] = useMutation<InstantiateWorkflowMutation>(INSTANTIATE_WORKFLOW)
+  const [createWorkflowFromIssue] = useMutation<CreateWorkflowFromIssueMutation>(CREATE_WORKFLOW_FROM_ISSUE)
 
   const selectedController =
-    (homeData?.controllers ?? []).find((controller) => controller.id === controllerId) ?? null
+    allControllers.find((controller) => controller.id === effectiveControllerId) ?? null
   const configuredWorkflows = (homeData?.configuredWorkflows ?? []).filter(
-    (workflow) => workflow.controllerId === controllerId,
+    (workflow) => workflow.controllerId === effectiveControllerId,
   )
   const templates = homeData?.workflowTemplates ?? []
   const allWorkingDirectories = workingDirectoriesData?.visibleWorkingDirectories ?? []
   const enabledWorkingDirectories = allWorkingDirectories.filter(
-    (w) => w.controllerId === controllerId && w.isEnabled,
+    (w) => w.controllerId === effectiveControllerId && w.isEnabled !== false,
   )
   const availableAcpTypes = filterAcpCapabilities(capabilitiesData?.acpCapabilities)
     .filter((c) => c.available && c.type)
@@ -179,35 +249,84 @@ export default function InstantiateWorkflowDialog({
     setStep(1)
     setSource('CONFIGURED')
     setSourceId('')
-    setName('')
-    autoFilledNameRef.current = ''
     setDraftNodes([])
     setDraftKey('')
     setAdvancedOpen(false)
-    // 设置默认工作目录：优先使用传入值，否则使用第一个 enabled 工作目录
-    setSelectedWorkingDirectoryId(workingDirectoryId || enabledWorkingDirectories[0]?.id || '')
+    setError(null)
+    setErrorManagementUrl(null)
+    setSubmitting(false)
     // 每次打开都重新计算默认值：不继承上一次打开时的取消勾选 / 执行模式选择
     userTouchedWorktreeRef.current = false
-    setCreateWorkflowWorktree(isGitRepo)
     userTouchedIsolationRef.current = false
-    setIsolationMode(
-      resolveInstantiateIsolationMode({
-        source: 'CONFIGURED',
-        preference: null,
-        controller: selectedController,
-      }).mode,
-    )
-    setError(null)
-    setSubmitting(false)
+    if (issueContext) {
+      setName(deriveIssueWorkflowName(issueContext.repoFullName, issueContext.issueNumber, issueContext.title))
+      autoFilledNameRef.current = ''
+      const preferredControllerId =
+        controllerId && selectableControllers.some((controller) => controller.id === controllerId)
+          ? controllerId
+          : ''
+      const nextController =
+        selectableControllers.find((controller) => controller.id === preferredControllerId) ?? null
+      setSelectedControllerId(preferredControllerId)
+      setSelectedWorkingDirectoryId('')
+      setCreateWorkflowWorktree(false)
+      setIsolationMode(
+        resolveInstantiateIsolationMode({
+          source: 'CONFIGURED',
+          preference: null,
+          controller: nextController,
+        }).mode,
+      )
+    } else {
+      setName('')
+      autoFilledNameRef.current = ''
+      setSelectedControllerId('')
+      // 设置默认工作目录：优先使用传入值，否则使用第一个 enabled 工作目录
+      setSelectedWorkingDirectoryId(workingDirectoryId || enabledWorkingDirectories[0]?.id || '')
+      setCreateWorkflowWorktree(isGitRepo)
+      setIsolationMode(
+        resolveInstantiateIsolationMode({
+          source: 'CONFIGURED',
+          preference: null,
+          controller: selectedController,
+        }).mode,
+      )
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  // enabledWorkingDirectories 查询延迟返回时，补充设置默认工作目录
+  // Issue 模式：页面上下文控制器可用时自动带入；已选控制器变为不可用时清空
   useEffect(() => {
-    if (open && !selectedWorkingDirectoryId && enabledWorkingDirectories.length > 0) {
+    if (!open || !issueContext) return
+    const selectableIds = selectableControllers.map((controller) => controller.id)
+    if (selectedControllerId) {
+      if (!selectableIds.includes(selectedControllerId)) setSelectedControllerId('')
+      return
+    }
+    if (controllerId && selectableIds.includes(controllerId)) {
+      setSelectedControllerId(controllerId)
+    }
+  }, [open, issueContext, controllerId, selectableControllers, selectedControllerId])
+
+  // Issue 模式：工作目录始终绑定所选控制器且已启用，优先页面上下文目录，否则该控制器首个启用目录
+  useEffect(() => {
+    if (!open || !issueContext) return
+    if (selectedWorkingDirectoryId && enabledWorkingDirectories.some((w) => w.id === selectedWorkingDirectoryId)) {
+      return
+    }
+    const preferred =
+      (workingDirectoryId && enabledWorkingDirectories.some((w) => w.id === workingDirectoryId)
+        ? workingDirectoryId
+        : null) ?? enabledWorkingDirectories[0]?.id ?? ''
+    if (preferred !== selectedWorkingDirectoryId) setSelectedWorkingDirectoryId(preferred)
+  }, [open, issueContext, selectedWorkingDirectoryId, enabledWorkingDirectories, workingDirectoryId])
+
+  // enabledWorkingDirectories 查询延迟返回时，补充设置默认工作目录（非 Issue 模式保持既有行为）
+  useEffect(() => {
+    if (open && !issueContext && !selectedWorkingDirectoryId && enabledWorkingDirectories.length > 0) {
       setSelectedWorkingDirectoryId(enabledWorkingDirectories[0].id)
     }
-  }, [open, selectedWorkingDirectoryId, enabledWorkingDirectories])
+  }, [open, issueContext, selectedWorkingDirectoryId, enabledWorkingDirectories])
 
   // isGitRepo 查询延迟返回时，用户未手动操作则跟随探测结果设置默认值
   useEffect(() => {
@@ -243,8 +362,9 @@ export default function InstantiateWorkflowDialog({
   )
 
   const draftReady = draftKey === sourceKey
+  const nameLengthInvalid = name.trim() !== '' && validateWorkflowName(name) !== null
   // 摘要阻断原因即主按钮禁用原因（名称/工作目录/缺 Harness/不可用 Harness/非 Git 需 Worktree）
-  const blockedBySummary = summary.blockedReason !== null
+  const blockedBySummary = summary.blockedReason !== null || nameLengthInvalid
 
   const handleSourceChange = (next: InstantiateSource) => {
     if (next === source) return
@@ -261,8 +381,9 @@ export default function InstantiateWorkflowDialog({
     setStep(1)
     setAdvancedOpen(false)
     setError(null)
-    // 未手输名称时清空，待新来源选中后自动填充
-    if (!name || name === autoFilledNameRef.current) {
+    setErrorManagementUrl(null)
+    // Issue 模式默认名称绑定 Issue 标题，不被来源切换覆盖；非 Issue 模式保持既有自动命名
+    if (!issueContext && (!name || name === autoFilledNameRef.current)) {
       setName('')
       autoFilledNameRef.current = ''
     }
@@ -280,20 +401,56 @@ export default function InstantiateWorkflowDialog({
         controller: selectedController,
       }).mode,
     )
-    if (!name || name === autoFilledNameRef.current) {
+    // Issue 模式选定定义/模板不覆盖 Issue 默认名称；非 Issue 模式保持既有行为
+    if (!issueContext && (!name || name === autoFilledNameRef.current)) {
       const next = sourceName ?? ''
       autoFilledNameRef.current = next
       setName(next)
     }
     setError(null)
+    setErrorManagementUrl(null)
+  }
+
+  const handleControllerChange = (nextId: string) => {
+    const value = nextId || ''
+    if (value === selectedControllerId) return
+    const nextController =
+      selectableControllers.find((controller) => controller.id === value) ?? null
+    setSelectedControllerId(value)
+    // 切换控制器会清空来源选择与节点草稿，必须回到第一步，避免停留在无来源可选的非法第二步
+    setStep(1)
+    setAdvancedOpen(false)
+    setSourceId('')
+    setDraftKey('')
+    setDraftNodes([])
+    userTouchedIsolationRef.current = false
+    setIsolationMode(
+      resolveInstantiateIsolationMode({
+        source,
+        preference: null,
+        controller: nextController,
+      }).mode,
+    )
+    const nextDirectories = allWorkingDirectories.filter(
+      (w) => w.controllerId === value && w.isEnabled !== false,
+    )
+    const preferredDirectoryId =
+      workingDirectoryId && nextDirectories.some((w) => w.id === workingDirectoryId)
+        ? workingDirectoryId
+        : nextDirectories[0]?.id ?? ''
+    setSelectedWorkingDirectoryId(preferredDirectoryId)
+    setError(null)
+    setErrorManagementUrl(null)
   }
 
   const handleNameChange = (value: string) => {
     setName(value)
     setError(null)
+    setErrorManagementUrl(null)
   }
 
   const validateTarget = (): string | null => {
+    if (issueContext && !effectiveControllerId) return '请选择一个控制器'
     const nameError = validateWorkflowName(name)
     if (nameError) return nameError
     if (!selectedWorkingDirectoryId) return '请选择一个工作目录'
@@ -306,10 +463,12 @@ export default function InstantiateWorkflowDialog({
     const nextError = validateTarget()
     if (nextError) {
       setError(nextError)
+      setErrorManagementUrl(null)
       return
     }
     ensureDraft()
     setError(null)
+    setErrorManagementUrl(null)
     setStep(2)
   }
 
@@ -326,6 +485,7 @@ export default function InstantiateWorkflowDialog({
     const targetError = validateTarget()
     if (targetError) {
       setError(targetError)
+      setErrorManagementUrl(null)
       return
     }
     const nodesToSubmit = ensureDraft()
@@ -334,21 +494,24 @@ export default function InstantiateWorkflowDialog({
       !isGitRepo
     ) {
       setError('当前工作目录不支持 Git，无法实例化需要 Worktree 的工作流')
+      setErrorManagementUrl(null)
       return
     }
     const nextErrors = validateConfiguredNodes(nodesToSubmit)
     if (nextErrors.length > 0) {
       setError(nextErrors[0])
+      setErrorManagementUrl(null)
       return
     }
     setSubmitting(true)
     setError(null)
+    setErrorManagementUrl(null)
     try {
-      const input: InstantiateWorkflowInput = {
+      const baseInput = {
         source,
         configuredWorkflowId: source === 'CONFIGURED' ? sourceId : null,
         templateId: source === 'TEMPLATE' ? sourceId : null,
-        controllerId,
+        controllerId: effectiveControllerId,
         workingDirectoryId: selectedWorkingDirectoryId,
         name: name.trim(),
         nodes: nodesToSubmit.map(toConfiguredNodeInput),
@@ -358,17 +521,46 @@ export default function InstantiateWorkflowDialog({
           ? {}
           : { isolationMode }),
       }
-      const { data } = await instantiateWorkflow({
-        variables: { input },
-        // 实例化后刷新首页聚合数据（侧边栏工作流集中列表随之更新）
-        refetchQueries: [{ query: HOME_OVERVIEW }],
-      })
-      const instanceId = data?.instantiateWorkflow?.id
-      toast.success('工作流实例已创建')
-      onOpenChange(false)
-      if (instanceId) navigate(`/workflows/${instanceId}`)
+      if (issueContext) {
+        const issueInput: CreateWorkflowFromIssueInput = {
+          repoFullName: issueContext.repoFullName,
+          issueNumber: issueContext.issueNumber,
+          ...baseInput,
+        }
+        const { data } = await createWorkflowFromIssue({
+          variables: { input: issueInput },
+          // 创建工作流后刷新首页聚合数据（侧边栏工作流集中列表随之更新）
+          refetchQueries: [{ query: HOME_OVERVIEW }],
+        })
+        const instanceId = data?.createWorkflowFromIssue?.id
+        if (onCreated) {
+          onCreated({ id: instanceId ?? '' })
+        } else {
+          toast.success('工作流实例已创建')
+          onOpenChange(false)
+          if (instanceId) navigate(`/workflows/${instanceId}`)
+        }
+      } else {
+        const input: InstantiateWorkflowInput = baseInput
+        const { data } = await instantiateWorkflow({
+          variables: { input },
+          // 实例化后刷新首页聚合数据（侧边栏工作流集中列表随之更新）
+          refetchQueries: [{ query: HOME_OVERVIEW }],
+        })
+        const instanceId = data?.instantiateWorkflow?.id
+        toast.success('工作流实例已创建')
+        onOpenChange(false)
+        if (instanceId) navigate(`/workflows/${instanceId}`)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '实例化失败，请重试')
+      if (issueContext) {
+        const mapped = resolveIssueMutationError(err, fallbackManagementUrl)
+        setError(mapped.message)
+        setErrorManagementUrl(mapped.managementUrl)
+      } else {
+        setError(err instanceof Error ? err.message : '实例化失败，请重试')
+        setErrorManagementUrl(null)
+      }
     } finally {
       setSubmitting(false)
     }
@@ -502,6 +694,7 @@ export default function InstantiateWorkflowDialog({
     : step === 1
       ? '选择实例化来源与目标，随后在配置界面确认节点图后创建实例。'
       : '确认节点图与 Agent 配置，提交后将创建实例。'
+  const controllerMissing = Boolean(issueContext && !effectiveControllerId)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -514,6 +707,54 @@ export default function InstantiateWorkflowDialog({
         <div className="min-w-0 space-y-4">
           {refreshFailed && (
             <p className="text-xs text-muted-foreground">列表刷新失败，可重试</p>
+          )}
+
+          {issueContext && (
+            <div
+              className="min-w-0 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              data-testid="instantiate-issue-context"
+            >
+              <div className="min-w-0 font-medium text-foreground wrap-anywhere">
+                来源 Issue：{issueContext.repoFullName}#{issueContext.issueNumber}
+              </div>
+              <div className="mt-0.5 min-w-0 wrap-anywhere">{issueContext.title}</div>
+            </div>
+          )}
+
+          {issueContext && (
+            <div className="space-y-1.5">
+              <Label>控制器</Label>
+              {selectableControllers.length === 0 ? (
+                <p
+                  className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground wrap-anywhere"
+                  data-testid="instantiate-controller-empty"
+                >
+                  暂无可用控制器，请确认控制器在线且云容器运行中
+                </p>
+              ) : (
+                <Select value={selectedControllerId} onValueChange={(value) => handleControllerChange(value || '')}>
+                  <SelectTrigger className="w-full" aria-label="控制器" data-testid="instantiate-controller-select">
+                    <SelectValue>
+                      {selectedControllerId
+                        ? selectedController?.name || selectedControllerId
+                        : '选择控制器'}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {selectableControllers.map((controller) => (
+                      <SelectItem key={controller.id} value={controller.id}>
+                        <SelectItemText>{controller.name}</SelectItemText>
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              )}
+              {selectableControllers.length > 0 && !selectedControllerId && (
+                <p className="text-xs text-muted-foreground" data-testid="instantiate-controller-required">
+                  请选择控制器
+                </p>
+              )}
+            </div>
           )}
 
           {(isConfigured || step === 1) && (
@@ -612,7 +853,11 @@ export default function InstantiateWorkflowDialog({
                   value={selectedWorkingDirectoryId}
                   onValueChange={(value) => setSelectedWorkingDirectoryId(value || '')}
                 >
-                  <SelectTrigger className="w-full" aria-label="工作目录">
+                  <SelectTrigger
+                    className="w-full"
+                    aria-label="工作目录"
+                    disabled={controllerMissing}
+                  >
                     <SelectValue>
                       {selectedWorkingDirectoryId
                         ? enabledWorkingDirectories.find((ws) => ws.id === selectedWorkingDirectoryId)?.name || selectedWorkingDirectoryId
@@ -631,6 +876,11 @@ export default function InstantiateWorkflowDialog({
                     )}
                   </SelectPopup>
                 </Select>
+                {issueContext && effectiveControllerId && enabledWorkingDirectories.length === 0 && (
+                  <p className="text-xs text-muted-foreground" data-testid="instantiate-workdir-empty">
+                    当前控制器暂无可用的工作目录
+                  </p>
+                )}
               </div>
 
               {executionModeControl}
@@ -641,7 +891,7 @@ export default function InstantiateWorkflowDialog({
 
                   {!advancedOpen && (
                     <BatchAgentConfigToolbar
-                      controllerId={controllerId}
+                      controllerId={effectiveControllerId}
                       availableServerTypes={availableAcpTypes}
                       capabilitiesLoading={capabilitiesLoading}
                       targetCount={summary.byType.AI}
@@ -667,7 +917,7 @@ export default function InstantiateWorkflowDialog({
                           onNodesChange={setDraftNodes}
                           showAgentConfig
                           availableServerTypes={availableAcpTypes}
-                          controllerId={controllerId}
+                          controllerId={effectiveControllerId}
                           capabilitiesLoading={capabilitiesLoading}
                           resetKey={sourceKey}
                         />
@@ -677,12 +927,6 @@ export default function InstantiateWorkflowDialog({
 
                   {worktreeControl}
                 </>
-              )}
-
-              {!isConfigured && step === 1 && error && (
-                <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">
-                  {error}
-                </div>
               )}
             </>
           )}
@@ -703,7 +947,7 @@ export default function InstantiateWorkflowDialog({
                 onNodesChange={setDraftNodes}
                 showAgentConfig
                 availableServerTypes={availableAcpTypes}
-                controllerId={controllerId}
+                controllerId={effectiveControllerId}
                 capabilitiesLoading={capabilitiesLoading}
                 resetKey={sourceKey}
               />
@@ -718,18 +962,27 @@ export default function InstantiateWorkflowDialog({
                   {summary.blockedReason}
                 </div>
               )}
-
-              {error && (
-                <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">
-                  {error}
-                </div>
-              )}
             </>
           )}
 
-          {isConfigured && selectedWorkflow && error && (
-            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">
-              {error}
+          {error && (
+            <div
+              className="min-w-0 rounded-md bg-destructive/10 p-3 text-sm text-destructive-text"
+              role="alert"
+              data-testid="instantiate-error"
+            >
+              <div className="min-w-0 wrap-anywhere">{error}</div>
+              {errorManagementUrl && (
+                <a
+                  href={errorManagementUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center gap-1 text-xs text-info-text underline"
+                  data-testid="instantiate-error-management-link"
+                >
+                  前往更新 GitHub 授权
+                </a>
+              )}
             </div>
           )}
         </div>
@@ -749,7 +1002,7 @@ export default function InstantiateWorkflowDialog({
               onClick={() => {
                 void handleSubmit()
               }}
-              disabled={!selectedWorkflow || !draftReady || blockedBySummary || submitting}
+              disabled={!selectedWorkflow || !draftReady || blockedBySummary || submitting || controllerMissing}
             >
               {submitting ? '实例化中...' : '立即实例化'}
             </Button>
@@ -760,7 +1013,7 @@ export default function InstantiateWorkflowDialog({
               onClick={() => {
                 void handleSubmit()
               }}
-              disabled={blockedBySummary || submitting}
+              disabled={blockedBySummary || submitting || controllerMissing}
             >
               {submitting ? '实例化中...' : '确认实例化'}
             </Button>

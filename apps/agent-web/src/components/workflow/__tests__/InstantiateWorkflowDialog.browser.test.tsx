@@ -189,6 +189,66 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
   })
 })
 
+describe('InstantiateWorkflowDialog Issue 模式真实浏览器布局', () => {
+  const issueHomeValue = {
+    ...homeValue,
+    data: {
+      ...homeValue.data,
+      controllers: [
+        {
+          id: 'ctrl-1',
+          name: '本机在线',
+          type: 'local',
+          status: 'online',
+        },
+        {
+          id: 'ctrl-offline',
+          name: '离线主机',
+          type: 'local',
+          status: 'offline',
+        },
+      ],
+    },
+  }
+
+  it('375px 长 Issue 标题与来源 Issue 说明无横向溢出，控制器/目录/名称默认值正确', async () => {
+    await setViewport({ width: 375, height: 800 })
+    const view = await renderWithProviders(
+      <HomeOverviewContext.Provider value={issueHomeValue as never}>
+        <InstantiateWorkflowDialog
+          open
+          onOpenChange={() => {}}
+          issueContext={{
+            repoFullName: 'owner/repo',
+            issueNumber: 42,
+            title: `超长无空格Issue标题${'x'.repeat(180)}`,
+          }}
+          controllerId="ctrl-1"
+          workingDirectoryId="ws-1"
+        />
+      </HomeOverviewContext.Provider>,
+      { mocks },
+    )
+
+    await expect.element(view.getByTestId('instantiate-issue-context')).toBeVisible()
+    await expect.element(view.getByTestId('instantiate-issue-context')).toHaveTextContent('owner/repo#42')
+    await expect.element(view.getByRole('combobox', { name: '控制器' })).toHaveTextContent('本机在线')
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('研发工作区')
+    await expect.element(view.getByLabelText('实例名称')).toHaveValue(
+      `超长无空格Issue标题${'x'.repeat(180)}`.slice(0, 64),
+    )
+    expectNoHorizontalOverflow()
+
+    await view.getByRole('button', { name: /从模板实例化/ }).click()
+    await expect.element(view.getByRole('button', { name: /实现模板/ })).toBeVisible()
+    await view.getByRole('button', { name: /实现模板/ }).click()
+    await expect.element(view.getByLabelText('实例名称')).toHaveValue(
+      `超长无空格Issue标题${'x'.repeat(180)}`.slice(0, 64),
+    )
+    expectNoHorizontalOverflow()
+  })
+})
+
 describe('InstantiateWorkflowDialog 工作目录空态（T-WFB2c）', () => {
   it('无可用工作目录时摘要提示选择工作目录且窄视口无横向溢出', async () => {
     await setViewport({ width: 375, height: 800 })

@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label'
 
 interface HumanNodeActionsProps {
   instanceId: string
-  node: { id: string; name: string }
+  node: { id: string; name: string; prefilledInput?: string | null }
   /** 实例不可用（控制器离线/已删除）：禁用完成/打回 */
   disabled?: boolean
   /** 抽屉等场景下可自定义按钮文案与布局 */

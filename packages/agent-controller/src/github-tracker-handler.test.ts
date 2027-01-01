@@ -423,6 +423,111 @@ describe('GitHubTrackerHandler 只读 action 与参数白名单', () => {
   });
 });
 
+describe('GitHubTrackerHandler label_list 只读标签列表', () => {
+  it('固定 argv/无 shell/cwd/timeout/maxBuffer 与共享 fixture 一致，结果归一、去重、升序、描述有界', async () => {
+    const fixtureItems = fixture.results.label_list.data.items as Array<Record<string, unknown>>;
+    const rows = [
+      ...fixtureItems,
+      { name: 'BUG', color: 'ffffff', description: '重复' },
+      { name: '   ', color: '123456', description: '空名' },
+      { name: 'x'.repeat(51), color: '123456', description: '超长' },
+      { name: 'zeta', color: 'not-a-color', description: `${'长'.repeat(205)}😀` },
+    ];
+    const { handler, calls } = createHandler(() => ({
+      stdout: JSON.stringify(rows),
+      stderr: '',
+    }));
+    const result = await handler.handle(makePayload('label_list'));
+    expect(result.success).toBe(true);
+    const data = result.data as { items: Array<Record<string, unknown>>; truncated: boolean };
+    expect(Object.keys(data).sort()).toEqual(Object.keys(fixture.results.label_list.data).sort());
+    expect(data.truncated).toBe(false);
+    expect(data.items.map((item) => item.name)).toEqual(['bug', 'docs', 'enhancement', 'zeta']);
+    expect(data.items[0]).toEqual({
+      name: 'bug',
+      color: 'd73a4a',
+      description: 'Something is broken',
+    });
+    expect(data.items[1]).toEqual({ name: 'docs', color: null, description: null });
+    expect(data.items[2]).toEqual({
+      name: 'enhancement',
+      color: '00aaff',
+      description: 'New feature',
+    });
+    expect(data.items[3].color).toBeNull();
+    expect(Array.from(String(data.items[3].description)).length).toBeLessThanOrEqual(200);
+    expect(data.items[3].description).toContain('…（已截断）');
+
+    const ghCall = calls.find((call) => call.file === 'gh');
+    expect(ghCall?.args).toEqual(fixture.handlerExpectations.label_list.args);
+    expect(ghCall?.args).not.toContain('-c');
+    expect(ghCall?.options).toMatchObject({
+      cwd: '/home/fake/project',
+      timeout: GITHUB_TRACKER_TIMEOUT_MS,
+      maxBuffer: GITHUB_TRACKER_MAX_BUFFER,
+    });
+  });
+
+  it('501 输入切片 500 且 truncated=true；500 输入 truncated=false；非法 JSON/根对象 → GH_UNAVAILABLE', async () => {
+    const makeRows = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        name: `label-${String(index).padStart(3, '0')}`,
+        color: 'd73a4a',
+        description: null,
+      }));
+
+    const fiveHundred = createHandler(() => ({ stdout: JSON.stringify(makeRows(500)), stderr: '' }));
+    const result500 = await fiveHundred.handler.handle(makePayload('label_list'));
+    expect((result500.data as { items: unknown[]; truncated: boolean }).items).toHaveLength(500);
+    expect((result500.data as { truncated: boolean }).truncated).toBe(false);
+
+    const fiveOhOne = createHandler(() => ({ stdout: JSON.stringify(makeRows(501)), stderr: '' }));
+    const result501 = await fiveOhOne.handler.handle(makePayload('label_list'));
+    expect((result501.data as { items: unknown[]; truncated: boolean }).items).toHaveLength(500);
+    expect((result501.data as { truncated: boolean }).truncated).toBe(true);
+
+    const invalidJson = createHandler(() => ({ stdout: 'not-json', stderr: '' }));
+    expect(await invalidJson.handler.handle(makePayload('label_list'))).toMatchObject({
+      success: false,
+      code: 'GH_UNAVAILABLE',
+    });
+
+    const objectRoot = createHandler(() => ({ stdout: JSON.stringify({ items: [] }), stderr: '' }));
+    expect(await objectRoot.handler.handle(makePayload('label_list'))).toMatchObject({
+      success: false,
+      code: 'GH_UNAVAILABLE',
+    });
+  });
+
+  it('仓库 origin 不一致 → INVALID_PAYLOAD 且不执行 label 命令；gh 错误分类安全文案', async () => {
+    const mismatch = createHandler(() => ({ stdout: '[]', stderr: '' }), {
+      origin: 'https://github.com/owner/other.git',
+    });
+    expect(await mismatch.handler.handle(makePayload('label_list'))).toMatchObject({
+      success: false,
+      code: 'INVALID_PAYLOAD',
+    });
+    expect(mismatch.calls.filter((call) => call.file === 'gh')).toHaveLength(0);
+
+    const rateLimited = createHandler(() => {
+      throw Object.assign(new Error('failed'), {
+        stderr: 'HTTP 429 Too Many Requests\nRetry-After: 30 token=SECRET',
+      });
+    });
+    const rate = await rateLimited.handler.handle(makePayload('label_list'));
+    expect(rate).toMatchObject({ success: false, code: 'GH_RATE_LIMITED', retryAfterSeconds: 30 });
+    expect(JSON.stringify(rate)).not.toMatch(/SECRET|token/i);
+
+    const notFound = createHandler(() => {
+      throw Object.assign(new Error('failed'), { stderr: 'HTTP 404 Not Found' });
+    });
+    expect(await notFound.handler.handle(makePayload('label_list'))).toMatchObject({
+      success: false,
+      code: 'GH_NOT_FOUND',
+    });
+  });
+});
+
 describe('GitHubTrackerHandler 错误分类（不透传原始输出/token）', () => {
   it('ENOENT/超时 → GH_UNAVAILABLE；403 scope → GH_SCOPE_INSUFFICIENT；429 → GH_RATE_LIMITED；404 → GH_NOT_FOUND，错误文案安全', async () => {
     const cases: Array<{ error: Record<string, unknown>; code: string; retry?: number }> = [
