@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import {
   ExternalLink,
@@ -13,6 +13,7 @@ import GitHubIssueDetail from './GitHubIssueDetail'
 import GitHubLabelSelector from './GitHubLabelSelector'
 import GitHubPullRequestDetail from './GitHubPullRequestDetail'
 import PrFeedbackSelector from './PrFeedbackSelector'
+import { useIsMobile } from '@/hooks/useIsMobile'
 import {
   DISPATCH_PR_FEEDBACK_TO_SESSION,
   PR_FEEDBACK_TARGET_SESSIONS,
@@ -244,6 +245,10 @@ export default function GitHubTrackerPanel({
   const lastListFailureKindRef = useRef<'refresh' | 'loadMore' | null>(null)
   const [dismissedListErrorSig, setDismissedListErrorSig] = useState<string | null>(null)
   const [dismissedDetailErrorSig, setDismissedDetailErrorSig] = useState<string | null>(null)
+  const isMobile = useIsMobile()
+  const listPaneRef = useRef<HTMLDivElement | null>(null)
+  const detailPaneRef = useRef<HTMLDivElement | null>(null)
+  const savedListScrollTopRef = useRef<number | null>(null)
 
   const ctxVars = useMemo(() => contextVariables(source, context), [source, context])
   const labelScopeKey = useMemo(
@@ -252,6 +257,31 @@ export default function GitHubTrackerPanel({
   )
   const labelsKey = labels.join(',')
   const currentListKey = `${repo}|${tab}|${state}|${labelsKey}`
+
+  // 列表上下文变化（仓库/页签/状态/标签）：丢弃移动端列表位置记录并回到顶部
+  useLayoutEffect(() => {
+    savedListScrollTopRef.current = null
+    if (listPaneRef.current) listPaneRef.current.scrollTop = 0
+  }, [currentListKey])
+
+  // 详情切换（条目/仓库/页签）：滚动位置复位到顶部；详情刷新/数据更新不触发
+  useLayoutEffect(() => {
+    if (detailPaneRef.current) detailPaneRef.current.scrollTop = 0
+  }, [repo, tab, selectedNumber])
+
+  // 移动端返回列表重新可见后恢复进入前列表位置；桌面/跨断点清空记录防止误用
+  useLayoutEffect(() => {
+    if (!isMobile) {
+      savedListScrollTopRef.current = null
+      return
+    }
+    if (selectedNumber != null) return
+    const saved = savedListScrollTopRef.current
+    if (saved == null) return
+    savedListScrollTopRef.current = null
+    const pane = listPaneRef.current
+    if (pane) pane.scrollTop = saved
+  }, [isMobile, selectedNumber])
 
   // 切换仓库/来源/工作目录上下文时关闭标签选择器（下次打开按新作用域重建查询与快照）
   useEffect(() => {
@@ -746,6 +776,7 @@ export default function GitHubTrackerPanel({
 
   const handleTabChange = (next: 'issues' | 'pulls') => {
     if (next === tab) return
+    savedListScrollTopRef.current = null
     setLabelSelectorOpen(false)
     setLabelError(null)
     setPage(1)
@@ -765,6 +796,7 @@ export default function GitHubTrackerPanel({
 
   const handleStateChange = (next: RepoListState) => {
     if (next === state) return
+    savedListScrollTopRef.current = null
     setPage(1)
     setItems([])
     setHasMore(false)
@@ -781,6 +813,7 @@ export default function GitHubTrackerPanel({
   }
 
   const resetListAfterFilterChange = () => {
+    savedListScrollTopRef.current = null
     setPage(1)
     setItems([])
     setHasMore(false)
@@ -934,10 +967,21 @@ export default function GitHubTrackerPanel({
     workspaceReadOnly: workspaceReadOnly || readOnly,
   })
 
+  const handleSelectItem = (number: number) => {
+    if (!isMobile) {
+      savedListScrollTopRef.current = null
+    } else if (selectedNumber == null) {
+      savedListScrollTopRef.current = listPaneRef.current?.scrollTop ?? null
+    }
+    setSelectedNumber(number)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
+  }
+
   const renderDetail = () => {
     if (selectedNumber == null) {
       return (
-        <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="github-detail-placeholder">
+        <div className="flex min-h-full flex-col items-center justify-center gap-2 p-6 text-center" data-testid="github-detail-placeholder">
           <ListChecks className="size-8 text-muted-foreground/50" aria-hidden />
           <p className="text-sm font-medium text-foreground">选择左侧条目查看详情</p>
           <p className="text-xs text-muted-foreground">Issue 与 Pull Request 的正文、评论、CI Checks 与 Review Threads 将在这里展示。</p>
@@ -1050,7 +1094,7 @@ export default function GitHubTrackerPanel({
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="github-tracker-panel">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-testid="github-tracker-panel">
       <div className="shrink-0 space-y-2 border-b border-border bg-card/40 p-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <SegmentedControl
@@ -1195,9 +1239,10 @@ export default function GitHubTrackerPanel({
         )}
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
         {/* 列表栏：移动端选中详情后隐藏，桌面端常驻 */}
         <div
+          ref={listPaneRef}
           className={`min-h-0 min-w-0 overflow-y-auto border-b border-border md:border-b-0 md:border-r ${
             selectedNumber != null ? 'hidden md:block' : ''
           }`}
@@ -1257,11 +1302,7 @@ export default function GitHubTrackerPanel({
                       className={`flex min-w-0 w-full flex-col gap-1 px-3 py-2 text-left transition-colors ${
                         selected ? 'bg-muted/70' : 'hover:bg-muted/40'
                       }`}
-                      onClick={() => {
-                        setSelectedNumber(item.number)
-                        setDetailRefreshError(null)
-                        setDetailRefreshManagementUrl(null)
-                      }}
+                      onClick={() => handleSelectItem(item.number)}
                       aria-current={selected ? 'true' : undefined}
                       data-testid={`github-list-item-${item.number}`}
                     >
@@ -1359,11 +1400,15 @@ export default function GitHubTrackerPanel({
 
         {/* 详情栏：移动端选中详情时全宽显示，桌面端常驻 */}
         <div
+          ref={detailPaneRef}
           className={`min-h-0 min-w-0 overflow-y-auto ${selectedNumber != null ? 'block' : 'hidden md:block'}`}
           data-testid="github-detail-pane"
         >
           {selectedNumber != null && (
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2 md:hidden">
+            <div
+              className="sticky top-0 z-20 flex shrink-0 items-center gap-2 border-b border-border bg-card px-3 py-2 md:hidden"
+              data-testid="github-mobile-detail-bar"
+            >
               <Button
                 type="button"
                 variant="ghost"
