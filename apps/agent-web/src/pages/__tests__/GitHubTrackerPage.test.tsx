@@ -10,6 +10,7 @@ const mockUseQuery = vi.fn()
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 const panelProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
 const dialogProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
+const workflowDialogProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
 
 vi.mock('sonner', () => ({ toast: mockToast }))
 vi.mock('@apollo/client/react', () => ({
@@ -26,6 +27,7 @@ vi.mock('@/components/github/GitHubTrackerPanel', () => ({
     const onStateChange = props.onStateChange as (state: string) => void
     const onLabelsChange = props.onLabelsChange as (labels: string[]) => void
     const onCreateSession = props.onCreateSession as (detail: RepoIssueDetailData) => void
+    const onCreateWorkflow = props.onCreateWorkflow as (detail: RepoIssueDetailData) => void
     return (
       <div data-testid="mock-panel">
         <span data-testid="mock-panel-repo">{String(props.repo)}</span>
@@ -65,6 +67,59 @@ vi.mock('@/components/github/GitHubTrackerPanel', () => ({
           }
         >
           mock-create-session
+        </button>
+        <span data-testid="mock-panel-creating-workflow">
+          {String(props.creatingWorkflowIssueNumber ?? '')}
+        </span>
+        <button
+          type="button"
+          onClick={() =>
+            onCreateWorkflow({
+              repoFullName: 'owner/repo',
+              source: 'GITHUB_APP',
+              fetchedAt: '2026-12-24T03:00:00.000Z',
+              body: 'body',
+              commentsTruncated: false,
+              issue: {
+                id: 'issue-42',
+                repoFullName: 'owner/repo',
+                number: 42,
+                title: 'Issue 42',
+                state: 'OPEN',
+                authorLogin: 'alice',
+                authorAvatarUrl: null,
+                labels: [],
+                commentCount: 0,
+                createdAt: '2026-12-23T01:00:00.000Z',
+                updatedAt: '2026-12-24T01:00:00.000Z',
+                url: 'https://github.com/owner/repo/issues/42',
+              },
+              comments: [],
+            })
+          }
+        >
+          mock-create-workflow
+        </button>
+      </div>
+    )
+  },
+}))
+
+vi.mock('@/components/workflow/InstantiateWorkflowDialog', () => ({
+  default: (props: Record<string, unknown>) => {
+    workflowDialogProps.current = props
+    if (!props.open) return null
+    return (
+      <div data-testid="mock-instantiate-workflow-dialog">
+        <span data-testid="mock-workflow-dialog-issue">{JSON.stringify(props.issueContext)}</span>
+        <button
+          type="button"
+          onClick={() => (props.onCreated as (instance: { id: string }) => void)({ id: 'wf-new' })}
+        >
+          mock-workflow-created-success
+        </button>
+        <button type="button" onClick={() => (props.onOpenChange as (open: boolean) => void)(false)}>
+          mock-workflow-dialog-close
         </button>
       </div>
     )
@@ -124,6 +179,7 @@ function renderPage(initialEntry: string) {
         <Route path="/github" element={<GitHubTrackerPage />} />
         <Route path="/settings" element={<div data-testid="settings-page" />} />
         <Route path="/sessions/:id" element={<div data-testid="session-page" />} />
+        <Route path="/workflows/:id" element={<div data-testid="workflow-instance-page" />} />
       </Routes>
     </MemoryRouter>,
   )
@@ -208,6 +264,7 @@ describe('GitHubTrackerPage', () => {
     vi.clearAllMocks()
     panelProps.current = null
     dialogProps.current = null
+    workflowDialogProps.current = null
     setupQueries()
   })
 
@@ -349,6 +406,40 @@ describe('GitHubTrackerPage', () => {
     expect(await screen.findByTestId('session-page')).toBeInTheDocument()
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/sessions/sess-new')
     expect(mockToast.success).toHaveBeenCalledWith('已创建会话并加入 Issue 上下文')
+  })
+
+  it('Issue 详情创建工作流：打开弹窗带入 Issue 上下文/页面控制器目录/兜底授权地址，成功后提示并跳转详情页', async () => {
+    renderPage('/github?controllerId=ctrl-1&workingDirectoryId=wd-1&repo=owner/repo')
+    await screen.findByTestId('mock-panel')
+    fireEvent.click(screen.getByText('mock-create-workflow'))
+    expect(await screen.findByTestId('mock-instantiate-workflow-dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-workflow-dialog-issue')).toHaveTextContent(
+      JSON.stringify({ repoFullName: 'owner/repo', issueNumber: 42, title: 'Issue 42' }),
+    )
+    expect(workflowDialogProps.current?.controllerId).toBe('ctrl-1')
+    expect(workflowDialogProps.current?.workingDirectoryId).toBe('wd-1')
+    expect(workflowDialogProps.current?.fallbackManagementUrl).toBe(
+      'https://github.com/settings/installations/123',
+    )
+    expect(screen.getByTestId('mock-panel-creating-workflow')).toHaveTextContent('42')
+
+    fireEvent.click(screen.getByText('mock-workflow-created-success'))
+    expect(await screen.findByTestId('workflow-instance-page')).toBeInTheDocument()
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/workflows/wf-new')
+    expect(mockToast.success).toHaveBeenCalledWith('工作流实例已创建')
+    expect(screen.queryByTestId('mock-instantiate-workflow-dialog')).not.toBeInTheDocument()
+  })
+
+  it('关闭创建工作流弹窗清空状态，不创建实例', async () => {
+    renderPage('/github?controllerId=ctrl-1&workingDirectoryId=wd-1&repo=owner/repo')
+    await screen.findByTestId('mock-panel')
+    fireEvent.click(screen.getByText('mock-create-workflow'))
+    expect(await screen.findByTestId('mock-instantiate-workflow-dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('mock-workflow-dialog-close'))
+    await waitFor(() =>
+      expect(screen.queryByTestId('mock-instantiate-workflow-dialog')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByTestId('mock-panel-creating-workflow')).toHaveTextContent('')
   })
 
   it('会话创建成功但上下文入队失败：保留会话并跳转，同时警告提示', async () => {

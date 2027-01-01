@@ -18,6 +18,11 @@ export interface GitHubIssueDetailProps {
   createDisabledReason?: string | null
   creating?: boolean
   onCreateSession?: (detail: RepoIssueDetailData) => void
+  /** 创建工作流中（与创建会话忙碌态互不阻塞） */
+  creatingWorkflow?: boolean
+  onCreateWorkflow?: (detail: RepoIssueDetailData) => void
+  /** 创建工作流禁用原因（如无写权限/只读工作区，文案区分创建会话） */
+  createWorkflowDisabledReason?: string | null
   onRefresh?: () => void
   refreshing?: boolean
   refreshError?: string | null
@@ -63,6 +68,9 @@ export default function GitHubIssueDetail({
   createDisabledReason,
   creating = false,
   onCreateSession,
+  creatingWorkflow = false,
+  onCreateWorkflow,
+  createWorkflowDisabledReason,
   onRefresh,
   refreshing = false,
   refreshError,
@@ -77,6 +85,11 @@ export default function GitHubIssueDetail({
     ? createDisabledReason || '当前工作区只读，无法创建会话'
     : createDisabledReason || null
   const createDisabled = readOnly || creating || Boolean(disabledReason) || !onCreateSession
+  const workflowDisabledReason = readOnly
+    ? createWorkflowDisabledReason || '当前工作区只读，无法创建工作流'
+    : createWorkflowDisabledReason || null
+  const createWorkflowDisabled =
+    readOnly || creatingWorkflow || Boolean(workflowDisabledReason) || !onCreateWorkflow
 
   return (
     <div className="flex min-w-0 flex-col gap-4 p-4" data-testid="github-issue-detail">
@@ -93,7 +106,10 @@ export default function GitHubIssueDetail({
               该 Issue 当前为已关闭状态
             </span>
           )}
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div
+            className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5"
+            data-testid="github-issue-actions"
+          >
             {onRefresh && (
               <Button
                 type="button"
@@ -120,6 +136,22 @@ export default function GitHubIssueDetail({
             </a>
             <Button
               type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onCreateWorkflow?.(detail)}
+              disabled={createWorkflowDisabled}
+              title={workflowDisabledReason ?? '基于当前 Issue 创建工作流'}
+              data-testid="github-issue-create-workflow"
+            >
+              {creatingWorkflow ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Plus className="size-3.5" aria-hidden />
+              )}
+              {creatingWorkflow ? '创建中…' : '创建工作流'}
+            </Button>
+            <Button
+              type="button"
               size="sm"
               onClick={() => onCreateSession?.(detail)}
               disabled={createDisabled}
@@ -137,6 +169,14 @@ export default function GitHubIssueDetail({
         {disabledReason && (
           <p className="text-xs text-muted-foreground" data-testid="github-issue-create-disabled-reason">
             {disabledReason}
+          </p>
+        )}
+        {workflowDisabledReason && workflowDisabledReason !== disabledReason && (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="github-issue-create-workflow-disabled-reason"
+          >
+            {workflowDisabledReason}
           </p>
         )}
         {refreshError && (

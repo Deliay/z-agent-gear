@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import GitHubTrackerPanel from '@/components/github/GitHubTrackerPanel'
 import IssueSessionDialog from '@/components/github/IssueSessionDialog'
+import InstantiateWorkflowDialog from '@/components/workflow/InstantiateWorkflowDialog'
 import { GET_GITHUB_ACCOUNTS } from '@/graphql/queries'
 import { WORKING_DIRECTORY_GITHUB_REPO } from '@/graphql/github-tracker'
 import type { GetGithubAccountsQuery } from '@/graphql/types'
@@ -152,6 +153,7 @@ export default function GitHubTrackerPage() {
     Boolean(explicitRepoParam) && !selectedRepoOption && matchesUnavailableContextRepo
 
   const [createDetail, setCreateDetail] = useState<RepoIssueDetailData | null>(null)
+  const [createWorkflowDetail, setCreateWorkflowDetail] = useState<RepoIssueDetailData | null>(null)
 
   const updateParams = (patch: Partial<{
     repo: string | null
@@ -409,6 +411,8 @@ export default function GitHubTrackerPage() {
             managementUrlFallback={selectedRepoOption.managementUrl ?? managementUrlFallback}
             creatingIssueNumber={createDetail?.issue.number ?? null}
             onCreateSession={(detail) => setCreateDetail(detail)}
+            creatingWorkflowIssueNumber={createWorkflowDetail?.issue.number ?? null}
+            onCreateWorkflow={(detail) => setCreateWorkflowDetail(detail)}
           />
         )}
       </div>
@@ -430,6 +434,28 @@ export default function GitHubTrackerPage() {
             }
             setCreateDetail(null)
             navigate(`/sessions/${sessionId}`)
+          }}
+        />
+      )}
+
+      {createWorkflowDetail && (
+        <InstantiateWorkflowDialog
+          open={createWorkflowDetail != null}
+          onOpenChange={(open) => {
+            if (!open) setCreateWorkflowDetail(null)
+          }}
+          issueContext={{
+            repoFullName: createWorkflowDetail.repoFullName,
+            issueNumber: createWorkflowDetail.issue.number,
+            title: createWorkflowDetail.issue.title,
+          }}
+          controllerId={parsed.controllerId}
+          workingDirectoryId={parsed.workingDirectoryId}
+          fallbackManagementUrl={managementUrlFallback}
+          onCreated={({ id }) => {
+            toast.success('工作流实例已创建')
+            setCreateWorkflowDetail(null)
+            navigate(`/workflows/${id}`)
           }}
         />
       )}

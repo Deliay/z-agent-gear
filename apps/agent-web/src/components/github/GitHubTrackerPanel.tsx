@@ -79,6 +79,8 @@ export interface GitHubTrackerPanelProps {
   managementUrlFallback?: string | null
   creatingIssueNumber?: number | null
   onCreateSession?: (detail: RepoIssueDetailData) => void
+  creatingWorkflowIssueNumber?: number | null
+  onCreateWorkflow?: (detail: RepoIssueDetailData) => void
 }
 
 type IssueListItem = RepoIssueSummaryData
@@ -186,6 +188,8 @@ export default function GitHubTrackerPanel({
   managementUrlFallback = null,
   creatingIssueNumber = null,
   onCreateSession,
+  creatingWorkflowIssueNumber = null,
+  onCreateWorkflow,
 }: GitHubTrackerPanelProps) {
   const [page, setPage] = useState(1)
   const [items, setItems] = useState<Array<IssueListItem | PullRequestListItem>>([])
@@ -823,6 +827,11 @@ export default function GitHubTrackerPanel({
     : readOnly
       ? '当前工作区只读，无法创建会话'
       : null
+  const creatingWorkflowDisallowedReason = workspaceReadOnly
+    ? '当前工作区只读，无法创建工作流'
+    : readOnly
+      ? '当前工作区只读，无法创建工作流'
+      : null
   // PR 反馈链路使用独立只读文案（工作区只读应提示无法回传反馈而非无法创建会话）
   const feedbackReadOnlyReason = resolvePrFeedbackReadOnlyReason({
     workspaceReadOnly: workspaceReadOnly || readOnly,
@@ -884,6 +893,9 @@ export default function GitHubTrackerPanel({
           createDisabledReason={creatingDisallowedReason}
           creating={creatingIssueNumber === issueDetail.issue.number}
           onCreateSession={onCreateSession}
+          creatingWorkflow={creatingWorkflowIssueNumber === issueDetail.issue.number}
+          onCreateWorkflow={onCreateWorkflow}
+          createWorkflowDisabledReason={creatingWorkflowDisallowedReason}
           onRefresh={() => void refreshIssueDetail()}
           refreshing={detailRefreshing}
           refreshError={inlineDetailRefreshError}
