@@ -1714,6 +1714,16 @@ export type RepoIssuesQueryVariables = Exact<{
 
 export type RepoIssuesQuery = { repoIssues: { page: number, perPage: number, hasMore: boolean, source: GitHubTrackerSource, fetchedAt: string, items: Array<{ id: string, repoFullName: string, number: number, title: string, state: RepoIssueState, authorLogin: string | null, authorAvatarUrl: string | null, commentCount: number, createdAt: string, updatedAt: string, url: string, labels: Array<{ name: string, color: string | null, description: string | null }> }> } };
 
+export type RepoLabelsQueryVariables = Exact<{
+  repoFullName: string;
+  refresh?: boolean | null | undefined;
+  controllerId?: string | number | null | undefined;
+  workingDirectoryId?: string | number | null | undefined;
+}>;
+
+
+export type RepoLabelsQuery = { repoLabels: { source: GitHubTrackerSource, fetchedAt: string, truncated: boolean, items: Array<{ name: string, color: string | null, description: string | null }> } };
+
 export type RepoIssueDetailQueryVariables = Exact<{
   repoFullName: string;
   number: number;

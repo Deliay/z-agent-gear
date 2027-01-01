@@ -287,6 +287,18 @@ describe('GitHubTrackerPage', () => {
     expect(screen.getByTestId('github-working-directory-context')).toHaveTextContent('已带入当前工作目录上下文')
   })
 
+  it('深链 labels 大小写不敏感去重保留首次、Unicode 长度过滤并兼容逗号格式', async () => {
+    const emoji50 = '😀'.repeat(50)
+    const emoji51 = '😀'.repeat(51)
+    renderPage(
+      `/github?repo=owner/repo&labels=BUG,bug,p1,${encodeURIComponent(emoji50)},${encodeURIComponent(emoji51)}`,
+    )
+    expect(await screen.findByTestId('mock-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-panel-labels')).toHaveTextContent(
+      JSON.stringify(['BUG', 'p1', emoji50]),
+    )
+  })
+
   it('从工作目录入口自动定位上下文仓库（GH_CLI 本地只读来源）并保留上下文参数', async () => {
     setupQueries({
       accounts: [],

@@ -17,6 +17,16 @@ export const VIEWPORT_SCALE_EPSILON = 0.05;
 
 const VIEWPORT_HEIGHT_VAR = '--app-viewport-height';
 const VIEWPORT_OFFSET_TOP_VAR = '--app-viewport-offset-top';
+export const APP_VIEWPORT_FRAME_CHANGE_EVENT = 'app-viewport-frame-change';
+
+function dispatchViewportFrameChange(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(new Event(APP_VIEWPORT_FRAME_CHANGE_EVENT));
+  } catch {
+    // 事件派发异常静默降级
+  }
+}
 
 export function resolveViewportOverride({
   visualHeight,
@@ -54,12 +64,16 @@ export function applyViewportOverride(override: ViewportOverride): void {
     const style = document.documentElement.style;
     const heightValue = `${override.height}px`;
     const offsetTopValue = `${Number.isFinite(override.offsetTop) && override.offsetTop > 0 ? override.offsetTop : 0}px`;
+    let changed = false;
     if (style.getPropertyValue(VIEWPORT_HEIGHT_VAR) !== heightValue) {
       style.setProperty(VIEWPORT_HEIGHT_VAR, heightValue);
+      changed = true;
     }
     if (style.getPropertyValue(VIEWPORT_OFFSET_TOP_VAR) !== offsetTopValue) {
       style.setProperty(VIEWPORT_OFFSET_TOP_VAR, offsetTopValue);
+      changed = true;
     }
+    if (changed) dispatchViewportFrameChange();
   } catch {
     // 视口同步异常静默降级，不得阻断应用渲染
   }
@@ -69,12 +83,16 @@ export function clearViewportOverride(): void {
   if (typeof document === 'undefined') return;
   try {
     const style = document.documentElement.style;
+    let changed = false;
     if (style.getPropertyValue(VIEWPORT_HEIGHT_VAR)) {
       style.removeProperty(VIEWPORT_HEIGHT_VAR);
+      changed = true;
     }
     if (style.getPropertyValue(VIEWPORT_OFFSET_TOP_VAR)) {
       style.removeProperty(VIEWPORT_OFFSET_TOP_VAR);
+      changed = true;
     }
+    if (changed) dispatchViewportFrameChange();
   } catch {
     // 视口同步异常静默降级
   }

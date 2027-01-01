@@ -78,11 +78,13 @@ export function setAppViewportOverride({ heightPx, offsetTopPx }: AppViewportOve
   const style = document.documentElement.style;
   if (heightPx !== undefined) style.setProperty('--app-viewport-height', `${heightPx}px`);
   if (offsetTopPx !== undefined) style.setProperty('--app-viewport-offset-top', `${offsetTopPx}px`);
+  window.dispatchEvent(new Event('app-viewport-frame-change'));
 }
 
 export function clearAppViewportOverride(): void {
   document.documentElement.style.removeProperty('--app-viewport-height');
   document.documentElement.style.removeProperty('--app-viewport-offset-top');
+  window.dispatchEvent(new Event('app-viewport-frame-change'));
 }
 
 function parsePx(value: string): number | null {
