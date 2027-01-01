@@ -164,6 +164,25 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
     const createButton = screen.getByTestId('github-issue-create-session')
     await expect.element(createButton).toBeVisible()
     expect(createButton.element().textContent).toContain('创建会话处理此 Issue')
+    const createWorkflowButton = screen.getByTestId('github-issue-create-workflow')
+    await expect.element(createWorkflowButton).toBeVisible()
+    expect(createWorkflowButton.element().textContent).toContain('创建工作流')
+    expectNoHorizontalOverflow(document.documentElement)
+  })
+
+  it('移动端点击「创建工作流」打开 Issue 模式弹窗且窄视口无横向溢出', async () => {
+    await setViewport({ width: 375, height: 820 })
+    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+      initialEntries: ['/github?repo=owner/repo'],
+    })
+    await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
+    await screen.getByTestId('github-list-item-42').click()
+    await expect.element(screen.getByTestId('github-issue-detail')).toBeVisible()
+    await screen.getByTestId('github-issue-create-workflow').click()
+    await expect.element(screen.getByTestId('instantiate-issue-context')).toBeVisible()
+    await expect
+      .element(screen.getByTestId('instantiate-issue-context'))
+      .toHaveTextContent('owner/repo#42')
     expectNoHorizontalOverflow(document.documentElement)
   })
 })

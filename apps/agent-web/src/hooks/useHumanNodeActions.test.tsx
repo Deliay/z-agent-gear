@@ -133,4 +133,113 @@ describe('useHumanNodeActions', () => {
     expect(result.current.input).toBe('')
     expect(localStorage.getItem(DRAFT_KEY)).toBeNull()
   })
+
+  it('无草稿时首次水合 prefilledInput 并写入持久化 seen 标记', async () => {
+    const { result } = renderHook(() =>
+      useHumanNodeActions({
+        instanceId: INSTANCE_ID,
+        node: { ...NODE, prefilledInput: '来源：GitHub Issue owner/repo#42' },
+      }),
+    )
+    await waitFor(() =>
+      expect(result.current.input).toBe('来源：GitHub Issue owner/repo#42'),
+    )
+    expect(localStorage.getItem(DRAFT_KEY)).toBe('来源：GitHub Issue owner/repo#42')
+    expect(localStorage.getItem(`workflow-node-prefill-seen:${INSTANCE_ID}:${NODE.id}`)).toBe('1')
+  })
+
+  it('已有本地草稿时草稿优先，不覆盖且只写 seen 标记', async () => {
+    localStorage.setItem(DRAFT_KEY, '本地已编辑内容')
+    const { result } = renderHook(() =>
+      useHumanNodeActions({
+        instanceId: INSTANCE_ID,
+        node: { ...NODE, prefilledInput: 'Issue 预填' },
+      }),
+    )
+    await waitFor(() =>
+      expect(localStorage.getItem(`workflow-node-prefill-seen:${INSTANCE_ID}:${NODE.id}`)).toBe('1'),
+    )
+    expect(result.current.input).toBe('本地已编辑内容')
+    expect(localStorage.getItem(DRAFT_KEY)).toBe('本地已编辑内容')
+  })
+
+  it('轮询/重取返回新对象不覆盖用户编辑；主动清空后刷新/重挂不再回填', async () => {
+    const prefilledNode: { id: string; name: string; prefilledInput?: string | null } = {
+      ...NODE,
+      prefilledInput: 'Issue 预填',
+    }
+    const { result, rerender, unmount } = renderHook(
+      ({ node }) => useHumanNodeActions({ instanceId: INSTANCE_ID, node }),
+      { initialProps: { node: prefilledNode } },
+    )
+    await waitFor(() => expect(result.current.input).toBe('Issue 预填'))
+
+    act(() => result.current.setInput('用户编辑'))
+    rerender({ node: { ...NODE, prefilledInput: 'Issue 预填' } })
+    expect(result.current.input).toBe('用户编辑')
+
+    act(() => result.current.setInput(''))
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull()
+    expect(localStorage.getItem(`workflow-node-prefill-seen:${INSTANCE_ID}:${NODE.id}`)).toBe('1')
+    unmount()
+
+    const remounted = renderHook(() =>
+      useHumanNodeActions({ instanceId: INSTANCE_ID, node: prefilledNode }),
+    )
+    expect(remounted.result.current.input).toBe('')
+  })
+
+  it('完成/打回成功后一并清理草稿与 seen 标记', async () => {
+    const { result } = renderHook(() =>
+      useHumanNodeActions({
+        instanceId: INSTANCE_ID,
+        node: { ...NODE, prefilledInput: 'Issue 预填' },
+      }),
+    )
+    await waitFor(() => expect(result.current.input).toBe('Issue 预填'))
+    await act(async () => {
+      await result.current.handleComplete()
+    })
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull()
+    expect(localStorage.getItem(`workflow-node-prefill-seen:${INSTANCE_ID}:${NODE.id}`)).toBeNull()
+
+    const rejectHook = renderHook(() =>
+      useHumanNodeActions({
+        instanceId: INSTANCE_ID,
+        node: { ...NODE, id: 'n2', prefilledInput: 'Issue 预填 2' },
+      }),
+    )
+    await waitFor(() => expect(rejectHook.result.current.input).toBe('Issue 预填 2'))
+    act(() => rejectHook.result.current.setReason('需要补充'))
+    await act(async () => {
+      await rejectHook.result.current.handleReject()
+    })
+    expect(localStorage.getItem(`workflow-node-draft:${INSTANCE_ID}:n2`)).toBeNull()
+    expect(localStorage.getItem(`workflow-node-prefill-seen:${INSTANCE_ID}:n2`)).toBeNull()
+  })
+
+  it('prefilledInput 变为 null 时清理草稿与 seen 标记；不同节点互不影响', async () => {
+    const prefilledNode: { id: string; name: string; prefilledInput?: string | null } = {
+      ...NODE,
+      prefilledInput: 'Issue 预填',
+    }
+    const { result, rerender } = renderHook(
+      ({ node }) => useHumanNodeActions({ instanceId: INSTANCE_ID, node }),
+      { initialProps: { node: prefilledNode } },
+    )
+    await waitFor(() => expect(result.current.input).toBe('Issue 预填'))
+    rerender({ node: { ...NODE, prefilledInput: null } })
+    await waitFor(() => expect(result.current.input).toBe(''))
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull()
+    expect(localStorage.getItem(`workflow-node-prefill-seen:${INSTANCE_ID}:${NODE.id}`)).toBeNull()
+
+    const other = renderHook(() =>
+      useHumanNodeActions({
+        instanceId: INSTANCE_ID,
+        node: { id: 'n3', name: '实现', prefilledInput: '其他预填' },
+      }),
+    )
+    await waitFor(() => expect(other.result.current.input).toBe('其他预填'))
+    expect(result.current.input).toBe('')
+  })
 })

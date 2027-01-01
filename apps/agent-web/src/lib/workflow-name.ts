@@ -15,3 +15,19 @@ export function validateWorkflowName(raw: string): string | null {
   }
   return null
 }
+
+/**
+ * 由 Issue 标题派生工作流默认实例名称（与后端 Issue #947 命名规则同口径）：
+ * - trim 首尾空白；
+ * - 空白标题回退为 `${repoFullName}#${issueNumber}`；
+ * - 超过 64 字符取前 64 字符，不追加省略号。
+ */
+export function deriveIssueWorkflowName(
+  repoFullName: string,
+  issueNumber: number,
+  issueTitle: string,
+): string {
+  const trimmedTitle = issueTitle.trim()
+  const raw = trimmedTitle || `${repoFullName}#${issueNumber}`.trim()
+  return raw.length > WORKFLOW_NAME_MAX_LENGTH ? raw.slice(0, WORKFLOW_NAME_MAX_LENGTH) : raw
+}

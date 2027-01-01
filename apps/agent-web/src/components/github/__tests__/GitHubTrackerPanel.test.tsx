@@ -106,6 +106,8 @@ interface HarnessProps {
   initialTab?: 'issues' | 'pulls'
   readOnly?: boolean
   onCreateSession?: (detail: RepoIssueDetailData) => void
+  onCreateWorkflow?: (detail: RepoIssueDetailData) => void
+  creatingWorkflowIssueNumber?: number | null
   context?: { controllerId: string; workingDirectoryId: string } | null
   managementUrlFallback?: string | null
 }
@@ -114,6 +116,8 @@ function Harness({
   initialTab = 'issues',
   readOnly = false,
   onCreateSession = vi.fn(),
+  onCreateWorkflow = vi.fn(),
+  creatingWorkflowIssueNumber = null,
   context = { controllerId: 'ctrl-1', workingDirectoryId: 'wd-1' },
   managementUrlFallback = null,
 }: HarnessProps) {
@@ -134,6 +138,8 @@ function Harness({
       readOnly={readOnly}
       managementUrlFallback={managementUrlFallback}
       onCreateSession={onCreateSession}
+      creatingWorkflowIssueNumber={creatingWorkflowIssueNumber}
+      onCreateWorkflow={onCreateWorkflow}
     />
   )
 }
@@ -323,6 +329,28 @@ describe('GitHubTrackerPanel', () => {
     expect(await screen.findByTestId('github-issue-detail')).toHaveTextContent('Issue 正文')
     fireEvent.click(screen.getByTestId('github-issue-create-session'))
     expect(onCreateSession).toHaveBeenCalledWith(issueDetail(42))
+  })
+
+  it('透传 onCreateWorkflow 与 creatingWorkflowIssueNumber；只读时展示创建工作流禁用原因', async () => {
+    const onCreateWorkflow = vi.fn()
+    const { unmount } = render(
+      <Harness onCreateWorkflow={onCreateWorkflow} creatingWorkflowIssueNumber={42} />,
+    )
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-list-item-42'))
+    const workflowButton = await screen.findByTestId('github-issue-create-workflow')
+    expect(workflowButton).toBeDisabled()
+    expect(workflowButton).toHaveTextContent('创建中')
+    expect(screen.getByTestId('github-issue-create-session')).toBeEnabled()
+    unmount()
+
+    render(<Harness readOnly onCreateWorkflow={onCreateWorkflow} />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-list-item-42'))
+    expect(await screen.findByTestId('github-issue-create-workflow')).toBeDisabled()
+    expect(screen.getByTestId('github-issue-create-workflow-disabled-reason')).toHaveTextContent(
+      '当前工作区只读，无法创建工作流',
+    )
   })
 
   it('页签/状态筛选与多标签 AND 参数；筛选无结果展示「没有符合条件的条目」', async () => {

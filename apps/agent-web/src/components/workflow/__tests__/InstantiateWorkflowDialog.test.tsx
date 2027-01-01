@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   useQuery: vi.fn(),
   useMutation: vi.fn(),
   instantiate: vi.fn(),
+  createWorkflow: vi.fn(),
   home: vi.fn(),
   navigate: vi.fn(),
   refetchHome: vi.fn(),
@@ -30,6 +31,9 @@ vi.mock('sonner', () => ({
 vi.mock('@/stores/homeOverview', () => ({
   useHomeOverview: () => h.home(),
 }))
+
+import { HOME_OVERVIEW } from '@/graphql/home'
+import { CREATE_WORKFLOW_FROM_ISSUE } from '@/graphql/workflow'
 
 vi.mock('@/hooks/useAcpServerOptions', () => ({
   useAcpServerOptions: () => ({
@@ -869,5 +873,287 @@ describe('InstantiateWorkflowDialog 已配置工作流优先执行模式（T-WCI
     expect(screen.getByText('实例化前配置')).toBeInTheDocument()
     expect(screen.getByText(/执行模式：普通共享模式/)).toBeInTheDocument()
     expect(screen.queryByTestId('instantiate-isolation-resolution-hint')).not.toBeInTheDocument()
+  })
+})
+
+describe('InstantiateWorkflowDialog Issue 模式', () => {
+  const ISSUE_CONTEXT = { repoFullName: 'owner/repo', issueNumber: 42, title: '  修复登录问题  ' }
+  const ONLINE_LOCAL = { id: 'ctrl-1', name: '本机在线', type: 'local', status: 'online' }
+  const ONLINE_CLOUD_RUNNING = {
+    id: 'ctrl-cloud-run',
+    name: '运行中的云容器',
+    type: 'cloud',
+    status: 'online',
+    cloudHost: { status: 'RUNNING', deletedAt: null },
+  }
+  const ONLINE_CLOUD_STOPPED = {
+    id: 'ctrl-cloud-stop',
+    name: '停止的云容器',
+    type: 'cloud',
+    status: 'online',
+    cloudHost: { status: 'STOPPED', deletedAt: null },
+  }
+  const OFFLINE = { id: 'ctrl-offline', name: '离线主机', type: 'local', status: 'offline' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.createWorkflow.mockReset().mockResolvedValue({
+      data: { createWorkflowFromIssue: { id: 'inst-issue-1', name: '修复登录问题' } },
+    })
+    h.instantiate.mockReset()
+    h.useMutation.mockImplementation((doc: unknown) => [
+      doc === CREATE_WORKFLOW_FROM_ISSUE ? h.createWorkflow : h.instantiate,
+      { loading: false },
+    ])
+  })
+
+  it('默认名称取 Issue 标题派生，切换来源/选定定义/模板不覆盖，用户手改后以输入为准', async () => {
+    setup({ controllers: [ONLINE_LOCAL] })
+    renderDialog({ issueContext: ISSUE_CONTEXT, controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' })
+
+    expect(screen.getByTestId('instantiate-issue-context')).toHaveTextContent('owner/repo#42')
+    expect(screen.getByTestId('instantiate-issue-context')).toHaveTextContent('修复登录问题')
+    const nameInput = screen.getByLabelText('实例名称')
+    expect(nameInput).toHaveValue('修复登录问题')
+
+    await selectConfigured('工作流一')
+    expect(nameInput).toHaveValue('修复登录问题')
+
+    fireEvent.click(screen.getByRole('button', { name: /从模板实例化/ }))
+    expect(nameInput).toHaveValue('修复登录问题')
+    fireEvent.click(screen.getByRole('button', { name: /需求模板/ }))
+    expect(nameInput).toHaveValue('修复登录问题')
+
+    fireEvent.change(nameInput, { target: { value: '自定义名称' } })
+    fireEvent.click(screen.getByRole('button', { name: /从已配置的副本实例化/ }))
+    fireEvent.click(screen.getByRole('button', { name: '工作流二' }))
+    expect(nameInput).toHaveValue('自定义名称')
+  })
+
+  it('空白标题回退为 仓库名#Issue 序号；超长标题截断为前 64 字符', () => {
+    setup({ controllers: [ONLINE_LOCAL] })
+    const { unmount } = renderDialog({
+      issueContext: { ...ISSUE_CONTEXT, title: '   ' },
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+    expect(screen.getByLabelText('实例名称')).toHaveValue('owner/repo#42')
+    unmount()
+
+    renderDialog({
+      issueContext: { ...ISSUE_CONTEXT, title: 'a'.repeat(65) },
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+    expect(screen.getByLabelText('实例名称')).toHaveValue('a'.repeat(64))
+  })
+
+  it('用户清空或输入超长名称时校验失败并禁用提交，不回落派生名称', async () => {
+    setup({ controllers: [ONLINE_LOCAL] })
+    renderDialog({ issueContext: ISSUE_CONTEXT, controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' })
+    await selectConfigured('工作流一')
+
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: '   ' } })
+    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('实例名称不能为空')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: 'a'.repeat(65) } })
+    expect(screen.getByText('名称最多 64 个字符')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    expect(h.createWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('控制器仅展示在线且云容器运行中的选项；切换后刷新目录/来源并更新查询参数', async () => {
+    const controllers = [ONLINE_LOCAL, OFFLINE, ONLINE_CLOUD_STOPPED, ONLINE_CLOUD_RUNNING]
+    const dirs = [
+      ...WORKSPACES,
+      { id: 'ws-2', controllerId: 'ctrl-cloud-run', name: '云容器目录', path: '/cloud', isEnabled: true, isGitRepo: true, createdAt: '', updatedAt: '' },
+      { id: 'ws-disabled', controllerId: 'ctrl-cloud-run', name: '禁用目录', path: '/disabled', isEnabled: false, isGitRepo: true, createdAt: '', updatedAt: '' },
+    ]
+    const configured = [
+      ...CONFIGURED,
+      { ...CONFIGURED[0], id: 'cw-cloud', name: '云容器工作流', controllerId: 'ctrl-cloud-run' },
+    ]
+    setup({
+      controllers,
+      workingDirectories: dirs,
+      configuredWorkflows: configured,
+    })
+    renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+
+    const controllerSelect = screen.getByRole('combobox', { name: '控制器' })
+    expect(controllerSelect).toHaveTextContent('本机在线')
+    await selectConfigured('工作流一')
+    expect(screen.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('研发工作区')
+
+    fireEvent.click(controllerSelect)
+    expect(screen.queryByText('离线主机')).not.toBeInTheDocument()
+    expect(screen.queryByText('停止的云容器')).not.toBeInTheDocument()
+    const runningOption = await screen.findByText('运行中的云容器')
+    fireEvent.pointerDown(runningOption, { pointerType: 'mouse' })
+    fireEvent.click(runningOption)
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '控制器' })).toHaveTextContent('运行中的云容器'))
+    expect(screen.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('云容器目录')
+    expect(screen.getByRole('button', { name: '云容器工作流' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '工作流一' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+    expect(screen.getByLabelText('实例名称')).toHaveValue('修复登录问题')
+
+    const detectCall = h.useQuery.mock.calls.filter(([doc]) => queryName(doc) === 'DetectGitRepo').at(-1)
+    expect(detectCall?.[1]?.variables).toEqual({ controllerId: 'ctrl-cloud-run', workingDirectoryId: 'ws-2' })
+    const capCall = h.useQuery.mock.calls.filter(([doc]) => queryName(doc) === 'GetAcpCapabilities').at(-1)
+    expect(capCall?.[1]?.variables).toEqual({ controllerId: 'ctrl-cloud-run' })
+
+    await selectConfigured('云容器工作流')
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() => expect(h.createWorkflow).toHaveBeenCalledTimes(1))
+    expect(h.createWorkflow.mock.calls[0][0].variables.input).toMatchObject({
+      controllerId: 'ctrl-cloud-run',
+      workingDirectoryId: 'ws-2',
+      configuredWorkflowId: 'cw-cloud',
+    })
+  })
+
+  it('无可用控制器/工作目录时展示原因并禁用提交', async () => {
+    setup({ controllers: [], configuredWorkflows: [] })
+    const { unmount } = renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+    expect(screen.getByTestId('instantiate-controller-empty')).toHaveTextContent('暂无可用控制器')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+    unmount()
+
+    setup({ controllers: [ONLINE_LOCAL], workingDirectories: [] })
+    renderDialog({ issueContext: ISSUE_CONTEXT, controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' })
+    await selectConfigured('工作流一')
+    expect(screen.getByTestId('instantiate-workdir-empty')).toHaveTextContent('当前控制器暂无可用的工作目录')
+    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作目录')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+  })
+
+  it('提交调用 createWorkflowFromIssue 而非 instantiateWorkflow，携带 Issue 键/派生名称并刷新首页聚合', async () => {
+    setup({ controllers: [ONLINE_LOCAL] })
+    const onCreated = vi.fn()
+    renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+      onCreated,
+    })
+    await selectConfigured('工作流一')
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() => expect(h.createWorkflow).toHaveBeenCalledTimes(1))
+    expect(h.instantiate).not.toHaveBeenCalled()
+    const call = h.createWorkflow.mock.calls[0][0]
+    expect(call.variables.input).toMatchObject({
+      repoFullName: 'owner/repo',
+      issueNumber: 42,
+      source: 'CONFIGURED',
+      configuredWorkflowId: 'cw-1',
+      templateId: null,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+      name: '修复登录问题',
+    })
+    expect(call.variables.input.nodes).toHaveLength(3)
+    expect(call.refetchQueries).toEqual([{ query: HOME_OVERVIEW }])
+    expect(onCreated).toHaveBeenCalledWith({ id: 'inst-issue-1' })
+    expect(h.navigate).not.toHaveBeenCalled()
+  })
+
+  it('模板/空白来源 Issue 模式同样调用 createWorkflowFromIssue', async () => {
+    setup({ controllers: [ONLINE_LOCAL], configuredWorkflows: [] })
+    const { unmount } = renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+    fireEvent.click(screen.getByRole('button', { name: /从模板实例化/ }))
+    fireEvent.click(screen.getByRole('button', { name: /需求模板/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认实例化' }))
+    await waitFor(() => expect(h.createWorkflow).toHaveBeenCalledTimes(1))
+    expect(h.createWorkflow.mock.calls[0][0].variables.input).toMatchObject({
+      repoFullName: 'owner/repo',
+      issueNumber: 42,
+      source: 'TEMPLATE',
+      templateId: 'tpl-1',
+      name: '修复登录问题',
+    })
+    unmount()
+
+    h.createWorkflow.mockClear()
+    renderDialog({ issueContext: ISSUE_CONTEXT, controllerId: 'ctrl-1', workingDirectoryId: 'ws-1' })
+    fireEvent.click(screen.getByRole('button', { name: /从零搭建节点图/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 1' }))
+    fireEvent.change(screen.getByLabelText('节点 1 标识'), { target: { value: 'req' } })
+    fireEvent.change(screen.getByLabelText('节点 1 名称'), { target: { value: '需求' } })
+    fireEvent.change(screen.getByLabelText('节点 1 阶段'), { target: { value: '需求' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认实例化' }))
+    await waitFor(() => expect(h.createWorkflow).toHaveBeenCalledTimes(1))
+    expect(h.createWorkflow.mock.calls[0][0].variables.input).toMatchObject({
+      source: 'BLANK',
+      configuredWorkflowId: null,
+      templateId: null,
+      name: '修复登录问题',
+    })
+  })
+
+  it('失败时保留已填配置并安全映射错误/授权链接/限流提示', async () => {
+    setup({ controllers: [ONLINE_LOCAL] })
+    const fallbackManagementUrl = 'https://github.com/settings/installations/123'
+    renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+      fallbackManagementUrl,
+    })
+    await selectConfigured('工作流一')
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: '自定义名称' } })
+
+    h.createWorkflow.mockRejectedValueOnce({
+      graphQLErrors: [
+        { message: 'scope insufficient', extensions: { code: 'GITHUB_SCOPE_INSUFFICIENT' } },
+      ],
+    })
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    expect(await screen.findByTestId('instantiate-error')).toHaveTextContent('GitHub 授权权限不足')
+    expect(screen.getByTestId('instantiate-error-management-link')).toHaveAttribute(
+      'href',
+      fallbackManagementUrl,
+    )
+    expect(screen.getByLabelText('实例名称')).toHaveValue('自定义名称')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeEnabled()
+
+    h.createWorkflow.mockRejectedValueOnce({
+      graphQLErrors: [
+        { message: 'rate', extensions: { code: 'GITHUB_RATE_LIMITED', retryAfterSeconds: 17 } },
+      ],
+    })
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('instantiate-error')).toHaveTextContent('17'),
+    )
+    expect(screen.queryByTestId('instantiate-error-management-link')).not.toBeInTheDocument()
+
+    h.createWorkflow.mockRejectedValueOnce(
+      new Error('工作目录不存在、无权限或不属于该控制器'),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('instantiate-error')).toHaveTextContent(
+        '工作目录不存在、无权限或不属于该控制器',
+      ),
+    )
+    expect(h.navigate).not.toHaveBeenCalled()
   })
 })

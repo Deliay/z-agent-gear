@@ -3,9 +3,11 @@ import { print } from 'graphql'
 import {
   CONFIGURE_REPO_WORKFLOW,
   CONFIGURE_WORKFLOW,
+  CREATE_WORKFLOW_FROM_ISSUE,
   GET_CONFIGURED_WORKFLOWS,
   GET_WORKFLOW_INSTANCE,
   GET_WORKFLOW_TEMPLATES,
+  INSTANTIATE_WORKFLOW,
   SET_WORKFLOW_ADDITIONAL_PROMPT,
   REMOVE_WORKFLOW_ADDITIONAL_PROMPT,
   UPDATE_CONFIGURED_WORKFLOW,
@@ -91,6 +93,20 @@ describe('工作流 PR 联动 GraphQL 文档', () => {
       expect(print(doc)).toContain('queuedAt')
       expect(print(doc)).toContain('queuePosition')
     }
+  })
+
+  it('GET_WORKFLOW_INSTANCE 选择 prefilledInput；CREATE_WORKFLOW_FROM_ISSUE 使用 CreateWorkflowFromIssueInput', () => {
+    expect(print(GET_WORKFLOW_INSTANCE)).toContain('prefilledInput')
+    const createDoc = print(CREATE_WORKFLOW_FROM_ISSUE)
+    expect(createDoc).toContain('mutation CreateWorkflowFromIssue($input: CreateWorkflowFromIssueInput!)')
+    expect(createDoc).toContain('createWorkflowFromIssue(input: $input)')
+    expect(createDoc).toContain('id')
+    expect(createDoc).toContain('name')
+    expect(createDoc).toContain('workingDirectoryId')
+    expect(createDoc).toContain('currentNodeNames')
+    const instantiateDoc = print(INSTANTIATE_WORKFLOW)
+    expect(instantiateDoc).toContain('instantiateWorkflow(input: $input)')
+    expect(instantiateDoc).not.toContain('createWorkflowFromIssue')
   })
 
   it('控制器并发 query/mutation 选择最小字段集且不注入共享列表查询', () => {

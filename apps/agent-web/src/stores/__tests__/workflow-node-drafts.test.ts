@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { workflowNodeDraftKey, workflowNodeDrafts } from '../workflow-node-drafts'
+import {
+  workflowNodeDraftKey,
+  workflowNodeDrafts,
+  workflowNodePrefillSeenKey,
+} from '../workflow-node-drafts'
 
 describe('workflowNodeDrafts（T-GC-U15 共享草稿存储）', () => {
   beforeEach(() => {
@@ -57,5 +61,33 @@ describe('workflowNodeDrafts（T-GC-U15 共享草稿存储）', () => {
     expect(workflowNodeDrafts.getSnapshot('inst-1', 'n1')).toBe('')
     expect(localStorage.getItem('workflow-node-draft:inst-1:n1')).toBeNull()
     expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('预填已水合标记键格式为 workflow-node-prefill-seen:{instanceId}:{nodeId}，读写幂等且按节点隔离', () => {
+    expect(workflowNodePrefillSeenKey('inst-1', 'n1')).toBe('workflow-node-prefill-seen:inst-1:n1')
+    expect(workflowNodeDrafts.hasPrefillSeen('inst-1', 'n1')).toBe(false)
+    workflowNodeDrafts.markPrefillSeen('inst-1', 'n1')
+    expect(workflowNodeDrafts.hasPrefillSeen('inst-1', 'n1')).toBe(true)
+    expect(workflowNodeDrafts.hasPrefillSeen('inst-1', 'n2')).toBe(false)
+    expect(localStorage.getItem('workflow-node-prefill-seen:inst-1:n1')).toBe('1')
+
+    workflowNodeDrafts.clearPrefillSeen('inst-1', 'n1')
+    expect(workflowNodeDrafts.hasPrefillSeen('inst-1', 'n1')).toBe(false)
+    expect(localStorage.getItem('workflow-node-prefill-seen:inst-1:n1')).toBeNull()
+  })
+
+  it('clearPrefillSeen 不清除草稿；clearDraftAndPrefillSeen 一并清除草稿与标记', () => {
+    workflowNodeDrafts.setDraft('inst-1', 'n1', '草稿')
+    workflowNodeDrafts.markPrefillSeen('inst-1', 'n1')
+
+    workflowNodeDrafts.clearPrefillSeen('inst-1', 'n1')
+    expect(workflowNodeDrafts.getSnapshot('inst-1', 'n1')).toBe('草稿')
+    expect(localStorage.getItem('workflow-node-draft:inst-1:n1')).toBe('草稿')
+
+    workflowNodeDrafts.markPrefillSeen('inst-1', 'n1')
+    workflowNodeDrafts.clearDraftAndPrefillSeen('inst-1', 'n1')
+    expect(workflowNodeDrafts.getSnapshot('inst-1', 'n1')).toBe('')
+    expect(localStorage.getItem('workflow-node-draft:inst-1:n1')).toBeNull()
+    expect(workflowNodeDrafts.hasPrefillSeen('inst-1', 'n1')).toBe(false)
   })
 })

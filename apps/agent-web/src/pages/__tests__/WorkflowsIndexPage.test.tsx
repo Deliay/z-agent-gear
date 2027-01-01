@@ -271,7 +271,7 @@ describe('WorkflowsIndexPage 四档互斥筛选与卡片信息（T-WFUX11）', (
 
     expect(screen.getByTestId('workflow-index-unavailable')).toHaveTextContent('控制器离线')
     const relative = screen.getByText('5m')
-    expect(relative).toHaveAttribute('title', expect.stringContaining('2026'))
+    expect(relative).toHaveAttribute('title', expect.stringMatching(/\d{4}/))
   })
 })
 
