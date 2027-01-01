@@ -482,6 +482,98 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
     }
   });
 
+  it('768/640 compact：超长 CJK 与 Emoji 关注摘要不内联撑破标题栏，完整换行收入更多菜单', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const longCjkMessage = '需要确认部署环境啊'.repeat(8);
+    const longEmojiMessage = '😀'.repeat(24);
+    expect(canInlineAttentionMessage(longCjkMessage)).toBe(false);
+    expect(canInlineAttentionMessage(longEmojiMessage)).toBe(false);
+
+    for (const width of [768, 640]) {
+      for (const message of [longCjkMessage, longEmojiMessage]) {
+        const screen = await renderAt(width, {
+          cliAttentionMessage: message,
+          onContinue: vi.fn(),
+        });
+        await waitHost(width, 'compact');
+        const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+        expect(header.dataset.layout).toBe('compact');
+        expect(document.querySelector('[data-testid="session-cli-attention-message"]')).toBeNull();
+        expectNoHorizontalOverflow(header);
+        expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+
+        const envTrigger = screen.getByTestId('session-env-compact-trigger').element() as HTMLElement;
+        const continueButton = screen.getByRole('button', { name: '继续' }).element() as HTMLElement;
+        const moreButton = screen.getByTestId('session-header-overflow').element() as HTMLElement;
+        for (const el of [envTrigger, continueButton, moreButton]) {
+          expectCenterHitTarget(el);
+          const rect = el.getBoundingClientRect();
+          expect(rect.right).toBeLessThanOrEqual(header.getBoundingClientRect().right + 1);
+        }
+        // 环境图标、继续与更多操作互不重叠
+        const envRect = envTrigger.getBoundingClientRect();
+        const continueRect = continueButton.getBoundingClientRect();
+        const moreRect = moreButton.getBoundingClientRect();
+        expect(envRect.right).toBeLessThanOrEqual(continueRect.left + 1);
+        expect(continueRect.right).toBeLessThanOrEqual(moreRect.left + 1);
+
+        await screen.getByTestId('session-header-overflow').click();
+        await expect.element(screen.getByTestId('session-header-overflow-menu')).toBeVisible();
+        const menuItem = screen.getByTestId('overflow-cli-attention');
+        await expect.element(menuItem).toBeVisible();
+        expect(menuItem.element().textContent).toContain(message);
+        expect(menuItem.element().getAttribute('title')).toBe(message);
+        const menuItemEl = menuItem.element() as HTMLElement;
+        expect(menuItemEl.scrollWidth).toBeLessThanOrEqual(menuItemEl.clientWidth + 1);
+        expectNoHorizontalOverflow(header);
+        expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+        await screen.unmount();
+      }
+    }
+  });
+
+  it('768/640 compact：可内联短关注摘要保持单行截断约束，不溢出且不覆盖环境/继续/更多操作，菜单不重复收纳', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    for (const width of [768, 640]) {
+      const message = 'CLI 等待输入确认';
+      expect(canInlineAttentionMessage(message)).toBe(true);
+      const screen = await renderAt(width, { cliAttentionMessage: message, onContinue: vi.fn() });
+      await waitHost(width, 'compact');
+      const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+      expect(header.dataset.layout).toBe('compact');
+      const attention = document.querySelector('[data-testid="session-cli-attention-message"]') as HTMLElement | null;
+      expect(attention).not.toBeNull();
+      if (attention) {
+        expect(attention.textContent).toBe(message);
+        expect(attention.className).toContain('truncate');
+        expect(attention.scrollWidth).toBeLessThanOrEqual(attention.clientWidth + 1);
+        const attentionRect = attention.getBoundingClientRect();
+        const mainRect = (document.querySelector('[data-testid="session-header-main"]') as HTMLElement)
+          .getBoundingClientRect();
+        expect(attentionRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+        const nextSibling = attention.nextElementSibling as HTMLElement | null;
+        if (nextSibling) {
+          expect(attentionRect.right).toBeLessThanOrEqual(nextSibling.getBoundingClientRect().left + 1);
+        }
+      }
+      const envTrigger = screen.getByTestId('session-env-compact-trigger').element() as HTMLElement;
+      const continueButton = screen.getByRole('button', { name: '继续' }).element() as HTMLElement;
+      const moreButton = screen.getByTestId('session-header-overflow').element() as HTMLElement;
+      for (const el of [envTrigger, continueButton, moreButton]) {
+        expectCenterHitTarget(el);
+      }
+      expect(envTrigger.getBoundingClientRect().right).toBeLessThanOrEqual(continueButton.getBoundingClientRect().left + 1);
+      expect(continueButton.getBoundingClientRect().right).toBeLessThanOrEqual(moreButton.getBoundingClientRect().left + 1);
+      expectNoHorizontalOverflow(header);
+      expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+
+      await screen.getByTestId('session-header-overflow').click();
+      await expect.element(screen.getByTestId('session-header-overflow-menu')).toBeVisible();
+      expect(document.querySelector('[data-testid="overflow-cli-attention"]')).toBeNull();
+      await screen.unmount();
+    }
+  });
+
   it('1680 wide full：长 controllerName/harness 约束在环境胶囊包装层内截断，不越出左簇或遮挡接管操作', async () => {
     await setViewport({ width: 1900, height: 900 });
     const longControllerName = 'My Very Long Development Machine Name ' + 'x'.repeat(100);

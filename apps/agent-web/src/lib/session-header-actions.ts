@@ -53,6 +53,8 @@ export interface SessionHeaderActionInput {
   authRequired: boolean;
   showModelBadge: boolean;
   cliAttentionMessage: boolean;
+  /** 关注摘要是否可在单行内联宽度内完整展示（canInlineAttentionMessage 结果） */
+  cliAttentionMessageCanInline: boolean;
   showArchived: boolean;
   showForkedFrom: boolean;
   showHandedOffFrom: boolean;
@@ -169,7 +171,9 @@ export function resolveSessionHeaderActions(
   const header: SessionHeaderHeaderActions = {
     envCapsule: isWide && input.hasEnvInfo && !input.isMobile,
     envCompactTrigger: isCompact && input.hasEnvInfo && !input.isMobile,
-    attentionMessage: input.cliAttentionMessage && (isWide || isCompact),
+    // wide 始终由顶层决定是否内联（超长/空间不足时进桌面更多菜单）；compact 仅在可完整内联时渲染摘要
+    attentionMessage: input.cliAttentionMessage
+      && (isWide || (isCompact && input.cliAttentionMessageCanInline)),
     archivedBadge: input.showArchived && isWide,
     forkedFrom: input.showForkedFrom && isWide,
     handedOffFrom: input.showHandedOffFrom && isWide,
@@ -208,7 +212,11 @@ export function resolveSessionHeaderActions(
     if (input.showArchived) {
       metaEntries.push(entry('archived', 'overflow-archived'));
     }
-    if (input.cliAttentionMessage && isNarrow) {
+    // narrow 始终由菜单承载摘要；compact 仅在超长/宽字形不可完整内联时收入元信息区
+    if (
+      input.cliAttentionMessage
+      && (isNarrow || (isCompact && !input.cliAttentionMessageCanInline))
+    ) {
       metaEntries.push(entry('cli-attention', 'overflow-cli-attention'));
     }
     if (input.showModelBadge) {
