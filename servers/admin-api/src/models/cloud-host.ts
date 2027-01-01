@@ -12,6 +12,8 @@ const cloudHostSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, default: null },
     // 多租户二期：agent-api 写入的租户维度；tenant 计费归属按此校验（历史行可能为 null）
     tenantId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    // 只读镜像既有字段：云容器所属工作区（由 agent-api 写入），供网关作用域解析
+    resourceWorkspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     status: {
       type: String,
       enum: ['STARTING', 'RUNNING', 'STOPPING', 'STOPPED', 'FAILED'],

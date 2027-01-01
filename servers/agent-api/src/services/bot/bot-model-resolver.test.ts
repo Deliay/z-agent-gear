@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { selectDefaultBotModel } from './bot-model-resolver.js';
+import { ModelResolutionError, selectDefaultBotModel } from './bot-model-resolver.js';
 
 describe('selectDefaultBotModel', () => {
   it('prefers global scope, then sortOrder asc, then createdAt asc, then _id asc', () => {
@@ -19,4 +19,17 @@ describe('selectDefaultBotModel', () => {
     expect(selectDefaultBotModel([{ _id: '1', name: 'x', providerId: 'p', isEnabled: false }])).toBeNull();
     expect(selectDefaultBotModel([])).toBeNull();
   });
+});
+
+
+describe('ModelResolutionError', () => {
+  it.each(['MODEL_NOT_FOUND', 'MODEL_NOT_PRICED', 'MODEL_UNAVAILABLE'] as const)(
+    'uses code as stable message for %s',
+    (code) => {
+      const err = new ModelResolutionError(code);
+      expect(err).toBeInstanceOf(Error);
+      expect(err.code).toBe(code);
+      expect(err.message).toBe(code);
+    },
+  );
 });

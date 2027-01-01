@@ -1,13 +1,22 @@
 import crypto from 'node:crypto';
-import type { QueryFilter } from 'mongoose';
 import { Router, type Request, type Response } from 'express';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config/index.js';
 import { BillingApiCall } from '../models/billing-api-call.js';
-import { Model, type IModel } from '../models/model.js';
+import { Model } from '../models/model.js';
 import { Provider } from '../models/provider.js';
 import { billingKeyAuth, openAiError, type BillingRequest } from '../middleware/billing-key-auth.js';
+import {
+  evaluateGatewayModel,
+  resolveGatewayCatalog,
+  type GatewayModelLike,
+  type GatewayProviderLike,
+} from '../services/gateway-model-policy.js';
+import {
+  gatewayModelScopeResolver,
+  type GatewayModelScope,
+} from '../services/gateway-model-scope.js';
 import { creditCheckService } from '../services/billing/credit-check.js';
 import { decrypt } from '../services/crypto.js';
 import { tokenCostCents } from '../services/billing/money.js';
@@ -355,6 +364,76 @@ function toModelEntry(
   };
 }
 
+/**
+ * 按调用方作用域查询网关候选（模型 + 供应商各一次批量读取）并交给共享纯策略解析。
+ * 作用域缺失/非法时仅查询 global 模型与 global 供应商（用户模型 fail-closed 排除）。
+ */
+async function resolveScopedGatewayCatalog(scope: GatewayModelScope) {
+  const hasUserScope = Boolean(scope.tenantId) && scope.visibleWorkspaceIds.length > 0;
+  const models = await Model.find({
+    isEnabled: true,
+    $or: [
+      { scope: 'global' },
+      ...(hasUserScope
+        ? [
+            {
+              tenantId: scope.tenantId,
+              workspaceId: { $in: scope.visibleWorkspaceIds },
+              $or: [{ scope: 'user' }, { scope: { $exists: false } }],
+            },
+          ]
+        : []),
+    ],
+  } as never).lean() as Array<Record<string, unknown> & { providerId?: unknown }>;
+  const providerIds = [
+    ...new Set(
+      models
+        .map((model) => (model.providerId != null ? String(model.providerId) : null))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const providers =
+    providerIds.length === 0
+      ? []
+      : await Provider.find({
+          _id: { $in: providerIds },
+          $or: [
+            { scope: 'global' },
+            ...(hasUserScope
+              ? [
+                  {
+                    scope: 'user',
+                    tenantId: scope.tenantId,
+                    workspaceId: { $in: scope.visibleWorkspaceIds },
+                  },
+                  {
+                    scope: { $exists: false },
+                    tenantId: scope.tenantId,
+                    workspaceId: { $in: scope.visibleWorkspaceIds },
+                  },
+                ]
+              : []),
+          ],
+        } as never)
+          .select({
+            _id: 1,
+            name: 1,
+            type: 1,
+            isEnabled: 1,
+            scope: 1,
+            tenantId: 1,
+            workspaceId: 1,
+          })
+          .lean() as Array<Record<string, unknown>>;
+
+  return resolveGatewayCatalog({
+    models: models as unknown as GatewayModelLike[],
+    providers: providers as unknown as GatewayProviderLike[],
+    tenantId: scope.tenantId,
+    visibleWorkspaceIds: scope.visibleWorkspaceIds,
+  });
+}
+
 /** OpenAI 兼容计费网关：Key 鉴权 → 预扣费检查 → 转发 → 用量事件（outbox）。 */
 export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router {
   const router = Router();
@@ -380,12 +459,6 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
     );
   };
 
-  /** 用户可用模型：scope=user ∪ 存量缺 scope（与 agent-api `services/model.ts` 口径一致，R2-8）。 */
-  const USER_MODEL_FILTER: QueryFilter<IModel> = {
-    isEnabled: true,
-    $or: [{ scope: 'user' }, { scope: { $exists: false } }],
-  };
-
   router.get('/models', billingKeyAuth, async (req: Request, res: Response) => {
     const billing = (req as BillingRequest).billing!;
     // C5：契约声明 /v1/models 也受限流约束（429）。
@@ -394,46 +467,30 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
       return;
     }
     if (billing.scope === 'cloud_host' || billing.scope === 'session') {
-      // A4 口径：cloud_host Key = 系统启用模型 ∪ 用户启用模型（含自定义、无定价）。
-      // B-7：列表必须与 `/chat/completions` 解析口径一致——供应商不存在/禁用不列出；
-      // global 模型还需按调用口径过滤未定价/定价不完整（否则列出后调用 400）；user 自定义模型可无定价。
-      const [globalModels, userModels] = await Promise.all([
-        Model.find({ scope: 'global', isEnabled: true }).lean(),
-        Model.find(USER_MODEL_FILTER).sort({ sortOrder: 1, createdAt: 1 }).lean(),
-      ]);
-      const enabledProviderIds = await enabledProviderIdSet([...globalModels, ...userModels]);
-      const selectable = (model: {
-        scope?: string;
-        providerId: unknown;
-        pricing?: unknown;
-      }): boolean => {
-        if (!enabledProviderIds.has(String(model.providerId))) return false;
-        if (model.scope === 'global') {
-          const pricing = pricingFromModel(model.pricing);
-          return !!pricing && (!pricing.isBillable || isPricingComplete(pricing));
-        }
-        // 用户自定义模型（scope=user 或存量缺 scope）：不要求定价，网关代转发且不计费。
-        return true;
-      };
-      const seen = new Set<string>();
-      const data: Array<ReturnType<typeof toModelEntry>> = [];
-      for (const model of [...globalModels, ...userModels]) {
-        // 同名去重（global 优先）：与调用解析顺序一致；不可用的 global 也不回退到同名 user 模型。
-        if (seen.has(model.name)) continue;
-        seen.add(model.name);
-        if (!selectable(model)) continue;
-        // D17：global → Agent Gear；user（含存量无 scope）→ 绑定供应商名称。
+      // A4/B-7：cloud_host/session Key 与 /chat/completions 同口径——
+      // 作用域内候选 → 网关同名解析 → 仅列出胜出且可调用模型（global 优先，不可调用不回退）。
+      const keyScope = billing.scope;
+      const scope = await gatewayModelScopeResolver.resolve({
+        keyScope,
+        tenantId: (req as BillingRequest).billingModelScope?.tenantId ?? null,
+        workspaceId: (req as BillingRequest).billingModelScope?.workspaceId ?? null,
+        billingKeyId: billing.id,
+      });
+      const { catalog } = await resolveScopedGatewayCatalog(scope);
+      const data: Array<ReturnType<typeof toModelEntry>> = catalog.map((entry) => {
         const ownedBy =
-          model.scope === 'global'
+          entry.scope === 'global'
             ? GLOBAL_OWNED_BY
-            : (enabledProviderIds.get(String(model.providerId)) || GLOBAL_OWNED_BY);
-        data.push(
-          toModelEntry(
-            model as unknown as { name: string; createdAt?: Date; contextLength?: number | null },
-            ownedBy,
-          ),
+            : String(entry.provider.name ?? '') || GLOBAL_OWNED_BY;
+        return toModelEntry(
+          entry.model as unknown as {
+            name: string;
+            createdAt?: Date;
+            contextLength?: number | null;
+          },
+          ownedBy,
         );
-      }
+      });
       res.json({ object: 'list', data });
       return;
     }
@@ -478,34 +535,74 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
       return;
     }
 
-    // 解析顺序（契约 §/v1/chat/completions）：系统模型优先；未命中且 Key 为 cloud_host 时
-    // 取用户启用模型（scope=user，按 sortOrder,createdAt 第一条）。同名时系统模型优先。
-    const systemModel = await Model.findOne({ scope: 'global', name: modelName, isEnabled: true });
-    const model =
-      systemModel ??
-      (billing.scope === 'cloud_host' || billing.scope === 'session'
+    // 解析顺序（契约 §/v1/chat/completions）：启用系统模型优先；未命中且 Key 为
+    // cloud_host/session 时，在调用方作用域内查用户模型（按 sortOrder,createdAt,_id 第一条）。
+    // 同名启用系统模型不可调用时不回退到同名用户模型；已禁用系统模型不遮蔽用户模型。
+    const isUserScopedKey = billing.scope === 'cloud_host' || billing.scope === 'session';
+    const scope: GatewayModelScope | null = isUserScopedKey
+      ? await gatewayModelScopeResolver.resolve({
+          keyScope: billing.scope as 'cloud_host' | 'session',
+          tenantId: (req as BillingRequest).billingModelScope?.tenantId ?? null,
+          workspaceId: (req as BillingRequest).billingModelScope?.workspaceId ?? null,
+          billingKeyId: billing.id,
+        })
+      : null;
+    const systemModel = await Model.findOne({
+      scope: 'global',
+      name: modelName,
+      isEnabled: true,
+    }).lean();
+    const userModel =
+      !systemModel && isUserScopedKey && scope && scope.tenantId && scope.visibleWorkspaceIds.length > 0
         ? await Model.findOne({
             name: modelName,
             isEnabled: true,
+            tenantId: scope.tenantId,
+            workspaceId: { $in: scope.visibleWorkspaceIds },
             $or: [{ scope: 'user' }, { scope: { $exists: false } }],
-          }).sort({
-            sortOrder: 1,
-            createdAt: 1,
           })
-        : null);
+            .sort({ sortOrder: 1, createdAt: 1, _id: 1 })
+            .lean()
+        : null;
+    const model = systemModel ?? userModel;
     if (!model) {
       toApiError(res, 404, 'invalid_request_error', 'model_not_found', `模型不存在: ${modelName}`);
       return;
     }
-    const provider = await Provider.findById(model.providerId);
-    if (!provider || !provider.isEnabled) {
+    const provider = await Provider.findById(model.providerId).lean();
+    if (!provider) {
       toApiError(res, 404, 'invalid_request_error', 'model_not_found', `模型供应商不可用: ${modelName}`);
+      return;
+    }
+    const evaluation = evaluateGatewayModel(
+      model as unknown as GatewayModelLike,
+      provider as unknown as GatewayProviderLike,
+      {
+        tenantId: scope?.tenantId ?? null,
+        visibleWorkspaceIds: scope?.visibleWorkspaceIds ?? [],
+      },
+    );
+    if (!evaluation.callable) {
+      if (evaluation.reason === 'MODEL_NOT_PRICED') {
+        const pricingCheck = pricingFromModel(model.pricing);
+        toApiError(
+          res,
+          400,
+          'invalid_request_error',
+          'model_not_priced',
+          pricingCheck
+            ? '模型定价不完整，请联系管理员补全'
+            : '模型尚未配置定价，请联系管理员补全',
+        );
+      } else {
+        toApiError(res, 404, 'invalid_request_error', 'model_not_found', `模型供应商不可用: ${modelName}`);
+      }
       return;
     }
 
     let pricing: ModelPricingCents | null = null;
     let billable = false;
-    if (systemModel) {
+    if (model.scope === 'global') {
       pricing = pricingFromModel(model.pricing);
       if (!pricing) {
         toApiError(

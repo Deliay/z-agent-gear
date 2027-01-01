@@ -20,7 +20,9 @@
 #   distill proposal expired / distill proposal mismatch /
 #   CONTROLLER_OFFLINE / CLOUD_HOST_WAKE_IN_PROGRESS / CLOUD_HOST_WAKE_FAILED /
 #   WORKSPACE_READ_ONLY / session is ended /
-#   INSUFFICIENT_BALANCE / MODEL_UNAVAILABLE / bot memory tool unavailable
+#   MODEL_NOT_FOUND / MODEL_NOT_PRICED / INSUFFICIENT_BALANCE / MODEL_UNAVAILABLE /
+#   （以上四类亦为托管会话错误消息分类：AcpMessage.type='error'.content.text，供前端展示映射）
+#   bot memory tool unavailable
 
 enum BotScope {
   WORKSPACE
@@ -62,6 +64,7 @@ type Bot {
   soulSyncedAt: String
   memorySyncedAt: String
   defaultHarnessKey: String
+  # null 或当前工作区网关可调用候选（见 Query.botModelCandidates）
   defaultModelId: ID
   defaultModeId: String
   # 启用工具组 slug 列表（服务端按注册表校验；未知组拒绝保存）
@@ -127,6 +130,8 @@ input CreateBotInput {
   controllerId: ID
   workingDirectoryId: ID
   defaultHarnessKey: String
+  # 显式传值时校验：非法/不存在/不可见 → model not found；可见但不在可调用候选 → MODEL_UNAVAILABLE；
+  # null 允许（使用默认模型自动选型）
   defaultModelId: ID
   defaultModeId: String
   # 缺省 = 注册表 defaultEnabled 组（control_plane / knowledge_base / workflow_admin /
@@ -147,6 +152,8 @@ input UpdateBotInput {
   controllerId: ID
   workingDirectoryId: ID
   defaultHarnessKey: String
+  # 显式传值时校验：非法/不存在/不可见 → model not found；可见但不在可调用候选 → MODEL_UNAVAILABLE；
+  # null 允许（清除默认模型改为自动选型）；省略保持原值不校验
   defaultModelId: ID
   defaultModeId: String
   enabledToolGroups: [String!]
@@ -187,6 +194,13 @@ type DistillBotMemoryPayload {
 }
 
 extend type Query {
+  # 当前工作区网关可调用的 Bot 默认模型候选：
+  # - 仅当前工作区可见（当前工作区 ∪ 本租户全局工作区）的模型与平台 global 模型；
+  # - 只返回按网关同名解析规则胜出且可调用的模型（模型启用 + 供应商存在且启用 +
+  #   global 定价存在且计费定价完整/非计费 + 名称未被更高优先级不可调用模型遮蔽）；
+  # - 排序 = 全局模型优先 → sortOrder 升序 → createdAt 升序 → _id 升序（即默认选型优先级）；
+  # - 需登录且存在工作区上下文；无上下文返回 Not authenticated / workspace not found。
+  botModelCandidates: [Model!]!
   bots(scope: BotScope, workingDirectoryId: ID): [Bot!]!
   bot(id: ID!): Bot
   botToolGroups: [BotToolGroupMeta!]!

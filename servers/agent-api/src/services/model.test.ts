@@ -645,3 +645,44 @@ describe('ModelService.listSourceLibrary', () => {
     ]);
   });
 });
+
+describe('mapModel（共享投影）', () => {
+  it('maps pricing cents to credits without scaling up and defaults missing pricing to null', async () => {
+    const { mapModel } = await import('./model.js');
+    const mapped = mapModel({
+      _id: 'm1',
+      providerId: 'p1',
+      name: 'm',
+      isCustom: true,
+      isEnabled: true,
+      sortOrder: 2,
+      scope: 'global',
+      workspaceId: null,
+      contextLength: 128000,
+      pricing: {
+        inputPerMillion: 150,
+        cachedInputPerMillion: 25,
+        outputPerMillion: 300,
+        isBillable: false,
+      },
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+    });
+    expect(mapped).toMatchObject({
+      id: 'm1',
+      providerId: 'p1',
+      scope: 'global',
+      workspaceId: null,
+      contextLength: 128000,
+      pricing: {
+        inputPerMillion: 1.5,
+        cachedInputPerMillion: 0.25,
+        outputPerMillion: 3,
+        isBillable: false,
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    });
+    expect(mapModel({ _id: 'm2', providerId: 'p2', name: 'x', createdAt: new Date(), updatedAt: new Date() }).pricing).toBeNull();
+  });
+});

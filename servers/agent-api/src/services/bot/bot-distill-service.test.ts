@@ -10,6 +10,7 @@ import { botDistillService } from './bot-distill-service.js';
 import { modelSummaryClient } from '../model-summary-client.js';
 import * as authMiddleware from '../../middleware/auth.js';
 import { Model } from '../../models/model.js';
+import { Provider } from '../../models/provider.js';
 import { runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
 
 const mockRedis = new Map<string, string>();
@@ -69,12 +70,26 @@ beforeEach(async () => {
 
 describe('BotDistillService', () => {
   it('previews and applies a proposal, rejects replay and version conflict, and skips autoDistill for readOnly user', async () => {
+    const provider = await Provider.create({
+      name: `distill-provider-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: 'http://127.0.0.1:9999/v1',
+      encryptedCredential: { iv: 'iv', ciphertext: 'ciphertext', tag: 'tag' },
+      isEnabled: true,
+      scope: 'global',
+    });
     await Model.create({
-      providerId: new mongoose.Types.ObjectId(),
+      providerId: provider._id,
       name: 'mock-model',
       scope: 'global',
       isEnabled: true,
       sortOrder: 0,
+      pricing: {
+        inputPerMillion: 100,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 100,
+        isBillable: true,
+      },
     });
 
     vi.spyOn(modelSummaryClient, 'generateText').mockResolvedValue({
@@ -158,5 +173,59 @@ describe('BotDistillService', () => {
     });
     expect(ran).toBe(false);
     expect(vi.mocked(modelSummaryClient.generateText).mock.calls.length).toBe(callCountBefore);
+  });
+
+  it('passes through MODEL_* resolution errors without writing memory or events', async () => {
+    const provider = await Provider.create({
+      name: `distill-unpriced-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: 'http://127.0.0.1:9999/v1',
+      encryptedCredential: { iv: 'iv', ciphertext: 'ciphertext', tag: 'tag' },
+      isEnabled: true,
+      scope: 'global',
+    });
+    const unpriced = await Model.create({
+      providerId: provider._id,
+      name: 'unpriced-model',
+      scope: 'global',
+      isEnabled: true,
+      pricing: null,
+    });
+    const { bot, session } = await runWithWorkspace(adminCtx, async () => {
+      const b = await Bot.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        scope: 'WORKSPACE',
+        slug: 'distill-unpriced-bot',
+        name: 'Unpriced Bot',
+        runtimeMode: 'HOSTED',
+        defaultModelId: unpriced._id,
+      });
+      await workspaceBotMemoryService.ensureInitialMemory(b, { id: String(userId), name: 'Alice' });
+      const s = await Session.create({
+        userId,
+        tenantId,
+        workspaceId: wsId,
+        runtimeKind: 'HOSTED_TOOL_LOOP',
+        botId: b._id,
+        status: 'idling',
+      });
+      await AcpMessage.create({ sessionId: s._id, direction: 'input', type: 'text', content: 'hi' });
+      return { bot: b, session: s };
+    });
+
+    const eventsBefore = await WorkspaceBotMemoryEvent.countDocuments({ botId: bot._id });
+    await runWithWorkspace(adminCtx, async () => {
+      await expect(
+        botDistillService.distill({
+          userId: String(userId),
+          sessionId: String(session._id),
+          botId: String(bot._id),
+          previewOnly: true,
+        }),
+      ).rejects.toMatchObject({ message: 'MODEL_NOT_PRICED', extensions: { code: 'MODEL_NOT_PRICED' } });
+    });
+    expect(await WorkspaceBotMemoryEvent.countDocuments({ botId: bot._id })).toBe(eventsBefore);
   });
 });
