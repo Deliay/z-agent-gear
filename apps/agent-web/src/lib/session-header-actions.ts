@@ -1,0 +1,241 @@
+/**
+ * 会话标题栏操作/元信息优先级模型（Issue #945）。
+ *
+ * 纯函数：输入由 SessionHeader 既有 props 与能力/状态门控派生出的布尔结果，
+ * 输出各档位的顶栏常驻区与「更多操作」菜单分组；不读取 DOM、不新造权限。
+ */
+
+import type { LayoutTier } from './container-layout';
+
+export type HeaderTier = LayoutTier;
+
+export type HeaderMenuGroupId =
+  | 'pinned-continue'
+  | 'meta'
+  | 'auxiliary'
+  | 'split'
+  | 'session';
+
+export type HeaderActionId =
+  | 'continue'
+  | 'env-info'
+  | 'forked-from'
+  | 'handed-off-from'
+  | 'auth-status'
+  | 'archived'
+  | 'cli-attention'
+  | 'model-badge'
+  | 'takeover'
+  | 'terminal'
+  | 'capabilities'
+  | 'app-preview'
+  | 'checkpoints'
+  | 'git-changes'
+  | 'review-records'
+  | 'fork'
+  | 'handoff'
+  | 'export'
+  | 'archive'
+  | 'split-chat'
+  | 'split-vertical'
+  | 'live-toggle'
+  | 'logout'
+  | 'close'
+  | 'delete';
+
+export interface SessionHeaderActionInput {
+  layout: HeaderTier;
+  isMobile: boolean;
+  /** 当前是否存在可展示的环境信息（已排除 hosted / 无字段） */
+  hasEnvInfo: boolean;
+  showAuthMethods: boolean;
+  authRequired: boolean;
+  showModelBadge: boolean;
+  cliAttentionMessage: boolean;
+  showArchived: boolean;
+  showForkedFrom: boolean;
+  showHandedOffFrom: boolean;
+  showContinue: boolean;
+  showTakeover: boolean;
+  showTerminal: boolean;
+  showAppPreview: boolean;
+  checkpointUnsupported: boolean;
+  showGitChanges: boolean;
+  showReviewRecords: boolean;
+  showFork: boolean;
+  showHandoff: boolean;
+  showExport: boolean;
+  showArchive: boolean;
+  showLogout: boolean;
+  showClose: boolean;
+  showDelete: boolean;
+  /** 是否提供分屏切换（已含 onSplitModeChange && splitMode） */
+  showSplitOptions: boolean;
+  /** splitMode !== chat 且存在 onLiveChange */
+  showLiveToggle: boolean;
+  /** 能力清单入口（缺省 true） */
+  showCapabilities?: boolean;
+}
+
+export interface HeaderMenuEntry {
+  id: HeaderActionId;
+  testId: string;
+}
+
+export interface HeaderMenuGroup {
+  id: HeaderMenuGroupId;
+  entries: HeaderMenuEntry[];
+}
+
+export interface SessionHeaderHeaderActions {
+  envCapsule: boolean;
+  envCompactTrigger: boolean;
+  attentionMessage: boolean;
+  archivedBadge: boolean;
+  forkedFrom: boolean;
+  handedOffFrom: boolean;
+  authInteractive: boolean;
+  authStatusBadge: boolean;
+  modelBadge: boolean;
+  continueButton: boolean;
+  toolbar: boolean;
+  desktopMore: boolean;
+  overflowTrigger: boolean;
+}
+
+export interface SessionHeaderActions {
+  header: SessionHeaderHeaderActions;
+  menu: HeaderMenuGroup[];
+}
+
+function entry(id: HeaderActionId, testId: string): HeaderMenuEntry {
+  return { id, testId };
+}
+
+export function resolveSessionHeaderActions(
+  input: SessionHeaderActionInput,
+): SessionHeaderActions {
+  const isWide = input.layout === 'wide';
+  const isCompact = input.layout === 'compact';
+  const isNarrow = input.layout === 'narrow';
+
+  const header: SessionHeaderHeaderActions = {
+    envCapsule: isWide && input.hasEnvInfo && !input.isMobile,
+    envCompactTrigger: isCompact && input.hasEnvInfo && !input.isMobile,
+    attentionMessage: input.cliAttentionMessage && (isWide || isCompact),
+    archivedBadge: input.showArchived && isWide,
+    forkedFrom: input.showForkedFrom && isWide,
+    handedOffFrom: input.showHandedOffFrom && isWide,
+    authInteractive: input.showAuthMethods && input.authRequired,
+    authStatusBadge: input.showAuthMethods && !input.authRequired && isWide,
+    modelBadge: input.showModelBadge && isWide,
+    continueButton: input.showContinue && (isWide || isCompact),
+    toolbar: isWide,
+    desktopMore: isWide,
+    overflowTrigger: false,
+  };
+
+  const menu: HeaderMenuGroup[] = [];
+
+  if (!isWide) {
+    if (isNarrow && input.showContinue) {
+      menu.push({
+        id: 'pinned-continue',
+        entries: [entry('continue', 'overflow-continue')],
+      });
+    }
+
+    const metaEntries: HeaderMenuEntry[] = [];
+    if (isNarrow && input.hasEnvInfo) {
+      metaEntries.push(entry('env-info', 'overflow-env-info'));
+    }
+    if (input.showForkedFrom) {
+      metaEntries.push(entry('forked-from', 'overflow-forked-from'));
+    }
+    if (input.showHandedOffFrom) {
+      metaEntries.push(entry('handed-off-from', 'overflow-handed-off-from'));
+    }
+    if (input.showAuthMethods && !input.authRequired) {
+      metaEntries.push(entry('auth-status', 'overflow-auth-status'));
+    }
+    if (input.showArchived) {
+      metaEntries.push(entry('archived', 'overflow-archived'));
+    }
+    if (input.cliAttentionMessage && isNarrow) {
+      metaEntries.push(entry('cli-attention', 'overflow-cli-attention'));
+    }
+    if (input.showModelBadge) {
+      metaEntries.push(entry('model-badge', 'overflow-model-badge'));
+    }
+    if (metaEntries.length > 0) {
+      menu.push({ id: 'meta', entries: metaEntries });
+    }
+
+    const auxiliaryEntries: HeaderMenuEntry[] = [];
+    if (input.showTakeover) {
+      auxiliaryEntries.push(entry('takeover', 'overflow-terminal-takeover'));
+    }
+    if (input.showTerminal && !input.isMobile) {
+      auxiliaryEntries.push(entry('terminal', 'overflow-terminal'));
+    }
+    if (input.showCapabilities !== false) {
+      auxiliaryEntries.push(entry('capabilities', 'overflow-capabilities'));
+    }
+    if (input.showAppPreview) {
+      auxiliaryEntries.push(entry('app-preview', 'overflow-app-preview'));
+    }
+    if (input.checkpointUnsupported) {
+      auxiliaryEntries.push(entry('checkpoints', 'overflow-checkpoints'));
+    }
+    if (input.showGitChanges) {
+      auxiliaryEntries.push(entry('git-changes', 'overflow-git-changes'));
+    }
+    if (input.showReviewRecords) {
+      auxiliaryEntries.push(entry('review-records', 'overflow-review-records'));
+    }
+    if (input.showFork) {
+      auxiliaryEntries.push(entry('fork', 'overflow-fork'));
+    }
+    if (input.showHandoff) {
+      auxiliaryEntries.push(entry('handoff', 'overflow-handoff'));
+    }
+    if (input.showExport) {
+      auxiliaryEntries.push(entry('export', 'overflow-export'));
+    }
+    if (input.showArchive) {
+      auxiliaryEntries.push(entry('archive', 'overflow-archive'));
+    }
+    if (auxiliaryEntries.length > 0) {
+      menu.push({ id: 'auxiliary', entries: auxiliaryEntries });
+    }
+
+    if (!input.isMobile && input.showSplitOptions) {
+      const splitEntries: HeaderMenuEntry[] = [
+        entry('split-chat', 'overflow-split-mode-chat'),
+        entry('split-vertical', 'overflow-split-mode-vertical'),
+      ];
+      if (input.showLiveToggle) {
+        splitEntries.push(entry('live-toggle', 'overflow-live-toggle'));
+      }
+      menu.push({ id: 'split', entries: splitEntries });
+    }
+
+    const sessionEntries: HeaderMenuEntry[] = [];
+    if (input.showLogout) {
+      sessionEntries.push(entry('logout', 'overflow-logout'));
+    }
+    if (input.showClose) {
+      sessionEntries.push(entry('close', 'overflow-close'));
+    }
+    if (input.showDelete) {
+      sessionEntries.push(entry('delete', 'overflow-delete'));
+    }
+    if (sessionEntries.length > 0) {
+      menu.push({ id: 'session', entries: sessionEntries });
+    }
+  }
+
+  header.overflowTrigger = !isWide && menu.length > 0;
+
+  return { header, menu };
+}

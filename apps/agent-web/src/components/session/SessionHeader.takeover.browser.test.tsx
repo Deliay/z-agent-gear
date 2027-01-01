@@ -59,7 +59,7 @@ describe('SessionHeader 接管入口与 CLI 关注窄屏布局（browser）', ()
       />,
       { withToaster: false },
     );
-    await expect.element(screen.getByTestId('session-terminal-takeover')).not.toBeVisible();
+    expect(document.querySelector('[data-testid="session-terminal-takeover"]')).toBeNull();
     await screen.getByTestId('session-header-overflow').click();
     await expect.element(screen.getByTestId('overflow-terminal-takeover')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);
@@ -80,7 +80,7 @@ describe('SessionHeader 接管入口与 CLI 关注窄屏布局（browser）', ()
       />,
       { withToaster: false },
     );
-    await expect.element(cli.getByTestId('session-checkpoints')).not.toBeVisible();
+    expect(document.querySelector('[data-testid="session-checkpoints"]')).toBeNull();
     await cli.getByTestId('session-header-overflow').click();
     await expect.element(cli.getByTestId('overflow-checkpoints')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);

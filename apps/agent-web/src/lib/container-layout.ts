@@ -1,0 +1,41 @@
+/**
+ * 容器宽度驱动的离散布局档位（Issue #945）。
+ *
+ * 纯函数、无 DOM/React 依赖：调用方不重复推导 1024/640 阈值。
+ * - wide：>= 1024px（允许左右分栏与布局预设）
+ * - compact：640px ~ 1023px
+ * - narrow：< 640px
+ *
+ * `density` 仅描述 wide 档内部工具栏的呈现密度，不改变档位语义。
+ */
+
+export const LAYOUT_WIDE_MIN = 1024;
+export const LAYOUT_COMPACT_MIN = 640;
+/** wide 紧边界内部密度上限（含下界不含上界）；>= 该值使用完整文本工具栏 */
+export const WIDE_DENSE_MAX = 1400;
+
+export type LayoutTier = 'wide' | 'compact' | 'narrow';
+export type ToolbarDensity = 'full' | 'dense';
+
+export interface LayoutMetrics {
+  tier: LayoutTier;
+  allowHorizontal: boolean;
+  density: ToolbarDensity;
+}
+
+export function resolveLayoutTier(width: number): LayoutTier {
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 0;
+  if (safeWidth >= LAYOUT_WIDE_MIN) return 'wide';
+  if (safeWidth >= LAYOUT_COMPACT_MIN) return 'compact';
+  return 'narrow';
+}
+
+export function resolveLayoutMetrics(width: number): LayoutMetrics {
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 0;
+  const tier = resolveLayoutTier(safeWidth);
+  return {
+    tier,
+    allowHorizontal: tier === 'wide',
+    density: tier === 'wide' && safeWidth < WIDE_DENSE_MAX ? 'dense' : 'full',
+  };
+}

@@ -256,13 +256,14 @@ describe('WorkflowsIndexPage 四档互斥筛选与卡片信息（T-WFUX11）', (
   })
 
   it('卡片展示不可用徽标与相对更新时间（title 为完整时间）', () => {
+    const updatedAt = new Date(Date.now() - 5 * 60_000)
     setupHome({
       workflowInstances: [
         makeInstance({
           id: 'wf-unavailable',
           name: '离线实例',
           unavailableReason: 'CONTROLLER_OFFLINE',
-          updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+          updatedAt: updatedAt.toISOString(),
         }),
       ],
       controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
@@ -271,7 +272,7 @@ describe('WorkflowsIndexPage 四档互斥筛选与卡片信息（T-WFUX11）', (
 
     expect(screen.getByTestId('workflow-index-unavailable')).toHaveTextContent('控制器离线')
     const relative = screen.getByText('5m')
-    expect(relative).toHaveAttribute('title', expect.stringContaining('2026'))
+    expect(relative).toHaveAttribute('title', expect.stringContaining(String(updatedAt.getFullYear())))
   })
 })
 

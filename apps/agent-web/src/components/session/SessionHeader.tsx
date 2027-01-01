@@ -10,11 +10,19 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { AppWindow, GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight, Code2, MonitorPlay, FileCheck2, Focus } from 'lucide-react';
+import {
+  AppWindow, GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore,
+  MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X,
+  ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight, Code2, MonitorPlay,
+  FileCheck2, Focus, Server,
+} from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
-import SessionAuthPopover from './SessionAuthPopover';
+import SessionAuthPopover, { SessionAuthStatusBadge } from './SessionAuthPopover';
+import SessionHeaderMenu from './SessionHeaderMenu';
+import SessionEnvInfoContent from './SessionEnvInfoContent';
+import SessionEnvInfoDialog from './SessionEnvInfoDialog';
 import { AGENT_FEATURE_ORDER } from '../../constants/agentFeatures';
 import type { AgentCapabilitiesController } from '../../hooks/useAgentCapabilities';
 import type { SessionData, AuthMethodInfoData, SessionReadOnlyReason, HarnessProtocolModeValue } from '../../graphql/types';
@@ -22,6 +30,11 @@ import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
 import type { PresetId } from '../../lib/workbench-layout';
+import { resolveLayoutMetrics, type LayoutTier } from '../../lib/container-layout';
+import {
+  resolveSessionHeaderActions,
+  type HeaderActionId,
+} from '../../lib/session-header-actions';
 
 interface Session {
   id: string;
@@ -46,13 +59,6 @@ interface Session {
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
-}
-
-function truncatePathLeft(path: string, maxLen = 40): string {
-  if (path.length > maxLen) {
-    return '...' + path.slice(-(maxLen - 3));
-  }
-  return path;
 }
 
 interface SessionHeaderProps {
@@ -105,6 +111,10 @@ interface SessionHeaderProps {
   onLiveChange?: (live: boolean) => void;
   /** 宽度门控：不足 1024px 隐藏「左右分栏」入口 */
   wideEnoughForHorizontal?: boolean;
+  /** 容器档位：由 SessionView 容器测量传入；未传时按视口宽度回退 */
+  layout?: LayoutTier;
+  /** wide 紧边界密度兜底（省略默认 false；仅真实容器实测 density=dense 时由上层传入） */
+  denseWide?: boolean;
   /** 会话所属控制器是否支持交互式 PTY 终端（false 置灰） */
   ptyAvailable?: boolean;
   /** 打开交互式终端（缺省不渲染入口） */
@@ -177,8 +187,27 @@ interface SessionHeaderProps {
 }
 
 const TITLE_MAX_LENGTH = 200;
+const PRESETS: Array<{ id: PresetId; label: string; icon: typeof Code2 }> = [
+  { id: 'coding', label: '编码', icon: Code2 },
+  { id: 'frontend', label: '前端调试', icon: MonitorPlay },
+  { id: 'review', label: 'Review', icon: FileCheck2 },
+  { id: 'focus', label: '专注对话', icon: Focus },
+];
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, presetId, onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable, onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions', protocolMode = 'ACP', terminalTakeoverActive = false, tuiAttachAvailable = false, takeoverUnavailableReason, onBeginTakeover, takeoverBusy = false, cliAttentionActive = false, cliAttentionMessage, checkpointUnsupported = false }: SessionHeaderProps) {
+export default function SessionHeader({
+  session, status, onClose, onDelete, onContinue, resuming, closing, deleting,
+  controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport,
+  onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods,
+  authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, presetId,
+  onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, layout, denseWide = false,
+  onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing,
+  handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges,
+  reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable,
+  onOpenTerminal, terminalOpening, botHeader, hosted, modelLabel, mobileBackTo = '/sessions',
+  protocolMode = 'ACP', terminalTakeoverActive = false, tuiAttachAvailable = false,
+  takeoverUnavailableReason, onBeginTakeover, takeoverBusy = false, cliAttentionActive = false,
+  cliAttentionMessage, checkpointUnsupported = false,
+}: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const isHosted = hosted || session?.runtimeKind === 'HOSTED_TOOL_LOOP';
   const [capabilityOpen, setCapabilityOpen] = useState(false);
@@ -188,13 +217,21 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const [titleError, setTitleError] = useState<string | null>(null);
   const [checkpointEmptyOpen, setCheckpointEmptyOpen] = useState(false);
   const [savingTitle, setSavingTitle] = useState(false);
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
+  const [envInfoOpen, setEnvInfoOpen] = useState(false);
+
+  const fallbackWidth = typeof window === 'undefined' ? 1024 : window.innerWidth;
+  const fallbackMetrics = resolveLayoutMetrics(fallbackWidth);
+  const effectiveLayout: LayoutTier = layout ?? fallbackMetrics.tier;
+  const isDenseWide = effectiveLayout === 'wide' && Boolean(denseWide);
+  const canHorizontal = effectiveLayout === 'wide' && wideEnoughForHorizontal !== false;
+
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
   const showFork = !isHosted && Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
   // 交接入口独立于 fork 能力位：目标可用性由弹窗按 acpCapabilities 实时过滤。
   const showHandoff = !isHosted && Boolean(onHandoff);
   // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
-  // （D9：已认证但 authMethods 非空仍可登出；「未登录 / 已认证」持久可见）
   const effectiveAuthMethods = authMethods ?? session?.authMethods ?? [];
   const hasAuthMethods = effectiveAuthMethods.length > 0;
   const showLogout = Boolean(onLogout) && hasAuthMethods;
@@ -203,7 +240,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     && (capabilities?.isBlocked('session.load') ?? false);
   const continueDisabled = resuming || !controllerOnline || continueBlocked;
 
-  // 移动端（<768px）不展示多窗格拆分/预设编排入口；桌面 overflow 仍保留拆分
+  // 移动端不展示多窗格拆分/预设编排入口
   const showSplitOptions = Boolean(onSplitModeChange && splitMode) && !isMobile;
   const isPtyCli = protocolMode === 'PTY_CLI';
   const showTerminal = !isHosted && !isPtyCli && !terminalTakeoverActive && (Boolean(onOpenTerminal) || ptyAvailable !== undefined);
@@ -225,8 +262,6 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const showClose = status !== 'ended' && status !== 'creating' && status !== 'disconnected' && !resuming;
   const allowContinueWhileReadOnly = readOnlyReason === 'WORKGROUP_MEMBER_FAILED';
   const isPositiveStatus = status === 'running' || status === 'idling';
-  // 「继续」仅对真正不可用态（已结束/断连）或恢复进行中展示；
-  // WORKGROUP_MEMBER_FAILED 只读放行也只限恢复前，会话恢复为活跃后入口必须消失。
   const continueAvailable =
     status === 'ended' ||
     status === 'disconnected' ||
@@ -250,6 +285,47 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
       : null;
   const appPreviewDisabled = Boolean(appPreviewDisabledReason);
   const appPreviewBadgeCount = activeGatewayCount > 0 ? activeGatewayCount : 0;
+  const showModelBadge = isHosted && Boolean(modelLabel);
+  const hasEnvInfo = !isHosted && Boolean(
+    session?.controllerName ||
+    session?.acpServerType ||
+    session?.cwd ||
+    session?.worktreePath ||
+    session?.worktreeBranch ||
+    session?.createdAt,
+  );
+  const attentionMessage = cliAttentionActive && Boolean(cliAttentionMessage);
+  const hasBranch = Boolean(branchLabel) && !isMobile && !isHosted;
+
+  const actions = resolveSessionHeaderActions({
+    layout: effectiveLayout,
+    isMobile,
+    hasEnvInfo,
+    showAuthMethods: hasAuthMethods,
+    authRequired: Boolean(authRequired),
+    showModelBadge,
+    cliAttentionMessage: attentionMessage,
+    showArchived: Boolean(session?.archived),
+    showForkedFrom: Boolean(forkedFromSessionId),
+    showHandedOffFrom: Boolean(handedOffFromSessionId),
+    showContinue,
+    showTakeover,
+    showTerminal,
+    showAppPreview,
+    checkpointUnsupported,
+    showGitChanges,
+    showReviewRecords,
+    showFork,
+    showHandoff,
+    showExport: Boolean(onExport),
+    showArchive: Boolean(onArchiveToggle),
+    showLogout,
+    showClose,
+    showDelete: true,
+    showSplitOptions,
+    showLiveToggle: splitMode !== 'chat' && Boolean(onLiveChange),
+  });
+  const headerActions = actions.header;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -283,7 +359,6 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
         setTitleError('改名失败，请重试');
         return;
       }
-      // 以 Agent 归一化后的标题为准（平台改名已即时生效，同步失败不阻断）
       setEditingTitle(false);
     } catch (error) {
       setTitleError((error as Error).message || '改名失败，请重试');
@@ -292,8 +367,318 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     }
   };
 
+  const closeMenuAnd = (callback?: () => void) => {
+    setOverflowMenuOpen(false);
+    callback?.();
+  };
+
+  const renderOverflowEntry = (id: HeaderActionId) => {
+    switch (id) {
+      case 'continue':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-continue"
+            onClick={() => onContinue?.()}
+            disabled={continueDisabled}
+            title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
+            className="font-medium text-primary data-highlighted:bg-primary/10 data-highlighted:text-primary"
+          >
+            {resuming ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+            {resuming ? '继续中...' : '继续'}
+          </DropdownMenuItem>
+        );
+      case 'env-info':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-env-info"
+            onClick={() => closeMenuAnd(() => setEnvInfoOpen(true))}
+          >
+            <Server className="size-4" />
+            环境信息
+          </DropdownMenuItem>
+        );
+      case 'forked-from':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-forked-from"
+            disabled
+            title={forkedFromTitle ?? undefined}
+            className="cursor-default"
+          >
+            <GitFork className="size-4" />
+            <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
+          </DropdownMenuItem>
+        );
+      case 'handed-off-from':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-handed-off-from"
+            title={handedOffFromTitle ?? undefined}
+            onClick={() => handedOffFromSessionId && onOpenHandedOffFrom?.(handedOffFromSessionId)}
+          >
+            <ArrowLeftRight className="size-4" />
+            <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
+          </DropdownMenuItem>
+        );
+      case 'auth-status':
+        return (
+          <DropdownMenuItem data-testid="overflow-auth-status" disabled className="cursor-default">
+            <SessionAuthStatusBadge testId="overflow-auth-status-badge" />
+          </DropdownMenuItem>
+        );
+      case 'archived':
+        return (
+          <DropdownMenuItem data-testid="overflow-archived" disabled className="cursor-default">
+            <Archive className="size-4" />
+            已归档
+          </DropdownMenuItem>
+        );
+      case 'cli-attention':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-cli-attention"
+            disabled
+            title={cliAttentionMessage ?? undefined}
+            className="cursor-default"
+          >
+            <Info className="size-4" />
+            <span className="min-w-0 truncate">{cliAttentionMessage}</span>
+          </DropdownMenuItem>
+        );
+      case 'model-badge':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-model-badge"
+            disabled
+            title={modelLabel ? `当前模型：${modelLabel}` : undefined}
+            className="cursor-default"
+          >
+            <span className="min-w-0 truncate">当前模型：{modelLabel}</span>
+          </DropdownMenuItem>
+        );
+      case 'takeover':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-terminal-takeover"
+            onClick={() => {
+              if (takeoverDisabled) return;
+              onBeginTakeover?.();
+            }}
+            disabled={takeoverDisabled}
+            title={takeoverDisabledReason ?? '在终端接管（TUI）'}
+          >
+            {takeoverBusy ? <Loader2 className="size-4 animate-spin" /> : <SquareTerminal className="size-4" />}
+            {takeoverBusy ? '接管中...' : '在终端接管（TUI）'}
+          </DropdownMenuItem>
+        );
+      case 'terminal':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-terminal"
+            onClick={() => {
+              if (terminalDisabled) return;
+              onOpenTerminal?.();
+            }}
+            disabled={terminalDisabled}
+            title={terminalDisabledReason ?? '终端'}
+          >
+            {terminalOpening ? <Loader2 className="size-4 animate-spin" /> : <SquareTerminal className="size-4" />}
+            {terminalOpening ? '打开终端中...' : '终端'}
+          </DropdownMenuItem>
+        );
+      case 'capabilities':
+        return (
+          <DropdownMenuItem data-testid="overflow-capabilities" onClick={() => setCapabilityOpen(true)}>
+            <Info className="size-4" />
+            能力清单
+          </DropdownMenuItem>
+        );
+      case 'app-preview':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-app-preview"
+            disabled={appPreviewDisabled}
+            title={appPreviewDisabledReason ?? '应用预览'}
+            onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}
+          >
+            <AppWindow className="size-4" />
+            应用预览
+            {appPreviewBadgeCount > 0 && (
+              <span
+                className="ml-auto inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                data-testid="overflow-app-preview-badge"
+              >
+                {appPreviewBadgeCount}
+              </span>
+            )}
+          </DropdownMenuItem>
+        );
+      case 'checkpoints':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-checkpoints"
+            onClick={() => setCheckpointEmptyOpen(true)}
+          >
+            <Activity className="size-4" />
+            轮次快照（不支持）
+          </DropdownMenuItem>
+        );
+      case 'git-changes':
+        return (
+          <DropdownMenuItem data-testid="overflow-git-changes" onClick={onOpenGitChanges}>
+            <GitBranch className="size-4" />
+            Git 变更
+            {gitChangeCount > 0 && (
+              <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
+                {gitChangeCount}
+              </span>
+            )}
+          </DropdownMenuItem>
+        );
+      case 'review-records':
+        return (
+          <DropdownMenuItem data-testid="overflow-review-records" onClick={onOpenReviewRecords}>
+            <MessageSquare className="size-4" />
+            评审记录
+            {reviewPendingCount > 0 && (
+              <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
+                {reviewPendingCount}
+              </span>
+            )}
+          </DropdownMenuItem>
+        );
+      case 'fork':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-fork"
+            onClick={() => void onFork?.()}
+            disabled={forking}
+          >
+            {forking ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />}
+            {forking ? '分叉中...' : '分叉会话'}
+          </DropdownMenuItem>
+        );
+      case 'handoff':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-handoff"
+            onClick={onHandoff}
+            disabled={handoffing}
+          >
+            {handoffing ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />}
+            {handoffing ? '交接中...' : '交接到其他 Agent'}
+          </DropdownMenuItem>
+        );
+      case 'export':
+        return (
+          <DropdownMenuItem data-testid="overflow-export" onClick={onExport}>
+            <Download className="size-4" />
+            导出对话
+          </DropdownMenuItem>
+        );
+      case 'archive':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-archive"
+            onClick={onArchiveToggle}
+            disabled={archiving}
+          >
+            {archiving ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : session?.archived ? (
+              <ArchiveRestore className="size-4" />
+            ) : (
+              <Archive className="size-4" />
+            )}
+            {archiving ? '归档中...' : session?.archived ? '取消归档' : '归档'}
+          </DropdownMenuItem>
+        );
+      case 'split-chat':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-split-mode-chat"
+            onClick={() => onSplitModeChange?.('chat')}
+            className={cn(splitMode === 'chat' && 'bg-secondary font-medium text-secondary-foreground')}
+          >
+            <MessageSquare className="size-4" />
+            仅会话
+          </DropdownMenuItem>
+        );
+      case 'split-vertical':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-split-mode-vertical"
+            onClick={() => onSplitModeChange?.('vertical')}
+            className={cn(splitMode === 'vertical' && 'bg-secondary font-medium text-secondary-foreground')}
+          >
+            <Rows2 className="size-4" />
+            上下分栏
+          </DropdownMenuItem>
+        );
+      case 'live-toggle':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-live-toggle"
+            onClick={() => onLiveChange?.(!live)}
+            className={cn(live && 'bg-secondary font-medium text-secondary-foreground')}
+          >
+            <Activity className="size-4" />
+            实况跟随
+          </DropdownMenuItem>
+        );
+      case 'logout':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-logout"
+            onClick={() => setLogoutConfirmOpen(true)}
+            disabled={loggingOut}
+          >
+            {loggingOut ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
+            {loggingOut ? '登出中...' : '登出'}
+          </DropdownMenuItem>
+        );
+      case 'close':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-close"
+            onClick={onClose}
+            disabled={closing}
+            className="text-destructive-text"
+          >
+            {closing ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />}
+            {closing ? '关闭中...' : '关闭'}
+          </DropdownMenuItem>
+        );
+      case 'delete':
+        return (
+          <DropdownMenuItem
+            data-testid="overflow-delete"
+            onClick={onDelete}
+            disabled={deleting}
+            className="text-destructive-text"
+          >
+            {deleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+            {deleting ? '删除中...' : '删除'}
+          </DropdownMenuItem>
+        );
+      default:
+        return null;
+    }
+  };
+
+  const sessionForEnv = session ? {
+    controllerName: session.controllerName,
+    acpServerType: session.acpServerType,
+    cwd: session.cwd,
+    worktreePath: session.worktreePath,
+    worktreeBranch: session.worktreeBranch,
+    createdAt: session.createdAt,
+  } : null;
+
+  const denseButtonClass = isDenseWide ? 'size-7 px-0' : 'h-7 gap-1.5 px-2 text-xs';
+
   return (
-    <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header">
+    <div className="flex h-[52px] min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header" data-layout={effectiveLayout} data-dense={isDenseWide ? 'true' : 'false'}>
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         {isMobile && <MobileBackButton to={mobileBackTo} />}
         {botHeader && (
@@ -331,7 +716,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             )}
           </form>
         ) : (
-          <h1 className="min-w-0 shrink truncate text-base font-semibold md:min-w-[10rem]" data-testid="session-title">
+          <h1 className="min-w-0 flex-auto truncate text-base font-semibold" data-testid="session-title">
             {onRenameTitle ? (
               <button
                 type="button"
@@ -346,7 +731,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             )}
           </h1>
         )}
-        {isHosted && modelLabel && (
+        {headerActions.modelBadge && modelLabel && (
           <span
             data-testid="session-model-badge"
             title={`当前模型：${modelLabel}`}
@@ -379,7 +764,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
           />
           <span>{statusLabel}</span>
         </span>
-        {cliAttentionActive && cliAttentionMessage && (
+        {headerActions.attentionMessage && cliAttentionMessage && (
           <span
             data-testid="session-cli-attention-message"
             title={cliAttentionMessage}
@@ -389,20 +774,32 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
           </span>
         )}
         {terminalTakeoverActive && (
-          <span
-            data-testid="session-takeover-active-badge"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text"
-          >
-            <SquareTerminal className="size-3" aria-hidden="true" />
-            终端接管中
-          </span>
+          effectiveLayout === 'wide' ? (
+            <span
+              data-testid="session-takeover-active-badge"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text"
+            >
+              <SquareTerminal className="size-3" aria-hidden="true" />
+              终端接管中
+            </span>
+          ) : (
+            <span
+              data-testid="session-takeover-active-badge"
+              role="status"
+              aria-label="终端接管中"
+              title="终端接管中"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-warning/40 bg-warning/15 text-warning-text"
+            >
+              <SquareTerminal className="size-3.5" aria-hidden="true" />
+            </span>
+          )
         )}
-        {session?.archived && (
+        {headerActions.archivedBadge && session?.archived && (
           <span data-testid="session-archived-badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
             已归档
           </span>
         )}
-        {forkedFromSessionId && (
+        {headerActions.forkedFrom && forkedFromSessionId && (
           <span
             data-testid="session-forked-from"
             title={forkedFromTitle ?? undefined}
@@ -412,7 +809,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
           </span>
         )}
-        {handedOffFromSessionId && (
+        {headerActions.handedOffFrom && handedOffFromSessionId && (
           <button
             type="button"
             data-testid="session-handed-off-from"
@@ -424,26 +821,30 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
           </button>
         )}
-        {hasAuthMethods && (
+        {hasAuthMethods && authRequired && (
           <SessionAuthPopover
-            authRequired={Boolean(authRequired)}
+            authRequired
             authMethods={effectiveAuthMethods}
             submittingMethodId={authSubmittingMethodId}
             error={authError}
             onSubmit={onAuthenticate ?? (() => undefined)}
           />
         )}
-        {branchLabel && !isMobile && !isHosted && (
+        {headerActions.authStatusBadge && hasAuthMethods && !authRequired && (
+          <SessionAuthStatusBadge />
+        )}
+        {effectiveLayout === 'wide' && hasBranch && !isDenseWide && (
           <span
             data-testid="session-branch"
-            className="flex max-w-36 shrink-0 items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 font-mono text-xs text-muted-foreground"
-            title={branchLabel}
+            className="flex min-w-0 max-w-36 shrink items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 font-mono text-xs text-muted-foreground"
+            title={branchLabel ?? undefined}
           >
             <GitBranch className="size-3 shrink-0" />
             <span className="truncate">{branchLabel}</span>
           </span>
         )}
-        {!isHosted && (session?.controllerName || session?.acpServerType || session?.cwd || session?.worktreePath || session?.createdAt) && !isMobile && (
+        {headerActions.envCapsule && hasEnvInfo && !isMobile && (
+          <div className="flex min-w-0 shrink items-center">
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -451,8 +852,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 data-testid="session-env-capsule"
                 aria-label="环境信息"
                 aria-haspopup="dialog"
-                title="环境信息：控制器 / Harness / 运行目录 / Worktree / 创建时间"
-                className="flex min-w-0 max-w-60 shrink items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                title="环境信息：控制器 / Harness / 运行目录 / Worktree / 分支 / 创建时间"
+                className="flex min-w-0 max-w-full shrink items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span
                   aria-hidden="true"
@@ -479,668 +880,457 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             </PopoverTrigger>
             <PopoverContent align="start" data-testid="session-env-popover" className="w-80 space-y-2.5 p-3 text-xs">
               <div className="font-medium text-popover-foreground">环境信息</div>
-              <dl className="space-y-2">
-                {session?.controllerName && (
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">控制器</dt>
-                    <dd className="min-w-0 break-all text-right text-popover-foreground">{session.controllerName}</dd>
-                  </div>
+              <SessionEnvInfoContent session={sessionForEnv} />
+            </PopoverContent>
+          </Popover>
+          </div>
+        )}
+        {headerActions.envCompactTrigger && hasEnvInfo && !isMobile && (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="session-env-compact-trigger"
+                aria-label="环境信息"
+                aria-haspopup="dialog"
+                title="环境信息：控制器 / Harness / 运行目录 / Worktree / 分支 / 创建时间"
+                className={cn(
+                  'inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted/40 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  isMobile && 'hidden',
                 )}
-                {session?.acpServerType && (
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">Harness</dt>
-                    <dd className="min-w-0 break-all text-right text-popover-foreground">{harnessLabel(session.acpServerType)}</dd>
-                  </div>
-                )}
-                {session?.cwd && (
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">运行目录</dt>
-                    <dd className="min-w-0 break-all text-right font-mono text-popover-foreground" title={session.cwd}>
-                      {session.cwd}
-                    </dd>
-                  </div>
-                )}
-                {session?.worktreePath && (
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">Worktree</dt>
-                    <dd className="min-w-0 break-all text-right font-mono text-popover-foreground" title={session.worktreePath}>
-                      {truncatePathLeft(session.worktreePath, 60)}
-                    </dd>
-                  </div>
-                )}
-                {session?.createdAt && (
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">创建时间</dt>
-                    <dd className="shrink-0 text-right tabular-nums text-popover-foreground">
-                      {new Date(session.createdAt).toLocaleString()}
-                    </dd>
-                  </div>
-                )}
-              </dl>
+              >
+                <Server className="size-3.5" aria-hidden="true" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" data-testid="session-env-popover" className="w-80 space-y-2.5 p-3 text-xs">
+              <div className="font-medium text-popover-foreground">环境信息</div>
+              <SessionEnvInfoContent session={sessionForEnv} />
             </PopoverContent>
           </Popover>
         )}
       </div>
-      {/* 窄屏操作收纳：保留 session-header-overflow 锚点，行为改为断点驱动（G3，不再被动测量折叠） */}
-      <div className="flex shrink-0 items-center md:hidden">
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={<Button variant="ghost" size="icon" aria-label="更多操作" data-testid="session-header-overflow" />}
-          >
-            <MoreHorizontalIcon className="size-4" />
-          </DropdownMenuTrigger>
-          <DropdownMenuPopup data-testid="session-header-overflow-menu">
-            <DropdownMenuItem data-testid="overflow-capabilities" onClick={() => setCapabilityOpen(true)}>
-              <Info className="size-4" />
-              能力清单
-            </DropdownMenuItem>
-            {showTakeover && (
-              <DropdownMenuItem
-                data-testid="overflow-terminal-takeover"
-                onClick={() => {
-                  if (takeoverDisabled) return;
-                  onBeginTakeover?.();
-                }}
-                disabled={takeoverDisabled}
-                title={takeoverDisabledReason ?? '在终端接管（TUI）'}
-              >
-                {takeoverBusy ? <Loader2 className="size-4 animate-spin" /> : <SquareTerminal className="size-4" />}
-                {takeoverBusy ? '接管中...' : '在终端接管（TUI）'}
-              </DropdownMenuItem>
-            )}
-            {showAppPreview && (
-              <DropdownMenuItem data-testid="overflow-app-preview" disabled={appPreviewDisabled} onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}>
-                <AppWindow className="size-4" />
-                应用预览
-                {appPreviewBadgeCount > 0 && (
-                  <span
-                    className="ml-auto inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
-                    data-testid="overflow-app-preview-badge"
-                  >
-                    {appPreviewBadgeCount}
-                  </span>
-                )}
-              </DropdownMenuItem>
-            )}
-            {checkpointUnsupported && (
-              <DropdownMenuItem
-                data-testid="overflow-checkpoints"
-                onClick={() => setCheckpointEmptyOpen(true)}
-              >
-                <Activity className="size-4" />
-                轮次快照（不支持）
-              </DropdownMenuItem>
-            )}
-            {showGitChanges && (
-              <DropdownMenuItem data-testid="overflow-git-changes" onClick={onOpenGitChanges}>
-                <GitBranch className="size-4" />
-                Git 变更
-                {gitChangeCount > 0 && (
-                  <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
-                    {gitChangeCount}
-                  </span>
-                )}
-              </DropdownMenuItem>
-            )}
-            {showReviewRecords && (
-              <DropdownMenuItem data-testid="overflow-review-records" onClick={onOpenReviewRecords}>
-                <MessageSquare className="size-4" />
-                评审记录
-                {reviewPendingCount > 0 && (
-                  <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
-                    {reviewPendingCount}
-                  </span>
-                )}
-              </DropdownMenuItem>
-            )}
-            {showFork && (
-              <DropdownMenuItem
-                data-testid="overflow-fork"
-                onClick={() => void onFork?.()}
-                disabled={forking}
-              >
-                {forking ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />}
-                {forking ? '分叉中...' : '分叉会话'}
-              </DropdownMenuItem>
-            )}
-            {showHandoff && (
-              <DropdownMenuItem
-                data-testid="overflow-handoff"
-                onClick={onHandoff}
-                disabled={handoffing}
-              >
-                {handoffing ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />}
-                {handoffing ? '交接中...' : '交接到其他 Agent'}
-              </DropdownMenuItem>
-            )}
-            {showSplitOptions && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  data-testid="overflow-split-mode-chat"
-                  onClick={() => onSplitModeChange?.('chat')}
-                  className={cn(splitMode === 'chat' && 'bg-secondary font-medium text-secondary-foreground')}
-                >
-                  <MessageSquare className="size-4" />
-                  仅会话
-                </DropdownMenuItem>
-                {wideEnoughForHorizontal !== false && (
-                  <DropdownMenuItem
-                    data-testid="overflow-split-mode-horizontal"
-                    onClick={() => onSplitModeChange?.('horizontal')}
-                    className={cn(splitMode === 'horizontal' && 'bg-secondary font-medium text-secondary-foreground')}
-                  >
-                    <Columns2 className="size-4" />
-                    左右分栏
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem
-                  data-testid="overflow-split-mode-vertical"
-                  onClick={() => onSplitModeChange?.('vertical')}
-                  className={cn(splitMode === 'vertical' && 'bg-secondary font-medium text-secondary-foreground')}
-                >
-                  <Rows2 className="size-4" />
-                  上下分栏
-                </DropdownMenuItem>
-                {!isMobile && wideEnoughForHorizontal !== false && onApplyPreset && (
-                  <>
-                    <DropdownMenuSeparator />
-                    {([
-                      { id: 'coding' as const, label: '编码', icon: Code2 },
-                      { id: 'frontend' as const, label: '前端调试', icon: MonitorPlay },
-                      { id: 'review' as const, label: 'Review', icon: FileCheck2 },
-                      { id: 'focus' as const, label: '专注对话', icon: Focus },
-                    ]).map(({ id, label, icon: Icon }) => (
-                      <DropdownMenuItem
-                        key={id}
-                        data-testid={`overflow-preset-${id}`}
-                        onClick={() => onApplyPreset(id)}
-                        className={cn(presetId === id && 'bg-secondary font-medium text-secondary-foreground')}
-                      >
-                        <Icon className="size-4" />
-                        {label}
-                      </DropdownMenuItem>
-                    ))}
-                  </>
-                )}
-                {splitMode !== 'chat' && onLiveChange && (
-                  <DropdownMenuItem
-                    data-testid="overflow-live-toggle"
-                    onClick={() => onLiveChange(!live)}
-                    className={cn(live && 'bg-secondary font-medium text-secondary-foreground')}
-                  >
-                    <Activity className="size-4" />
-                    实况跟随
-                  </DropdownMenuItem>
-                )}
-              </>
-            )}
-            {(onExport || onArchiveToggle) && <DropdownMenuSeparator />}
-            {onExport && (
-              <DropdownMenuItem data-testid="overflow-export" onClick={onExport}>
-                <Download className="size-4" />
-                导出对话
-              </DropdownMenuItem>
-            )}
-            {onArchiveToggle && (
-              <DropdownMenuItem
-                data-testid="overflow-archive"
-                onClick={onArchiveToggle}
-                disabled={archiving}
-              >
-                {archiving ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : session?.archived ? (
-                  <ArchiveRestore className="size-4" />
-                ) : (
-                  <Archive className="size-4" />
-                )}
-                {archiving ? '归档中...' : session?.archived ? '取消归档' : '归档'}
-              </DropdownMenuItem>
-            )}
-            {showLogout && (
-              <DropdownMenuItem
-                data-testid="overflow-logout"
-                onClick={() => setLogoutConfirmOpen(true)}
-                disabled={loggingOut}
-              >
-                {loggingOut ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
-                {loggingOut ? '登出中...' : '登出'}
-              </DropdownMenuItem>
-            )}
-            {(showClose || showContinue) && <DropdownMenuSeparator />}
-            {showClose && (
-              <DropdownMenuItem
-                data-testid="overflow-close"
-                onClick={onClose}
-                disabled={closing}
-                className="text-destructive-text"
-              >
-                {closing ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />}
-                {closing ? '关闭中...' : '关闭'}
-              </DropdownMenuItem>
-            )}
-            {showContinue && (
-              <DropdownMenuItem
-                data-testid="overflow-continue"
-                onClick={() => onContinue?.()}
-                disabled={continueDisabled}
-                title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
-              >
-                <Play className="size-4" />
-                {resuming ? '继续中...' : '继续'}
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              data-testid="overflow-delete"
-              onClick={onDelete}
-              disabled={deleting}
-              className="text-destructive-text"
+
+      {headerActions.continueButton && showContinue && effectiveLayout === 'compact' && (
+        <Button
+          size="sm"
+          onClick={onContinue}
+          disabled={continueDisabled}
+          title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
+          className="h-7 shrink-0 px-2.5 text-xs"
+        >
+          {resuming ? '继续中...' : '继续'}
+        </Button>
+      )}
+
+      {headerActions.overflowTrigger && (
+        <SessionHeaderMenu
+          menu={actions.menu}
+          open={overflowMenuOpen}
+          onOpenChange={setOverflowMenuOpen}
+          renderEntry={renderOverflowEntry}
+        />
+      )}
+
+      {headerActions.toolbar && (
+        <div
+          className={cn('flex shrink-0 items-center', isDenseWide ? 'gap-1' : 'gap-1.5')}
+          data-testid="session-header-toolbar"
+        >
+          {showTakeover && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="在终端接管（TUI）"
+              aria-describedby={takeoverDisabledReason ? 'session-takeover-reason' : undefined}
+              aria-disabled={takeoverDisabled || undefined}
+              title={takeoverDisabledReason ?? '在终端接管（TUI）'}
+              onClick={() => {
+                if (takeoverDisabled) return;
+                onBeginTakeover?.();
+              }}
+              data-testid="session-terminal-takeover"
+              className={cn(
+                'text-muted-foreground hover:text-foreground',
+                isDenseWide ? 'size-7 px-0' : 'h-7 gap-1.5 px-2 text-xs',
+                takeoverDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
+              )}
             >
-              {deleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-              {deleting ? '删除中...' : '删除'}
-            </DropdownMenuItem>
-          </DropdownMenuPopup>
-        </DropdownMenu>
-      </div>
-      {/* 桌面端完整工具栏（≥md 常驻） */}
-      <div className="hidden shrink-0 items-center gap-1.5 md:flex" data-testid="session-header-toolbar">
-        {showTakeover && (
+              {takeoverBusy ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <SquareTerminal className="size-3.5" aria-hidden="true" />
+              )}
+              {!isDenseWide && <span>在终端接管（TUI）</span>}
+            </Button>
+          )}
+          {takeoverDisabledReason && showTakeover && (
+            <span id="session-takeover-reason" className="sr-only">
+              {takeoverDisabledReason}
+            </span>
+          )}
+          {showTerminal && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="终端"
+                aria-describedby={terminalDisabledReason ? 'session-terminal-reason' : undefined}
+                aria-disabled={terminalDisabled || undefined}
+                title={terminalDisabledReason ?? '终端'}
+                onClick={() => {
+                  if (terminalDisabled) return;
+                  onOpenTerminal?.();
+                }}
+                data-testid="session-terminal"
+                className={cn(
+                  'size-7 text-muted-foreground hover:text-foreground',
+                  terminalDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
+                )}
+              >
+                {terminalOpening ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <SquareTerminal className="size-3.5" />
+                )}
+              </Button>
+              {terminalDisabledReason && (
+                <span id="session-terminal-reason" className="sr-only">
+                  {terminalDisabledReason}
+                </span>
+              )}
+            </>
+          )}
           <Button
             variant="ghost"
             size="sm"
-            aria-label="在终端接管（TUI）"
-            aria-describedby={takeoverDisabledReason ? 'session-takeover-reason' : undefined}
-            aria-disabled={takeoverDisabled || undefined}
-            title={takeoverDisabledReason ?? '在终端接管（TUI）'}
-            onClick={() => {
-              if (takeoverDisabled) return;
-              onBeginTakeover?.();
-            }}
-            data-testid="session-terminal-takeover"
-            className={cn(
-              'h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground',
-              takeoverDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
-            )}
+            aria-label="能力清单"
+            title="能力清单"
+            onClick={() => setCapabilityOpen(true)}
+            className={cn('text-muted-foreground hover:text-foreground', denseButtonClass)}
           >
-            {takeoverBusy ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <SquareTerminal className="size-3.5" aria-hidden="true" />
+            <Wrench className="size-3.5" />
+            {!isDenseWide && (
+              <span>
+                能力
+                {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
+              </span>
             )}
-            <span>在终端接管（TUI）</span>
           </Button>
-        )}
-        {takeoverDisabledReason && showTakeover && (
-          <span id="session-takeover-reason" className="sr-only">
-            {takeoverDisabledReason}
-          </span>
-        )}
-        {showTerminal && (
-          <>
+          {showAppPreview && (
             <Button
               variant="ghost"
-              size="icon"
-              aria-label="终端"
-              aria-describedby={terminalDisabledReason ? 'session-terminal-reason' : undefined}
-              aria-disabled={terminalDisabled || undefined}
-              title={terminalDisabledReason ?? '终端'}
-              onClick={() => {
-                if (terminalDisabled) return;
-                onOpenTerminal?.();
-              }}
-              data-testid="session-terminal"
-              className={cn(
-                'size-7 text-muted-foreground hover:text-foreground',
-                terminalDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
-              )}
+              size="sm"
+              aria-label="应用预览"
+              title={appPreviewDisabledReason ?? '应用预览'}
+              disabled={appPreviewDisabled}
+              onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}
+              data-testid="session-app-preview"
+              className={cn('text-muted-foreground hover:text-foreground', denseButtonClass)}
             >
-              {terminalOpening ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <SquareTerminal className="size-3.5" />
+              <AppWindow className="size-3.5" />
+              {!isDenseWide && <span>应用预览</span>}
+              {appPreviewBadgeCount > 0 && (
+                <span
+                  className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                  data-testid="session-app-preview-badge"
+                >
+                  {appPreviewBadgeCount}
+                </span>
               )}
             </Button>
-            {terminalDisabledReason && (
-              <span id="session-terminal-reason" className="sr-only">
-                {terminalDisabledReason}
-              </span>
-            )}
-          </>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label="能力清单"
-          title="能力清单"
-          onClick={() => setCapabilityOpen(true)}
-          className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-        >
-          <Wrench className="size-3.5" />
-          <span>
-            能力
-            {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
-          </span>
-        </Button>
-        {showAppPreview && (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="应用预览"
-            title={appPreviewDisabledReason ?? '应用预览'}
-            disabled={appPreviewDisabled}
-            onClick={() => { if (!appPreviewDisabled) onOpenAppPreview?.(); }}
-            data-testid="session-app-preview"
-            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <AppWindow className="size-3.5" />
-            <span>应用预览</span>
-            {appPreviewBadgeCount > 0 && (
-              <span
-                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
-                data-testid="session-app-preview-badge"
-              >
-                {appPreviewBadgeCount}
-              </span>
-            )}
-          </Button>
-        )}
-        {checkpointUnsupported && (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="轮次快照"
-            title="终端 CLI 会话不支持自动轮次快照"
-            data-testid="session-checkpoints"
-            onClick={() => setCheckpointEmptyOpen(true)}
-            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <Activity className="size-3.5" aria-hidden="true" />
-            <span>轮次快照</span>
-          </Button>
-        )}
-        {showGitChanges && (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label="Git 变更"
-            title="Git 变更"
-            onClick={onOpenGitChanges}
-            data-testid="session-git-changes"
-            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <GitBranch className="size-3.5" />
-            <span>Git 变更</span>
-            {gitChangeCount > 0 && (
-              <span
-                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
-                data-testid="session-git-changes-badge"
-              >
-                {gitChangeCount}
-              </span>
-            )}
-          </Button>
-        )}
-        {showReviewRecords && (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={
-              reviewPendingCount > 0 ? `评审记录，${reviewPendingCount} 条待审查` : '评审记录'
-            }
-            title="评审记录"
-            onClick={onOpenReviewRecords}
-            data-testid="session-review-records"
-            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <MessageSquare className="size-3.5" />
-            <span>评审记录</span>
-            {reviewPendingCount > 0 && (
-              <span
-                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
-                data-testid="session-review-records-badge"
-              >
-                {reviewPendingCount}
-              </span>
-            )}
-          </Button>
-        )}
-        <span className="mx-0.5 h-4 w-px bg-border/60" aria-hidden="true" />
-        {onSplitModeChange && splitMode && (
-          <div className="flex items-center gap-1" data-testid="split-mode-buttons">
+          )}
+          {checkpointUnsupported && (
             <Button
               variant="ghost"
-              size="icon"
-              onClick={() => onSplitModeChange('chat')}
-              aria-label="仅会话"
-              aria-pressed={splitMode === 'chat'}
-              title="仅会话"
-              data-testid="split-mode-chat"
-              className={cn(
-                'size-7',
-                splitMode === 'chat'
-                  ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                  : 'text-muted-foreground hover:text-foreground',
+              size="sm"
+              aria-label="轮次快照"
+              title="终端 CLI 会话不支持自动轮次快照"
+              data-testid="session-checkpoints"
+              onClick={() => setCheckpointEmptyOpen(true)}
+              className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <Activity className="size-3.5" aria-hidden="true" />
+              <span>轮次快照</span>
+            </Button>
+          )}
+          {showGitChanges && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Git 变更"
+              title="Git 变更"
+              onClick={onOpenGitChanges}
+              data-testid="session-git-changes"
+              className={cn('text-muted-foreground hover:text-foreground', denseButtonClass)}
+            >
+              <GitBranch className="size-3.5" />
+              {!isDenseWide && <span>Git 变更</span>}
+              {gitChangeCount > 0 && (
+                <span
+                  className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                  data-testid="session-git-changes-badge"
+                >
+                  {gitChangeCount}
+                </span>
               )}
+            </Button>
+          )}
+          {showReviewRecords && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={
+                reviewPendingCount > 0 ? `评审记录，${reviewPendingCount} 条待审查` : '评审记录'
+              }
+              title="评审记录"
+              onClick={onOpenReviewRecords}
+              data-testid="session-review-records"
+              className={cn('text-muted-foreground hover:text-foreground', denseButtonClass)}
             >
               <MessageSquare className="size-3.5" />
+              {!isDenseWide && <span>评审记录</span>}
+              {reviewPendingCount > 0 && (
+                <span
+                  className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                  data-testid="session-review-records-badge"
+                >
+                  {reviewPendingCount}
+                </span>
+              )}
             </Button>
-            {wideEnoughForHorizontal !== false && (
+          )}
+          <span className="mx-0.5 h-4 w-px bg-border/60" aria-hidden="true" />
+          {onSplitModeChange && splitMode && (
+            <div className="flex items-center gap-1" data-testid="split-mode-buttons">
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => onSplitModeChange('horizontal')}
-                aria-label="左右分栏"
-                aria-pressed={splitMode === 'horizontal'}
-                title="左右分栏"
-                data-testid="split-mode-horizontal"
+                onClick={() => onSplitModeChange('chat')}
+                aria-label="仅会话"
+                aria-pressed={splitMode === 'chat'}
+                title="仅会话"
+                data-testid="split-mode-chat"
                 className={cn(
                   'size-7',
-                  splitMode === 'horizontal'
+                  splitMode === 'chat'
                     ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <Columns2 className="size-3.5" />
+                <MessageSquare className="size-3.5" />
               </Button>
-            )}
+              {canHorizontal && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onSplitModeChange('horizontal')}
+                  aria-label="左右分栏"
+                  aria-pressed={splitMode === 'horizontal'}
+                  title="左右分栏"
+                  data-testid="split-mode-horizontal"
+                  className={cn(
+                    'size-7',
+                    splitMode === 'horizontal'
+                      ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Columns2 className="size-3.5" />
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => onSplitModeChange('vertical')}
+                aria-label="上下分栏"
+                aria-pressed={splitMode === 'vertical'}
+                title="上下分栏"
+                data-testid="split-mode-vertical"
+                className={cn(
+                  'size-7',
+                  splitMode === 'vertical'
+                    ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Rows2 className="size-3.5" />
+              </Button>
+              {splitMode !== 'chat' && onLiveChange && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onLiveChange(!live)}
+                  aria-label="实况跟随"
+                  aria-pressed={Boolean(live)}
+                  title="实况跟随"
+                  data-testid="live-toggle"
+                  className={cn(
+                    'size-7',
+                    live
+                      ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Activity className="size-3.5" />
+                </Button>
+              )}
+            </div>
+          )}
+          {!isMobile && onApplyPreset && canHorizontal && (
+            <div className="flex items-center gap-1" data-testid="session-presets" aria-label="布局预设">
+              {PRESETS.map(({ id, label, icon: Icon }) => (
+                <Button
+                  key={id}
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onApplyPreset(id)}
+                  aria-label={`布局预设：${label}`}
+                  aria-pressed={presetId === id}
+                  title={label}
+                  data-testid={`session-preset-${id}`}
+                  className={cn(
+                    'size-7',
+                    presetId === id
+                      ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                </Button>
+              ))}
+            </div>
+          )}
+          {onExport && (
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => onSplitModeChange('vertical')}
-              aria-label="上下分栏"
-              aria-pressed={splitMode === 'vertical'}
-              title="上下分栏"
-              data-testid="split-mode-vertical"
-              className={cn(
-                'size-7',
-                splitMode === 'vertical'
-                  ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
+              aria-label="导出对话"
+              title="导出对话"
+              onClick={onExport}
+              className="size-7 text-muted-foreground hover:text-foreground"
             >
-              <Rows2 className="size-3.5" />
+              <Download className="size-3.5" />
             </Button>
-            {splitMode !== 'chat' && onLiveChange && (
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => onLiveChange(!live)}
-                aria-label="实况跟随"
-                aria-pressed={Boolean(live)}
-                title="实况跟随"
-                data-testid="live-toggle"
-                className={cn(
-                  'size-7',
-                  live
-                    ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Activity className="size-3.5" />
-              </Button>
-            )}
-          </div>
-        )}
-        {!isMobile && onApplyPreset && wideEnoughForHorizontal !== false && (
-          <div className="flex items-center gap-1" data-testid="session-presets" aria-label="布局预设">
-            {([
-              { id: 'coding' as const, label: '编码', icon: Code2 },
-              { id: 'frontend' as const, label: '前端调试', icon: MonitorPlay },
-              { id: 'review' as const, label: 'Review', icon: FileCheck2 },
-              { id: 'focus' as const, label: '专注对话', icon: Focus },
-            ]).map(({ id, label, icon: Icon }) => (
-              <Button
-                key={id}
-                variant="ghost"
-                size="icon"
-                onClick={() => onApplyPreset(id)}
-                aria-label={`布局预设：${label}`}
-                aria-pressed={presetId === id}
-                title={label}
-                data-testid={`session-preset-${id}`}
-                className={cn(
-                  'size-7',
-                  presetId === id
-                    ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Icon className="size-3.5" />
-              </Button>
-            ))}
-          </div>
-        )}
-        {onExport && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="导出对话"
-            title="导出对话"
-            onClick={onExport}
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            <Download className="size-3.5" />
-          </Button>
-        )}
-        {showFork && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="分叉会话"
-            title="分叉会话"
-            onClick={() => void onFork?.()}
-            disabled={forking}
-            data-testid="session-fork"
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            {forking ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <GitFork className="size-3.5" />
-            )}
-          </Button>
-        )}
-        {showHandoff && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="交接到其他 Agent"
-            title="交接到其他 Agent"
-            onClick={onHandoff}
-            disabled={handoffing}
-            data-testid="session-handoff"
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            {handoffing ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <ArrowLeftRight className="size-3.5" />
-            )}
-          </Button>
-        )}
-        {onArchiveToggle && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={session?.archived ? '取消归档' : '归档'}
-            title={session?.archived ? '取消归档' : '归档'}
-            onClick={onArchiveToggle}
-            disabled={archiving}
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            {archiving ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : session?.archived ? (
-              <ArchiveRestore className="size-3.5" />
-            ) : (
-              <Archive className="size-3.5" />
-            )}
-          </Button>
-        )}
-        {showContinue && (
-          <Button
-            size="sm"
-            onClick={onContinue}
-            disabled={continueDisabled}
-            title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
-            className="h-7 px-2.5 text-xs"
-          >
-            {resuming ? '继续中...' : '继续'}
-          </Button>
-        )}
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="更多操作"
-                data-testid="session-header-desktop-more"
-                className="size-7 text-muted-foreground hover:text-foreground"
-              />
-            }
-          >
-            <MoreHorizontalIcon className="size-4" />
-          </DropdownMenuTrigger>
-          <DropdownMenuPopup data-testid="session-header-desktop-more-menu">
-            {showLogout && (
-              <>
+          )}
+          {showFork && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="分叉会话"
+              title="分叉会话"
+              onClick={() => void onFork?.()}
+              disabled={forking}
+              data-testid="session-fork"
+              className="size-7 text-muted-foreground hover:text-foreground"
+            >
+              {forking ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <GitFork className="size-3.5" />
+              )}
+            </Button>
+          )}
+          {showHandoff && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="交接到其他 Agent"
+              title="交接到其他 Agent"
+              onClick={onHandoff}
+              disabled={handoffing}
+              data-testid="session-handoff"
+              className="size-7 text-muted-foreground hover:text-foreground"
+            >
+              {handoffing ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <ArrowLeftRight className="size-3.5" />
+              )}
+            </Button>
+          )}
+          {onArchiveToggle && (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={session?.archived ? '取消归档' : '归档'}
+              title={session?.archived ? '取消归档' : '归档'}
+              onClick={onArchiveToggle}
+              disabled={archiving}
+              className="size-7 text-muted-foreground hover:text-foreground"
+            >
+              {archiving ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : session?.archived ? (
+                <ArchiveRestore className="size-3.5" />
+              ) : (
+                <Archive className="size-3.5" />
+              )}
+            </Button>
+          )}
+          {showContinue && (
+            <Button
+              size="sm"
+              onClick={onContinue}
+              disabled={continueDisabled}
+              title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
+              className="h-7 px-2.5 text-xs"
+            >
+              {resuming ? '继续中...' : '继续'}
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="更多操作"
+                  data-testid="session-header-desktop-more"
+                  className="size-7 text-muted-foreground hover:text-foreground"
+                />
+              }
+            >
+              <MoreHorizontalIcon className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuPopup data-testid="session-header-desktop-more-menu">
+              {showLogout && (
+                <>
+                  <DropdownMenuItem
+                    data-testid="session-header-logout"
+                    onClick={() => setLogoutConfirmOpen(true)}
+                    disabled={loggingOut}
+                  >
+                    {loggingOut ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
+                    {loggingOut ? '登出中...' : '登出'}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {showClose && (
                 <DropdownMenuItem
-                  data-testid="session-header-logout"
-                  onClick={() => setLogoutConfirmOpen(true)}
-                  disabled={loggingOut}
+                  data-testid="session-header-close"
+                  onClick={onClose}
+                  disabled={closing}
+                  className="text-destructive-text"
                 >
-                  {loggingOut ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
-                  {loggingOut ? '登出中...' : '登出'}
+                  {closing ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />}
+                  {closing ? '关闭中...' : '关闭会话'}
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            )}
-            {showClose && (
+              )}
               <DropdownMenuItem
-                data-testid="session-header-close"
-                onClick={onClose}
-                disabled={closing}
+                data-testid="session-header-delete"
+                onClick={onDelete}
+                disabled={deleting}
                 className="text-destructive-text"
               >
-                {closing ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />}
-                {closing ? '关闭中...' : '关闭会话'}
+                {deleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                {deleting ? '删除中...' : '删除会话'}
               </DropdownMenuItem>
-            )}
-            <DropdownMenuItem
-              data-testid="session-header-delete"
-              onClick={onDelete}
-              disabled={deleting}
-              className="text-destructive-text"
-            >
-              {deleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-              {deleting ? '删除中...' : '删除会话'}
-            </DropdownMenuItem>
-          </DropdownMenuPopup>
-        </DropdownMenu>
-      </div>
+            </DropdownMenuPopup>
+          </DropdownMenu>
+        </div>
+      )}
+
       {checkpointEmptyOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50 p-4"
@@ -1173,6 +1363,11 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
           </div>
         </div>
       )}
+      <SessionEnvInfoDialog
+        open={envInfoOpen}
+        onOpenChange={setEnvInfoOpen}
+        session={sessionForEnv}
+      />
       <AgentCapabilityPanel
         open={capabilityOpen}
         onOpenChange={setCapabilityOpen}

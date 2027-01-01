@@ -13,6 +13,7 @@ const session = {
   externalSessionId: null,
   cwd: '/home/user/project',
   worktreePath: '/home/user/.worktrees/wt-1',
+  worktreeBranch: 'feature/header-945',
   createdAt: '2026-12-17T10:00:00.000Z',
   updatedAt: '2026-12-17T10:00:00.000Z',
   endedAt: null,
@@ -33,6 +34,8 @@ describe('SessionHeader 环境信息胶囊（browser）', () => {
     await expect.element(popover).toHaveTextContent('/home/user/project');
     await expect.element(popover).toHaveTextContent('Worktree');
     await expect.element(popover).toHaveTextContent('/home/user/.worktrees/wt-1');
+    await expect.element(popover).toHaveTextContent('分支');
+    await expect.element(popover).toHaveTextContent('feature/header-945');
     expectNoHorizontalOverflow();
   });
 });

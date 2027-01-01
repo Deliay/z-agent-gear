@@ -44,6 +44,7 @@ test.describe('Session Status Transitions', () => {
   });
 
   test('should show ended status after closing session', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);
@@ -75,6 +76,7 @@ test.describe('Session Status Transitions', () => {
 
 test.describe('Session Resume (Continue)', () => {
   test('should show Continue button on ended session', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);
@@ -106,6 +108,7 @@ test.describe('Session Resume (Continue)', () => {
   });
 
   test('should resume session and transition to idling on success', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);
@@ -169,6 +172,7 @@ test.describe('Session Resume (Continue)', () => {
   });
 
   test('should stay ended when resume fails', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);

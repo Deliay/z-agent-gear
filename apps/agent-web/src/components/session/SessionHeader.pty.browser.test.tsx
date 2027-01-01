@@ -32,8 +32,8 @@ describe('SessionHeader 终端入口移动端行为（T-PTYWB4 / 375px 返工）
       { withToaster: false },
     );
 
-    // 桌面工具栏在移动端由 CSS 隐藏（终端为桌面端专属）
-    await expect.element(screen.getByTestId('session-terminal')).not.toBeVisible();
+    // 移动端条件渲染：桌面工具栏不渲染（终端为桌面端专属）
+    expect(document.querySelector('[data-testid="session-terminal"]')).toBeNull();
 
     await screen.getByTestId('session-header-overflow').click();
     await expect.element(screen.getByTestId('session-header-overflow-menu')).toBeVisible();

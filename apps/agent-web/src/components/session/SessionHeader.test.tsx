@@ -1,6 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import SessionHeader from './SessionHeader';
+import { useIsMobile } from '../../hooks/useIsMobile';
+
+vi.mock('../../hooks/useIsMobile', () => ({
+  useIsMobile: vi.fn(() => false),
+}));
+
+afterEach(() => {
+  vi.mocked(useIsMobile).mockReturnValue(false);
+});
 
 describe('SessionHeader 终端入口（T-PTYW3）', () => {
   const baseSession = {
@@ -567,17 +577,16 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
     endedAt: null,
   };
 
-  it('T-SESS-H2: 移除 TOOLBAR_MIN_INFO_WIDTH 被动折叠；窄屏锚点与桌面工具栏同批渲染', () => {
-    render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} onExport={vi.fn()} splitMode="vertical" onSplitModeChange={vi.fn()} />);
-    // 锚点保留（D5），但不再由测量宽度切换——两者同时存在于 DOM，由 CSS 断点决定展示
-    expect(screen.getByTestId('session-header-overflow')).toBeInTheDocument();
+  it('T-SESS-H2: 按档位条件渲染（wide 仅完整工具栏；compact/narrow 仅更多操作菜单）', () => {
+    const { rerender } = render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} onExport={vi.fn()} splitMode="vertical" onSplitModeChange={vi.fn()} layout="wide" />);
     expect(screen.getByTestId('session-header-toolbar')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-header-overflow')).toBeNull();
     expect(screen.getByTestId('split-mode-buttons')).toBeInTheDocument();
 
-    // resize 不再触发收纳状态切换
-    Object.defineProperty(screen.getByTestId('session-header'), 'clientWidth', { configurable: true, get: () => 480 });
-    fireEvent(window, new Event('resize'));
-    expect(screen.getByTestId('session-header-toolbar')).toBeInTheDocument();
+    rerender(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} onExport={vi.fn()} splitMode="vertical" onSplitModeChange={vi.fn()} layout="compact" />);
+    expect(screen.getByTestId('session-header-overflow')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-header-toolbar')).toBeNull();
+    expect(screen.queryByTestId('split-mode-buttons')).toBeNull();
   });
 
   it('T-SESS-H2: 源码层移除 TOOLBAR_MIN_INFO_WIDTH 机制', () => {
@@ -592,6 +601,29 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
   });
 
   it('移动端溢出菜单不提供终端入口（终端为桌面端专属，T-PTYW3 返工）', async () => {
+    vi.mocked(useIsMobile).mockReturnValue(true);
+    const onOpenTerminal = vi.fn();
+    render(
+      <MemoryRouter>
+        <SessionHeader
+          session={baseSession}
+          status="running"
+          onClose={vi.fn()}
+          onDelete={vi.fn()}
+          ptyAvailable
+          onOpenTerminal={onOpenTerminal}
+          layout="narrow"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    const menu = await screen.findByTestId('session-header-overflow-menu');
+    expect(within(menu).queryByText('终端')).toBeNull();
+    expect(within(menu).queryByTestId('overflow-terminal')).toBeNull();
+    expect(onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it('桌面 narrow 档溢出菜单提供终端入口并触发打开', async () => {
     const onOpenTerminal = vi.fn();
     render(
       <SessionHeader
@@ -601,32 +633,37 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
         onDelete={vi.fn()}
         ptyAvailable
         onOpenTerminal={onOpenTerminal}
+        layout="narrow"
       />,
     );
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     const menu = await screen.findByTestId('session-header-overflow-menu');
-    expect(within(menu).queryByText('终端')).toBeNull();
-    expect(within(menu).queryByTestId('overflow-terminal')).toBeNull();
-    expect(onOpenTerminal).not.toHaveBeenCalled();
+    const terminal = within(menu).getByTestId('overflow-terminal');
+    expect(terminal.textContent).toContain('终端');
+    fireEvent.click(terminal);
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it('下拉承载完整操作并触发导出', async () => {
+  it('下拉承载完整操作并触发导出（不包含左右分栏与布局预设）', async () => {
     const onExport = vi.fn();
-    render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} onExport={onExport} onArchiveToggle={vi.fn()} splitMode="vertical" onSplitModeChange={vi.fn()} live onLiveChange={vi.fn()} />);
+    render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} onExport={onExport} onArchiveToggle={vi.fn()} splitMode="vertical" onSplitModeChange={vi.fn()} live onLiveChange={vi.fn()} layout="narrow" />);
 
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     expect(await screen.findByTestId('session-header-overflow-menu')).toBeInTheDocument();
     const menu = screen.getByTestId('session-header-overflow-menu');
-    for (const label of ['能力清单', '仅会话', '左右分栏', '上下分栏', '实况跟随', '导出对话', '归档', '关闭', '删除']) {
+    for (const label of ['能力清单', '仅会话', '上下分栏', '实况跟随', '导出对话', '归档', '关闭', '删除']) {
       expect(within(menu).getByText(label)).toBeInTheDocument();
     }
+    expect(within(menu).queryByText('左右分栏')).toBeNull();
+    expect(within(menu).queryByTestId('overflow-split-mode-horizontal')).toBeNull();
+    expect(within(menu).queryByTestId('overflow-preset-coding')).toBeNull();
     fireEvent.click(within(menu).getByText('导出对话'));
     expect(onExport).toHaveBeenCalledOnce();
   });
 
   it('下拉中的分屏切换触发 onSplitModeChange', async () => {
     const onSplitModeChange = vi.fn();
-    render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} splitMode="vertical" onSplitModeChange={onSplitModeChange} live onLiveChange={vi.fn()} />);
+    render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} splitMode="vertical" onSplitModeChange={onSplitModeChange} live onLiveChange={vi.fn()} layout="narrow" />);
 
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     await screen.findByTestId('session-header-overflow-menu');
@@ -635,7 +672,7 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
   });
 
   it('已归档会话下拉入口为「取消归档」，归档中禁用', async () => {
-    render(<SessionHeader session={{ ...baseSession, archived: true }} status="ended" onClose={vi.fn()} onDelete={vi.fn()} onArchiveToggle={vi.fn()} archiving />);
+    render(<SessionHeader session={{ ...baseSession, archived: true }} status="ended" onClose={vi.fn()} onDelete={vi.fn()} onArchiveToggle={vi.fn()} archiving layout="narrow" />);
 
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     await screen.findByTestId('session-header-overflow-menu');
@@ -649,7 +686,7 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
 
   it('已归档但非进行中：下拉入口为「取消归档」且可点击', async () => {
     const onArchiveToggle = vi.fn();
-    render(<SessionHeader session={{ ...baseSession, archived: true }} status="ended" onClose={vi.fn()} onDelete={vi.fn()} onArchiveToggle={onArchiveToggle} />);
+    render(<SessionHeader session={{ ...baseSession, archived: true }} status="ended" onClose={vi.fn()} onDelete={vi.fn()} onArchiveToggle={onArchiveToggle} layout="narrow" />);
 
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     await screen.findByTestId('session-header-overflow-menu');
@@ -666,6 +703,7 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
         onDelete={vi.fn()}
         onContinue={vi.fn()}
         controllerOnline={false}
+        layout="narrow"
       />,
     );
 
@@ -773,7 +811,7 @@ describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
   it('移动端下拉菜单含「登出」入口', async () => {
     const onLogout = vi.fn();
     render(
-      <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={onLogout} />,
+      <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={onLogout} layout="narrow" />,
     );
 
     fireEvent.click(screen.getByTestId('session-header-overflow'));
@@ -904,6 +942,7 @@ describe('SessionHeader 分叉入口与来源（T-SXPW-TTL/OVF）', () => {
         onDelete={vi.fn()}
         capabilities={capabilities(true)}
         onFork={vi.fn()}
+        layout="narrow"
       />,
     );
 
@@ -1038,6 +1077,23 @@ describe('SessionHeader · 交接到其他 Agent（T-HOFW3）', () => {
 
   it('与分叉并列展示入口，点击打开交接弹窗', () => {
     const onHandoff = vi.fn();
+    const { unmount } = render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        onFork={vi.fn()}
+        onHandoff={onHandoff}
+        layout="wide"
+      />,
+    );
+
+    expect(screen.getByTestId('session-fork')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('session-handoff'));
+    expect(onHandoff).toHaveBeenCalledOnce();
+    unmount();
+
     render(
       <SessionHeader
         session={baseSession}
@@ -1046,13 +1102,9 @@ describe('SessionHeader · 交接到其他 Agent（T-HOFW3）', () => {
         onDelete={noop}
         onFork={vi.fn()}
         onHandoff={onHandoff}
+        layout="narrow"
       />,
     );
-
-    expect(screen.getByTestId('session-fork')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('session-handoff'));
-    expect(onHandoff).toHaveBeenCalledOnce();
-
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     const menu = screen.getByTestId('session-header-overflow-menu');
     expect(within(menu).getByTestId('overflow-handoff')).toBeInTheDocument();
@@ -1061,7 +1113,7 @@ describe('SessionHeader · 交接到其他 Agent（T-HOFW3）', () => {
   });
 
   it('未注入 onHandoff 时隐藏入口', () => {
-    render(<SessionHeader session={baseSession} status="idling" onClose={noop} onDelete={noop} />);
+    render(<SessionHeader session={baseSession} status="idling" onClose={noop} onDelete={noop} layout="narrow" />);
 
     expect(screen.queryByTestId('session-handoff')).toBeNull();
     fireEvent.click(screen.getByTestId('session-header-overflow'));

@@ -62,8 +62,8 @@ describe('SessionHeader · 应用预览入口与角标（browser，T-APV-HDR-B1~
     await setViewport('MOBILE');
     const onOpenAppPreview = vi.fn();
     const screen = await renderHeader({ activeGatewayCount: 3, onOpenAppPreview });
-    // 桌面工具栏在移动端由 CSS 隐藏
-    await expect.element(screen.getByTestId('session-app-preview')).not.toBeVisible();
+    // 移动端窄档条件渲染：桌面工具栏不渲染，应用预览收纳进更多操作菜单
+    expect(document.querySelector('[data-testid="session-app-preview"]')).toBeNull();
     await screen.getByTestId('session-header-overflow').click();
     await expect.element(screen.getByTestId('session-header-overflow-menu')).toBeVisible();
     const item = screen.getByTestId('overflow-app-preview');

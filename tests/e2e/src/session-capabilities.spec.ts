@@ -163,6 +163,7 @@ test.describe('ACP 能力透明化 E2E', () => {
   test.setTimeout(90000);
 
   test('T-E31: 能力面板展示 22 项状态、detail 与 Agent 版本', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { sessionId, disconnect } = await setupSession(page, {
       capabilities: makeCapabilities({ 'prompt.image': 'partial' }),
     });
@@ -187,6 +188,7 @@ test.describe('ACP 能力透明化 E2E', () => {
   });
 
   test('T-E32: 旧会话（无 capabilities）显示快照上线前提示', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { sessionId, disconnect } = await setupSession(page, {});
     await openSessionPage(page, sessionId);
 

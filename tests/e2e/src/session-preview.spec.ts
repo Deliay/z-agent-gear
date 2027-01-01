@@ -49,6 +49,7 @@ async function setupSession(page: Page, workspacePath: string): Promise<SessionC
 
 test.describe('会话分屏（E2E-SPLIT1~3）', () => {
   test('E2E-SPLIT1 三模式切换与刷新恢复', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const ctx = await setupSession(page, `/tmp/e2e-split-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await expect(page.getByTestId('session-split-root')).toHaveAttribute('data-split-mode', 'chat');
@@ -76,6 +77,7 @@ test.describe('会话分屏（E2E-SPLIT1~3）', () => {
   });
 
   test('E2E-SPLIT3 偏好按会话隔离', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const ctx = await setupSession(page, `/tmp/e2e-split3-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();
@@ -88,6 +90,7 @@ test.describe('会话分屏（E2E-SPLIT1~3）', () => {
 
 test.describe('实况跟随（E2E-LIVE1~2）', () => {
   test('E2E-LIVE1 fake 写→常开 tab + diff 聚焦', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const ctx = await setupSession(page, `/tmp/e2e-live1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();
@@ -117,6 +120,7 @@ test.describe('实况跟随（E2E-LIVE1~2）', () => {
   });
 
   test('E2E-LIVE2 fake 读→共享预览 tab 替换', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const workspacePath = `/tmp/e2e-live2-${Date.now()}`;
     const ctx = await setupSession(page, workspacePath);
     // 预览内容经 fs:read-file relay 拉取；relay 透传工作区绝对路径（#487 回归）
@@ -163,6 +167,7 @@ test.describe('实况跟随（E2E-LIVE1~2）', () => {
 
 test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
   test('E2E-ANN1 代码批注回传→片段区→发送→历史片段渲染', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const ctx = await setupSession(page, `/tmp/e2e-ann1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();
@@ -211,6 +216,7 @@ test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
   });
 
   test('E2E-IB1 片段增删与发送', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const ctx = await setupSession(page, `/tmp/e2e-ib1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     // 默认折叠：先聚焦/点击输入框展开并输入草稿（草稿保护：点击外部/切分屏不自动收起）
@@ -239,6 +245,7 @@ test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
 
 test.describe('Review 闭环（E2E-RV1~3）', () => {
   test('E2E-RV1 注入 PENDING → 底栏收纳行展开 → UI 提交 → tab 变绿 + API 断言终态；E2E-RV3 清零后收纳行消失', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const ctx = await setupSession(page, `/tmp/e2e-rv1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();

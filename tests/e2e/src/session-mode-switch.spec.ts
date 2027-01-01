@@ -79,6 +79,7 @@ test.describe('Session Mode Switch', () => {
   });
 
   test('should show mode switcher enabled after resume to idling', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);
@@ -137,6 +138,7 @@ test.describe('Session Mode Switch', () => {
   });
 
   test('should open mode select dialog showing available modes', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);
@@ -211,6 +213,7 @@ test.describe('Session Mode Switch', () => {
   });
 
   test('should switch mode via dialog and close on selection', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);

@@ -129,6 +129,7 @@ import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/previ
 import { nextReviewStatus } from './preview/review-status';
 import { subscribeUserEvent } from '../../lib/user-event-bus';
 import { useIsMobile } from '../../hooks/useIsMobile';
+import { useContainerLayout } from '../../hooks/useContainerLayout';
 import { ReviewNudgeBar } from './preview/ReviewNudgeBar';
 import { MobileReviewView } from './preview/MobileReviewView';
 import ReviewRecordsDialog from './ReviewRecordsDialog';
@@ -451,9 +452,6 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // 实况跟随默认开启：挂载时偏好已为分屏时默认开；之后每次点击分栏入口（含互切/重选）都默认开启，
   // 切回 chat 关闭。
   const [live, setLive] = useState(() => getSplitMode(id) !== 'chat');
-  const [wideEnoughForHorizontal, setWideEnoughForHorizontal] = useState(
-    () => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches,
-  );
   // 交互式终端：每个 Tab 独立的令牌（一连接一令牌一 ptyId，令牌不落 tab 状态）
   const [openingTerminal, setOpeningTerminal] = useState(false);
   const [terminalTabCount, setTerminalTabCount] = useState(0);
@@ -570,6 +568,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [reviewRecordsOpen, setReviewRecordsOpen] = useState(false);
 
   const isMobile = useIsMobile();
+  // 会话根容器实际可用宽度 → 离散档位 / 左右分屏门控 / 宽档紧边界密度（Issue #945）
+  const [rootContainerEl, setRootContainerEl] = useState<HTMLDivElement | null>(null);
+  const containerLayout = useContainerLayout<HTMLDivElement>(rootContainerEl);
+  const allowHorizontal = containerLayout.allowHorizontal;
   // 移动端单屏评审接管（?review= 深链 / 引导条「查看评审」）；null = 正常会话视图
   const [mobileReviewId, setMobileReviewId] = useState<string | null>(null);
   // 引导条单条 dismiss（仅隐藏当前条；重入会话仍可从兜底查询恢复）
@@ -675,7 +677,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       unsubscribeReview();
       unsubscribeInteraction();
     };
-  }, [id, isMobile, wideEnoughForHorizontal, refetchReviewStatuses, refetchInteractions]);
+  }, [id, isMobile, allowHorizontal, refetchReviewStatuses, refetchInteractions]);
 
   // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更 / 应用预览标签后回退 chat
   const [hasPreviewTab, setHasPreviewTab] = useState(false);
@@ -719,14 +721,6 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setLive(false);
     }
   }, [tempSplit, hasPreviewTab, terminalTabCount]);
-
-  // 宽度门控：不足 1024px 隐藏「左右分栏」入口（偏好不改写）
-  useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    const onChange = (): void => setWideEnoughForHorizontal(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
 
   // Review 深链（裁决 13 / D14）：
   // - 桌面：chat 时按宽度临时分屏（不写偏好），消费后清参防重复打开；
@@ -828,7 +822,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
-    splitMode === 'horizontal' && !wideEnoughForHorizontal ? 'vertical' : splitMode;
+    splitMode === 'horizontal' && !allowHorizontal ? 'vertical' : splitMode;
 
   // 实况跟随（复用 mergeToolCallMessages 合并口径）
   useLiveFileTracking({ sessionId: id, messages, live: live && splitMode !== 'chat', store: previewStore });
@@ -2732,6 +2726,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   return (
     <div
       className="flex h-full min-h-0 min-w-0 flex-col"
+      ref={setRootContainerEl}
       data-testid="session-split-root"
       data-split-mode={effectiveSplitMode}
     >
@@ -2805,7 +2800,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         onApplyPreset={isHosted ? undefined : handleApplyPreset}
         live={live}
         onLiveChange={setLive}
-        wideEnoughForHorizontal={wideEnoughForHorizontal}
+        wideEnoughForHorizontal={allowHorizontal}
+        layout={containerLayout.tier}
+        denseWide={containerLayout.density === 'dense' && containerLayout.measured}
         gitChanges={isHosted ? null : gitStatus}
         onOpenGitChanges={isHosted ? undefined : handleOpenGitChanges}
         reviewRecords={reviewRecords}
