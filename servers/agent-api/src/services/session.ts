@@ -338,6 +338,23 @@ export class SessionService {
     return true;
   }
 
+  /**
+   * 只读判断会话 resume 是否仍在途（Issue #946 压缩流程兜底裁决）：
+   * - 无记录返回 false；
+   * - 已过期（`expiresAt <= Date.now()`）惰性删除并返回 false；
+   * - 未过期返回 true。
+   * 不修改 resume/notifySessionStatus 写入语义。
+   */
+  isResumeInFlight(sessionId: string): boolean {
+    const expiresAt = this.resumingSessions.get(sessionId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      this.resumingSessions.delete(sessionId);
+      return false;
+    }
+    return true;
+  }
+
   onSessionEnded(callback: (sessionId: string) => void | Promise<void>): void {
     this.sessionEndedCallback = callback;
   }

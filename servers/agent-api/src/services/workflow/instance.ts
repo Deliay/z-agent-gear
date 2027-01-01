@@ -8,6 +8,7 @@ import { legacyFindOneWorkingDirectory, workingDirectoryFieldFilter } from '../w
 import { Session } from '../../models/session.js';
 import { sessionService } from '../session.js';
 import { workflowEngine } from './engine.js';
+import { compactCoordinator } from './compact.js';
 import { workflowConcurrencyScheduler } from './workflow-concurrency-scheduler.js';
 import { validateTemplateGraph } from './template.js';
 import { validateAgentConfigs } from './configured.js';
@@ -1184,6 +1185,12 @@ class WorkflowInstanceService {
           },
         },
       );
+      // 软删落库后立即清理该实例的进程内压缩流程（best-effort 不阻塞删除）
+      try {
+        compactCoordinator.cancelFlowsByInstance(id, 'instance_deleted');
+      } catch (err) {
+        logger.warn({ event: 'delete-instance-compact-cleanup-failed', workflowInstanceId: id, err }, 'cleanup compact flows failed');
+      }
       // 持久化后立即异步唤醒旧控制器（不等待会话/Worktree 清理）
       workflowConcurrencyScheduler.wake(oldControllerId);
       if (oldQueueControllerId && oldQueueControllerId !== oldControllerId) {

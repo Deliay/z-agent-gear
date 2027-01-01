@@ -353,6 +353,8 @@
 **客户端行为：** 将消息写入 OpenCode 的 stdin（JSON-RPC 格式）；`parts` 非空时按序映射为 ContentBlock（`text`→`{type:'text',text}`、`image`→`{type:'image',data,mimeType}`、`audio`→`{type:'audio',data,mimeType}`、`resource_link`→`{type:'resource_link',uri,name?,title?,description?,mimeType?,size?}`、`resource`→`{type:'resource',resource:{uri,mimeType?,...(text?{text}:{blob:data})}}`），为空时沿用旧形态（`[...attachments, {type:'text', text: content}]`）。
 
 > 输入链路（agent-api）：`sendSessionMessage.attachments`（`image/audio/resource/resource_link`）与 `parts` 归一进同一有序数组——`parts` 在前、`attachments` 追加；`type` 非法抛 `BAD_USER_INPUT`，体积沿用 12MB 上限。
+>
+> **派发语义澄清（Issue #946）**：`acp:message` 到达 Controller bridge 后一律进入进程内 FIFO 输入队列，由唯一消费者（单派发所有权令牌）按序派发到 `adapter.prompt`；同一会话任意时刻至多一个在途 `adapter.prompt`，不承诺压缩指令与后续提示词在 Harness 侧并行处理。配置应用门（#762）5s 超时仅豁免 `configApplyInFlight === 0` 检查，仍经同一派发所有权与队列约束，不绕过未停止/就绪/`lastRunState === 'idle'`/无活跃令牌条件。
 
 ### 2.7 `acp:message`（Controller → Server）
 
@@ -1361,6 +1363,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
    - `running → requires_action`：保持 `Session.status = running`（GraphQL `SessionStatus` 向后兼容不新增枚举值），发布 `session:status`（`requiresAction: true`、`protocolVersion`）。
 2. **幂等忽略**：重复到达的同态快照（`idle → idle`、`running → running`、`requires_action → requires_action`）幂等忽略，不重复触发 `acp:prompt:start` / `acp:prompt:complete` 或写库推送。
 3. **队列调度（`inputQueue`）**：仅当状态收敛回 `idle` 且非 `requires_action` 时，Controller 才从 `inputQueue` 弹出下一条待发送提示词。
+4. **ACP v2 无状态跃迁宽限（Issue #946）**：v2 `session/prompt` RPC 成功返回后，若宽限窗口（默认 1.5s，可由 `ACP_V2_NO_STATE_GRACE_MS` 配置）内无任何状态跃迁，bridge 仅本地释放派发所有权并继续消费 `inputQueue`，**不合成** `acp:session:state` / `acp:prompt:*` 外部事件；已观察到 `running` 的长任务不受宽限限制，仍等待真实 `idle` 边沿或错误；事件顺序保持「先 `acp:session:state` + `acp:prompt:complete`，再派发下一条」。同态快照仍幂等忽略；`running`/`requires_action` 边沿不释放派发所有权。
 
 ### 2.41 `acp:prompt:start` 与 `acp:prompt:complete`（Controller → Server）
 
@@ -1370,6 +1373,8 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 - **`acp:prompt:complete`**：`{ sessionId, stopReason? }`（`running | requires_action → idle` 边沿触发；v1 同步 RPC 返回时亦触发）。
 
 > `controller-api` 消费 `acp:prompt:complete`（或 `acp:session:state` 的 `→ idle` 边沿）后，在 `session:status` 中附带 `promptCompleted: true` 通知下游（工作流节点/前端）。
+
+> **输入队列调度补充（Issue #946）**：`acp:prompt:start` / `acp:prompt:complete` 事件名与载荷字段形状不变；v2 无状态宽限本地释放派发所有权时不补发上述事件，下一次派发的 `acp:prompt:start` 仍仅由 Agent 真实上报的 `idle → running` 边沿驱动。
 
 ---
 

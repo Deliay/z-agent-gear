@@ -1845,7 +1845,9 @@ describe('AcpSessionBridge - 跨 Harness 会话接力注入裁决（T-HOFB1，Is
     const newSessionArgs = mockNewSession.mock.calls[0][0] as { systemPrompt?: unknown };
     expect(newSessionArgs.systemPrompt).toBeUndefined();
     expect(processPrompt).toHaveBeenCalledTimes(1);
-    expect(processPrompt.mock.calls[0][0]).toMatchObject({ type: 'text', content: '## 1. 交接说明与任务目标\n降级包' });
+    expect(processPrompt.mock.calls[0][0]).toMatchObject({
+      message: { type: 'text', content: '## 1. 交接说明与任务目标\n降级包' },
+    });
     expect((initialized.mock.calls[0][0] as { contextDelivery?: string }).contextDelivery).toBe('first_message');
   });
 
