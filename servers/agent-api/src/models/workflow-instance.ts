@@ -143,6 +143,8 @@ const instanceNodeSchema = new mongoose.Schema(
     resumeCompactOriginalContext: { type: Boolean, default: undefined },
     // 展示顺序（仅影响 UI 排列，不影响执行顺序）
     sortOrder: { type: Number, default: undefined },
+    // 首个人类节点 Issue 上下文预填（仅 createWorkflowFromIssue 写入；完成时清空；旧文档读 null）
+    prefilledInput: { type: String, default: null },
   },
   { _id: false },
 );
