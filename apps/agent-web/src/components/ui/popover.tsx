@@ -145,10 +145,13 @@ function readEffectiveViewport(): {
 function PopoverContent({
   className,
   align = "center",
+  restoreFocusOnClose = false,
   children,
   ...props
 }: React.HTMLAttributes<HTMLDivElement> & {
   align?: "start" | "center" | "end"
+  /** 关闭后若焦点落到 body 则将焦点归还触发按钮；默认关闭以免抢占消费方自身的焦点管理 */
+  restoreFocusOnClose?: boolean
 }) {
   const { open, setOpen, triggerRef } = React.useContext(PopoverContext)
   const contentRef = React.useRef<HTMLDivElement>(null)
@@ -259,6 +262,11 @@ function PopoverContent({
 
   const wasOpenRef = React.useRef(false)
   React.useEffect(() => {
+    // 可选能力：仅显式启用的消费方在关闭后归还焦点，避免影响依赖 onFocus 打开浮层的既有用法
+    if (!restoreFocusOnClose) {
+      wasOpenRef.current = open
+      return
+    }
     if (open) {
       wasOpenRef.current = true
       return
@@ -276,7 +284,7 @@ function PopoverContent({
     restoreFocusIfBody()
     const timer = window.setTimeout(restoreFocusIfBody, 0)
     return () => window.clearTimeout(timer)
-  }, [open, triggerRef])
+  }, [open, restoreFocusOnClose, triggerRef])
 
   React.useEffect(() => {
     if (!open) return

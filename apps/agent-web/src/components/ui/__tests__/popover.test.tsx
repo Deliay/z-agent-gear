@@ -118,4 +118,39 @@ describe('Popover', () => {
     expect(popover.style.maxHeight).toBe('');
     expect(popover.style.overflowY).toBe('');
   });
+
+  it('默认不抢占关闭后的焦点（避免触发依赖 onFocus 打开的消费方回归）', () => {
+    renderPopoverInFilteredHeader();
+    const trigger = screen.getByTestId('env-capsule');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('env-popover')).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('env-popover')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(trigger).not.toHaveFocus();
+  });
+
+  it('显式启用 restoreFocusOnClose 时关闭后焦点归还触发按钮', () => {
+    render(
+      <Popover>
+        <PopoverTrigger asChild>
+          <button type="button" data-testid="restorable-trigger">
+            打开
+          </button>
+        </PopoverTrigger>
+        <PopoverContent restoreFocusOnClose data-testid="restorable-popover">
+          内容
+        </PopoverContent>
+      </Popover>,
+    );
+    const trigger = screen.getByTestId('restorable-trigger');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('restorable-popover')).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('restorable-popover')).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
 });

@@ -274,6 +274,7 @@ export default function GitHubLabelSelector({
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        restoreFocusOnClose
         role="dialog"
         aria-label={`选择标签：${repo}`}
         className="w-80 max-w-[calc(100vw-0.5rem)] space-y-2 p-3"
