@@ -215,9 +215,7 @@ describe('BotFormPage', () => {
     expect(capturedForm.props?.models).toEqual(candidates);
     expect(capturedForm.props?.modelsLoading).toBe(false);
     expect(capturedForm.props?.modelsReady).toBe(true);
-    expect(capturedForm.props?.onRetryModels).toEqual(expect.any(Function));
-    (capturedForm.props?.onRetryModels as () => void)();
-    expect(refetchModels).toHaveBeenCalled();
+    expect(capturedForm.props).not.toHaveProperty('onRetryModels');
   });
 
   it('模型候选加载中时 modelsLoading=true、modelsReady=false，且保留表单渲染', async () => {
@@ -267,14 +265,33 @@ describe('BotFormPage', () => {
     expect(notice).toHaveTextContent('控制器列表加载失败');
     expect(notice).toHaveTextContent('工作目录列表加载失败');
     expect(notice).toHaveTextContent('模型候选加载失败，可稍后重试选择默认模型');
+    expect(notice.querySelectorAll('button')).toHaveLength(3);
     expect(capturedForm.props?.modelsLoading).toBe(false);
     expect(capturedForm.props?.modelsReady).toBe(false);
     expect(capturedForm.props?.models).toEqual([]);
+    expect(capturedForm.props).not.toHaveProperty('onRetryModels');
     fireEvent.click(notice.querySelectorAll('button')[0]);
     fireEvent.click(notice.querySelectorAll('button')[1]);
     fireEvent.click(notice.querySelectorAll('button')[2]);
     expect(refetchControllers).toHaveBeenCalled();
     expect(refetchDirs).toHaveBeenCalled();
     expect(refetchModels).toHaveBeenCalled();
+  });
+
+  it('仅模型候选查询失败时页面内联错误条只展示一处文案与一个重试入口', () => {
+    const refetchModels = vi.fn().mockResolvedValue({});
+    queryState.GetBotModelCandidates = {
+      data: undefined,
+      loading: false,
+      error: new Error('m'),
+      refetch: refetchModels,
+    };
+    render(<BotFormPage />);
+    const notice = screen.getByTestId('bot-form-metadata-errors');
+    expect(notice).toHaveTextContent('模型候选加载失败，可稍后重试选择默认模型');
+    expect(notice.querySelectorAll('button')).toHaveLength(1);
+    expect(capturedForm.props?.modelsReady).toBe(false);
+    fireEvent.click(notice.querySelector('button') as HTMLButtonElement);
+    expect(refetchModels).toHaveBeenCalledTimes(1);
   });
 });

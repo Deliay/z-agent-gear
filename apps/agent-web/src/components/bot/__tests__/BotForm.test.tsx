@@ -607,6 +607,7 @@ describe('BotForm', () => {
     );
     const select = screen.getByTestId('bot-model-select') as HTMLSelectElement;
     expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['使用默认模型']);
+    expect(select).toHaveAttribute('aria-describedby', 'bot-model-empty-hint');
     fillRequired();
     fireEvent.click(screen.getByTestId('bot-form-submit'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
@@ -642,6 +643,9 @@ describe('BotForm', () => {
         />,
       );
       expect(screen.getByTestId('bot-model-select')).toHaveTextContent(item.placeholder);
+      expect(screen.getByTestId('bot-model-select')).toBeDisabled();
+      expect(screen.queryByTestId('bot-model-load-error')).toBeNull();
+      expect(screen.queryByTestId('bot-model-retry')).toBeNull();
       expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
       expect(localStorage.getItem(draftKey)).toContain('legacy-model');
       fireEvent.click(screen.getByTestId('bot-form-submit'));
@@ -681,6 +685,10 @@ describe('BotForm', () => {
       ),
     );
     expect(screen.getByTestId('bot-model-select')).toHaveValue('');
+    expect(screen.getByTestId('bot-model-select')).toHaveAttribute(
+      'aria-describedby',
+      'bot-model-unavailable-hint',
+    );
     await waitFor(() => expect(localStorage.getItem(draftKey)).toContain('"defaultModelId":""'));
 
     fireEvent.click(screen.getByTestId('bot-form-submit'));
@@ -689,9 +697,131 @@ describe('BotForm', () => {
 
     fireEvent.change(screen.getByTestId('bot-model-select'), { target: { value: 'cand-1' } });
     expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
+    expect(screen.getByTestId('bot-model-select')).not.toHaveAttribute('aria-describedby');
     fireEvent.click(screen.getByTestId('bot-form-submit'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
     expect(onSubmit.mock.calls[1][0]).toMatchObject({ defaultModelId: 'cand-1' });
+  });
+
+  it('草稿已持久化空 defaultModelId 后重新挂载编辑页仍提示旧默认模型不可用并提交 null', async () => {
+    const draftKey = 'bot-form-draft:edit:WORKSPACE:empty-draft-remount';
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        scope: 'WORKSPACE',
+        slug: 'old-bot',
+        name: '旧 Bot',
+        runtimeMode: 'HOSTED',
+        defaultModelId: '',
+        enabledToolGroups: ['control_plane'],
+      }),
+    );
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          onSubmit,
+          draftKey,
+          models: [model({ id: 'cand-1', name: '可用模型' })],
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            slug: 'old-bot',
+            name: '旧 Bot',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'legacy-model',
+            enabledToolGroups: ['control_plane'],
+          },
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-model-unavailable-notice')).toHaveTextContent(
+        '当前默认模型已不可用，请重新选择可用的模型或改为「使用默认模型」',
+      ),
+    );
+    expect(screen.getByTestId('bot-model-select')).toHaveValue('');
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: null });
+  });
+
+  it('服务端默认模型可用但草稿残留不可用 id 时不误报提示，并归一无效草稿值', async () => {
+    const draftKey = 'bot-form-draft:edit:WORKSPACE:stale-invalid-draft';
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        scope: 'WORKSPACE',
+        slug: 'ops-bot',
+        name: '运维助手',
+        runtimeMode: 'HOSTED',
+        defaultModelId: 'stale-model',
+        enabledToolGroups: ['control_plane'],
+      }),
+    );
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          onSubmit,
+          draftKey,
+          models: [model({ id: 'cand-1', name: '可用模型' })],
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            slug: 'ops-bot',
+            name: '运维助手',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'cand-1',
+            enabledToolGroups: ['control_plane'],
+          },
+        })}
+      />,
+    );
+    await waitFor(() => expect(localStorage.getItem(draftKey)).toContain('"defaultModelId":""'));
+    expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
+    expect(screen.getByTestId('bot-model-select')).toHaveValue('');
+    expect(
+      screen.getByTestId('bot-model-select').getAttribute('aria-describedby') ?? '',
+    ).not.toContain('bot-model-unavailable-hint');
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: null });
+  });
+
+  it('只读态展示不可用旧默认模型时改为联系管理员提示，不引导重新选择且无保存入口', async () => {
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          readOnly: true,
+          draftKey: 'bot-form-draft:edit:WORKSPACE:readonly-model',
+          models: [model({ id: 'cand-1', name: '可用模型' })],
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            name: '旧 Bot',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'legacy-model',
+          },
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-model-unavailable-notice')).toHaveTextContent(
+        '当前默认模型已不可用，请联系工作区管理员调整',
+      ),
+    );
+    expect(screen.getByTestId('bot-model-unavailable-notice')).not.toHaveTextContent('请重新选择');
+    expect(screen.queryByTestId('bot-form-submit')).toBeNull();
   });
 
   it('保存返回 MODEL_UNAVAILABLE / model not found 时展示中文可读提示', async () => {

@@ -238,7 +238,6 @@ export default function BotFormPage() {
         models={models}
         modelsLoading={modelsLoading}
         modelsReady={modelsReady}
-        onRetryModels={() => void refetchModels()}
         readOnly={readOnly}
         draftKey={
           isEdit && id
