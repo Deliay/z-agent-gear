@@ -4,6 +4,11 @@ import { configuredWorkflowService } from '../../services/workflow/configured.js
 import { normalizeWorkflowIsolationPreference } from '../../models/configured-workflow.js';
 import { repoTemplateService } from '../../services/workflow/repo-templates.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
+import { workflowFromIssueService } from '../../services/workflow/workflow-from-issue.js';
+import {
+  isGitHubTrackerError,
+  toGitHubTrackerGraphQLError,
+} from '../../services/github-tracker-errors.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { listWorkflowInstancePage } from '../../services/workflow/instance-page.js';
 import { buildWorkflowInstanceListProjection } from '../workflow-instance-projection.js';
@@ -157,6 +162,15 @@ function mapInstanceNode(node: Doc, queueContext?: QueueNodeContext) {
     // 会话行为：实例快照缺失时按默认值归一；HUMAN/FLAG 恒 null
     ...normalizeNodeSessionBehavior(node),
     sortOrder: node.sortOrder ?? null,
+    // 预填仅在 HUMAN 且待处理态返回非空字符串；其余/旧数据/终态统一 null
+    prefilledInput:
+      node.type === 'HUMAN' &&
+      typeof node.status === 'string' &&
+      ['READY', 'RUNNING', 'REWORK'].includes(node.status) &&
+      typeof node.prefilledInput === 'string' &&
+      node.prefilledInput.length > 0
+        ? node.prefilledInput
+        : null,
     createdAt: toIso(node.createdAt),
     startedAt: toIso(node.startedAt),
     reworkedAt: toIso(node.reworkedAt),
@@ -255,6 +269,7 @@ async function wrap<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
+    if (isGitHubTrackerError(err)) throw toGitHubTrackerGraphQLError(err);
     if (err instanceof GraphQLError) throw err;
     throw new GraphQLError((err as Error).message);
   }
@@ -499,6 +514,21 @@ export const workflowResolvers = {
             callerSessionId: null,
             isolationMode: args.input?.isolationMode ?? null,
           } as never)) as unknown as Doc,
+        ),
+      );
+    },
+    createWorkflowFromIssue: async (
+      _parent: unknown,
+      args: { input: never },
+      context: AuthContext,
+    ) => {
+      const userId = requireUser(context);
+      return wrap(async () =>
+        mapInstance(
+          (await workflowFromIssueService.createWorkflowFromIssue(
+            userId,
+            args.input,
+          )) as unknown as Doc,
         ),
       );
     },

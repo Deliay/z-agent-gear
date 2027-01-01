@@ -576,6 +576,64 @@ describe('WorkflowInstanceService.instantiate', () => {
     expect(created.configuredWorkflowId).toBeNull();
   });
 
+  it('T-CWF-INST1: firstHumanPrefilledInput 写入首个入度 0 HUMAN 节点并随同一次 create 落库', async () => {
+    vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ firstHumanPrefilledInput: '来源：GitHub Issue owner/repo#123\n标题：Fix' }) as never,
+    );
+
+    const created = vi.mocked(WorkflowInstance.create).mock.calls[0][0] as {
+      nodes: { nodeKey: string; status: string; prefilledInput?: string | null }[];
+    };
+    expect(created.nodes[0].nodeKey).toBe('requirement');
+    expect(created.nodes[0].status).toBe('READY');
+    expect(created.nodes[0].prefilledInput).toBe('来源：GitHub Issue owner/repo#123\n标题：Fix');
+    expect(created.nodes[1].prefilledInput).toBeNull();
+  });
+
+  it('T-CWF-INST2: HUMAN+AI 仅首 HUMAN 写入预填，非首节点不写', async () => {
+    vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+    const nodes = [
+      ...makeNodes(),
+      {
+        nodeKey: 'review',
+        type: 'HUMAN' as const,
+        name: '人工验收',
+        stage: '验收',
+        dependsOn: ['design'],
+        requiresWorktree: false,
+        agentConfig: null,
+      },
+    ];
+
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ nodes, firstHumanPrefilledInput: '预填文本' }) as never,
+    );
+
+    const created = vi.mocked(WorkflowInstance.create).mock.calls[0][0] as {
+      nodes: { nodeKey: string; prefilledInput?: string | null }[];
+    };
+    expect(created.nodes[0].prefilledInput).toBe('预填文本');
+    expect(created.nodes[1].prefilledInput).toBeNull();
+    expect(created.nodes[2].prefilledInput).toBeNull();
+  });
+
+  it('T-CWF-INST3: 预填缺失/空串时不写入字段（保持默认 null）', async () => {
+    vi.mocked(WorkflowInstance.create).mockImplementation(async (doc) => doc as never);
+    await workflowInstanceService.instantiate('user-1', instantiateInput() as never);
+    await workflowInstanceService.instantiate(
+      'user-1',
+      instantiateInput({ firstHumanPrefilledInput: '' }) as never,
+    );
+    for (const call of vi.mocked(WorkflowInstance.create).mock.calls) {
+      const created = call[0] as { nodes: { prefilledInput?: string | null }[] };
+      expect(created.nodes[0].prefilledInput).toBeNull();
+    }
+  });
+
   describe('T-WF-C1 worktreeCommitter 实例快照', () => {
     const committer = { name: 'Deliay', email: 'deliay@example.com' };
 
@@ -1508,7 +1566,8 @@ describe('WorkflowInstanceService 查询排除已删除实例', () => {
   it('listForWorkspace 过滤 deletedAt: null', async () => {
     const lean = vi.fn().mockResolvedValue([]);
     const sort = vi.fn().mockReturnValue({ lean });
-    vi.mocked(WorkflowInstance.find).mockReturnValue({ sort } as never);
+    const select = vi.fn().mockReturnValue({ sort });
+    vi.mocked(WorkflowInstance.find).mockReturnValue({ select } as never);
 
     await workflowInstanceService.listForWorkspace('user-1', 'ws-1');
 
@@ -1531,7 +1590,8 @@ describe('WorkflowInstanceService 查询排除已删除实例', () => {
   it('listForWorkspace(archived=true) 仅返回已归档实例', async () => {
     const lean = vi.fn().mockResolvedValue([]);
     const sort = vi.fn().mockReturnValue({ lean });
-    vi.mocked(WorkflowInstance.find).mockReturnValue({ sort } as never);
+    const select = vi.fn().mockReturnValue({ sort });
+    vi.mocked(WorkflowInstance.find).mockReturnValue({ select } as never);
 
     await workflowInstanceService.listForWorkspace('user-1', 'ws-1', true);
 
@@ -1573,12 +1633,15 @@ describe('WorkflowInstanceService.list 过滤条件组装', () => {
   function mockFind() {
     const lean = vi.fn().mockResolvedValue([]);
     const sort = vi.fn().mockReturnValue({ lean });
-    vi.mocked(WorkflowInstance.find).mockReturnValue({ sort } as never);
+    const select = vi.fn().mockReturnValue({ sort });
+    vi.mocked(WorkflowInstance.find).mockReturnValue({ select } as never);
+    return select;
   }
 
-  it('无参数：恒有 userId + deletedAt:null + archivedAt:null', async () => {
-    mockFind();
+  it('无参数：恒有 userId + deletedAt:null + archivedAt:null，且排除 nodes.prefilledInput', async () => {
+    const select = mockFind();
     await workflowInstanceService.list('user-1');
+    expect(select).toHaveBeenCalledWith({ 'nodes.prefilledInput': 0 });
     expect(WorkflowInstance.find).toHaveBeenCalledWith({
       userId: 'user-1',
       deletedAt: null,
