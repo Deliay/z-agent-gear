@@ -194,6 +194,7 @@ test.describe('ACP Auth E2E', () => {
   test.setTimeout(60000);
 
   test('E2E-ACPAUTH1: 未登录徽标实时出现（无刷新、不自动弹出）→ 悬停弹出 → 按 kind 完成认证 → 浮层收起', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { sessionId, controller } = await setupSession(page);
     try {
       await page.goto(`/sessions/${sessionId}`);
@@ -238,6 +239,7 @@ test.describe('ACP Auth E2E', () => {
   });
 
   test('E2E-ACPAUTH2: 登出闭环（入口 → 二次确认 → 成功）→ 回「未登录」不自动弹出 → 悬停重现', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { sessionId, controller } = await setupSession(page, { authOnStart: true });
     try {
       await page.goto(`/sessions/${sessionId}`);
@@ -320,6 +322,7 @@ test.describe('ACP Auth 键盘交互（E2E-HAO2）', () => {
   test.setTimeout(60000);
 
   test('E2E-HAO2: 键盘聚焦弹出→Tab 进入首个控件→失败可见→Esc 回焦→重试成功', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { sessionId, controller } = await setupSession(page, { authOnStart: true });
     try {
       await page.goto(`/sessions/${sessionId}`);

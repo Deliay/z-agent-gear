@@ -229,6 +229,7 @@ test.describe('Session E2E', () => {
   });
 
   test('should show session detail page structure', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
@@ -316,6 +317,7 @@ test.describe('Session E2E', () => {
   });
 
   test('should close session and update status', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
@@ -340,6 +342,7 @@ test.describe('Session E2E', () => {
   });
 
   test('should delete session and navigate back', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);

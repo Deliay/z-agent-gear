@@ -31,6 +31,7 @@ describe('SessionHeader 移动端轮次快照空态', () => {
         onDelete={vi.fn()}
         protocolMode="PTY_CLI"
         checkpointUnsupported
+        layout="narrow"
       />
       </MemoryRouter>,
     );
