@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### 新增能力（2.37.0）
+
+- 托管 Bot 模型列表与默认模型选型对齐模型网关可调用口径（Issue #942，PR #943 #967 #969）：新增 Bot 专用候选查询 `botModelCandidates`，统一 Bot 默认模型候选、自动选型与保存校验口径（模型启用 + 供应商启用 + 全局定价完整 + 当前工作区可见，同名解析 global 优先且不回退）；模型网关 `cloud_host` / `session` 凭证用户模型补齐租户/工作区作用域（fail-closed），消除跨工作区同名模型可见与命中风险；托管 Bot 对话失败透传可读错误分类 `MODEL_NOT_FOUND` / `MODEL_NOT_PRICED` / `INSUFFICIENT_BALANCE` / `MODEL_UNAVAILABLE`，前端展示可读中文原因；无新增集合/字段/索引/迁移/环境变量/缓存
+
+### 修复（2.37.0）
+
+- 工作流节点打回/返工自动压缩上下文后提示词可靠续跑（Issue #946，PR #953 #966 #968）：控制器 ACP bridge 改为单消费 FIFO 串行派发 + 单派发所有权令牌，消除并发 `adapter.prompt()` 竞态；ACP v2 无状态跃迁短宽限窗口后释放所有权继续下发；工作流压缩上下文改为事件驱动两阶段下发（压缩轮次 `idling` 后至多一次后续提示词，含短兜底重检）；压缩后增加一次性短周期活性观察（默认 20s），超时无活动且节点仍活跃时复用既有中断自动重试恢复；不新增/变更 GraphQL 与 WS 契约结构，前端零改动
+
+### 变更（2.37.0）
+
+- agent-gear 包版本提升至 `2.37.0`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.36.0`，本次包含新增能力且无破坏性变更，按语义化版本递增 minor）；保留 `release` 分支既有 2.36.0 及更早发版条目与 CHANGELOG 历史
+
+### 文档（2.37.0）
+
+- 新增产品方案：`docs/product/draft/20261229-hosted-bot-model-availability.md`、`docs/product/draft/20261229-workflow-compact-prompt-reliability.md`
+- 新增技术提案：`docs/engineering/proposals/20261229-feat-hosted-bot-model-availability.md`、`docs/engineering/proposals/20261229-feat-workflow-compact-prompt-reliability.md`
+- 新增实现计划与 API Spec：`docs/engineering/plan/20261229-feat-hosted-bot-model-availability.md`、`docs/engineering/plan/20261229-feat-hosted-bot-model-availability-api-spec.md`、`docs/engineering/plan/20261229-feat-workflow-compact-prompt-reliability.md`、`docs/engineering/plan/20261229-feat-workflow-compact-prompt-reliability-api-spec.md`
+- 同步领域模型：`docs/knowledges/domain/70-模型网关/00-上下文概览.md`、`docs/knowledges/domain/70-模型网关/01-聚合与实体.md`、`docs/knowledges/domain/F0-常驻Bot/00-上下文概览.md`、`docs/knowledges/domain/F0-常驻Bot/01-聚合与实体.md`、`docs/knowledges/domain/60-工作流/00-上下文概览.md`、`docs/knowledges/domain/50-会话与交互/00-上下文概览.md`、`docs/knowledges/domain/01-通用语言-术语表.md`、`docs/knowledges/domain/02-上下文地图.md`、`docs/knowledges/domain/00-领域模型库-索引.md`
+- 更新契约说明：`contracts/agent-session-websocket.md`、`contracts/observability.md`
+
+### 测试与验收（2.37.0）
+
+- PR #967 后端验证：agent-api 单测 464 files / 5105 tests 通过，admin-api 单测 115 passed / 1 skipped files；`tests/api`（Aspire 全栈）API-BOTM1~12、API-GW1~6、workspace-project-bot（含 API-BOT3b）、billing-gateway + billing-session-key 均通过
+- PR #969 前端验证：agent-web / admin-web 单测、lint、build 通过；PR #968 确认前端零改动（两应用 graphql:check、build、lint 与单测通过；browser 用例受容器缺少系统运行库限制未执行）
+- 本次为快速发版流程，集成测试未在发版前运行，上线前验证项见后续上线单
+
 ### 新增能力（2.36.0）
 
 - 云容器基础镜像选择与 NixOS 镜像支持（PR #955）：新增「容器镜像」工作负载类别与 `ubuntu-container` / `nixos-container` 预制镜像；幂等迁移 028 为存量标准工作负载补充 Ubuntu 镜像依赖并播种 7 条 NixOS 对等预制工作负载；新建云容器支持选择基础镜像并按镜像联动过滤工作负载/Harness，创建、运行期安装、GitHub 项目设置与休眠唤醒均按镜像快照校验和路由，存量未指定镜像的入口默认保持 Ubuntu 语义；新增独立 NixOS Worker 基础镜像（预装 Docker、Node.js 24 与 pnpm，含 `nix-ld` 兼容层）及独立构建流水线；契约与内部接口变更均为追加式兼容（`CloudWorkloadKind` 新增 `CONTAINER`，新增可选字段/参数与内部 `image`/`containerKey` 可选入参）
