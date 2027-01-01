@@ -6,6 +6,7 @@ import {
   DISTILL_BOT_MEMORY,
   GET_BOT,
   GET_BOTS,
+  GET_BOT_MODEL_CANDIDATES,
   GET_BOT_TOOL_GROUPS,
   GET_PROJECT_BOT_MEMORY,
   GET_WORKSPACE_BOT_MEMORY,
@@ -34,6 +35,29 @@ describe('Bot GraphQL 文档选择集（L1 契约对齐）', () => {
     }
     expect(print(GET_BOTS)).toContain('bots(scope: $scope, workingDirectoryId: $workingDirectoryId)');
     expect(print(GET_BOT)).toContain('bot(id: $id)');
+  });
+
+  it('botModelCandidates 候选查询选择集与 Model 契约字段一致', () => {
+    const doc = print(GET_BOT_MODEL_CANDIDATES);
+    expect(doc).toContain('query GetBotModelCandidates');
+    expect(doc).toContain('botModelCandidates');
+    for (const field of [
+      'id',
+      'providerId',
+      'provider',
+      'name',
+      'isCustom',
+      'isEnabled',
+      'sortOrder',
+      'contextLength',
+      'scope',
+      'workspaceId',
+      'createdAt',
+      'updatedAt',
+    ]) {
+      expect(doc).toContain(field);
+    }
+    expect(doc).toMatch(/provider\s*\{\s*id\s+name\s+type\s+isEnabled\s*\}/);
   });
 
   it('工具组元数据/记忆/事件/项目记忆选择集与契约一致', () => {

@@ -2566,6 +2566,12 @@ export interface GetBotQuery {
   bot: BotData | null
 }
 
+export interface GetBotModelCandidatesQuery {
+  botModelCandidates: ModelData[]
+}
+
+export type GetBotModelCandidatesQueryVariables = Record<string, never>
+
 export interface GetBotToolGroupsQuery {
   botToolGroups: BotToolGroupMetaData[]
 }

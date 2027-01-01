@@ -56,6 +56,7 @@ beforeEach(() => {
   queryState.GetControllers = { data: { controllers: [] } };
   queryState.GetVisibleWorkingDirectories = { data: { visibleWorkingDirectories: [] } };
   queryState.GetModels = { data: { models: [] } };
+  queryState.GetBotModelCandidates = { data: { botModelCandidates: [] } };
   mutationState.CreateBot = vi.fn().mockResolvedValue({ data: { createBot: { id: 'bot-new' } } });
   mutationState.UpdateBot = vi.fn().mockResolvedValue({ data: { updateBot: { id: 'bot-1' } } });
 });
