@@ -259,6 +259,7 @@ describe('从 GitHub Issue 创建 Workflow API 集成测试（API-CWF1~11）', (
         selectPrefill: true,
       });
       expect(detail.body.errors).toBeUndefined();
+      expect(detail.instance.name).toBe('Fix issue panel');
       expect(inputNodeOf(detail.instance).prefilledInput).toBe(expectedPrefill);
     }
 
@@ -985,6 +986,7 @@ describe('从 GitHub Issue 创建 Workflow API 集成测试（API-CWF1~11）', (
     expect(deleted.errors?.[0].message).toBe('controller is offline');
 
     expect(recorder.trackerCommands).toHaveLength(0);
+    expect(recorder.gitStatusCommands).toHaveLength(0);
     const after = await countWorkflowSideEffects({
       controllerId: cloudFake.controllerId,
       cloudTrackerCommands: recorder.trackerCommands,
