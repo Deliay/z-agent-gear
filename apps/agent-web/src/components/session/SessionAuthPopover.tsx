@@ -39,7 +39,7 @@ export function SessionAuthStatusBadge({ testId = 'session-auth-status-badge' }:
       data-testid={testId}
       data-auth-required="false"
       title="已认证"
-      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-xs font-medium text-success-text"
+      className="inline-flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-success/10 px-0.5 text-xs font-medium text-success-text"
     >
       <ShieldCheck className="size-3 shrink-0" aria-hidden />
       已认证
@@ -155,6 +155,7 @@ export default function SessionAuthPopover({
 
   return (
     <Popover
+      className="flex shrink-0"
       open={open}
       onOpenChange={(next) => {
         if (next) clearCloseTimer();
@@ -228,7 +229,7 @@ export default function SessionAuthPopover({
             }
             setOpen(true);
           }}
-          className="relative inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/10 px-1 py-0.5 text-xs font-medium text-warning-text outline-none transition-colors after:absolute after:-inset-2 after:content-[''] hover:bg-warning/15 focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="relative inline-flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-warning/10 px-0.5 text-xs font-medium text-warning-text outline-none transition-colors after:absolute after:-inset-2 after:content-[''] hover:bg-warning/15 focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           <ShieldAlert className="size-3 shrink-0" aria-hidden />
           未登录

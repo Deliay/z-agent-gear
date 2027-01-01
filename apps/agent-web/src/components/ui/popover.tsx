@@ -17,10 +17,12 @@ const PopoverContext = React.createContext<PopoverContextValue>({
 function Popover({
   open: controlledOpen,
   onOpenChange,
+  className,
   children,
 }: {
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  className?: string
   children: React.ReactNode
 }) {
   const [internalOpen, setInternalOpen] = React.useState(false)
@@ -37,7 +39,7 @@ function Popover({
 
   return (
     <PopoverContext.Provider value={{ open, setOpen, triggerRef }}>
-      <div className="relative">{children}</div>
+      <div className={cn("relative", className)}>{children}</div>
     </PopoverContext.Provider>
   )
 }

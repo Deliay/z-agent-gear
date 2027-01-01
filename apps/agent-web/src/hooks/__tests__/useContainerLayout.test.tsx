@@ -37,6 +37,7 @@ function Harness({ renderCount }: { renderCount: { current: number } }) {
       data-tier={layout.tier}
       data-horizontal={String(layout.allowHorizontal)}
       data-density={layout.density}
+      data-wide-meta={layout.wideMeta}
       data-measured={String(layout.measured)}
       data-width={String(layout.width)}
     />
@@ -281,5 +282,50 @@ describe('useContainerLayout（T-SHC-HK）', () => {
     });
     flushRaf();
     expect(screen.getByTestId('host').dataset.density).toBe('full');
+  });
+
+  it('T-SHC-HK9 wide 次要元信息级别跨阈值更新，同级别逐像素变化不重渲染', () => {
+    rectWidth = 1104;
+    const renderCount = { current: 0 };
+    render(<Harness renderCount={renderCount} />);
+    const observer = MockResizeObserver.instances[0];
+    const host = screen.getByTestId('host');
+    const afterMount = renderCount.current;
+    expect(host.dataset.wideMeta).toBe('minimal');
+
+    act(() => {
+      observer.emit(1200);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount);
+    expect(host.dataset.wideMeta).toBe('minimal');
+
+    act(() => {
+      observer.emit(1239);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount);
+    expect(host.dataset.wideMeta).toBe('minimal');
+
+    act(() => {
+      observer.emit(1240);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount + 1);
+    expect(host.dataset.wideMeta).toBe('attention');
+
+    act(() => {
+      observer.emit(1600);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount + 1);
+    expect(host.dataset.wideMeta).toBe('attention');
+
+    act(() => {
+      observer.emit(1680);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount + 2);
+    expect(host.dataset.wideMeta).toBe('full');
   });
 });

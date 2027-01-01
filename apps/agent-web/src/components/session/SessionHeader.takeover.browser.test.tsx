@@ -36,7 +36,8 @@ describe('SessionHeader 接管入口与 CLI 关注窄屏布局（browser）', ()
     );
     const button = screen.getByTestId('session-terminal-takeover');
     await expect.element(button).toBeVisible();
-    expect(button.element().textContent).toContain('在终端接管（TUI）');
+    expect(button.element().textContent).toContain('终端接管');
+    expect(button.element().getAttribute('aria-label')).toBe('在终端接管（TUI）');
     expectNoHorizontalOverflow(document.documentElement);
     await button.click();
     expect(onBeginTakeover).toHaveBeenCalledTimes(1);

@@ -13,14 +13,21 @@ export const LAYOUT_WIDE_MIN = 1024;
 export const LAYOUT_COMPACT_MIN = 640;
 /** wide 紧边界内部密度上限（含下界不含上界）；>= 该值使用完整文本工具栏 */
 export const WIDE_DENSE_MAX = 1104;
+/** wide 档次要元信息（需要关注摘要）内联展示的最小宽度；不足时收纳进「更多操作」 */
+export const WIDE_META_ATTENTION_MIN = 1240;
+/** wide 档来源元信息（分叉自/接力自）内联展示的最小宽度；不足时收纳进「更多操作」 */
+export const WIDE_META_FULL_MIN = 1680;
 
 export type LayoutTier = 'wide' | 'compact' | 'narrow';
 export type ToolbarDensity = 'full' | 'dense';
+/** wide 档次要元信息的内联展示级别（不改变档位语义） */
+export type WideMetaMode = 'minimal' | 'attention' | 'full';
 
 export interface LayoutMetrics {
   tier: LayoutTier;
   allowHorizontal: boolean;
   density: ToolbarDensity;
+  wideMeta: WideMetaMode;
 }
 
 export function resolveLayoutTier(width: number): LayoutTier {
@@ -33,9 +40,18 @@ export function resolveLayoutTier(width: number): LayoutTier {
 export function resolveLayoutMetrics(width: number): LayoutMetrics {
   const safeWidth = Number.isFinite(width) && width > 0 ? width : 0;
   const tier = resolveLayoutTier(safeWidth);
+  const wideMeta: WideMetaMode =
+    tier !== 'wide'
+      ? 'full'
+      : safeWidth < WIDE_META_ATTENTION_MIN
+        ? 'minimal'
+        : safeWidth < WIDE_META_FULL_MIN
+          ? 'attention'
+          : 'full';
   return {
     tier,
     allowHorizontal: tier === 'wide',
     density: tier === 'wide' && safeWidth < WIDE_DENSE_MAX ? 'dense' : 'full',
+    wideMeta,
   };
 }

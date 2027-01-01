@@ -30,6 +30,7 @@ function metricsEqual(a: ContainerLayoutState, b: ContainerLayoutState): boolean
     a.tier === b.tier &&
     a.allowHorizontal === b.allowHorizontal &&
     a.density === b.density &&
+    a.wideMeta === b.wideMeta &&
     a.measured === b.measured
   );
 }

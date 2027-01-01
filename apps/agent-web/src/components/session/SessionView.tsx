@@ -2803,6 +2803,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         wideEnoughForHorizontal={allowHorizontal}
         layout={containerLayout.tier}
         denseWide={containerLayout.density === 'dense' && containerLayout.measured}
+        wideMeta={containerLayout.measured ? containerLayout.wideMeta : undefined}
         gitChanges={isHosted ? null : gitStatus}
         onOpenGitChanges={isHosted ? undefined : handleOpenGitChanges}
         reviewRecords={reviewRecords}

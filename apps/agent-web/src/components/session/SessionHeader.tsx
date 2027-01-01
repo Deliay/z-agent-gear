@@ -30,7 +30,7 @@ import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
 import type { PresetId } from '../../lib/workbench-layout';
-import { resolveLayoutMetrics, type LayoutTier } from '../../lib/container-layout';
+import { resolveLayoutMetrics, type LayoutTier, type WideMetaMode } from '../../lib/container-layout';
 import {
   resolveSessionHeaderActions,
   type HeaderActionId,
@@ -115,6 +115,8 @@ interface SessionHeaderProps {
   layout?: LayoutTier;
   /** wide 紧边界密度兜底（省略默认 false；仅真实容器实测 density=dense 时由上层传入） */
   denseWide?: boolean;
+  /** wide 档次要元信息内联级别（省略默认 full；空间不足时由上层按容器实测传入将低优先级元信息收纳进更多菜单） */
+  wideMeta?: WideMetaMode;
   /** 会话所属控制器是否支持交互式 PTY 终端（false 置灰） */
   ptyAvailable?: boolean;
   /** 打开交互式终端（缺省不渲染入口） */
@@ -199,7 +201,7 @@ export default function SessionHeader({
   controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport,
   onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods,
   authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, presetId,
-  onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, layout, denseWide = false,
+  onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, layout, denseWide = false, wideMeta = 'full',
   onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing,
   handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges,
   reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable,
@@ -225,6 +227,8 @@ export default function SessionHeader({
   const effectiveLayout: LayoutTier = layout ?? fallbackMetrics.tier;
   const isDenseWide = effectiveLayout === 'wide' && Boolean(denseWide);
   const canHorizontal = effectiveLayout === 'wide' && wideEnoughForHorizontal !== false;
+  const showWideAttention = effectiveLayout !== 'wide' || wideMeta !== 'minimal';
+  const showWideSources = effectiveLayout !== 'wide' || wideMeta === 'full';
 
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
@@ -326,6 +330,13 @@ export default function SessionHeader({
     showLiveToggle: splitMode !== 'chat' && Boolean(onLiveChange),
   });
   const headerActions = actions.header;
+  const wideMenuAttention = effectiveLayout === 'wide' && !showWideAttention
+    && headerActions.attentionMessage && Boolean(cliAttentionMessage);
+  const wideMenuForkedFrom = effectiveLayout === 'wide' && !showWideSources
+    && headerActions.forkedFrom && Boolean(forkedFromSessionId);
+  const wideMenuHandedOffFrom = effectiveLayout === 'wide' && !showWideSources
+    && headerActions.handedOffFrom && Boolean(handedOffFromSessionId);
+  const wideMenuHasMeta = wideMenuAttention || wideMenuForkedFrom || wideMenuHandedOffFrom;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -675,11 +686,11 @@ export default function SessionHeader({
     createdAt: session.createdAt,
   } : null;
 
-  const denseButtonClass = isDenseWide ? 'size-7 px-0' : 'h-7 gap-1 px-1 text-xs';
+  const denseButtonClass = isDenseWide ? 'size-7 px-0' : 'h-7 gap-0.5 px-0.5 text-xs';
 
   return (
-    <div className="flex h-[52px] min-w-0 shrink-0 items-center justify-between gap-1 border-b border-border bg-card/70 px-3 backdrop-blur-xs md:h-12" data-testid="session-header" data-layout={effectiveLayout} data-dense={isDenseWide ? 'true' : 'false'}>
-      <div className="flex min-w-0 flex-1 items-center gap-0.5">
+    <div className="flex h-[52px] min-w-0 shrink-0 items-center justify-between gap-0.5 border-b border-border bg-card/70 px-2 backdrop-blur-xs md:h-12" data-testid="session-header" data-layout={effectiveLayout} data-dense={isDenseWide ? 'true' : 'false'} data-wide-meta={wideMeta}>
+      <div className="flex min-w-0 flex-1 items-center gap-px" data-testid="session-header-main">
         {isMobile && <MobileBackButton to={mobileBackTo} />}
         {botHeader && (
           <div data-testid="session-bot-header" className="flex min-w-0 shrink items-center">
@@ -716,7 +727,7 @@ export default function SessionHeader({
             )}
           </form>
         ) : (
-          <h1 className="min-w-0 flex-auto truncate text-base font-semibold" data-testid="session-title">
+          <h1 className="min-w-16 flex-auto truncate text-base font-semibold" data-testid="session-title">
             {onRenameTitle ? (
               <button
                 type="button"
@@ -747,7 +758,7 @@ export default function SessionHeader({
           aria-label={statusLabel}
           data-attention={cliAttentionActive || undefined}
           className={cn(
-            'inline-flex shrink-0 items-center gap-1 rounded-full border px-1 py-0.5 text-xs font-medium',
+            'inline-flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border px-0.5 text-xs font-medium',
             cliAttentionActive
               ? 'border-warning/40 bg-warning/15 text-warning-text'
               : isPositiveStatus
@@ -764,11 +775,11 @@ export default function SessionHeader({
           />
           <span>{statusLabel}</span>
         </span>
-        {headerActions.attentionMessage && cliAttentionMessage && (
+        {headerActions.attentionMessage && cliAttentionMessage && showWideAttention && (
           <span
             data-testid="session-cli-attention-message"
             title={cliAttentionMessage}
-            className="min-w-0 max-w-48 shrink truncate text-xs text-warning-text"
+            className="min-w-0 max-w-36 shrink-0 truncate text-xs text-warning-text"
           >
             {cliAttentionMessage}
           </span>
@@ -799,13 +810,13 @@ export default function SessionHeader({
             已归档
           </span>
         )}
-        {(headerActions.forkedFrom && forkedFromSessionId) || (headerActions.handedOffFrom && handedOffFromSessionId) ? (
-          <div className="flex min-w-0 shrink items-center gap-1 overflow-hidden" data-testid="session-source-group">
+        {showWideSources && ((headerActions.forkedFrom && forkedFromSessionId) || (headerActions.handedOffFrom && handedOffFromSessionId)) ? (
+          <div className="flex min-w-0 shrink-0 items-center gap-1" data-testid="session-source-group">
             {headerActions.forkedFrom && forkedFromSessionId && (
               <span
                 data-testid="session-forked-from"
                 title={forkedFromTitle ?? undefined}
-                className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
+                className="flex min-w-0 max-w-36 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
               >
                 <GitFork className="size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
@@ -817,7 +828,7 @@ export default function SessionHeader({
                 data-testid="session-handed-off-from"
                 title={handedOffFromTitle ?? undefined}
                 onClick={() => onOpenHandedOffFrom?.(handedOffFromSessionId)}
-                className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 max-w-36 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
@@ -840,16 +851,15 @@ export default function SessionHeader({
         {effectiveLayout === 'wide' && hasBranch && !isDenseWide && (
           <span
             data-testid="session-branch"
-            className="flex min-w-7 max-w-36 shrink items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+            className="flex h-6 min-w-7 max-w-36 shrink items-center gap-1 truncate rounded-md border border-border/60 bg-muted/50 px-1 font-mono text-xs text-muted-foreground"
             title={branchLabel ?? undefined}
           >
             <GitBranch className="size-3 shrink-0" />
-            <span className="truncate">{branchLabel}</span>
+            <span className="min-w-0 truncate">{branchLabel}</span>
           </span>
         )}
         {headerActions.envCapsule && hasEnvInfo && !isMobile && (
-          <div className="flex min-w-0 shrink items-center overflow-hidden">
-          <Popover>
+          <Popover className={cn('max-w-56 shrink-0', effectiveLayout === 'wide' && wideMeta !== 'full' ? 'w-24' : 'min-w-24')}>
             <PopoverTrigger asChild>
               <button
                 type="button"
@@ -857,7 +867,10 @@ export default function SessionHeader({
                 aria-label="环境信息"
                 aria-haspopup="dialog"
                 title="环境信息：控制器 / Harness / 运行目录 / Worktree / 分支 / 创建时间"
-                className="flex min-w-0 max-w-full shrink items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cn(
+                  'flex h-6 items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  effectiveLayout === 'wide' && wideMeta !== 'full' ? 'w-24' : 'min-w-24',
+                )}
               >
                 <span
                   aria-hidden="true"
@@ -866,16 +879,16 @@ export default function SessionHeader({
                     controllerOnline === false ? 'bg-muted-foreground' : 'bg-success',
                   )}
                 />
-                {session?.controllerName && (
+                {session?.controllerName && (effectiveLayout !== 'wide' || wideMeta === 'full') && (
                   <span data-testid="session-env-controller" className="min-w-0 max-w-36 truncate">
                     {session.controllerName}
                   </span>
                 )}
-                {session?.controllerName && session?.acpServerType && (
-                  <span aria-hidden="true" className="opacity-60">·</span>
+                {session?.controllerName && (effectiveLayout !== 'wide' || wideMeta === 'full') && session?.acpServerType && (
+                  <span aria-hidden="true" className="shrink-0 opacity-60">·</span>
                 )}
                 {session?.acpServerType && (
-                  <span className="shrink-0 font-mono">
+                  <span className="min-w-0 truncate font-mono">
                     {harnessLabel(session.acpServerType)}
                   </span>
                 )}
@@ -887,10 +900,9 @@ export default function SessionHeader({
               <SessionEnvInfoContent session={sessionForEnv} />
             </PopoverContent>
           </Popover>
-          </div>
         )}
         {headerActions.envCompactTrigger && hasEnvInfo && !isMobile && (
-          <Popover>
+          <Popover className="flex shrink-0">
             <PopoverTrigger asChild>
               <button
                 type="button"
@@ -955,7 +967,7 @@ export default function SessionHeader({
               data-testid="session-terminal-takeover"
               className={cn(
                 'text-muted-foreground hover:text-foreground',
-                isDenseWide ? 'size-7 px-0' : 'h-7 gap-1 px-1 text-xs',
+                isDenseWide ? 'size-7 px-0' : 'h-7 gap-0.5 px-0.5 text-xs',
                 takeoverDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
               )}
             >
@@ -964,7 +976,7 @@ export default function SessionHeader({
               ) : (
                 <SquareTerminal className="size-3.5" aria-hidden="true" />
               )}
-              {!isDenseWide && <span>在终端接管（TUI）</span>}
+              {!isDenseWide && <span>终端接管</span>}
             </Button>
           )}
           {takeoverDisabledReason && showTakeover && (
@@ -1013,10 +1025,13 @@ export default function SessionHeader({
             className={cn('text-muted-foreground hover:text-foreground', denseButtonClass)}
           >
             <Wrench className="size-3.5" />
-            {!isDenseWide && (
-              <span>
-                能力
-                {capabilityCount > 0 && <span className="ml-0.5 tabular-nums">({capabilityCount})</span>}
+            {!isDenseWide && <span>能力</span>}
+            {!isDenseWide && capabilityCount > 0 && (
+              <span
+                data-testid="session-capabilities-count"
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary/12 px-0.5 text-xs font-medium tabular-nums text-primary"
+              >
+                {capabilityCount}
               </span>
             )}
           </Button>
@@ -1104,7 +1119,7 @@ export default function SessionHeader({
             </Button>
           )}
           {onSplitModeChange && splitMode && (
-            <div className="flex items-center gap-0.5" data-testid="split-mode-buttons">
+            <div className="flex items-center gap-0" data-testid="split-mode-buttons">
               <Button
                 variant="ghost"
                 size="icon"
@@ -1180,7 +1195,7 @@ export default function SessionHeader({
             </div>
           )}
           {!isMobile && onApplyPreset && canHorizontal && (
-            <div className="flex items-center gap-0.5" data-testid="session-presets" aria-label="布局预设">
+            <div className="flex items-center gap-0" data-testid="session-presets" aria-label="布局预设">
               {PRESETS.map(({ id, label, icon: Icon }) => (
                 <Button
                   key={id}
@@ -1276,7 +1291,7 @@ export default function SessionHeader({
               onClick={onContinue}
               disabled={continueDisabled}
               title={continueBlocked ? '当前 Agent 不支持会话恢复' : (!controllerOnline ? '控制器离线' : undefined)}
-              className="h-7 px-2 text-xs"
+              className="h-7 px-1 text-xs"
             >
               {resuming ? '继续中...' : '继续'}
             </Button>
@@ -1296,6 +1311,14 @@ export default function SessionHeader({
               <MoreHorizontalIcon className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuPopup data-testid="session-header-desktop-more-menu">
+              {wideMenuHasMeta && (
+                <>
+                  {wideMenuAttention && renderOverflowEntry('cli-attention')}
+                  {wideMenuForkedFrom && renderOverflowEntry('forked-from')}
+                  {wideMenuHandedOffFrom && renderOverflowEntry('handed-off-from')}
+                  <DropdownMenuSeparator />
+                </>
+              )}
               {showLogout && (
                 <>
                   <DropdownMenuItem

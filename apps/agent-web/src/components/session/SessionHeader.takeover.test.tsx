@@ -37,7 +37,9 @@ describe('SessionHeader 轨道 A/B 顶栏门控', () => {
       onBeginTakeover,
     });
     const button = screen.getByTestId('session-terminal-takeover');
-    expect(button).toHaveTextContent('在终端接管（TUI）');
+    expect(button).toHaveTextContent('终端接管');
+    expect(button).toHaveAttribute('aria-label', '在终端接管（TUI）');
+    expect(button).toHaveAttribute('title', '在终端接管（TUI）');
     expect(button).not.toHaveAttribute('aria-disabled');
     fireEvent.click(button);
     expect(onBeginTakeover).toHaveBeenCalledTimes(1);

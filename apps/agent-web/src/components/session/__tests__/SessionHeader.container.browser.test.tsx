@@ -7,7 +7,12 @@ import SessionHeader from '../SessionHeader';
 
 interface HostProps {
   width: number;
-  children: (layout: { tier: 'wide' | 'compact' | 'narrow'; denseWide: boolean; allowHorizontal: boolean }) => ReactNode;
+  children: (layout: {
+    tier: 'wide' | 'compact' | 'narrow';
+    denseWide: boolean;
+    allowHorizontal: boolean;
+    wideMeta: 'minimal' | 'attention' | 'full';
+  }) => ReactNode;
 }
 
 function ContainerWidthHost({ width, children }: HostProps) {
@@ -27,6 +32,7 @@ function ContainerWidthHost({ width, children }: HostProps) {
         tier: layout.tier,
         denseWide: layout.density === 'dense' && layout.measured,
         allowHorizontal: layout.allowHorizontal,
+        wideMeta: layout.wideMeta,
       })}
     </div>
   );
@@ -114,12 +120,13 @@ async function waitHost(width: number, tier: string) {
 function renderAt(width: number, props: Record<string, unknown> = {}) {
   return renderWithProviders(
     <ContainerWidthHost width={width}>
-      {({ tier, denseWide, allowHorizontal }) => (
+      {({ tier, denseWide, allowHorizontal, wideMeta }) => (
         <SessionHeader
           {...(fullProps(props) as React.ComponentProps<typeof SessionHeader>)}
           layout={tier}
           denseWide={denseWide}
           wideEnoughForHorizontal={allowHorizontal}
+          wideMeta={wideMeta}
         />
       )}
     </ContainerWidthHost>,
@@ -128,10 +135,11 @@ function renderAt(width: number, props: Record<string, unknown> = {}) {
 }
 
 describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () => {
-  it('1104/1264/1440 wide：完整文本标签工具栏与分支胶囊可见，标题可截断且满载无溢出', async () => {
-    await setViewport({ width: 1600, height: 900 });
+  it('1104/1264/1440 wide：完整文本标签工具栏、标题可读、关键胶囊/认证不裁切可点击，低优先级元信息按规则收纳', async () => {
+    await setViewport({ width: 1900, height: 900 });
     for (const width of [1440, 1264, 1104]) {
-      const screen = await renderAt(width);
+      const onOpenHandedOffFrom = vi.fn();
+      const screen = await renderAt(width, { onOpenHandedOffFrom });
       await waitHost(width, 'wide');
       const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
       expect(header.dataset.layout).toBe('wide');
@@ -139,14 +147,28 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       await expect.element(screen.getByTestId('session-header-toolbar')).toBeVisible();
       expect(document.querySelector('[data-testid="session-header-overflow"]')).toBeNull();
 
+      const headerRect = header.getBoundingClientRect();
+      const main = document.querySelector('[data-testid="session-header-main"]') as HTMLElement;
+      const toolbar = document.querySelector('[data-testid="session-header-toolbar"]') as HTMLElement;
+      const mainRect = main.getBoundingClientRect();
+      const toolbarRect = toolbar.getBoundingClientRect();
+      expect(mainRect.left).toBeGreaterThanOrEqual(headerRect.left - 1);
+      expect(mainRect.right).toBeLessThanOrEqual(toolbarRect.left + 1);
+      expect(toolbarRect.right).toBeLessThanOrEqual(headerRect.right + 1);
+
       const title = document.querySelector('[data-testid="session-title"]') as HTMLElement;
       expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
-      expect(title.clientWidth).toBeGreaterThan(0);
+      expect(title.clientWidth).toBeGreaterThanOrEqual(60);
       expect(title.className).toContain('truncate');
+      expect(title.getBoundingClientRect().right).toBeLessThanOrEqual(mainRect.right + 1);
 
       // 完整文本标签工具栏（非 icon-only）
       await expect.element(screen.getByTestId('session-terminal')).toBeVisible();
-      await expect.element(screen.getByTestId('session-terminal-takeover')).toHaveTextContent('在终端接管（TUI）');
+      const takeover = screen.getByTestId('session-terminal-takeover');
+      await expect.element(takeover).toHaveTextContent('终端接管');
+      const takeoverEl = takeover.element() as HTMLElement;
+      expect(takeoverEl.getAttribute('aria-label')).toBe('在终端接管（TUI）');
+      expect(takeoverEl.getBoundingClientRect().width).toBeGreaterThan(60);
       await expect.element(screen.getByRole('button', { name: '能力清单' })).toHaveTextContent('能力');
       await expect.element(screen.getByTestId('session-app-preview')).toHaveTextContent('应用预览');
       await expect.element(screen.getByTestId('session-git-changes')).toHaveTextContent('Git 变更');
@@ -156,15 +178,113 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       await expect.element(screen.getByTestId('session-preset-coding')).toBeVisible();
       await expect.element(screen.getByTestId('session-fork')).toBeVisible();
       await expect.element(screen.getByTestId('session-handoff')).toBeVisible();
-      await expect.element(screen.getByTestId('session-auth-status-badge')).toBeVisible();
 
-      // 标准宽档保留分支胶囊（极紧 full 宽可由 flex 收缩截断，但不被 dense 隐藏）
+      // 状态徽标与未登录认证入口单行、不被压窄或撑破高度
+      const statusEl = screen.getByTestId('session-status-badge').element() as HTMLElement;
+      const statusRect = statusEl.getBoundingClientRect();
+      expect(statusRect.width).toBeGreaterThanOrEqual(48);
+      expect(statusRect.height).toBeLessThanOrEqual(28);
+      expect(statusRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+
+      const auth = screen.getByTestId('session-auth-status-badge');
+      await expect.element(auth).toBeVisible();
+      const authEl = auth.element() as HTMLElement;
+      const authRect = authEl.getBoundingClientRect();
+      expect(authRect.width).toBeGreaterThanOrEqual(48);
+      expect(authRect.height).toBeLessThanOrEqual(28);
+      expect(authRect.height).toBeLessThanOrEqual(headerRect.height);
+      expect(authEl.textContent).toBe('未登录');
+      expect(authRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+
+      // 分支胶囊保留最小可见宽度且不越出左簇
       await expect.element(screen.getByTestId('session-branch')).toBeVisible();
+      const branchEl = document.querySelector('[data-testid="session-branch"]') as HTMLElement;
+      const branchRect = branchEl.getBoundingClientRect();
+      expect(branchRect.width).toBeGreaterThanOrEqual(24);
+      expect(branchRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+
+      // 环境胶囊保持可点击宽度、处于左簇内、中心命中自身且可打开含分支信息的浮层
+      await expect.element(screen.getByTestId('session-env-capsule')).toBeVisible();
+      const envEl = document.querySelector('[data-testid="session-env-capsule"]') as HTMLElement;
+      const envRect = envEl.getBoundingClientRect();
+      expect(envRect.width).toBeGreaterThanOrEqual(80);
+      expect(envRect.height).toBeLessThanOrEqual(headerRect.height);
+      expect(envRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+      const hit = document.elementFromPoint(
+        envRect.left + envRect.width / 2,
+        envRect.top + envRect.height / 2,
+      );
+      expect(Boolean(hit && (hit === envEl || envEl.contains(hit)))).toBe(true);
+      await page.getByTestId('session-env-capsule').click();
+      await expect.element(page.getByTestId('session-env-popover')).toBeVisible();
+      await expect.element(page.getByTestId('session-env-popover')).toHaveTextContent(
+        'feature/20270101-session-header-container-responsive-frontend',
+      );
+      await expect.element(page.getByTestId('session-env-popover')).toHaveTextContent('OpenCode');
+      await page.getByTestId('session-env-capsule').click();
+      await expect.element(page.getByTestId('session-env-popover')).not.toBeInTheDocument();
+
+      // 低优先级元信息：要么完整内联展示，要么按明确规则不渲染并收纳进桌面更多菜单
+      if (width === 1104) {
+        expect(document.querySelector('[data-testid="session-cli-attention-message"]')).toBeNull();
+        expect(document.querySelector('[data-testid="session-source-group"]')).toBeNull();
+      } else {
+        const attention = document.querySelector('[data-testid="session-cli-attention-message"]') as HTMLElement | null;
+        expect(attention).not.toBeNull();
+        if (attention) {
+          expect(attention.scrollWidth).toBeLessThanOrEqual(attention.clientWidth + 1);
+          expect(attention.getBoundingClientRect().right).toBeLessThanOrEqual(mainRect.right + 1);
+        }
+        expect(document.querySelector('[data-testid="session-source-group"]')).toBeNull();
+      }
+      await screen.getByTestId('session-header-desktop-more').click();
+      await expect.element(screen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+      expect(document.querySelector('[data-testid="overflow-forked-from"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="overflow-handed-off-from"]')).not.toBeNull();
+      if (width === 1104) {
+        expect(document.querySelector('[data-testid="overflow-cli-attention"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="overflow-cli-attention"]')?.textContent).toContain('CLI 等待输入确认');
+      } else {
+        expect(document.querySelector('[data-testid="overflow-cli-attention"]')).toBeNull();
+      }
+      await screen.getByTestId('overflow-handed-off-from').click();
+      expect(onOpenHandedOffFrom).toHaveBeenCalledWith('src-handoff');
 
       expectNoHorizontalOverflow(header);
       expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
       await screen.unmount();
     }
+  });
+
+  it('1680 wide full：低优先级元信息完整内联且不挤压关键元素/工具栏', async () => {
+    await setViewport({ width: 1900, height: 900 });
+    const screen = await renderAt(1680);
+    await waitHost(1680, 'wide');
+    const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+    expect(header.dataset.wideMeta).toBe('full');
+    const main = document.querySelector('[data-testid="session-header-main"]') as HTMLElement;
+    const toolbar = document.querySelector('[data-testid="session-header-toolbar"]') as HTMLElement;
+    const mainRect = main.getBoundingClientRect();
+    expect(mainRect.right).toBeLessThanOrEqual(toolbar.getBoundingClientRect().left + 1);
+
+    const title = document.querySelector('[data-testid="session-title"]') as HTMLElement;
+    expect(title.clientWidth).toBeGreaterThanOrEqual(100);
+    const attention = document.querySelector('[data-testid="session-cli-attention-message"]') as HTMLElement;
+    expect(attention.scrollWidth).toBeLessThanOrEqual(attention.clientWidth + 1);
+    const sourceGroup = document.querySelector('[data-testid="session-source-group"]') as HTMLElement;
+    expect(sourceGroup).not.toBeNull();
+    expect(sourceGroup.scrollWidth).toBeLessThanOrEqual(sourceGroup.clientWidth + 1);
+    expect(sourceGroup.getBoundingClientRect().right).toBeLessThanOrEqual(mainRect.right + 1);
+    const envEl = document.querySelector('[data-testid="session-env-capsule"]') as HTMLElement;
+    expect(envEl.getBoundingClientRect().width).toBeGreaterThanOrEqual(150);
+    expect(document.querySelector('[data-testid="session-env-controller"]')?.textContent).toContain('My Dev Machine');
+    expectNoHorizontalOverflow(header);
+    await screen.getByTestId('session-header-desktop-more').click();
+    await expect.element(screen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+    expect(document.querySelector('[data-testid="overflow-forked-from"]')).toBeNull();
+    expect(document.querySelector('[data-testid="overflow-handed-off-from"]')).toBeNull();
+    expect(document.querySelector('[data-testid="overflow-cli-attention"]')).toBeNull();
+    await screen.unmount();
   });
 
   it('1024 wide 紧边界 dense：工具栏降级为图标按钮但承载全部操作，满载无溢出且分支信息在环境浮层可达', async () => {

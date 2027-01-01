@@ -20,10 +20,11 @@ describe('container-layout-standards（Issue #945 L1 静态守卫）', () => {
     expect(text).toContain('data-testid="session-split-root"');
   });
 
-  it('SessionHeader 移除 title 固定最小宽度，标题弹性截断且按档位条件渲染', () => {
+  it('SessionHeader 移除旧 title 固定宽度，标题保留可读最小宽度并弹性截断且按档位条件渲染', () => {
     const text = source('/components/session/SessionHeader.tsx');
     expect(text).not.toContain('md:min-w-[10rem]');
-    expect(text).toMatch(/min-w-0 flex-1 truncate|min-w-0 flex-auto truncate/);
+    expect(text).toMatch(/min-w-16 flex-auto truncate/);
+    expect(text).toContain('wideMeta');
     expect(text).not.toContain('md:hidden');
     expect(text).not.toMatch(/className="hidden shrink-0 items-center[^"]*md:flex/);
     expect(text).toContain('resolveSessionHeaderActions');
