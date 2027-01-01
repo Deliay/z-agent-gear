@@ -31,6 +31,8 @@ export interface GitHubLabelSelectorProps {
   /** 返回 false 表示校验失败需保留输入内容 */
   onAddCustomLabel: (value: string) => boolean | void
   labelQuery: GitHubLabelQueryState
+  /** 标签校验失败提示（渲染在浮层内容区内，避免被浮层遮挡） */
+  validationError?: string | null
   managementUrlFallback?: string | null
 }
 
@@ -52,6 +54,7 @@ export default function GitHubLabelSelector({
   onToggleLabel,
   onAddCustomLabel,
   labelQuery,
+  validationError = null,
   managementUrlFallback = null,
 }: GitHubLabelSelectorProps) {
   const [searchValue, setSearchValue] = useState('')
@@ -152,6 +155,9 @@ export default function GitHubLabelSelector({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       focusByOffset(event.currentTarget, -1)
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      event.currentTarget.click()
     }
   }
 
@@ -277,6 +283,7 @@ export default function GitHubLabelSelector({
           <Input
             ref={searchInputRef}
             aria-label="搜索或添加标签"
+            aria-describedby={validationError ? 'github-label-error' : undefined}
             placeholder="搜索标签名称或描述，回车添加自定义标签"
             value={searchValue}
             onChange={(event) => setSearchValue(event.target.value)}
@@ -284,6 +291,18 @@ export default function GitHubLabelSelector({
             data-testid="github-label-search"
             className="h-7 text-xs"
           />
+          {validationError && (
+            <p
+              id="github-label-error"
+              role="alert"
+              aria-live="assertive"
+              aria-atomic="true"
+              className="min-w-0 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive-text wrap-anywhere"
+              data-testid="github-label-error"
+            >
+              {validationError}
+            </p>
+          )}
           {showCustomAdd && (
             <Button
               type="button"
@@ -293,6 +312,7 @@ export default function GitHubLabelSelector({
               data-testid="github-label-custom-add"
               data-github-label-focusable="true"
               onClick={submitCustom}
+              onKeyDown={handleOptionKeyDown}
             >
               <Plus className="size-3 shrink-0" aria-hidden />
               <span className="min-w-0 flex-1 truncate" title={trimmedSearch}>

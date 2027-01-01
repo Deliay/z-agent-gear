@@ -1107,6 +1107,7 @@ export default function GitHubTrackerPanel({
                 selectedLabels={labels}
                 onToggleLabel={handleToggleLabel}
                 onAddCustomLabel={handleAddCustomLabel}
+                validationError={labelError}
                 labelQuery={{
                   data: labelsQuery.data,
                   loading: labelsQuery.loading,
@@ -1159,11 +1160,6 @@ export default function GitHubTrackerPanel({
                 )
               })}
             </div>
-            {labelError && (
-              <p className="text-xs text-destructive-text" data-testid="github-label-error">
-                {labelError}
-              </p>
-            )}
           </div>
         )}
 

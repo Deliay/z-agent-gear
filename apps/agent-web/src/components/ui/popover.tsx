@@ -257,6 +257,27 @@ function PopoverContent({
     }
   }, [open, align, triggerRef])
 
+  const wasOpenRef = React.useRef(false)
+  React.useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true
+      return
+    }
+    if (!wasOpenRef.current) return
+    wasOpenRef.current = false
+    // Esc/点击外部关闭后若焦点落回 body，归还触发按钮，闭合键盘操作链路；
+    // 同步恢复覆盖键盘关闭，延迟恢复覆盖真实浏览器点击外部时 mousedown 默认失焦。
+    const restoreFocusIfBody = () => {
+      const active = document.activeElement
+      if (!active || active === document.body || active === document.documentElement) {
+        triggerRef.current?.focus()
+      }
+    }
+    restoreFocusIfBody()
+    const timer = window.setTimeout(restoreFocusIfBody, 0)
+    return () => window.clearTimeout(timer)
+  }, [open, triggerRef])
+
   React.useEffect(() => {
     if (!open) return
 

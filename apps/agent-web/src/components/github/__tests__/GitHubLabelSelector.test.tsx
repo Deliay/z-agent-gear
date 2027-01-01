@@ -320,4 +320,83 @@ describe('GitHubLabelSelector', () => {
     fireEvent.keyDown(screen.getByTestId('github-label-option-Alpha'), { key: 'ArrowUp' })
     expect(search).toHaveFocus()
   })
+
+  it('过滤态下自定义添加入口纳入同一方向键序列，回车确认添加/切换', () => {
+    const onAddCustomLabel = vi.fn(() => true)
+    const onToggleLabel = vi.fn(() => true)
+    renderSelector({ onAddCustomLabel, onToggleLabel })
+    const search = screen.getByTestId('github-label-search')
+    fireEvent.change(search, { target: { value: 'alp' } })
+    search.focus()
+    const customAdd = screen.getByTestId('github-label-custom-add')
+    const alpha = screen.getByTestId('github-label-option-Alpha')
+    expect(customAdd).toBeInTheDocument()
+    expect(alpha).toBeInTheDocument()
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(customAdd).toHaveFocus()
+    fireEvent.keyDown(customAdd, { key: 'ArrowDown' })
+    expect(alpha).toHaveFocus()
+    fireEvent.keyDown(alpha, { key: 'ArrowUp' })
+    expect(customAdd).toHaveFocus()
+    fireEvent.keyDown(customAdd, { key: 'ArrowUp' })
+    expect(search).toHaveFocus()
+
+    // 过滤态下自定义添加入口回车确认
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(customAdd).toHaveFocus()
+    fireEvent.keyDown(customAdd, { key: 'Enter' })
+    expect(onAddCustomLabel).toHaveBeenCalledWith('alp')
+    expect(search).toHaveValue('')
+
+    // 精确匹配标签（大小写不敏感）回车切换
+    fireEvent.change(search, { target: { value: 'ALPHA' } })
+    expect(screen.queryByTestId('github-label-custom-add')).toBeNull()
+    search.focus()
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(screen.getByTestId('github-label-option-Alpha')).toHaveFocus()
+    fireEvent.keyDown(screen.getByTestId('github-label-option-Alpha'), { key: 'Enter' })
+    expect(onToggleLabel).toHaveBeenCalledWith('Alpha')
+  })
+
+  it('校验提示渲染在浮层内容区内并可被无障碍播报', () => {
+    renderSelector({ validationError: '最多筛选 10 个标签' })
+    const selector = screen.getByTestId('github-label-selector')
+    const error = within(selector).getByTestId('github-label-error')
+    expect(error).toHaveAttribute('role', 'alert')
+    expect(error).toHaveAttribute('aria-live', 'assertive')
+    expect(error).toHaveAttribute('aria-atomic', 'true')
+    expect(error).toHaveTextContent('最多筛选 10 个标签')
+    expect(screen.getByTestId('github-label-search')).toHaveAttribute('aria-describedby', 'github-label-error')
+  })
+
+  it('Esc 与点击外部关闭后焦点归还触发按钮', () => {
+    render(
+      <StatefulSelector
+        repo="owner/repo"
+        selectedLabels={[]}
+        onToggleLabel={vi.fn()}
+        onAddCustomLabel={vi.fn()}
+        labelQuery={{
+          data: labelsData(),
+          loading: false,
+          error: undefined,
+          refetch: vi.fn(),
+        }}
+      />,
+    )
+    const trigger = screen.getByTestId('github-label-trigger')
+    fireEvent.click(trigger)
+    const search = screen.getByTestId('github-label-search')
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('github-label-selector')).toBeNull()
+    expect(trigger).toHaveFocus()
+
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('github-label-search')).toHaveFocus()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByTestId('github-label-selector')).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
 })

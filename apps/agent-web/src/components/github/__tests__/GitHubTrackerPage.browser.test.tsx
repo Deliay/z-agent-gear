@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import GitHubTrackerPage from '@/pages/GitHubTrackerPage'
 import { GET_GITHUB_ACCOUNTS } from '@/graphql/queries'
 import {
@@ -337,6 +338,115 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
     expect(textColor).not.toBe('rgba(0, 0, 0, 0)')
     expect(textColor).not.toBe(backgroundColor)
     expectNoHorizontalOverflow(document.documentElement)
+  })
+
+  it('标签校验提示位于浮层内容区内且可见未被遮挡、可被无障碍播报（10 上限/超长输入）', async () => {
+    await setViewport('DESKTOP')
+    const tenLabels = Array.from({ length: 10 }, (_, index) => `label-${index}`)
+    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+      initialEntries: [`/github?repo=owner/repo&labels=${tenLabels.join(',')}`],
+    })
+    await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
+    await screen.getByTestId('github-label-trigger').click()
+    const selector = screen.getByTestId('github-label-selector')
+    await expect.element(selector).toBeVisible()
+    const selectorEl = selector.element() as HTMLElement
+
+    const assertVisibleUnobscuredAlert = async (expectedText: string) => {
+      const error = screen.getByTestId('github-label-error')
+      await expect.element(error).toBeVisible()
+      await expect.element(error).toHaveTextContent(expectedText)
+      const errorEl = error.element() as HTMLElement
+      expect(errorEl.getAttribute('role')).toBe('alert')
+      expect(errorEl.getAttribute('aria-live')).toBe('assertive')
+      expect(errorEl.getAttribute('aria-atomic')).toBe('true')
+      expect(selectorEl.contains(errorEl)).toBe(true)
+      await expect.poll(() => errorEl.getBoundingClientRect().height).toBeGreaterThan(0)
+      const errorRect = errorEl.getBoundingClientRect()
+      const selectorRect = selectorEl.getBoundingClientRect()
+      expect(errorRect.top).toBeGreaterThanOrEqual(selectorRect.top - 1)
+      expect(errorRect.bottom).toBeLessThanOrEqual(selectorRect.bottom + 1)
+      expect(errorRect.left).toBeGreaterThanOrEqual(selectorRect.left - 1)
+      expect(errorRect.right).toBeLessThanOrEqual(selectorRect.right + 1)
+      expectElementWithinViewport(errorEl)
+      expectElementWithinAppViewport(errorEl)
+      const hit = document.elementFromPoint(
+        errorRect.left + errorRect.width / 2,
+        errorRect.top + errorRect.height / 2,
+      )
+      expect(hit === errorEl || errorEl.contains(hit)).toBe(true)
+    }
+
+    // 已选 10 个标签继续选择：展示上限提示且筛选不变
+    await screen.getByTestId('github-label-option-Alpha').click()
+    await assertVisibleUnobscuredAlert('最多筛选 10 个标签')
+    expect(document.querySelectorAll('[data-testid="github-label-chip"]').length).toBe(10)
+
+    // 输入超过 50 个字符：展示超长提示且不改筛选
+    const search = screen.getByTestId('github-label-search')
+    await search.fill('😀'.repeat(51))
+    await userEvent.keyboard('{Enter}')
+    await assertVisibleUnobscuredAlert('标签长度不能超过 50 个字符')
+    expect(document.querySelectorAll('[data-testid="github-label-chip"]').length).toBe(10)
+    expectNoHorizontalOverflow(document.documentElement)
+    expectElementWithinViewport(selectorEl)
+  })
+
+  it('键盘在过滤态下可遍历自定义添加与匹配标签并回车确认，Esc/点击外部关闭后焦点归还触发按钮', async () => {
+    await setViewport('DESKTOP')
+    const screen = await renderWithProviders(<GitHubTrackerPage />, {
+      initialEntries: ['/github?repo=owner/repo'],
+    })
+    await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
+    const trigger = screen.getByTestId('github-label-trigger')
+    await trigger.click()
+    await expect.element(screen.getByTestId('github-label-selector')).toBeVisible()
+    const search = screen.getByTestId('github-label-search')
+    const searchEl = search.element() as HTMLInputElement
+    await expect.poll(() => document.activeElement === searchEl).toBe(true)
+
+    await search.fill('alp')
+    const customAdd = screen.getByTestId('github-label-custom-add')
+    const alpha = screen.getByTestId('github-label-option-Alpha')
+    await expect.element(customAdd).toBeVisible()
+    await expect.element(alpha).toBeVisible()
+
+    await userEvent.keyboard('{ArrowDown}')
+    await expect.poll(() => document.activeElement === customAdd.element()).toBe(true)
+    await userEvent.keyboard('{ArrowDown}')
+    await expect.poll(() => document.activeElement === alpha.element()).toBe(true)
+    await userEvent.keyboard('{ArrowUp}')
+    await expect.poll(() => document.activeElement === customAdd.element()).toBe(true)
+    await userEvent.keyboard('{ArrowUp}')
+    await expect.poll(() => document.activeElement === searchEl).toBe(true)
+
+    // 过滤态下回车确认自定义添加
+    await userEvent.keyboard('{ArrowDown}')
+    await expect.poll(() => document.activeElement === customAdd.element()).toBe(true)
+    await userEvent.keyboard('{Enter}')
+    await expect.element(screen.getByTestId('github-label-chip')).toHaveTextContent('alp')
+    expect(searchEl.value).toBe('')
+
+    // 精确匹配标签（大小写不敏感）回车切换选中
+    await search.fill('ALPHA')
+    await expect.element(alpha).toBeVisible()
+    expect(document.querySelector('[data-testid="github-label-custom-add"]')).toBeNull()
+    await userEvent.keyboard('{ArrowDown}')
+    await expect.poll(() => document.activeElement === alpha.element()).toBe(true)
+    await userEvent.keyboard('{Enter}')
+    await expect.poll(() => (alpha.element() as HTMLElement).getAttribute('aria-pressed')).toBe('true')
+
+    // Esc 关闭并归还焦点
+    await userEvent.keyboard('{Escape}')
+    await expect.poll(() => document.querySelector('[data-testid="github-label-selector"]')).toBeNull()
+    await expect.poll(() => document.activeElement === trigger.element()).toBe(true)
+
+    // 点击外部非焦点元素关闭并归还焦点
+    await trigger.click()
+    await expect.element(screen.getByTestId('github-label-selector')).toBeVisible()
+    await screen.getByTestId('github-source-label').click()
+    await expect.poll(() => document.querySelector('[data-testid="github-label-selector"]')).toBeNull()
+    await expect.poll(() => document.activeElement === trigger.element()).toBe(true)
   })
 
   it('移动端点击「创建工作流」打开 Issue 模式弹窗且窄视口无横向溢出', async () => {
