@@ -35,7 +35,7 @@ function projectionFor(itemsSelection: string) {
 }
 
 describe('workflow instance 列表投影（T-WCLP-PROJ1~5）', () => {
-  it('默认排除五项重型字段，nodes 不整体排除', () => {
+  it('默认排除重型字段（含 nodes.prefilledInput），nodes 不整体排除', () => {
     const projection = projectionFor('id name nodes { id type status }');
     expect(projection).toMatchObject({
       blackboard: 0,
@@ -43,8 +43,42 @@ describe('workflow instance 列表投影（T-WCLP-PROJ1~5）', () => {
       blackboardUpdatedAt: 0,
       additionalPrompts: 0,
       'nodes.prompts': 0,
+      'nodes.prefilledInput': 0,
     });
     expect(projection.nodes).toBeUndefined();
+  });
+
+  it('显式选择 nodes.prefilledInput 时取消对应排除，未选择时保留排除', () => {
+    const withPrefill = projectionFor('id nodes { id prefilledInput }');
+    expect(withPrefill['nodes.prefilledInput']).toBeUndefined();
+    expect(withPrefill['nodes.prompts']).toBe(0);
+
+    const withoutPrefill = projectionFor('id nodes { id name }');
+    expect(withoutPrefill['nodes.prefilledInput']).toBe(0);
+    expect(withoutPrefill['nodes.prompts']).toBe(0);
+  });
+
+  it('inline / named fragment 内选择 nodes.prefilledInput 同样取消排除', () => {
+    const document = `
+      query Q {
+        workflowInstances {
+          items {
+            ... on WorkflowInstance { nodes { id prefilledInput } }
+          }
+        }
+      }
+    `;
+    expect(buildWorkflowInstanceListProjection(infoFor(document))['nodes.prefilledInput']).toBeUndefined();
+
+    const namedDocument = `
+      query Q {
+        workflowInstances { items { ...InstancePrefill } }
+      }
+      fragment InstancePrefill on WorkflowInstance {
+        nodes { id prefilledInput }
+      }
+    `;
+    expect(buildWorkflowInstanceListProjection(infoFor(namedDocument))['nodes.prefilledInput']).toBeUndefined();
   });
 
   it('显式选择重型字段时仅取消对应排除项', () => {
@@ -95,6 +129,7 @@ describe('workflow instance 列表投影（T-WCLP-PROJ1~5）', () => {
     );
     expect(projection.nodes).toBeUndefined();
     expect(projection['nodes.prompts']).toBe(0);
+    expect(projection['nodes.prefilledInput']).toBe(0);
   });
 
   it('顶层未选择任何重型字段时不会误删默认排除项', () => {
@@ -105,6 +140,7 @@ describe('workflow instance 列表投影（T-WCLP-PROJ1~5）', () => {
       blackboardUpdatedAt: 0,
       additionalPrompts: 0,
       'nodes.prompts': 0,
+      'nodes.prefilledInput': 0,
     });
   });
 });

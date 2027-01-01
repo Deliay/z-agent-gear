@@ -286,6 +286,12 @@ type WorkflowNode {
   resumeCompactOriginalContext: Boolean
   # 展示顺序（仅影响 UI 排列，不影响执行顺序）
   sortOrder: Int
+  # 首个人类节点 Issue 上下文预填（Issue 上下文，非已完成产物）：
+  # - 仅 createWorkflowFromIssue 创建的首个 HUMAN 节点会写入；其余场景/旧实例为 null；
+  # - 只在该 HUMAN 节点处于待处理状态（READY/RUNNING/REWORK）时返回，节点完成后读取侧归一为 null；
+  # - 不写入黑板、不进入下游提示词，仅作为人类节点完成输入框的默认内容；
+  # - 用户完成节点时以提交的 input 生成「输入」产物并清理预填。
+  prefilledInput: String
   createdAt: String!
   startedAt: String
   reworkedAt: String
@@ -502,6 +508,30 @@ input InstantiateWorkflowInput {
   isolationMode: ResourceScopeIsolationMode
 }
 
+# ---------- 从 Issue 创建工作流 ----------
+
+# 输入：从当前站内浏览的 Issue 创建工作流
+# - repoFullName + issueNumber 指定当前 Issue；服务端按当前用户与控制器/工作目录上下文重新读取 Issue 详情，
+#   不接受客户端传入的 Issue 正文/标题/链接/提交人，避免伪造内容绕过读取授权。
+# - 实例化相关字段与 InstantiateWorkflowInput 同构（三来源、控制器、工作目录、节点图、Worktree、隔离模式）。
+# - name 语义严格区分「未提供」与「提供空串」：
+#   * name == null（省略或显式 null）：由服务端在读取 Issue 详情后按 Issue #947 命名规则从 Issue 标题派生；
+#   * name != null（显式字符串，含 "" 或纯空白）：不派生，必须经 normalizeWorkflowName 校验
+#     （trim 后 1..64 字符），空白或超长一律抛 invalid workflow name 拒绝创建。
+input CreateWorkflowFromIssueInput {
+  repoFullName: String!
+  issueNumber: Int!
+  source: InstantiateSource!
+  configuredWorkflowId: ID
+  templateId: ID
+  controllerId: ID!
+  workingDirectoryId: ID!
+  name: String
+  nodes: [ConfiguredWorkflowNodeInput!]!
+  createWorkflowWorktree: Boolean
+  isolationMode: ResourceScopeIsolationMode
+}
+
 # ---------- 已实例化工作流接续 ----------
 
 # 逐节点 Harness 映射：覆盖实例中全部未完成 AI 节点
@@ -607,6 +637,13 @@ type Mutation {
   configureRepoWorkflow(input: ConfigureRepoWorkflowInput!): ConfiguredWorkflow!
   # 统一实例化（三来源 CONFIGURED/TEMPLATE/BLANK）；首节点（人类）READY，其余 INITIALIZING
   instantiateWorkflow(input: InstantiateWorkflowInput!): WorkflowInstance!
+  # 从 Issue 手动创建工作流（creationOrigin=USER）：
+  # - 预校验失败（未登录/工作区只读/Issue 不可读/仓库未授权/授权不足/限流/控制器或工作目录/节点图或
+  #   Harness 配置非法/名称非法）抛错且零副作用，不产生实例、Worktree 或资源进程域残留；
+  # - 成功：返回新建 WorkflowInstance，首个人类节点 status=READY 且 prefilledInput 为结构化 Issue 上下文；
+  #   不自动完成首节点、不写 Issue 标签触发记录、不向 GitHub 写入任何内容；
+  # - 允许同一 Issue 重复调用创建多个独立实例（无唯一性约束）。
+  createWorkflowFromIssue(input: CreateWorkflowFromIssueInput!): WorkflowInstance!
   # 修改未开始的实例节点（仅 INITIALIZING/READY 且 startedAt=null）；已开始拒绝
   updateWorkflowNode(instanceId: ID!, nodeId: ID!, input: WorkflowNodeUpdateInput!): WorkflowNode!
   # 人类节点完成（input 为产物文本，写入黑板；REWORK 状态时走 completeRework 重新提交：重置产物入垃圾桶并复工下游）

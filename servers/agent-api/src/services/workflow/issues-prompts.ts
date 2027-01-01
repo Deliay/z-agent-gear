@@ -43,13 +43,18 @@ export function buildIssueNodeInput(source: IssueNodeInputSource): string {
   ].join('\n');
 }
 
-/** 实例名截断（`owner/repo#12 标题`），默认 64 字 */
+/**
+ * Issue 触发实例名：Issue 标题 trim 后作为名称主体（保留内部空白与字符），
+ * 超长按 `maxLength`（默认 64）取前 maxLength 个 UTF-16 码元且不追加省略号；
+ * 空/纯空白标题兜底为 `owner/repo#number` 后按同一口径截断。
+ */
 export function buildTriggerInstanceName(
   repoFullName: string,
   issueNumber: number,
   issueTitle: string,
   maxLength = 64,
 ): string {
-  const raw = `${repoFullName}#${issueNumber} ${issueTitle}`.trim();
+  const title = issueTitle.trim();
+  const raw = title.length > 0 ? title : `${repoFullName}#${issueNumber}`.trim();
   return raw.length <= maxLength ? raw : raw.slice(0, maxLength);
 }

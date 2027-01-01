@@ -17,6 +17,7 @@ const DEFAULT_EXCLUSIONS: Record<string, 0> = {
   blackboardUpdatedAt: 0,
   additionalPrompts: 0,
   'nodes.prompts': 0,
+  'nodes.prefilledInput': 0,
 };
 
 type InfoLike = Pick<GraphQLResolveInfo, 'fieldNodes' | 'fragments'>;
@@ -151,6 +152,7 @@ export function buildWorkflowInstanceListProjection(info: InfoLike): Record<stri
   }
   if (fields.has('additionalPrompts')) delete projection.additionalPrompts;
   if (nodeFields.has('prompts')) delete projection['nodes.prompts'];
+  if (nodeFields.has('prefilledInput')) delete projection['nodes.prefilledInput'];
 
   return projection;
 }
