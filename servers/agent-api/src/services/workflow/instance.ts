@@ -140,6 +140,8 @@ export interface InstantiateWorkflowInput {
   callerSessionId?: string | null;
   /** 执行模式（USER / ISSUE_TRIGGER 生效；缺省由服务端按已配置偏好或控制器环境解析） */
   isolationMode?: 'SUB_WORKER' | 'SHARED' | null;
+  /** 内部参数（不暴露 GraphQL 入参）：首个人类节点 Issue 上下文预填文本，随同一次 create 原子落库 */
+  firstHumanPrefilledInput?: string | null;
 }
 
 /** 工作流实例服务：统一实例化入口 + 实例节点编辑 + 人类节点操作。 */
@@ -169,6 +171,7 @@ class WorkflowInstanceService {
     }
     if (options.controllerId) filter.controllerId = options.controllerId;
     return WorkflowInstance.find(filter)
+      .select({ 'nodes.prefilledInput': 0 })
       .sort({ createdAt: -1 })
       .lean();
   }
@@ -373,11 +376,19 @@ class WorkflowInstanceService {
       resumeSessionBehavior: n.resumeSessionBehavior,
       resumeCompactOriginalContext: n.resumeCompactOriginalContext,
       sortOrder: n.sortOrder,
+      prefilledInput: null as string | null,
     }));
-    // 首节点（入度为 0 的人类节点）READY
+    // 首节点（入度为 0 的人类节点）READY；仅首 HUMAN 节点可携带 Issue 上下文预填
     const first = nodes.find((n) => n.dependsOn.length === 0);
     if (first) {
       first.status = 'READY';
+      if (
+        first.type === 'HUMAN' &&
+        typeof input.firstHumanPrefilledInput === 'string' &&
+        input.firstHumanPrefilledInput.length > 0
+      ) {
+        first.prefilledInput = input.firstHumanPrefilledInput;
+      }
     }
 
     let createdScopeIdToRollback: string | null = null;

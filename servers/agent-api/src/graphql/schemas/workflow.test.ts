@@ -289,3 +289,117 @@ describe('WorkflowNodeStatus.QUEUED 与排队字段契约双写守卫（T-WCQ-SC
     }
   });
 });
+
+/**
+ * T-CWF-SCHEMA1：CreateWorkflowFromIssueInput / createWorkflowFromIssue /
+ * WorkflowNode.prefilledInput 契约双写守卫（提案 §3.1）。
+ */
+describe('从 Issue 创建工作流契约双写守卫（T-CWF-SCHEMA1）', () => {
+  function findDefinition(source: string, name: string) {
+    const doc = parse(source);
+    return doc.definitions.find(
+      (item) =>
+        (item.kind === 'ObjectTypeDefinition' ||
+          item.kind === 'ObjectTypeExtension' ||
+          item.kind === 'InputObjectTypeDefinition') &&
+        item.name.value === name,
+    );
+  }
+
+  function inputFields(source: string, name: string) {
+    const definition = findDefinition(source, name);
+    if (!definition || definition.kind !== 'InputObjectTypeDefinition') {
+      throw new Error(`${name} is not input`);
+    }
+    return new Map((definition.fields ?? []).map((field) => [field.name.value, field]));
+  }
+
+  function outputFields(source: string, name: string) {
+    const doc = parse(source);
+    const definitions = doc.definitions.filter(
+      (item) =>
+        (item.kind === 'ObjectTypeDefinition' || item.kind === 'ObjectTypeExtension') &&
+        item.name.value === name,
+    );
+    const fields = new Map<string, any>();
+    for (const definition of definitions) {
+      if (definition.kind === 'ObjectTypeDefinition' || definition.kind === 'ObjectTypeExtension') {
+        for (const field of definition.fields ?? []) fields.set(field.name.value, field);
+      }
+    }
+    return fields;
+  }
+
+  function typeOf(_source: string, field: any): string {
+    function render(type: any): string {
+      if (type.kind === 'NonNullType') return `${render(type.type)}!`;
+      if (type.kind === 'ListType') return `[${render(type.type)}]`;
+      return type.name.value;
+    }
+    return render(field.type);
+  }
+
+  it('两份 SDL 均新增 CreateWorkflowFromIssueInput 且字段/类型完全一致', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const fields = inputFields(source, 'CreateWorkflowFromIssueInput');
+      const actual = Object.fromEntries(
+        [...fields.entries()].map(([key, field]) => [key, typeOf(source, field)]),
+      );
+      expect(actual).toEqual({
+        repoFullName: 'String!',
+        issueNumber: 'Int!',
+        source: 'InstantiateSource!',
+        configuredWorkflowId: 'ID',
+        templateId: 'ID',
+        controllerId: 'ID!',
+        workingDirectoryId: 'ID!',
+        name: 'String',
+        nodes: '[ConfiguredWorkflowNodeInput!]!',
+        createWorkflowWorktree: 'Boolean',
+        isolationMode: 'ResourceScopeIsolationMode',
+      });
+    }
+  });
+
+  it('Mutation.createWorkflowFromIssue(input: CreateWorkflowFromIssueInput!): WorkflowInstance! 双写', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const mutationFields = outputFields(source, 'Mutation');
+      const field = mutationFields.get('createWorkflowFromIssue');
+      expect(field, 'createWorkflowFromIssue 应存在').toBeDefined();
+      const args = new Map(
+        (field!.arguments ?? []).map((arg: any) => [arg.name.value, typeOf(source, arg)]),
+      );
+      expect(Object.fromEntries(args)).toEqual({ input: 'CreateWorkflowFromIssueInput!' });
+      expect(typeOf(source, field!)).toBe('WorkflowInstance!');
+    }
+  });
+
+  it('WorkflowNode.prefilledInput: String 可空字段双写', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const nodeFields = outputFields(source, 'WorkflowNode');
+      const field = nodeFields.get('prefilledInput');
+      expect(field, 'WorkflowNode.prefilledInput 应存在').toBeDefined();
+      expect(typeOf(source, field!)).toBe('String');
+    }
+  });
+
+  it('InstantiateWorkflowInput 未暴露任何内部预填字段', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const fields = inputFields(source, 'InstantiateWorkflowInput');
+      expect(fields.has('firstHumanPrefilledInput')).toBe(false);
+      expect(fields.has('prefilledInput')).toBe(false);
+      expect([...fields.keys()]).toEqual([
+        'source',
+        'configuredWorkflowId',
+        'templateId',
+        'controllerId',
+        'workingDirectoryId',
+        'workspaceId',
+        'name',
+        'nodes',
+        'createWorkflowWorktree',
+        'isolationMode',
+      ]);
+    }
+  });
+});
