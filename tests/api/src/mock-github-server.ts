@@ -160,8 +160,10 @@ export interface MockGitHubServer {
   /** 设置某仓库的标签夹具（覆盖写入，键大小写不敏感）。 */
   seedRepoLabels(repoFullName: string, labels: MockIssueLabelSeed[]): void;
   setRepoLabels(repoFullName: string, labels: MockIssueLabelSeed[]): void;
-  /** 下一次标签 REST 请求返回 200 非数组/非法 JSON 响应（仅一次）。 */
+  /** 下一次标签 REST 请求返回 200 非法 JSON 响应（仅一次）。 */
   setLabelsInvalidJsonOnce(): void;
+  /** 下一次标签 REST 请求返回 200 对象（非数组 JSON）响应（仅一次）。 */
+  setLabelsNonArrayOnce(): void;
   failNext(status: number, times?: number, message?: string): void;
   failNextWithHeaders(status: number, headers: Record<string, string>, times?: number, message?: string): void;
   /** GitHub OAuth 登录：设置 `GET /user` 返回的外部身份。 */
@@ -210,6 +212,7 @@ export async function startMockGitHubServer(options?: {
   const issues: MockIssue[] = [];
   const repoLabels = new Map<string, MockIssueLabelSeed[]>();
   let labelsInvalidJsonOnce = false;
+  let labelsNonArrayOnce = false;
   const threadStore = new Map<string, MockReviewThreadSeed>();
   const jobLogs = new Map<string, { text: string | null; status: number }>();
   let nextId = 1000;
@@ -607,6 +610,11 @@ export async function startMockGitHubServer(options?: {
         res.end('not-json');
         return;
       }
+      if (labelsNonArrayOnce) {
+        labelsNonArrayOnce = false;
+        json(res, 200, { message: 'unexpected non-array payload' });
+        return;
+      }
       const parsedUrl = parseUrl(url);
       const perPageParam = parsedUrl.searchParams.get('per_page');
       const pageParam = parsedUrl.searchParams.get('page');
@@ -929,6 +937,9 @@ export async function startMockGitHubServer(options?: {
     setLabelsInvalidJsonOnce() {
       labelsInvalidJsonOnce = true;
     },
+    setLabelsNonArrayOnce() {
+      labelsNonArrayOnce = true;
+    },
     failNext(nextStatus: number, times = 1, message = 'injected failure') {
       for (let i = 0; i < times; i += 1) {
         failures.push({ status: nextStatus, message });
@@ -955,6 +966,7 @@ export async function startMockGitHubServer(options?: {
       issues.length = 0;
       repoLabels.clear();
       labelsInvalidJsonOnce = false;
+      labelsNonArrayOnce = false;
       threadStore.clear();
       jobLogs.clear();
       failures.length = 0;

@@ -128,12 +128,7 @@ async function seedAccount(
         installationIds: fixture.installationIds,
       },
     ],
-    redisSubstrings: [
-      ...input.installations.flatMap((installation) =>
-        installation.repos.map((repo) => repo.fullName),
-      ),
-      user.userId,
-    ],
+    redisSubstrings: [user.userId],
   });
   return fixture;
 }
@@ -237,6 +232,16 @@ async function labelKeysMatching(part: string): Promise<string[]> {
   return keys.filter((key) => key.endsWith(':labels') && key.includes(part));
 }
 
+async function labelCacheKeysForUsers(users: FrontUser[], repoFullName: string = REPO): Promise<string[]> {
+  const keys = await readTrackerRedisKeys('github:tracker:*');
+  const suffix = `:${repoFullName.toLowerCase()}:labels`;
+  return keys.filter(
+    (key) =>
+      key.endsWith(suffix) &&
+      users.some((user) => key.includes(user.tenantId) || key.includes(user.userId)),
+  );
+}
+
 beforeAll(async () => {
   if (!RUN_SUITE) return;
   githubMock = await startTrackerMockGitHub();
@@ -280,7 +285,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
-    await seedAccount(user, appAccountInput(REPO, { installationId: 1001, accountType: 'User', accountLogin: 'octo-user' }));
+    const account = await seedAccount(user, appAccountInput(REPO, { installationId: 1001, accountType: 'User', accountLogin: 'octo-user' }));
     githubMock.seedRepoLabels(REPO, [
       { name: ' beta ', color: '#00AAFF', description: ' 描述B ' },
       { name: 'Alpha', color: 'd73a4a', description: '   ' },
@@ -296,6 +301,9 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     const body = await queryRepoLabels({ repoFullName: REPO }, user);
     expect(body.errors, JSON.stringify(body.errors)).toBeUndefined();
     const labels = body.data!.repoLabels as LabelList;
+    const expectedCacheKey = `github:tracker:app:${user.tenantId}:${account.workspaceId}:owner/repo:labels`;
+    expect(await getRedis().exists(expectedCacheKey)).toBe(1);
+    expect(await labelCacheKeysForUsers([user], REPO)).toEqual([expectedCacheKey]);
     expect(labels.source).toBe('GITHUB_APP');
     expect(labels.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(Math.abs(Date.parse(labels.fetchedAt) - Date.now())).toBeLessThan(60_000);
@@ -378,7 +386,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const user = await newUser();
-    await seedAccount(user, appAccountInput(REPO, { installationId: 1003 }));
+    const account = await seedAccount(user, appAccountInput(REPO, { installationId: 1003 }));
     githubMock.seedRepoLabels(REPO, [
       { name: 'bug', color: 'd73a4a', description: '缺陷' },
       { name: 'p1', color: '00aaff', description: null },
@@ -388,13 +396,14 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
 
     // ① 首次读取写缓存
     const first = await labelsOk(user, { repoFullName: REPO });
+    const expectedCacheKey = `github:tracker:app:${user.tenantId}:${account.workspaceId}:owner/repo:labels`;
     const keysAfterFirst = (await readTrackerRedisKeys('github:tracker:*')).filter(
       (key) =>
         key.endsWith(':owner/repo:labels') &&
         key.startsWith('github:tracker:app:') &&
         (key.includes(user.tenantId) || key.includes(user.userId)),
     );
-    expect(keysAfterFirst).toHaveLength(1);
+    expect(keysAfterFirst).toEqual([expectedCacheKey]);
     const cacheKey = keysAfterFirst[0];
     expect(cacheKey).toMatch(/^github:tracker:app:[^:]+:[^:]+:owner\/repo:labels$/);
     const ttl = await redis.ttl(cacheKey);
@@ -445,6 +454,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(failed.code).toBe('GITHUB_UPSTREAM_ERROR');
     expectNoLeak(JSON.stringify(failed.errors));
     expect(await redis.get(cacheKey)).toBe(beforeFailureRaw);
+    expect(await redis.get(cacheKey)).not.toContain('GITHUB_UPSTREAM_ERROR');
     const callsAfterFail = labelCallsFor(githubMock, REPO).length;
     const cacheFallback = await labelsOk(user, { repoFullName: REPO });
     expect(labelCallsFor(githubMock, REPO).length).toBe(callsAfterFail);
@@ -485,6 +495,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     const notBound = await labelsErr(noAccountUser, { repoFullName: REPO });
     expect(notBound.code).toBe('GITHUB_NOT_BOUND');
     expect(labelCallsFor(githubMock, REPO)).toHaveLength(0);
+    const errorSamples: unknown[] = [unauth, notBound];
 
     // ③ App 授权边界（allowed read=true / unread read=false / 未授权 / 不存在 / 跨工作区）
     const user = await newUser();
@@ -514,7 +525,13 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
       const denied = await labelsErr(user, { repoFullName: deniedRepo });
       expect(denied.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
       expect(denied.message).toBe('repository is not authorized');
+      errorSamples.push(denied);
     }
+    expect(
+      (await readTrackerRedisKeys('github:tracker:*')).filter((key) =>
+        key.endsWith(':owner/unread:labels'),
+      ),
+    ).toHaveLength(0);
     // 跨工作区：在团队工作区可见账号只授权其他仓库，请求个人工作区已授权仓库统一未授权
     const team = await createTeamWorkspaceFixture(user.token, user.username, 'admin');
     cleanup.redisSubstrings!.push(team.tenantId, team.globalWorkspaceId, team.workspaceId);
@@ -538,12 +555,14 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(crossWorkspace.code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
     expect(crossWorkspace.message).toBe('repository is not authorized');
     expect(githubMock.calls.length).toBe(callsBeforeDenied);
+    errorSamples.push(crossWorkspace);
 
     // ④ 参数校验：非法 repo / 单边上下文（含一侧空串）
     const callsBeforeValidation = githubMock.calls.length;
     for (const badRepo of ['bad repo', 'a/b/c', '', '   ']) {
       const invalid = await labelsErr(user, { repoFullName: badRepo });
       expect(invalid.code).toBe('GITHUB_VALIDATION_ERROR');
+      errorSamples.push(invalid);
     }
     const contextPairs: Array<{ controllerId?: string; workingDirectoryId?: string }> = [
       { controllerId: 'ctrl-only' },
@@ -555,6 +574,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
       const invalid = await labelsErr(user, { repoFullName: REPO, ...pair });
       expect(invalid.code).toBe('GITHUB_VALIDATION_ERROR');
       expect(invalid.message).toMatch(/controllerId and workingDirectoryId|invalid/i);
+      errorSamples.push(invalid);
     }
     expect(githubMock.calls.length).toBe(callsBeforeValidation);
     expect(await labelKeysMatching(REPO)).toHaveLength(0);
@@ -599,14 +619,19 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(readonly.items.map((item) => item.name)).toEqual(['ro-label']);
     const readonlyKey = `github:tracker:app:${devTeam.tenantId}:${devTeam.globalWorkspaceId}:owner/readonly:labels`;
     expect(await getRedis().exists(readonlyKey)).toBe(1);
-    expectNoLeak(JSON.stringify(readonly));
+    expectNoLeak(JSON.stringify([...errorSamples, allowed, upper, compat, appPriority, readonly]));
+    expect(
+      (await readTrackerRedisKeys('github:tracker:*')).filter((key) =>
+        key.endsWith(':owner/unread:labels'),
+      ),
+    ).toHaveLength(0);
   }, 60_000);
 
   it('API-LBL5 权限不足/限流/上游错误映射、managementUrl 动态派生、retryAfterSeconds 与脱敏/无负缓存', async (ctx) => {
     if (!githubMock) { ctx.skip(); return; }
     if (!HAS_APP_SIGNING) { ctx.skip(); return; }
     const userU = await newUser();
-    await seedAccount(userU, appAccountInput(REPO, {
+    const accountU = await seedAccount(userU, appAccountInput(REPO, {
       installationId: 123,
       accountLogin: 'octo-user',
       accountType: 'User',
@@ -636,6 +661,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     );
     errorBodies.push(orgTokenErr.errors);
     githubMock.setInstallationTokenFailure(null);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
 
     // 预热只读 token 缓存（随后删除 :labels 缓存，确保后续 failNext 命中 /labels REST）
     await labelsOk(userU, { repoFullName: REPO });
@@ -643,9 +669,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     const resetFailureState = async () => {
       await clearLabelCacheFor(userU, REPO);
       await clearLabelCacheFor(userO, REPO);
-      expect(await labelKeysMatching(REPO).then((keys) =>
-        keys.filter((key) => key.includes(userU.tenantId) || key.includes(userU.userId) || key.includes(userO.tenantId) || key.includes(userO.userId)),
-      )).toHaveLength(0);
+      expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     };
 
     // ② 403 权限类（无 rate limit 头）
@@ -657,6 +681,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
       'https://github.com/settings/installations/123',
     );
     errorBodies.push(forbidden.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     await resetFailureState();
 
     // ③ 429 + Retry-After
@@ -665,6 +690,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(rate429.code).toBe('GITHUB_RATE_LIMITED');
     expect(rate429.errors[0].extensions?.retryAfterSeconds).toBe(17);
     errorBodies.push(rate429.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     await resetFailureState();
 
     // ④ 403 rate limit（x-ratelimit-reset）
@@ -679,9 +705,10 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(rateReset.code).toBe('GITHUB_RATE_LIMITED');
     const retry = Number(rateReset.errors[0].extensions?.retryAfterSeconds);
     expect(typeof retry).toBe('number');
-    expect(retry).toBeGreaterThanOrEqual(15);
-    expect(retry).toBeLessThanOrEqual(25);
+    expect(retry).toBeGreaterThanOrEqual(17);
+    expect(retry).toBeLessThanOrEqual(23);
     errorBodies.push(rateReset.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     await resetFailureState();
 
     // ⑤ 5xx
@@ -689,43 +716,46 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     const upstream500 = await labelsErr(userU, { repoFullName: REPO });
     expect(upstream500.code).toBe('GITHUB_UPSTREAM_ERROR');
     errorBodies.push(upstream500.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     await resetFailureState();
     githubMock.failNext(502, 1, 'SECRET_UPSTREAM_BODY_MARKER');
     const upstream502 = await labelsErr(userO, { repoFullName: REPO });
     expect(upstream502.code).toBe('GITHUB_UPSTREAM_ERROR');
     errorBodies.push(upstream502.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     await resetFailureState();
 
-    // ⑥ 200 非法 JSON / 非数组
+    // ⑥ 200 非法 JSON / 非数组（均不得返回空列表假成功或写负缓存）
     githubMock.setLabelsInvalidJsonOnce();
     const invalidJson = await labelsErr(userU, { repoFullName: REPO });
     expect(invalidJson.code).toBe('GITHUB_UPSTREAM_ERROR');
     errorBodies.push(invalidJson.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
+    await resetFailureState();
+
+    githubMock.setLabelsNonArrayOnce();
+    const nonArray = await labelsErr(userU, { repoFullName: REPO });
+    expect(nonArray.code).toBe('GITHUB_UPSTREAM_ERROR');
+    errorBodies.push(nonArray.errors);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
     await resetFailureState();
 
     // ⑦ 全部错误脱敏 & 无负缓存
     const allErrorsJson = JSON.stringify(errorBodies);
     expectNoLeak(allErrorsJson);
     expect(allErrorsJson).not.toContain('/home/');
-    for (const error of [userTokenErr, orgTokenErr, forbidden, rate429, rateReset, upstream500, upstream502, invalidJson]) {
+    for (const error of [userTokenErr, orgTokenErr, forbidden, rate429, rateReset, upstream500, upstream502, invalidJson, nonArray]) {
       expect(error.message.length).toBeLessThan(120);
     }
-    expect(await labelKeysMatching(REPO).then((keys) =>
-      keys.filter((key) => key.includes(userU.tenantId) || key.includes(userU.userId)),
-    )).toHaveLength(0);
-    expect(await labelKeysMatching(REPO).then((keys) =>
-      keys.filter((key) => key.includes(userO.tenantId) || key.includes(userO.userId)),
-    )).toHaveLength(0);
+    expect(await labelCacheKeysForUsers([userU, userO], REPO)).toHaveLength(0);
 
     // ⑧ 清除失败注入后 refresh 恢复成功并写入缓存
     const recovered = await labelsOk(userU, { repoFullName: REPO, refresh: true });
     expect(recovered.source).toBe('GITHUB_APP');
     expect(recovered.items.map((item) => item.name)).toEqual(['bug']);
-    const recoveredKey = (await labelKeysMatching(REPO)).find((key) =>
-      key.startsWith('github:tracker:app:') && key.includes(userU.tenantId),
-    );
-    expect(recoveredKey).toBeTruthy();
-    const recoveredTtl = await redis.ttl(recoveredKey!);
+    const recoveredKey = `github:tracker:app:${userU.tenantId}:${accountU.workspaceId}:owner/repo:labels`;
+    expect(await redis.exists(recoveredKey)).toBe(1);
+    const recoveredTtl = await redis.ttl(recoveredKey);
     expect(recoveredTtl).toBeGreaterThan(0);
     expect(recoveredTtl).toBeLessThanOrEqual(60);
   }, 60_000);
@@ -847,6 +877,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(normalized.items[1].color).toBeNull();
     expect(Array.from(normalized.items[1].description!).length).toBeLessThanOrEqual(200);
     expect(normalized.items[1].description).toContain('…（已截断）');
+    expect(normalized.items[1].description).not.toContain('\uFFFD');
 
     // ⑤ 501 条控制器结果 truncated:false → agent-api 仍切片 500 并置 truncated=true
     const raw501 = Array.from({ length: 501 }, (_, index) => ({
@@ -912,6 +943,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     await setControllerStatus(harness.controllerId, 'offline');
     const offline = await labelsErr(user, { repoFullName: REPO, ...contextVars, refresh: true });
     expect(offline.code).toBe('GITHUB_GH_UNAVAILABLE');
+    expect(await redis.exists(ghKey)).toBe(0);
     await setControllerStatus(harness.controllerId, 'online');
     expect(labelCommandCount()).toBe(0);
 
@@ -925,6 +957,7 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     expect(elapsed).toBeLessThanOrEqual(16_000);
     expect(elapsed).toBeGreaterThanOrEqual(1_000);
     expect(await redis.exists(ghKey)).toBe(0);
+    expectNoLeak(JSON.stringify([mismatch, foreign, offline, timeout]));
     // 清理静默命令（无结果键）
     for (const command of harness.trackerCommands) {
       expect(await redis.exists(`github:tracker:${String(command.requestId)}`)).toBe(0);
@@ -1145,16 +1178,17 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
 
     // ① A 成功写 App 缓存
     const userA = await newUser();
-    await seedAccount(userA, appAccountInput(REPO, { installationId: 1201 }));
+    const accountA = await seedAccount(userA, appAccountInput(REPO, { installationId: 1201 }));
     const aResult = await labelsOk(userA, { repoFullName: REPO });
     expect(aResult.items.map((item) => item.name)).toEqual(['label-ok']);
+    const expectedAppKeyA = `github:tracker:app:${userA.tenantId}:${accountA.workspaceId}:owner/repo:labels`;
     const appKeyA = (await redis.keys('github:tracker:app:*')).find(
       (key) =>
         key.startsWith('github:tracker:app:') &&
         key.includes(userA.tenantId) &&
         key.endsWith(`:owner/repo:labels`),
     );
-    expect(appKeyA).toBeTruthy();
+    expect(appKeyA).toBe(expectedAppKeyA);
     expect(appKeyA).toMatch(/^github:tracker:app:[^:]+:[^:]+:owner\/repo:labels$/);
     const appValueA = (await redis.get(appKeyA!))!;
     expect(appValueA).toContain('label-ok');
@@ -1214,12 +1248,13 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
     const cSuccess = await labelsOk(userC, { repoFullName: REPO });
     expect(cSuccess.source).toBe('GITHUB_APP');
     expect(cSuccess.items.map((item) => item.name)).toEqual(['label-ok']);
+    const expectedKeyC = `github:tracker:app:${userC.tenantId}:${cAccount.workspaceId}:owner/repo:labels`;
     const keyC = (await redis.keys('github:tracker:app:*')).find(
       (key) =>
         key.includes(userC.tenantId) &&
         key.endsWith(':owner/repo:labels'),
     );
-    expect(keyC).toBeTruthy();
+    expect(keyC).toBe(expectedKeyC);
 
     // ⑤ D gh 上下文成功写 gh 键；再请求未一致仓库无新命令、无键
     const userD = await newUser();
@@ -1446,8 +1481,23 @@ describe.skipIf(!RUN_SUITE)(`GitHub Issue 标签筛选 API（skipped: ${MISSING_
       user.token,
     );
     const enumNames = enumData.__type.enumValues.map((entry) => entry.name);
+    expect(enumNames.sort()).toEqual([
+      'CONTROLLER_UNAVAILABLE',
+      'GITHUB_FEEDBACK_EMPTY',
+      'GITHUB_FEEDBACK_STALE',
+      'GITHUB_GH_UNAVAILABLE',
+      'GITHUB_ISSUE_CONTEXT_QUEUE_FAILED',
+      'GITHUB_ISSUE_NOT_FOUND',
+      'GITHUB_NOT_BOUND',
+      'GITHUB_PR_NOT_FOUND',
+      'GITHUB_RATE_LIMITED',
+      'GITHUB_REPO_NOT_AUTHORIZED',
+      'GITHUB_SCOPE_INSUFFICIENT',
+      'GITHUB_UPSTREAM_ERROR',
+      'GITHUB_VALIDATION_ERROR',
+      'PR_SESSION_MISMATCH',
+      'SESSION_NOT_WRITABLE',
+    ]);
     expect(enumNames).not.toContain('GITHUB_REPO_NOT_FOUND');
-    expect(enumNames).toContain('GITHUB_UPSTREAM_ERROR');
-    expect(enumNames).toContain('GITHUB_REPO_NOT_AUTHORIZED');
   }, 60_000);
 });

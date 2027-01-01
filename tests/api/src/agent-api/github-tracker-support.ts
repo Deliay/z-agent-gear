@@ -405,6 +405,7 @@ export async function seedGithubAccountFixture(input: {
 }): Promise<{
   accountId: string;
   accountObjectId: mongoose.Types.ObjectId;
+  workspaceId: string;
   installationObjectIds: mongoose.Types.ObjectId[];
   installationIds: number[];
 }> {
@@ -455,6 +456,7 @@ export async function seedGithubAccountFixture(input: {
   return {
     accountId: accountObjectId.toString(),
     accountObjectId,
+    workspaceId,
     installationObjectIds,
     installationIds,
   };
