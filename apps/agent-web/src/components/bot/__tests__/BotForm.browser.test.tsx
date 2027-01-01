@@ -73,4 +73,46 @@ describe('BotForm 真实浏览器布局（L2 browser）', () => {
     await expect.element(page.getByTestId('bot-soul-preview')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);
   });
+
+  it('窄视口编辑态旧默认模型不可用提示无横向溢出', async () => {
+    render(
+      <div className="min-h-dvh w-full min-w-0 bg-background p-3">
+        <BotForm
+          mode="edit"
+          toolGroups={TOOL_GROUPS}
+          models={[
+            {
+              id: 'cand-1',
+              providerId: null,
+              provider: { id: 'provider-1', name: '平台供应商', type: 'OpenAI', isEnabled: true },
+              name: '可用模型',
+              isCustom: false,
+              isEnabled: true,
+              sortOrder: 0,
+              contextLength: null,
+              scope: 'global',
+              workspaceId: null,
+              createdAt: '2026-12-29T00:00:00Z',
+              updatedAt: '2026-12-29T00:00:00Z',
+            },
+          ]}
+          modelsLoading={false}
+          modelsReady
+          initialValues={{
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            slug: 'legacy-bot',
+            name: '旧 Bot',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'legacy-model',
+          }}
+          draftKey="browser-model-unavailable"
+          onSubmit={vi.fn()}
+        />
+      </div>,
+    );
+
+    await expect.element(page.getByTestId('bot-model-unavailable-notice')).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+  });
 });

@@ -5,6 +5,7 @@ import MessageActions from './MessageActions';
 import { ContentBlockView } from './ContentBlockRenderer';
 import HandoffContextCard from './HandoffContextCard';
 import { markdownToPlainText } from '../../lib/markdown-plain-text';
+import { formatSessionModelError } from '../../lib/session-model-error-messages';
 import { AgentGearLogo } from '../brand/AgentGearLogo';
 
 interface AcpMessage {
@@ -63,8 +64,18 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
   }, [isUser, message.metadata]);
 
   const acpUpdate = (() => {
-    if (typeof message.content === 'object') return message.content as unknown as SessionUpdate;
-    try { return JSON.parse(message.content) as SessionUpdate; } catch { return null; }
+    if (typeof message.content === 'string') {
+      try {
+        const parsed = JSON.parse(message.content);
+        return parsed && typeof parsed === 'object' ? (parsed as SessionUpdate) : null;
+      } catch {
+        return null;
+      }
+    }
+    if (message.content && typeof message.content === 'object') {
+      return message.content as unknown as SessionUpdate;
+    }
+    return null;
   })();
 
   const displayType = (() => {
@@ -111,10 +122,22 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
         const title = (acpUpdate as { title?: string }).title;
         return title || '';
       }
-      default:
+      default: {
+        const text = (acpUpdate as { text?: unknown }).text;
+        if (typeof text === 'string') return text;
         return typeof message.content === 'string' ? message.content : '';
+      }
     }
   })();
+
+  const renderedContent =
+    displayType === 'error' ? formatSessionModelError(displayContent) : displayContent;
+  const rawContentText =
+    displayType === 'error'
+      ? typeof message.content === 'string'
+        ? message.content
+        : JSON.stringify(message.content)
+      : undefined;
 
   const toolTitle = (() => {
     if (!acpUpdate) return null;
@@ -212,14 +235,14 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
           </div>
         ) : displayType === 'image' ? (
           <img
-            src={displayContent.startsWith('data:') || displayContent.startsWith('http') ? displayContent : `data:image/png;base64,${displayContent}`}
+            src={renderedContent.startsWith('data:') || renderedContent.startsWith('http') ? renderedContent : `data:image/png;base64,${renderedContent}`}
             alt="ACP output"
             className="max-h-64 rounded"
           />
         ) : isUser ? (
-          <div className="whitespace-pre-wrap break-all">{displayContent}</div>
+          <div className="whitespace-pre-wrap break-all">{renderedContent}</div>
         ) : (
-          <MarkdownContent content={displayContent} />
+          <MarkdownContent content={renderedContent} />
         )}
       </div>
       {/* 多片段历史渲染（裁决 16）：metadata.parts 存在时追加图片缩略（点击放大）与片段分隔 */}
@@ -267,6 +290,7 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
           <div
             data-testid="message-bubble"
             data-direction="user"
+            data-raw-content={rawContentText}
             className="inline-block overflow-hidden rounded-2xl rounded-tr-sm border border-border/60 bg-muted/70 px-4 py-2.5 text-left text-foreground dark:bg-card"
           >
             {renderContent()}
@@ -280,6 +304,7 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
         <div
           data-testid="message-bubble"
           data-direction={isUser ? 'user' : 'agent'}
+          data-raw-content={rawContentText}
           className={`overflow-hidden ${
             isAssistantText
               ? 'w-full max-w-full px-1 py-1'

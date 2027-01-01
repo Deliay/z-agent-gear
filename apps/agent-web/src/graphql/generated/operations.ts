@@ -1501,6 +1501,11 @@ export type GetBotQueryVariables = Exact<{
 
 export type GetBotQuery = { bot: { id: string, workspaceId: string, scope: BotScope, slug: string, name: string, description: string | null, avatar: string | null, soulMarkdown: string, runtimeMode: BotRuntimeMode, controllerId: string | null, workingDirectoryId: string | null, controllerName: string | null, workingDirectoryName: string | null, controllerOnline: boolean | null, soulSyncedAt: string | null, memorySyncedAt: string | null, defaultHarnessKey: string | null, defaultModelId: string | null, defaultModeId: string | null, enabledToolGroups: Array<string>, autoDistillMemory: boolean, autoWakeCloudHost: boolean, createdAt: string, updatedAt: string } | null };
 
+export type GetBotModelCandidatesQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GetBotModelCandidatesQuery = { botModelCandidates: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number, contextLength: number | null, scope: ConfigScope, workspaceId: string | null, createdAt: string, updatedAt: string, provider: { id: string, name: string, type: ProviderType, isEnabled: boolean } | null }> };
+
 export type GetBotToolGroupsQueryVariables = Exact<{ [key: string]: never; }>;
 
 

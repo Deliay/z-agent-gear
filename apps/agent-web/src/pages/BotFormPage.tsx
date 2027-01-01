@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import BotForm, { type BotFormValues } from '@/components/bot/BotForm';
 import {
   CREATE_BOT,
+  GET_BOT_MODEL_CANDIDATES,
   GET_BOT,
   GET_BOT_TOOL_GROUPS,
   GET_BOTS,
@@ -12,17 +13,16 @@ import {
 } from '@/graphql/bot';
 import {
   GET_CONTROLLERS,
-  GET_MODELS,
   GET_VISIBLE_WORKING_DIRECTORIES,
 } from '@/graphql/queries';
 import type {
   BotData,
   CreateBotMutation,
   CreateBotInputData,
+  GetBotModelCandidatesQuery,
   GetBotQuery,
   GetBotToolGroupsQuery,
   GetControllersQuery,
-  GetModelsQuery,
   GetVisibleWorkingDirectoriesQuery,
   UpdateBotInputData,
   UpdateBotMutation,
@@ -86,10 +86,13 @@ export default function BotFormPage() {
     fetchPolicy: 'cache-and-network',
   });
   const {
-    data: modelsData,
+    data: modelCandidatesData,
+    loading: modelsLoading,
     error: modelsError,
     refetch: refetchModels,
-  } = useQuery<GetModelsQuery>(GET_MODELS);
+  } = useQuery<GetBotModelCandidatesQuery>(GET_BOT_MODEL_CANDIDATES, {
+    fetchPolicy: 'cache-and-network',
+  });
 
   const [createBot, createState] = useMutation<CreateBotMutation>(CREATE_BOT);
   const [updateBot, updateState] = useMutation<UpdateBotMutation>(UPDATE_BOT);
@@ -153,7 +156,8 @@ export default function BotFormPage() {
     createdAt: '',
     updatedAt: '',
   }));
-  const models = modelsData?.models ?? [];
+  const models = modelCandidatesData?.botModelCandidates ?? [];
+  const modelsReady = !modelsLoading && !modelsError && Boolean(modelCandidatesData);
 
   const handleSubmit = async (input: CreateBotInputData | UpdateBotInputData) => {
     if (isEdit && id) {
@@ -215,7 +219,7 @@ export default function BotFormPage() {
           )}
           {modelsError && (
             <div className="flex min-w-0 items-center justify-between gap-2">
-              <span className="min-w-0">模型列表加载失败，可稍后重试选择默认模型。</span>
+              <span className="min-w-0">模型候选加载失败，可稍后重试选择默认模型。</span>
               <button type="button" className="shrink-0 underline" onClick={() => void refetchModels()}>
                 重试
               </button>
@@ -232,6 +236,9 @@ export default function BotFormPage() {
         controllers={controllers}
         workingDirectories={workingDirectories}
         models={models}
+        modelsLoading={modelsLoading}
+        modelsReady={modelsReady}
+        onRetryModels={() => void refetchModels()}
         readOnly={readOnly}
         draftKey={
           isEdit && id
