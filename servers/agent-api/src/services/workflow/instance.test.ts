@@ -56,6 +56,12 @@ vi.mock('./engine.js', () => ({
   },
 }));
 
+vi.mock('./compact.js', () => ({
+  compactCoordinator: {
+    cancelFlowsByInstance: vi.fn(),
+  },
+}));
+
 vi.mock('./pr-handler-registry.js', () => ({
   prHandlerRegistry: {
     unregisterByInstance: vi.fn().mockResolvedValue(0),
@@ -100,6 +106,7 @@ import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Controller } from '../../models/controller.js';
 import { Session } from '../../models/session.js';
 import { sessionService } from '../session.js';
+import { compactCoordinator } from './compact.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { resolveWorkingDirectoryDefaultBranch } from '../working-directory-default-branch.js';
@@ -1683,6 +1690,10 @@ describe('WorkflowInstanceService.deleteInstance', () => {
     expect(vi.mocked(WorkflowInstance.updateOne).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(sessionService.delete).mock.invocationCallOrder[0],
     );
+    expect(compactCoordinator.cancelFlowsByInstance).toHaveBeenCalledWith('inst-1', 'instance_deleted');
+    expect(vi.mocked(compactCoordinator.cancelFlowsByInstance).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(sessionService.delete).mock.invocationCallOrder[0],
+    );
     expect(Session.find).toHaveBeenCalledWith({ workflowInstanceId: 'inst-1' });
     expect(sessionService.delete).toHaveBeenCalledTimes(2);
     expect(vi.mocked(sessionService.delete).mock.calls[0][0]).toBe('sess-1');
@@ -1706,8 +1717,26 @@ describe('WorkflowInstanceService.deleteInstance', () => {
     expect(testLog.records.some((r) => r.level === 'error')).toBe(true);
   });
 
+  it('压缩流程清理异常不阻塞实例删除返回', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(
+      leanQuery({ _id: oid('inst-1'), userId: oid('user-1') }),
+    );
+    vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({} as never);
+    mockSessions(['sess-1']);
+    vi.mocked(sessionService.delete).mockResolvedValue(true as never);
+    vi.mocked(compactCoordinator.cancelFlowsByInstance).mockImplementationOnce(() => {
+      throw new Error('cleanup boom');
+    });
+    testLog.reset();
+
+    await expect(workflowInstanceService.deleteInstance('user-1', 'inst-1')).resolves.toBe(true);
+    expect(sessionService.delete).toHaveBeenCalledTimes(1);
+    expect(testLog.records.some((r) => r.event === 'delete-instance-compact-cleanup-failed')).toBe(true);
+  });
+
   it('实例不存在、无权限或已删除时拒绝', async () => {
     vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(null));
+    vi.mocked(WorkflowInstance.updateOne).mockClear();
 
     await expect(workflowInstanceService.deleteInstance('user-1', 'inst-x')).rejects.toThrow(/不存在/);
     expect(WorkflowInstance.updateOne).not.toHaveBeenCalled();

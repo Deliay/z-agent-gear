@@ -274,6 +274,22 @@ export const config = {
     'WORKFLOW_CONCURRENCY_RECONCILE_INTERVAL_MS',
     10_000,
   ),
+  // 工作流压缩流程时间参数（Issue #946；严格正整数，缺省/空白取默认，非法 fail-fast）
+  workflowCompactIdleFallbackMs: toPositiveIntStrict(
+    process.env.WORKFLOW_COMPACT_IDLE_FALLBACK_MS,
+    'WORKFLOW_COMPACT_IDLE_FALLBACK_MS',
+    5_000,
+  ),
+  workflowCompactActivityWatchMs: toPositiveIntStrict(
+    process.env.WORKFLOW_COMPACT_ACTIVITY_WATCH_MS,
+    'WORKFLOW_COMPACT_ACTIVITY_WATCH_MS',
+    20_000,
+  ),
+  workflowCompactFlowTtlMs: toPositiveIntStrict(
+    process.env.WORKFLOW_COMPACT_FLOW_TTL_MS,
+    'WORKFLOW_COMPACT_FLOW_TTL_MS',
+    300_000,
+  ),
   // 端口网关预览令牌与 WS/响应上限（Issue #891；严格正整数，非法 fail-fast）
   gatewayPreviewSecret: process.env.GATEWAY_PREVIEW_SECRET || '',
   gatewayPreviewTokenTtlSeconds: toPositiveIntStrict(
