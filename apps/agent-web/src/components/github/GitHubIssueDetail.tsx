@@ -106,7 +106,10 @@ export default function GitHubIssueDetail({
               该 Issue 当前为已关闭状态
             </span>
           )}
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div
+            className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5"
+            data-testid="github-issue-actions"
+          >
             {onRefresh && (
               <Button
                 type="button"

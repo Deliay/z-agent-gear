@@ -417,6 +417,9 @@ export default function InstantiateWorkflowDialog({
     const nextController =
       selectableControllers.find((controller) => controller.id === value) ?? null
     setSelectedControllerId(value)
+    // 切换控制器会清空来源选择与节点草稿，必须回到第一步，避免停留在无来源可选的非法第二步
+    setStep(1)
+    setAdvancedOpen(false)
     setSourceId('')
     setDraftKey('')
     setDraftNodes([])

@@ -1020,6 +1020,151 @@ describe('InstantiateWorkflowDialog Issue 模式', () => {
     })
   })
 
+  it('第二步切换控制器回到第一步，清空模板来源选择与已编辑节点草稿', async () => {
+    const dirs = [
+      ...WORKSPACES,
+      {
+        id: 'ws-2',
+        controllerId: 'ctrl-cloud-run',
+        name: '云容器目录',
+        path: '/cloud',
+        isEnabled: true,
+        isGitRepo: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]
+    setup({
+      controllers: [ONLINE_LOCAL, ONLINE_CLOUD_RUNNING],
+      workingDirectories: dirs,
+      configuredWorkflows: [],
+    })
+    renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /从模板实例化/ }))
+    fireEvent.click(screen.getByRole('button', { name: /需求模板/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    expect(screen.getByText('实例化前配置')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 1' }))
+    fireEvent.change(screen.getByLabelText('节点 1 名称'), { target: { value: '旧模板节点' } })
+
+    fireEvent.click(screen.getByRole('combobox', { name: '控制器' }))
+    const runningOption = await screen.findByText('运行中的云容器')
+    fireEvent.pointerDown(runningOption, { pointerType: 'mouse' })
+    fireEvent.click(runningOption)
+
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: '控制器' })).toHaveTextContent('运行中的云容器'),
+    )
+    expect(screen.queryByText('实例化前配置')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下一步' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /从模板实例化/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /需求模板/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('云容器目录')
+
+    // 重新选择模板进入第二步时，旧控制器下编辑过的节点草稿不应残留
+    fireEvent.click(screen.getByRole('button', { name: /需求模板/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 1' }))
+    expect(screen.getByLabelText('节点 1 名称')).toHaveValue('需求')
+  })
+
+  it('第二步切换控制器回到第一步，空白图不保留旧节点编辑', async () => {
+    const dirs = [
+      ...WORKSPACES,
+      {
+        id: 'ws-2',
+        controllerId: 'ctrl-cloud-run',
+        name: '云容器目录',
+        path: '/cloud',
+        isEnabled: true,
+        isGitRepo: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]
+    setup({
+      controllers: [ONLINE_LOCAL, ONLINE_CLOUD_RUNNING],
+      workingDirectories: dirs,
+      configuredWorkflows: [],
+    })
+    renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /从零搭建节点图/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 1' }))
+    fireEvent.change(screen.getByLabelText('节点 1 名称'), { target: { value: '旧空白节点' } })
+
+    fireEvent.click(screen.getByRole('combobox', { name: '控制器' }))
+    const runningOption = await screen.findByText('运行中的云容器')
+    fireEvent.pointerDown(runningOption, { pointerType: 'mouse' })
+    fireEvent.click(runningOption)
+
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: '控制器' })).toHaveTextContent('运行中的云容器'),
+    )
+    expect(screen.queryByText('实例化前配置')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /从零搭建节点图/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '下一步' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 1' }))
+    expect(screen.getByLabelText('节点 1 名称')).toHaveValue('')
+  })
+
+  it('配置模式高级微调展开时切换控制器收起高级并清空旧来源', async () => {
+    const dirs = [
+      ...WORKSPACES,
+      {
+        id: 'ws-2',
+        controllerId: 'ctrl-cloud-run',
+        name: '云容器目录',
+        path: '/cloud',
+        isEnabled: true,
+        isGitRepo: true,
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]
+    setup({
+      controllers: [ONLINE_LOCAL, ONLINE_CLOUD_RUNNING],
+      workingDirectories: dirs,
+      configuredWorkflows: [
+        ...CONFIGURED,
+        { ...CONFIGURED[0], id: 'cw-cloud', name: '云容器工作流', controllerId: 'ctrl-cloud-run' },
+      ],
+    })
+    renderDialog({
+      issueContext: ISSUE_CONTEXT,
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'ws-1',
+    })
+
+    await selectConfigured('工作流一')
+    fireEvent.click(screen.getByRole('button', { name: '高级：微调节点配置' }))
+    expect(screen.getByRole('button', { name: /工作流一/ })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('combobox', { name: '控制器' }))
+    const runningOption = await screen.findByText('运行中的云容器')
+    fireEvent.pointerDown(runningOption, { pointerType: 'mouse' })
+    fireEvent.click(runningOption)
+
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: '控制器' })).toHaveTextContent('运行中的云容器'),
+    )
+    expect(screen.queryByRole('button', { name: '高级：微调节点配置' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /云容器工作流/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+  })
+
   it('无可用控制器/工作目录时展示原因并禁用提交', async () => {
     setup({ controllers: [], configuredWorkflows: [] })
     const { unmount } = renderDialog({

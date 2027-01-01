@@ -6,7 +6,12 @@ import {
   REPO_ISSUE_DETAIL,
   WORKING_DIRECTORY_GITHUB_REPO,
 } from '@/graphql/github-tracker'
-import { expectNoHorizontalOverflow, renderWithProviders, setViewport } from '@/test/browser'
+import {
+  expectElementWithinViewport,
+  expectNoHorizontalOverflow,
+  renderWithProviders,
+  setViewport,
+} from '@/test/browser'
 
 const mockUseQuery = vi.fn()
 vi.mock('@apollo/client/react', () => ({
@@ -143,7 +148,18 @@ describe('GitHubTrackerPage / GitHubIssueDetail（browser · 响应式与溢出�
 
     expectNoHorizontalOverflow(document.documentElement)
     expectNoHorizontalOverflow(screen.getByTestId('github-tracker-page').element() as HTMLElement)
+    expectNoHorizontalOverflow(screen.getByTestId('github-detail-pane').element() as HTMLElement)
+    expectNoHorizontalOverflow(screen.getByTestId('github-issue-detail').element() as HTMLElement)
+    expectNoHorizontalOverflow(screen.getByTestId('github-issue-actions').element() as HTMLElement)
     expectNoHorizontalOverflow(screen.getByTestId('github-issue-body').element() as HTMLElement)
+    for (const testId of [
+      'github-issue-refresh',
+      'github-issue-external-link',
+      'github-issue-create-workflow',
+      'github-issue-create-session',
+    ]) {
+      expectElementWithinViewport(screen.getByTestId(testId).element() as HTMLElement)
+    }
 
     await screen.getByTestId('github-mobile-back-to-list').click()
     await expect.element(screen.getByTestId('github-list-item-42')).toBeVisible()
