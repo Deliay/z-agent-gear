@@ -87,6 +87,16 @@ describe('GitHubTrackerError / 错误码映射', () => {
     expect(mapGhResultCode('GH_NOT_FOUND', 'issue_detail').code).toBe('GITHUB_ISSUE_NOT_FOUND');
     expect(mapGhResultCode('GH_NOT_FOUND', 'pr_detail').code).toBe('GITHUB_PR_NOT_FOUND');
     expect(mapGhResultCode('GH_NOT_FOUND', 'issue_list').code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
+    expect(mapGhResultCode('GH_NOT_FOUND', 'label_list').code).toBe('GITHUB_REPO_NOT_AUTHORIZED');
+    expect(mapGhResultCode('INVALID_PAYLOAD', 'label_list').code).toBe('GITHUB_UPSTREAM_ERROR');
+    expect(mapGhResultCode('GH_SCOPE_INSUFFICIENT', 'label_list').code).toBe(
+      'GITHUB_SCOPE_INSUFFICIENT',
+    );
+    expect(mapGhResultCode('GH_RATE_LIMITED', 'label_list', 30)).toMatchObject({
+      code: 'GITHUB_RATE_LIMITED',
+      retryAfterSeconds: 30,
+    });
+    expect(mapGhResultCode('GH_UNAVAILABLE', 'label_list').code).toBe('GITHUB_GH_UNAVAILABLE');
     expect(mapGhResultCode('INVALID_PAYLOAD', 'generic').code).toBe('GITHUB_UPSTREAM_ERROR');
     expect(mapGhResultCode('WHATEVER', 'generic').code).toBe('GITHUB_UPSTREAM_ERROR');
   });

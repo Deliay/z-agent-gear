@@ -1268,6 +1268,41 @@ describe('SessionCommandService', () => {
       expect(payload).not.toHaveProperty('token');
     });
 
+    it('github:tracker label_list 仅透传白名单字段且不额外发送未提供字段', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'github:tracker',
+        requestId: 'ght-label-1',
+        controllerId: 'ctrl-1',
+        path: '/home/fake/project',
+        action: 'label_list',
+        repoFullName: 'owner/repo',
+        token: 'must-not-pass',
+      }));
+
+      await vi.waitFor(() => {
+        expect(githubTrackerRelayService.handleTracker).toHaveBeenCalledWith(
+          'ght-label-1',
+          'ctrl-1',
+          {
+            action: 'label_list',
+            path: '/home/fake/project',
+            repoFullName: 'owner/repo',
+          },
+        );
+      });
+      const payload = vi.mocked(githubTrackerRelayService.handleTracker).mock.calls.at(-1)![2] as Record<string, unknown>;
+      expect(payload).not.toHaveProperty('token');
+      expect(payload).not.toHaveProperty('number');
+      expect(payload).not.toHaveProperty('state');
+      expect(payload).not.toHaveProperty('page');
+      expect(payload).not.toHaveProperty('perPage');
+    });
+
     it('git:pr 透传 action/title/body/baseBranch/draft', async () => {
       const mockRedis = createMockRedis();
       vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
