@@ -302,12 +302,85 @@ describe('IssuesTriggerRunner PENDING_INSTANTIATE', () => {
         source: 'CONFIGURED',
         controllerId: CONTROLLER_ID,
         workspaceId: WORKSPACE_ID,
+        name: '接入联动',
       }),
     );
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: TRIGGER_ID },
       { $set: { workflowInstanceId: INSTANCE_ID, humanNodeId: 'human', status: 'PENDING_HUMAN_NODE' } },
     );
+  });
+
+  it('instantiate 名称取 Issue 标题 trim 后主体（去除首尾空白）', async () => {
+    h.triggerFindById.mockReturnValue(
+      lean(
+        triggerDoc({
+          status: 'PENDING_INSTANTIATE',
+          workspaceId: WORKSPACE_ID,
+          issueTitle: '  修复登录跳转  ',
+        }),
+      ),
+    );
+    h.instantiate.mockResolvedValue({
+      _id: INSTANCE_ID,
+      nodes: [{ nodeId: 'human', type: 'HUMAN', status: 'INITIALIZING', dependsOn: [] }],
+    });
+
+    await runner.advance(TRIGGER_ID);
+
+    expect(
+      (vi.mocked(h.instantiate).mock.calls[0][1] as Record<string, unknown>).name,
+    ).toBe('修复登录跳转');
+  });
+
+  it('空白标题兜底为 owner/repo#number', async () => {
+    h.triggerFindById.mockReturnValue(
+      lean(
+        triggerDoc({
+          status: 'PENDING_INSTANTIATE',
+          workspaceId: WORKSPACE_ID,
+          repoFullName: 'Deliay/z-agent-gear',
+          issueNumber: 42,
+          issueTitle: '   ',
+        }),
+      ),
+    );
+    h.instantiate.mockResolvedValue({
+      _id: INSTANCE_ID,
+      nodes: [{ nodeId: 'human', type: 'HUMAN', status: 'INITIALIZING', dependsOn: [] }],
+    });
+
+    await runner.advance(TRIGGER_ID);
+
+    expect(
+      (vi.mocked(h.instantiate).mock.calls[0][1] as Record<string, unknown>).name,
+    ).toBe('Deliay/z-agent-gear#42');
+  });
+
+  it('超长标题截断至 64 且无仓库前缀/无省略号', async () => {
+    const longTitle = '超长标题'.repeat(20);
+    h.triggerFindById.mockReturnValue(
+      lean(
+        triggerDoc({
+          status: 'PENDING_INSTANTIATE',
+          workspaceId: WORKSPACE_ID,
+          issueTitle: `  ${longTitle}  `,
+        }),
+      ),
+    );
+    h.instantiate.mockResolvedValue({
+      _id: INSTANCE_ID,
+      nodes: [{ nodeId: 'human', type: 'HUMAN', status: 'INITIALIZING', dependsOn: [] }],
+    });
+
+    await runner.advance(TRIGGER_ID);
+
+    const name = String((vi.mocked(h.instantiate).mock.calls[0][1] as Record<string, unknown>).name);
+    expect(name.length).toBe(64);
+    expect(name).toBe(longTitle.slice(0, 64));
+    expect(name).not.toContain('Deliay/z-agent-gear#42');
+    expect(name.endsWith('…')).toBe(false);
+    expect(name.endsWith('...')).toBe(false);
   });
 
   it('GitHub Issue 触发走 ISSUE_TRIGGER 来源，不以显式模式覆盖已配置工作流偏好', async () => {
