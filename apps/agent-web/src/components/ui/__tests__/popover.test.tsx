@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { Popover, PopoverTrigger, PopoverContent } from '../popover';
 
 function renderPopoverInFilteredHeader() {
@@ -19,6 +19,35 @@ function renderPopoverInFilteredHeader() {
     </div>,
   );
 }
+
+function makeRect(input: { top: number; left: number; width: number; height: number }): DOMRect {
+  const right = input.left + input.width;
+  const bottom = input.top + input.height;
+  return {
+    top: input.top,
+    left: input.left,
+    right,
+    bottom,
+    width: input.width,
+    height: input.height,
+    x: input.left,
+    y: input.top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function setViewportVars(heightPx: number | null, offsetTopPx: number | null) {
+  const style = document.documentElement.style;
+  if (heightPx === null) style.removeProperty('--app-viewport-height');
+  else style.setProperty('--app-viewport-height', `${heightPx}px`);
+  if (offsetTopPx === null) style.removeProperty('--app-viewport-offset-top');
+  else style.setProperty('--app-viewport-offset-top', `${offsetTopPx}px`);
+}
+
+afterEach(() => {
+  setViewportVars(null, null);
+  vi.restoreAllMocks();
+});
 
 describe('Popover', () => {
   it('renders content into a body-level portal instead of the filtered ancestor (#665)', () => {
@@ -46,5 +75,47 @@ describe('Popover', () => {
     fireEvent.mouseDown(trigger);
     fireEvent.click(trigger);
     expect(screen.queryByTestId('env-popover')).toBeNull();
+  });
+
+  it('有效视口帧约束内翻转/限高（软键盘覆盖场景）并响应 app-viewport-frame-change 重算', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'env-capsule') {
+        return makeRect({ top: 400, left: 20, width: 80, height: 30 });
+      }
+      if (this.dataset.testid === 'env-popover') {
+        return makeRect({ top: 0, left: 0, width: 320, height: 200 });
+      }
+      return makeRect({ top: 0, left: 0, width: 0, height: 0 });
+    });
+    setViewportVars(480, 40);
+    renderPopoverInFilteredHeader();
+    fireEvent.click(screen.getByTestId('env-capsule'));
+    const popover = screen.getByTestId('env-popover');
+    expect(popover).toHaveAttribute('data-side', 'top');
+    // 约束在有效视口帧 [offsetTop+4, offsetTop+height-4] 内
+    const top = Number.parseFloat(popover.style.top);
+    expect(top).toBeGreaterThanOrEqual(44);
+    expect(top + 200).toBeLessThanOrEqual(476);
+    expect(popover.style.maxHeight).toContain('--app-viewport-height');
+    expect(popover.style.overflowY).toBe('auto');
+
+    // 打开状态下动态收缩有效视口：事件触发重算
+    setViewportVars(260, 10);
+    act(() => {
+      window.dispatchEvent(new Event('app-viewport-frame-change'));
+    });
+    const nextTop = Number.parseFloat(popover.style.top);
+    expect(nextTop).toBeGreaterThanOrEqual(14);
+    // 有效视口底部 = offsetTop(10) + height(260) - 4
+    expect(nextTop + 200).toBeLessThanOrEqual(266);
+  });
+
+  it('无有效视口注入时回退 window.innerHeight 既有行为且不附加限高', () => {
+    setViewportVars(null, null);
+    renderPopoverInFilteredHeader();
+    fireEvent.click(screen.getByTestId('env-capsule'));
+    const popover = screen.getByTestId('env-popover');
+    expect(popover.style.maxHeight).toBe('');
+    expect(popover.style.overflowY).toBe('');
   });
 });

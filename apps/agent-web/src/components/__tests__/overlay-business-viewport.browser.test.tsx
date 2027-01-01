@@ -4,6 +4,7 @@ import { page } from 'vitest/browser';
 import SessionAuthPopover from '../session/SessionAuthPopover';
 import { AgentCapabilityPanel } from '../session/AgentCapabilityPanel';
 import CreatePersonalAccessTokenDialog from '../settings/CreatePersonalAccessTokenDialog';
+import GitHubLabelSelector from '../github/GitHubLabelSelector';
 import TemplateEditorDialog from '../workflow/TemplateEditorDialog';
 import {
   renderWithProviders,
@@ -66,6 +67,59 @@ describe('业务弹窗与内层比例分区（L2 real Chromium 有效视口帧�
     const inner = content.querySelector('[class*="0.65"]') as HTMLElement;
     expect(inner).not.toBeNull();
     expect(Number.parseFloat(getComputedStyle(inner).maxHeight)).toBeCloseTo(312, 0);
+    expectNoHorizontalOverflow(document.documentElement);
+  });
+
+  it('GitHubLabelSelector 浮层在有效视口帧内定位限高，动态收缩视口后重新收敛', async () => {
+    await setViewport('MOBILE_NARROW');
+    setAppViewportOverride({ heightPx: 480, offsetTopPx: 40 });
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      name: `label-${String(index).padStart(2, '0')}`,
+      color: index % 2 === 0 ? '00AAFF' : null,
+      description: index === 0 ? `超长无空格描述${'x'.repeat(180)}` : null,
+    }));
+    const screen = await renderWithProviders(
+      <GitHubLabelSelector
+        repo="owner/repo"
+        open
+        onOpenChange={vi.fn()}
+        selectedLabels={[]}
+        onToggleLabel={vi.fn()}
+        onAddCustomLabel={vi.fn()}
+        labelQuery={{
+          data: {
+            repoLabels: {
+              items,
+              source: 'GITHUB_APP',
+              fetchedAt: '2027-01-01T00:00:00.000Z',
+              truncated: false,
+            },
+          },
+          loading: false,
+          error: undefined,
+          refetch: vi.fn(),
+        }}
+      />,
+    );
+    const selector = screen.getByTestId('github-label-selector');
+    await expect.element(selector).toBeVisible();
+    const content = selector.element() as HTMLElement;
+    await expect.poll(() => content.getBoundingClientRect().width).toBeGreaterThan(0);
+    expectElementWithinAppViewport(content);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(content);
+    const list = screen.getByTestId('github-label-list').element() as HTMLElement;
+    await expect.poll(() => Number.parseFloat(getComputedStyle(list).maxHeight)).toBeCloseTo(216, 0);
+
+    setAppViewportOverride({ heightPx: 320, offsetTopPx: 60 });
+    window.dispatchEvent(new Event('app-viewport-frame-change'));
+    await expect.poll(() => Number.parseFloat(getComputedStyle(content).maxHeight)).toBeCloseTo(312, 0);
+    await expect.poll(() => Number.parseFloat(getComputedStyle(list).maxHeight)).toBeCloseTo(144, 0);
+    await expect.poll(() => content.getBoundingClientRect().top).toBeGreaterThanOrEqual(60);
+    await expect
+      .poll(() => content.getBoundingClientRect().bottom)
+      .toBeLessThanOrEqual(60 + 320 + 1);
+    expectElementWithinAppViewport(content);
     expectNoHorizontalOverflow(document.documentElement);
   });
 
