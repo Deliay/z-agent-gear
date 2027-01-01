@@ -14,8 +14,11 @@ describe('bot-error-messages', () => {
     expect(mapBotErrorMessage('memory content too large')).toContain('200,000');
     expect(mapBotErrorMessage('distill proposal expired')).toContain('重新生成预览');
     expect(mapBotErrorMessage('distill proposal mismatch')).toContain('重新生成预览');
-    expect(mapBotErrorMessage('INSUFFICIENT_BALANCE')).toBe('账户余额不足，请充值后重试');
-    expect(mapBotErrorMessage('MODEL_UNAVAILABLE')).toBe('模型不可用，请检查模型配置');
+    expect(mapBotErrorMessage('INSUFFICIENT_BALANCE')).toBe('账户余额不足或账户不可用，请充值或联系管理员后重试');
+    expect(mapBotErrorMessage('MODEL_UNAVAILABLE')).toBe('模型不可用，请检查模型配置后重试');
+    expect(mapBotErrorMessage('MODEL_NOT_FOUND')).toBe('当前默认模型不存在或不可用，请在 Bot 设置中重新选择模型');
+    expect(mapBotErrorMessage('MODEL_NOT_PRICED')).toBe('当前模型尚未配置完整定价，请联系管理员补全后重试');
+    expect(mapBotErrorMessage('model not found')).toBe('模型不存在或无权访问');
     expect(mapBotErrorMessage('global workspace is read-only')).toContain('只读');
     expect(mapBotErrorMessage('WORKSPACE_READ_ONLY')).toContain('只读');
     expect(mapBotErrorMessage('CLOUD_HOST_WAKE_IN_PROGRESS')).toContain('唤醒中');

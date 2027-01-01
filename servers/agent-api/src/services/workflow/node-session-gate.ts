@@ -37,6 +37,20 @@ export class NodeSessionGate {
     });
   }
 
+  /**
+   * 在脱离调用方 AsyncLocalStorage 上下文后等待同节点闸门释放，再在任务内自行取闸门。
+   * 用于 setTimeout/定时回调等继承了闸门 held 视图的场景（避免同上下文 runExclusive 误报 re-entrant）。
+   */
+  async runDetached<T>(
+    instanceId: string,
+    nodeId: string,
+    task: () => Promise<T>,
+    opts?: { timeoutMs?: number },
+  ): Promise<T> {
+    const key = `node-session:${instanceId}:${nodeId}`;
+    return this.mutex.runDetached(key, task, opts);
+  }
+
   /** 仅调试/断言用：当前进程内是否正持有该节点闸门 */
   isHeld(instanceId: string, nodeId: string): boolean {
     return (this.held.get(`node-session:${instanceId}:${nodeId}`) ?? 0) > 0;

@@ -102,6 +102,13 @@ describe('bot schema 契约对齐', () => {
     }
   });
 
+  it('botModelCandidates 查询签名在契约与 schema 双写一致', () => {
+    const contract = readFileSync(BOT_CONTRACT_PATH, 'utf-8');
+    const queryPrint = definitionPrint(botTypeDefs, 'Query');
+    expect(queryPrint).toBe(definitionPrint(contract, 'Query'));
+    expect(queryPrint).toContain('botModelCandidates: [Model!]!');
+  });
+
   it('契约错误白名单注释锚点齐全', () => {
     const contract = readFileSync(BOT_CONTRACT_PATH, 'utf-8');
     for (const token of [
@@ -115,6 +122,8 @@ describe('bot schema 契约对齐', () => {
       'CLOUD_HOST_WAKE_IN_PROGRESS',
       'CLOUD_HOST_WAKE_FAILED',
       'WORKSPACE_READ_ONLY',
+      'MODEL_NOT_FOUND',
+      'MODEL_NOT_PRICED',
       'INSUFFICIENT_BALANCE',
       'MODEL_UNAVAILABLE',
       'bot memory tool unavailable',

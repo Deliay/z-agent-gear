@@ -53,6 +53,30 @@ export const GET_BOT = gql`
   ${BOT_FIELDS}
 `;
 
+export const GET_BOT_MODEL_CANDIDATES = gql`
+  query GetBotModelCandidates {
+    botModelCandidates {
+      id
+      providerId
+      provider {
+        id
+        name
+        type
+        isEnabled
+      }
+      name
+      isCustom
+      isEnabled
+      sortOrder
+      contextLength
+      scope
+      workspaceId
+      createdAt
+      updatedAt
+    }
+  }
+`;
+
 export const GET_BOT_TOOL_GROUPS = gql`
   query GetBotToolGroups {
     botToolGroups {

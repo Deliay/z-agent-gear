@@ -19,6 +19,50 @@ function normalizeScope(value: unknown): 'user' | 'global' {
   return value === 'global' ? 'global' : 'user';
 }
 
+function toIsoStringOrEpoch(value: unknown): string {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  if (typeof value === 'string' || typeof value === 'number') {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return new Date(0).toISOString();
+}
+
+/**
+ * Model 文档 → GraphQL `Model` 形状的共享投影（供 ModelService 与 BotModelCatalogService 复用）。
+ * - `_id → id`、`providerId` 字符串化、`scope` / `workspaceId` 归一；
+ * - `pricing` 持久层整数分 `/ 100` 转 credits Float；缺失 pricing 为 null；
+ * - `createdAt` / `updatedAt` 转 ISO 字符串。
+ */
+export function mapModel(model: Record<string, unknown>) {
+  const providerId = model.providerId;
+  return {
+    id: model._id != null ? String(model._id) : '',
+    providerId: providerId != null ? String(providerId) : null,
+    name: model.name as string,
+    isCustom: model.isCustom as boolean,
+    isEnabled: model.isEnabled as boolean,
+    sortOrder: model.sortOrder as number,
+    scope: normalizeScope(model.scope),
+    workspaceId: model.workspaceId ? String(model.workspaceId) : null,
+    contextLength:
+      typeof model.contextLength === 'number' && Number.isFinite(model.contextLength)
+        ? model.contextLength
+        : null,
+    pricing: model.pricing
+      ? {
+          inputPerMillion: Number((model.pricing as Record<string, unknown>).inputPerMillion ?? 0) / 100,
+          cachedInputPerMillion:
+            Number((model.pricing as Record<string, unknown>).cachedInputPerMillion ?? 0) / 100,
+          outputPerMillion: Number((model.pricing as Record<string, unknown>).outputPerMillion ?? 0) / 100,
+          isBillable: (model.pricing as Record<string, unknown>).isBillable !== false,
+        }
+      : null,
+    createdAt: toIsoStringOrEpoch(model.createdAt),
+    updatedAt: toIsoStringOrEpoch(model.updatedAt),
+  };
+}
+
 /**
  * 最长上下文统一校验出口（与 admin-api `assertContextLength` 同口径，D14）：
  * - `null/undefined` → `null`（未设置）
@@ -51,14 +95,14 @@ export class ModelService {
     const models = await Model.find(AVAILABLE_MODELS_FILTER)
       .sort({ sortOrder: 1, createdAt: 1 })
       .lean();
-    return models.map(this.mapModel.bind(this));
+    return models.map((model) => mapModel(model as unknown as Record<string, unknown>));
   }
 
   async findByProviderId(providerId: string) {
     const models = await Model.find({ providerId, ...AVAILABLE_MODELS_FILTER })
       .sort({ sortOrder: 1, createdAt: 1 })
       .lean();
-    return models.map(this.mapModel.bind(this));
+    return models.map((model) => mapModel(model as unknown as Record<string, unknown>));
   }
 
   async createCustom(input: { providerId: string; name: string; contextLength?: number | null }) {
@@ -116,7 +160,7 @@ export class ModelService {
       ...(context ? { tenantId: context.tenantId, workspaceId: context.id } : {}),
     });
 
-    return this.mapModel(model.toObject());
+    return mapModel(model.toObject() as unknown as Record<string, unknown>);
   }
 
   /**
@@ -166,7 +210,7 @@ export class ModelService {
     if (!model) {
       throw new Error('Model not found');
     }
-    return this.mapModel(model as unknown as Record<string, unknown>);
+    return mapModel(model as unknown as Record<string, unknown>);
   }
 
   async delete(id: string) {
@@ -179,7 +223,7 @@ export class ModelService {
 
     if (!model.isCustom) return null;
 
-    const mapped = this.mapModel(model.toObject());
+    const mapped = mapModel(model.toObject() as unknown as Record<string, unknown>);
     await Model.deleteOne({ _id: id });
     return mapped;
   }
@@ -200,7 +244,7 @@ export class ModelService {
     model.isEnabled = !model.isEnabled;
     await model.save();
 
-    return this.mapModel(model.toObject());
+    return mapModel(model.toObject() as unknown as Record<string, unknown>);
   }
 
   async updateSortOrder(ids: string[]) {
@@ -241,36 +285,9 @@ export class ModelService {
       .sort({ sortOrder: 1 })
       .lean();
 
-    return models.map(this.mapModel.bind(this));
+    return models.map((model) => mapModel(model as unknown as Record<string, unknown>));
   }
 
-  private mapModel(model: Record<string, unknown>) {
-    return {
-      id: (model._id as mongoose.Types.ObjectId).toString(),
-      providerId: (model.providerId as mongoose.Types.ObjectId).toString(),
-      name: model.name as string,
-      isCustom: model.isCustom as boolean,
-      isEnabled: model.isEnabled as boolean,
-      sortOrder: model.sortOrder as number,
-      scope: normalizeScope(model.scope),
-      workspaceId: model.workspaceId ? String(model.workspaceId) : null,
-      contextLength:
-        typeof model.contextLength === 'number' && Number.isFinite(model.contextLength)
-          ? model.contextLength
-          : null,
-      pricing: model.pricing
-        ? {
-            inputPerMillion: Number((model.pricing as Record<string, unknown>).inputPerMillion ?? 0) / 100,
-            cachedInputPerMillion:
-              Number((model.pricing as Record<string, unknown>).cachedInputPerMillion ?? 0) / 100,
-            outputPerMillion: Number((model.pricing as Record<string, unknown>).outputPerMillion ?? 0) / 100,
-            isBillable: (model.pricing as Record<string, unknown>).isBillable !== false,
-          }
-        : null,
-      createdAt: (model.createdAt as Date).toISOString(),
-      updatedAt: (model.updatedAt as Date).toISOString(),
-    };
-  }
 }
 
 export const modelService = new ModelService();

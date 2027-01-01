@@ -201,3 +201,72 @@ describe('chatCompletion（T-GDCS6）', () => {
     expect(h.openaiChat).not.toHaveBeenCalled();
   });
 });
+
+describe('streamChatCompletion 保留网关结构化错误', () => {
+  it('does not swallow status / error.code from SDK errors', async () => {
+    const { extractGatewayErrorInfo } = await import('./bot/model-error-classifier.js');
+    const { classifyModelError } = await import('./bot/model-error-classifier.js');
+    h.openaiChat.mockRejectedValueOnce(
+      Object.assign(new Error('404 The model does not exist'), {
+        status: 404,
+        error: { code: 'model_not_found' },
+      }),
+    );
+    let caught: unknown;
+    try {
+      for await (const _ of service.streamChatCompletion({
+        baseUrl: 'http://gateway/v1',
+        apiKey: 'sk-test',
+        model: 'missing',
+        messages: [{ role: 'user', content: 'hi' }],
+      })) {
+        // no-op
+      }
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeTruthy();
+    expect(extractGatewayErrorInfo(caught)).toEqual({ status: 404, gatewayCode: 'model_not_found' });
+    expect(classifyModelError(caught)).toMatchObject({ code: 'MODEL_NOT_FOUND', httpStatus: 404 });
+  });
+
+  it('keeps 400 model_not_priced / 402 status readable', async () => {
+    const { classifyModelError } = await import('./bot/model-error-classifier.js');
+    h.openaiChat.mockRejectedValueOnce(
+      Object.assign(new Error('400 model not priced'), {
+        status: 400,
+        error: { code: 'model_not_priced' },
+      }),
+    );
+    let caught: unknown;
+    try {
+      for await (const _ of service.streamChatCompletion({
+        baseUrl: 'http://gateway/v1',
+        apiKey: 'sk-test',
+        model: 'unpriced',
+        messages: [{ role: 'user', content: 'hi' }],
+      })) {
+        // no-op
+      }
+    } catch (err) {
+      caught = err;
+    }
+    expect(classifyModelError(caught)).toMatchObject({ code: 'MODEL_NOT_PRICED', httpStatus: 400 });
+
+    h.openaiChat.mockRejectedValueOnce(Object.assign(new Error('402'), { status: 402 }));
+    let caught402: unknown;
+    try {
+      for await (const _ of service.streamChatCompletion({
+        baseUrl: 'http://gateway/v1',
+        apiKey: 'sk-test',
+        model: 'test',
+        messages: [{ role: 'user', content: 'hi' }],
+      })) {
+        // no-op
+      }
+    } catch (err) {
+      caught402 = err;
+    }
+    expect(classifyModelError(caught402)).toMatchObject({ code: 'INSUFFICIENT_BALANCE', httpStatus: 402 });
+  });
+});

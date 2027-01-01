@@ -146,6 +146,7 @@ export const botTypeDefs = `#graphql
   }
 
   extend type Query {
+    botModelCandidates: [Model!]!
     bots(scope: BotScope, workingDirectoryId: ID): [Bot!]!
     bot(id: ID!): Bot
     botToolGroups: [BotToolGroupMeta!]!

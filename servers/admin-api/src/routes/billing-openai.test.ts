@@ -42,6 +42,36 @@ let gateway: Server;
 let gatewayUrl = '';
 let apiKeySecret = '';
 let publisher: PublisherMock;
+let defaultTenantId = '';
+let defaultGlobalWorkspaceId = '';
+let defaultWorkspaceId = '';
+
+async function seedDefaultWorkspaces(): Promise<void> {
+  defaultTenantId = new mongoose.Types.ObjectId().toString();
+  defaultGlobalWorkspaceId = new mongoose.Types.ObjectId().toString();
+  defaultWorkspaceId = new mongoose.Types.ObjectId().toString();
+  const now = new Date();
+  await mongoose.connection.db!.collection('workspaces').insertMany([
+    {
+      _id: new mongoose.Types.ObjectId(defaultGlobalWorkspaceId),
+      tenantId: new mongoose.Types.ObjectId(defaultTenantId),
+      name: '全局工作区',
+      type: 'global',
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      _id: new mongoose.Types.ObjectId(defaultWorkspaceId),
+      tenantId: new mongoose.Types.ObjectId(defaultTenantId),
+      name: 'default-workspace',
+      type: 'normal',
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+}
 
 function startUpstream(): Promise<void> {
   return new Promise((resolve) => {
@@ -124,14 +154,42 @@ async function seedAccountWithKey(): Promise<string> {
 }
 
 /** 只读模型口径：cloudhosts 由 agent-api 写入，网关测试用原生集合插入。 */
-async function seedCloudHost(input: { status?: string; userId?: string } = {}): Promise<string> {
+async function seedCloudHost(input: {
+  status?: string;
+  userId?: string;
+  tenantId?: string | null;
+  resourceWorkspaceId?: string | null;
+} = {}): Promise<string> {
   const _id = new mongoose.Types.ObjectId();
+  const tenantId = input.tenantId === undefined ? defaultTenantId : input.tenantId;
+  const resourceWorkspaceId =
+    input.resourceWorkspaceId === undefined ? defaultWorkspaceId : input.resourceWorkspaceId;
   await mongoose.connection.db!.collection('cloudhosts').insertOne({
     _id,
     userId: input.userId ?? new mongoose.Types.ObjectId().toString(),
+    tenantId: tenantId ? new mongoose.Types.ObjectId(tenantId) : null,
+    resourceWorkspaceId: resourceWorkspaceId ? new mongoose.Types.ObjectId(resourceWorkspaceId) : null,
     controllerId: new mongoose.Types.ObjectId(),
     status: input.status ?? 'RUNNING',
     deletedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  return _id.toString();
+}
+
+async function seedWorkspace(input: {
+  tenantId?: string;
+  type: 'normal' | 'global';
+  name: string;
+}): Promise<string> {
+  const _id = new mongoose.Types.ObjectId();
+  await mongoose.connection.db!.collection('workspaces').insertOne({
+    _id,
+    tenantId: new mongoose.Types.ObjectId(input.tenantId ?? defaultTenantId),
+    name: input.name,
+    type: input.type,
+    createdBy: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   });
@@ -172,8 +230,16 @@ async function seedCloudHostKey(cloudHostId?: string): Promise<{ secret: string;
 /** 用户自定义模型（scope=user，无定价）。每次使用独立 provider 避免 (providerId,name) 唯一冲突。 */
 async function seedCustomModel(
   name: string,
-  options: { isEnabled?: boolean; sortOrder?: number; providerEnabled?: boolean } = {},
-): Promise<void> {
+  options: {
+    isEnabled?: boolean;
+    sortOrder?: number;
+    providerEnabled?: boolean;
+    tenantId?: string;
+    workspaceId?: string;
+  } = {},
+): Promise<{ providerId: string; modelId: string }> {
+  const tenantId = options.tenantId ?? defaultTenantId;
+  const workspaceId = options.workspaceId ?? defaultWorkspaceId;
   const provider = await Provider.create({
     name: `p-user-${name}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
     type: 'OpenAI',
@@ -181,8 +247,10 @@ async function seedCustomModel(
     encryptedCredential: encrypt('sk-test'),
     isEnabled: options.providerEnabled ?? true,
     scope: 'user',
+    tenantId,
+    workspaceId,
   });
-  await Model.create({
+  const model = await Model.create({
     providerId: provider._id,
     name,
     isCustom: true,
@@ -190,7 +258,10 @@ async function seedCustomModel(
     sortOrder: options.sortOrder ?? 0,
     scope: 'user',
     pricing: null,
+    tenantId,
+    workspaceId,
   });
+  return { providerId: provider._id.toString(), modelId: model._id.toString() };
 }
 
 /** 全局模型（可禁用/可指定供应商状态与定价），默认复用 beforeEach 已建的全局 provider。 */
@@ -280,6 +351,7 @@ describe('billing-openai gateway（R3/R6：完成/中断计费事实）', () => 
     publisher.enqueue.mockClear();
     upstreamMode = 'complete';
     upstreamHeaders = {};
+    await seedDefaultWorkspaces();
     await seedProviderAndModel();
     apiKeySecret = await seedAccountWithKey();
   });
@@ -534,14 +606,25 @@ describe('billing-openai gateway（R3/R6：完成/中断计费事实）', () => 
 
   it('R2-8: 存量缺 scope 模型按 user 口径列出且可调用', async () => {
     const { secret } = await seedCloudHostKey();
-    const provider = (await Provider.findOne({ scope: 'global' }))!;
-    // 模拟历史存量：绕过 Mongoose 默认 scope=user，直接写缺省字段文档。
+    const provider = await Provider.create({
+      name: `p-legacy-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: upstreamUrl,
+      encryptedCredential: encrypt('sk-test'),
+      isEnabled: true,
+      scope: 'user',
+      tenantId: defaultTenantId,
+      workspaceId: defaultWorkspaceId,
+    });
+    // 模拟历史存量：绕过 Mongoose 默认 scope=user，直接写缺省 scope 字段文档。
     await Model.collection.insertOne({
       providerId: provider._id,
       name: 'legacy-no-scope',
       isCustom: true,
       isEnabled: true,
       sortOrder: 0,
+      tenantId: new mongoose.Types.ObjectId(defaultTenantId),
+      workspaceId: new mongoose.Types.ObjectId(defaultWorkspaceId),
       createdAt: new Date(),
       updatedAt: new Date(),
     });
@@ -615,6 +698,8 @@ describe('billing-openai gateway（R3/R6：完成/中断计费事实）', () => 
       encryptedCredential: encrypt('sk-test'),
       isEnabled: true,
       scope: 'user',
+      tenantId: defaultTenantId,
+      workspaceId: defaultWorkspaceId,
     });
     await Model.create({
       providerId: userProvider._id,
@@ -622,6 +707,8 @@ describe('billing-openai gateway（R3/R6：完成/中断计费事实）', () => 
       isCustom: true,
       isEnabled: true,
       scope: 'user',
+      tenantId: defaultTenantId,
+      workspaceId: defaultWorkspaceId,
     });
     // 悬空 providerId（供应商已不存在）：不列出
     await Model.collection.insertOne({
@@ -852,6 +939,195 @@ describe('billing-openai gateway（R3/R6：完成/中断计费事实）', () => 
       { $set: { status: 'ended', endedAt: new Date() } },
     );
     expect((await listModels(secret)).status).toBe(401);
+  });
+
+  // ===== 作用域隔离 / 同名解析 / 缺省启用（Issue #942） =====
+
+  it('fail-closed 作用域缺失：仅返回/调用 global 模型，不查用户模型', async () => {
+    const { secret } = await seedCloudHostKey();
+    await seedCustomModel('scoped-user-model');
+    const bareHostId = await seedCloudHost({
+      status: 'RUNNING',
+      tenantId: null,
+      resourceWorkspaceId: null,
+    });
+    const bare = await seedCloudHostKey(bareHostId);
+    const ids = ((await (await listModels(bare.secret)).json()) as { data: Array<{ id: string }> }).data.map(
+      (m) => m.id,
+    );
+    expect(ids).toContain('test-model');
+    expect(ids).not.toContain('scoped-user-model');
+
+    const call = await callWithKey(bare.secret, {
+      model: 'scoped-user-model',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(call.status).toBe(404);
+    expect(((await call.json()) as { error: { code: string } }).error.code).toBe('model_not_found');
+
+    const globalCall = await callWithKey(bare.secret, {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(globalCall.status).toBe(200);
+    await globalCall.json();
+  });
+
+  it('租户当前工作区 ∪ 租户全局工作区：跨工作区同名/独占模型隔离', async () => {
+    const w2 = await seedWorkspace({ tenantId: defaultTenantId, type: 'normal', name: 'w2' });
+    const otherTenant = new mongoose.Types.ObjectId().toString();
+    const otherGlobal = await seedWorkspace({ tenantId: otherTenant, type: 'global', name: '全局工作区' });
+    await seedCustomModel('w1-only');
+    await seedCustomModel('w2-only', { workspaceId: w2 });
+    await seedCustomModel('shared-global', { workspaceId: defaultGlobalWorkspaceId });
+    await seedCustomModel('other-tenant-model', {
+      tenantId: otherTenant,
+      workspaceId: otherGlobal,
+    });
+
+    const { secret } = await seedCloudHostKey();
+    const w1Ids = ((await (await listModels(secret)).json()) as { data: Array<{ id: string }> }).data.map(
+      (m) => m.id,
+    );
+    expect(w1Ids).toContain('test-model');
+    expect(w1Ids).toContain('w1-only');
+    expect(w1Ids).toContain('shared-global');
+    expect(w1Ids).not.toContain('w2-only');
+    expect(w1Ids).not.toContain('other-tenant-model');
+
+    const w2HostId = await seedCloudHost({ status: 'RUNNING', resourceWorkspaceId: w2 });
+    const w2Key = await seedCloudHostKey(w2HostId);
+    const w2Ids = ((await (await listModels(w2Key.secret)).json()) as { data: Array<{ id: string }> }).data.map(
+      (m) => m.id,
+    );
+    expect(w2Ids).toContain('w2-only');
+    expect(w2Ids).toContain('shared-global');
+    expect(w2Ids).not.toContain('w1-only');
+
+    const denied = await callWithKey(secret, {
+      model: 'w2-only',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(denied.status).toBe(404);
+    await (await listModels(secret)).json();
+  });
+
+  it('同名解析：不可调用 global 遮蔽 user 不回退；已禁用 global 回退 user', async () => {
+    const { secret } = await seedCloudHostKey();
+    await seedGlobalModel('shadow-disabled-provider', { providerEnabled: false });
+    await seedCustomModel('shadow-disabled-provider');
+    await seedGlobalModel('shadow-unpriced', { pricing: 'missing' });
+    await seedCustomModel('shadow-unpriced');
+    await seedGlobalModel('off-global', { isEnabled: false });
+    await seedCustomModel('off-global');
+
+    const ids = ((await (await listModels(secret)).json()) as { data: Array<{ id: string }> }).data.map(
+      (m) => m.id,
+    );
+    expect(ids).not.toContain('shadow-disabled-provider');
+    expect(ids).not.toContain('shadow-unpriced');
+    expect(ids).toContain('off-global');
+
+    const blocked = await callWithKey(secret, {
+      model: 'shadow-disabled-provider',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(blocked.status).toBe(404);
+    expect(((await blocked.json()) as { error: { code: string } }).error.code).toBe('model_not_found');
+
+    const unpriced = await callWithKey(secret, {
+      model: 'shadow-unpriced',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(unpriced.status).toBe(400);
+    expect(((await unpriced.json()) as { error: { code: string } }).error.code).toBe('model_not_priced');
+
+    const offGlobalCall = await callWithKey(secret, {
+      model: 'off-global',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(offGlobalCall.status).toBe(200);
+    await offGlobalCall.json();
+  });
+
+  it('provider.isEnabled 缺省按启用（!== false），global 非计费有 pricing 可列可调', async () => {
+    const { secret } = await seedCloudHostKey();
+    const now = new Date();
+    const rawGlobalProviderId = new mongoose.Types.ObjectId();
+    await mongoose.connection.db!.collection('providers').insertOne({
+      _id: rawGlobalProviderId,
+      name: `raw-global-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: upstreamUrl,
+      credentialType: 'api_key',
+      encryptedCredential: encrypt('sk-test'),
+      scope: 'global',
+      tenantId: null,
+      workspaceId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await mongoose.connection.db!.collection('models').insertOne({
+      providerId: rawGlobalProviderId,
+      name: 'raw-free-global',
+      isCustom: false,
+      isEnabled: true,
+      sortOrder: 0,
+      scope: 'global',
+      pricing: {
+        inputPerMillion: 0,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 0,
+        isBillable: false,
+      },
+      tenantId: null,
+      workspaceId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const rawUserProviderId = new mongoose.Types.ObjectId();
+    await mongoose.connection.db!.collection('providers').insertOne({
+      _id: rawUserProviderId,
+      name: `raw-user-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: upstreamUrl,
+      credentialType: 'api_key',
+      encryptedCredential: encrypt('sk-test'),
+      scope: 'user',
+      tenantId: new mongoose.Types.ObjectId(defaultTenantId),
+      workspaceId: new mongoose.Types.ObjectId(defaultWorkspaceId),
+      createdAt: now,
+      updatedAt: now,
+    });
+    await mongoose.connection.db!.collection('models').insertOne({
+      providerId: rawUserProviderId,
+      name: 'raw-user-model',
+      isCustom: true,
+      isEnabled: true,
+      sortOrder: 0,
+      scope: 'user',
+      pricing: null,
+      tenantId: new mongoose.Types.ObjectId(defaultTenantId),
+      workspaceId: new mongoose.Types.ObjectId(defaultWorkspaceId),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const ids = ((await (await listModels(secret)).json()) as { data: Array<{ id: string }> }).data.map(
+      (m) => m.id,
+    );
+    expect(ids).toContain('raw-free-global');
+    expect(ids).toContain('raw-user-model');
+
+    for (const name of ['raw-free-global', 'raw-user-model']) {
+      const res = await callWithKey(secret, {
+        model: name,
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(res.status).toBe(200);
+      await res.json();
+    }
   });
 });
 

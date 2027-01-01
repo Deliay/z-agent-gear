@@ -9,7 +9,7 @@ import { Bot } from '../../models/bot.js';
 import { AcpMessage } from '../../models/acp-message.js';
 import { WorkspaceBotMemory } from '../../models/workspace-bot-memory.js';
 import { SessionInteraction } from '../../models/session-interaction.js';
-import { billingClient, InsufficientBalanceError } from '../billing-client.js';
+import { billingClient } from '../billing-client.js';
 import { llmApiService, type StreamChatMessage } from '../llm-api.js';
 import { resolveWorkspaceContext } from '../../middleware/auth.js';
 import { User } from '../../models/user.js';
@@ -17,6 +17,7 @@ import { runWithRequestAuth, runWithWorkspace, type WorkspaceContext } from '../
 import { sessionSSEService } from '../session-sse.js';
 import { assembleBotContext } from './bot-context.js';
 import { resolveBotModel } from './bot-model-resolver.js';
+import { classifyModelError } from './model-error-classifier.js';
 import { botToolRegistry, type BotRegisteredTool } from './bot-tool-registry.js';
 import { runWithSessionStoreContext } from './session-store-context.js';
 import { sessionInteractionService, PERMISSION_TIMEOUT_MS } from '../session-interaction-service.js';
@@ -42,6 +43,8 @@ export interface HostedRunnerDeps {
   permissionTimeoutMs?: () => number;
   permissionPollIntervalMs?: () => number;
   toolTimeoutMs?: () => number;
+  /** 可选注入结构化日志（测试断言白名单字段）；缺省使用模块级 pino child logger。 */
+  logger?: Pick<typeof log, 'info' | 'warn' | 'error'>;
 }
 
 export function truncateRawOutput(value: unknown, maxBytes = HOSTED_TOOL_OUTPUT_MAX_BYTES): {
@@ -118,13 +121,6 @@ function isUnauthorizedError(err: unknown): boolean {
   if (status === 401) return true;
   const msg = err instanceof Error ? err.message : '';
   return /\b401\b/.test(msg);
-}
-
-function isInsufficientBalanceError(err: unknown): boolean {
-  if (err instanceof InsufficientBalanceError) return true;
-  if (!err || typeof err !== 'object') return false;
-  const status = (err as { status?: unknown }).status;
-  return status === 402;
 }
 
 function extractMessageText(content: unknown): string {
@@ -441,6 +437,7 @@ export class HostedRunner {
     const registry = this.deps.registry ?? botToolRegistry;
     const turnId = crypto.randomUUID();
     const startedAt = Date.now();
+    const turnLog = this.deps.logger ?? log;
 
     const sessionMeta = await Session.findById(sessionId)
       .select('userId tenantId workspaceId botId runtimeKind status')
@@ -451,7 +448,7 @@ export class HostedRunner {
 
     const effectiveUserId = initiatorUserId ?? String(sessionMeta.userId);
     if (String(sessionMeta.userId) !== String(effectiveUserId)) {
-      log.warn({ sessionId, botId: String(sessionMeta.botId) }, 'hosted turn initiator mismatch');
+      turnLog.warn({ sessionId, botId: String(sessionMeta.botId) }, 'hosted turn initiator mismatch');
       return;
     }
 
@@ -461,7 +458,7 @@ export class HostedRunner {
 
     const lockToken = await this.acquireTurnLock(sessionId);
     if (!lockToken) {
-      log.info({ sessionId, botId }, 'hosted turn lock busy, skipping duplicate start');
+      turnLog.info({ sessionId, botId }, 'hosted turn lock busy, skipping duplicate start');
       return;
     }
 
@@ -495,7 +492,7 @@ export class HostedRunner {
         statusSeq: this.nextStatusSeq(),
       }).catch(() => undefined);
 
-      log.info({ sessionId, botId, turnId }, 'hosted.turn.start');
+      turnLog.info({ sessionId, botId, turnId }, 'hosted.turn.start');
 
       const wsResolver =
         this.deps.workspaceResolver ??
@@ -540,6 +537,17 @@ export class HostedRunner {
 
       const baseUrl = this.deps.baseUrl ? this.deps.baseUrl() : config.cloudHostModelBaseUrl;
       if (!baseUrl) {
+        turnLog.warn(
+          {
+            sessionId,
+            botId,
+            turnId,
+            code: 'MODEL_UNAVAILABLE',
+            httpStatus: null,
+            gatewayCode: null,
+          },
+          'hosted.turn.model_error',
+        );
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:error:${turnId}`,
@@ -655,11 +663,18 @@ export class HostedRunner {
                 doneEvent = evt;
               }
             }
+            // 取消时 SDK 流可能静默结束而不抛 APIUserAbortError：仍按取消处理（写既有 notice）。
+            if (abortController.signal.aborted) {
+              throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+            }
             break;
           } catch (streamErr) {
+            if (abortController.signal.aborted) {
+              throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+            }
             if (!authRetried && !stepText && isUnauthorizedError(streamErr)) {
               authRetried = true;
-              log.warn({ sessionId, botId, turnId }, 'hosted.turn.key_401_remint');
+              turnLog.warn({ sessionId, botId, turnId }, 'hosted.turn.key_401_remint');
               if (billingApiKeyId) {
                 await billing.revokeApiKeyById(billingApiKeyId).catch(() => undefined);
                 billingApiKeyId = null;
@@ -743,7 +758,7 @@ export class HostedRunner {
           let toolResult: { isError: boolean; code?: string; message?: string; output?: unknown };
 
           if (matchedTool?.approval === 'required') {
-            log.info({ sessionId, botId, turnId, toolCallId: tc.id, toolName: tc.function.name }, 'hosted.tool.approval_requested');
+            turnLog.info({ sessionId, botId, turnId, toolCallId: tc.id, toolName: tc.function.name }, 'hosted.tool.approval_requested');
             const approval = await this.waitForPermission({
               sessionId,
               userId: effectiveUserId,
@@ -753,7 +768,7 @@ export class HostedRunner {
               rawInput: parsedArgs,
               signal: abortController.signal,
             });
-            log.info({ sessionId, botId, turnId, toolCallId: tc.id, status: approval }, 'hosted.tool.approval_resolved');
+            turnLog.info({ sessionId, botId, turnId, toolCallId: tc.id, status: approval }, 'hosted.tool.approval_resolved');
             if (approval !== 'APPROVED') {
               toolResult = {
                 isError: true,
@@ -840,7 +855,7 @@ export class HostedRunner {
       }
 
       if (!completedNormally && step >= HOSTED_MAX_TOOL_STEPS) {
-        log.warn({ sessionId, botId, turnId, step }, 'hosted.turn.step_limit');
+        turnLog.warn({ sessionId, botId, turnId, step }, 'hosted.turn.step_limit');
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:notice:${turnId}`,
@@ -852,31 +867,34 @@ export class HostedRunner {
       }
     } catch (err) {
       if (isAbortError(err)) {
-        log.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.cancelled');
+        turnLog.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.cancelled');
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:notice:${turnId}`,
           type: 'notice',
           content: { text: '已停止生成' },
         }).catch(() => undefined);
-      } else if (isInsufficientBalanceError(err)) {
-        log.warn({ sessionId, botId, turnId, code: 'INSUFFICIENT_BALANCE' }, 'hosted.turn.model_error');
-        await this.upsertMessage({
-          sessionId,
-          messageId: `hosted:error:${turnId}`,
-          type: 'error',
-          content: { text: 'INSUFFICIENT_BALANCE' },
-        }).catch(() => undefined);
       } else {
-        const msg = err instanceof Error && err.message === 'MODEL_UNAVAILABLE'
-          ? 'MODEL_UNAVAILABLE'
-          : 'MODEL_UNAVAILABLE';
-        log.error({ err, sessionId, botId, turnId, code: msg }, 'hosted.turn.model_error');
+        const classification = classifyModelError(err);
+        // 仅记录白名单结构字段：不落 err/message/headers/请求体/提示词，避免泄漏 Key 或正文。
+        const logFields = {
+          sessionId,
+          botId,
+          turnId,
+          code: classification.code,
+          httpStatus: classification.httpStatus ?? null,
+          gatewayCode: classification.gatewayCode ?? null,
+        };
+        if (classification.severity === 'warn') {
+          turnLog.warn(logFields, 'hosted.turn.model_error');
+        } else {
+          turnLog.error(logFields, 'hosted.turn.model_error');
+        }
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:error:${turnId}`,
           type: 'error',
-          content: { text: msg },
+          content: { text: classification.code },
         }).catch(() => undefined);
       }
     } finally {
@@ -905,13 +923,13 @@ export class HostedRunner {
         }).catch(() => undefined);
       }
 
-      log.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.end');
+      turnLog.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.end');
 
       if (shouldAutoDistill && this.deps.autoDistill) {
         this.deps
           .autoDistill({ userId: effectiveUserId, sessionId, botId })
           .catch((err) => {
-            log.warn({ err, sessionId, botId }, 'auto distill failed');
+            turnLog.warn({ err, sessionId, botId }, 'auto distill failed');
           });
       }
     }

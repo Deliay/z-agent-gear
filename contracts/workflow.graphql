@@ -38,6 +38,8 @@ enum WorkflowNodeStatus {
 # AI 节点打回/返工会话行为（仅 AI 节点有意义；HUMAN/FLAG 恒 null）
 # - NEW_SESSION：拉起全新会话
 # - ORIGINAL_SESSION：继续使用原始会话（resume 原会话）
+# 节点返工/复工选择复用原会话并开启自动压缩上下文时，压缩完成后才下发返工/继续提示词；
+# 压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试（不新增字段/枚举/错误码）。
 enum WorkflowNodeSessionBehavior {
   NEW_SESSION
   ORIGINAL_SESSION
@@ -67,10 +69,12 @@ type WorkflowTemplateNode {
   # 返工时行为：缺省 ORIGINAL_SESSION（=现状，继续原始会话）
   reworkSessionBehavior: WorkflowNodeSessionBehavior
   # 返工时=原始会话时是否先压缩上下文（缺省 false；仅 ORIGINAL_SESSION 合法）
+  # 开启后压缩完成后才下发返工提示词；压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试
   reworkCompactOriginalContext: Boolean
   # 打回后（打回上游完成后再次流转到本节点）行为：缺省 NEW_SESSION（=现状，新会话）
   resumeSessionBehavior: WorkflowNodeSessionBehavior
   # 打回后=原始会话时是否先压缩上下文（缺省 false；仅 ORIGINAL_SESSION 合法）
+  # 开启后压缩完成后才下发继续提示词；压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试
   resumeCompactOriginalContext: Boolean
   # 展示顺序（仅影响 UI 排列，不影响执行顺序）
   sortOrder: Int
@@ -122,10 +126,12 @@ type ConfiguredWorkflowNode {
   # 返工时行为：缺省 ORIGINAL_SESSION（=现状，继续原始会话）
   reworkSessionBehavior: WorkflowNodeSessionBehavior
   # 返工时=原始会话时是否先压缩上下文（缺省 false；仅 ORIGINAL_SESSION 合法）
+  # 开启后压缩完成后才下发返工提示词；压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试
   reworkCompactOriginalContext: Boolean
   # 打回后（打回上游完成后再次流转到本节点）行为：缺省 NEW_SESSION（=现状，新会话）
   resumeSessionBehavior: WorkflowNodeSessionBehavior
   # 打回后=原始会话时是否先压缩上下文（缺省 false；仅 ORIGINAL_SESSION 合法）
+  # 开启后压缩完成后才下发继续提示词；压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试
   resumeCompactOriginalContext: Boolean
   # 展示顺序（仅影响 UI 排列，不影响执行顺序）
   sortOrder: Int
@@ -271,10 +277,12 @@ type WorkflowNode {
   # 返工时行为：缺省 ORIGINAL_SESSION（=现状，继续原始会话）
   reworkSessionBehavior: WorkflowNodeSessionBehavior
   # 返工时=原始会话时是否先压缩上下文（缺省 false；仅 ORIGINAL_SESSION 合法）
+  # 开启后压缩完成后才下发返工提示词；压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试
   reworkCompactOriginalContext: Boolean
   # 打回后行为：缺省 NEW_SESSION（=现状，新会话）
   resumeSessionBehavior: WorkflowNodeSessionBehavior
   # 打回后=原始会话时是否先压缩上下文（缺省 false；仅 ORIGINAL_SESSION 合法）
+  # 开启后压缩完成后才下发继续提示词；压缩后无活动迹象（约 20s 观察窗口）自动复用既有中断自动重试
   resumeCompactOriginalContext: Boolean
   # 展示顺序（仅影响 UI 排列，不影响执行顺序）
   sortOrder: Int

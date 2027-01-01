@@ -331,6 +331,8 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
   const cloudHostId = new mongoose.Types.ObjectId();
   const globalProviderId = new mongoose.Types.ObjectId();
   const userProviderId = new mongoose.Types.ObjectId();
+  const scopeTenantId = new mongoose.Types.ObjectId();
+  const scopeWorkspaceId = new mongoose.Types.ObjectId();
   const globalModelName = `owned-global-${stamp}`;
   const userModelName = `owned-user-${stamp}`;
   const userProviderName = `owned-user-provider-${stamp}`;
@@ -373,6 +375,16 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
       outputPerMillion: 1,
       isBillable: true,
     };
+    // Issue #942：cloud_host/session 用户模型须位于租户可见工作区（global 工作区）
+    await db.collection('workspaces').insertOne({
+      _id: scopeWorkspaceId,
+      tenantId: scopeTenantId,
+      name: `owned-scope-ws-${stamp}`,
+      type: 'global',
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    });
     await db.collection('providers').insertMany([
       {
         _id: globalProviderId,
@@ -395,8 +407,8 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
         encryptedCredential: { iv: 'a', ciphertext: 'b', tag: 'c' },
         isEnabled: true,
         scope: 'user',
-        tenantId: null,
-        workspaceId: null,
+        tenantId: scopeTenantId,
+        workspaceId: scopeWorkspaceId,
         createdAt: now,
         updatedAt: now,
       },
@@ -410,6 +422,8 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
         sortOrder: 0,
         scope: 'global',
         pricing,
+        tenantId: null,
+        workspaceId: null,
         createdAt: now,
         updatedAt: now,
       },
@@ -421,19 +435,22 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
         sortOrder: 0,
         scope: 'user',
         pricing: null,
+        tenantId: scopeTenantId,
+        workspaceId: scopeWorkspaceId,
         createdAt: now,
         updatedAt: now,
       },
     ]);
 
-    // 云电脑内运行时 Key（cloud_host 口径：系统模型 ∪ 用户模型）
+    // 云电脑内运行时 Key（cloud_host 口径：系统模型 ∪ 作用域内用户模型）
     const internalToken = process.env.INTERNAL_API_TOKEN;
     if (!internalToken) return;
     const userId = new mongoose.Types.ObjectId().toString();
     await db.collection('cloudhosts').insertOne({
       _id: cloudHostId,
       userId: new mongoose.Types.ObjectId(userId),
-      tenantId: new mongoose.Types.ObjectId(userId),
+      tenantId: scopeTenantId,
+      resourceWorkspaceId: scopeWorkspaceId,
       name: `owned-gw-host-${stamp}`,
       harnessTypes: ['OPENCODE'],
       status: 'RUNNING',
@@ -449,7 +466,7 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalToken}` },
       body: JSON.stringify({
         ownerType: 'tenant',
-        ownerId: userId,
+        ownerId: scopeTenantId.toString(),
         name: `owned-gw-key-${stamp}`,
         scope: 'cloud_host',
         cloudHostId: cloudHostId.toString(),
@@ -469,6 +486,7 @@ describe('网关模型显示口径与启停即时生效（T-OWN-API1，MONGODB_U
         .deleteMany({ _id: { $in: [globalProviderId, userProviderId] } });
       await db.collection('billingapikeys').deleteMany({ cloudHostId });
       await db.collection('cloudhosts').deleteOne({ _id: cloudHostId });
+      await db.collection('workspaces').deleteOne({ _id: scopeWorkspaceId });
     }
     await mongoose.disconnect();
   });

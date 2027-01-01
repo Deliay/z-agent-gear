@@ -83,6 +83,33 @@ describe('modelResolvers', () => {
       });
     });
 
+    it('uses a preassembled provider summary without querying the DB (avoids N+1 for botModelCandidates)', async () => {
+      const summary = {
+        id: 'p1',
+        name: 'Preassembled',
+        type: 'OpenAI' as const,
+        isEnabled: true,
+        scope: 'user' as const,
+      };
+      const result = await Model.provider({
+        providerId: 'p1',
+        scope: 'user',
+        provider: summary,
+      } as never);
+      expect(result).toEqual(summary);
+      expect(providerService.findSummaryById).not.toHaveBeenCalled();
+    });
+
+    it('returns preassembled null provider without querying the DB', async () => {
+      const result = await Model.provider({
+        providerId: 'p1',
+        scope: 'user',
+        provider: null,
+      } as never);
+      expect(result).toBeNull();
+      expect(providerService.findSummaryById).not.toHaveBeenCalled();
+    });
+
     it('does not expose endpoint / credential fields on the returned provider summary', async () => {
       (providerService.findSummaryById as any).mockResolvedValue({
         id: 'p1',

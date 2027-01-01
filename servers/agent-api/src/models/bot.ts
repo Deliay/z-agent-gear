@@ -50,6 +50,7 @@ const botSchema = new mongoose.Schema(
     controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', default: null },
     workingDirectoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkingDirectory', default: null },
     defaultHarnessKey: { type: String, default: null },
+    // null 或当前工作区网关可调用候选（botModelCandidates）；存量不可用值保留不迁移
     defaultModelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Model', default: null },
     defaultModeId: { type: String, default: null },
     enabledToolGroups: { type: [String], default: [...BOT_TOOL_GROUP_DEFAULT] },
