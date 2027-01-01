@@ -841,7 +841,7 @@ export default function SessionHeader({
               <span
                 data-testid="session-forked-from"
                 title={forkedFromTitle ?? undefined}
-                className="flex min-w-0 max-w-36 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
+                className="flex min-w-0 max-w-32 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
               >
                 <GitFork className="size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
@@ -853,7 +853,7 @@ export default function SessionHeader({
                 data-testid="session-handed-off-from"
                 title={handedOffFromTitle ?? undefined}
                 onClick={() => onOpenHandedOffFrom?.(handedOffFromSessionId)}
-                className="flex min-w-0 max-w-36 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 max-w-32 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
                 <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
@@ -884,7 +884,12 @@ export default function SessionHeader({
           </span>
         )}
         {headerActions.envCapsule && hasEnvInfo && !isMobile && (
-          <Popover className={cn('max-w-56 shrink-0', effectiveLayout === 'wide' && wideMeta !== 'full' ? 'w-24' : 'min-w-24')}>
+          <Popover
+            className={cn(
+              'max-w-56 shrink-0',
+              effectiveLayout === 'wide' && wideMeta !== 'full' ? 'w-24' : 'min-w-24',
+            )}
+          >
             <PopoverTrigger asChild>
               <button
                 type="button"
@@ -893,8 +898,8 @@ export default function SessionHeader({
                 aria-haspopup="dialog"
                 title="环境信息：控制器 / Harness / 运行目录 / Worktree / 分支 / 创建时间"
                 className={cn(
-                  'flex h-6 items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  effectiveLayout === 'wide' && wideMeta !== 'full' ? 'w-24' : 'min-w-24',
+                  'flex h-6 min-w-0 max-w-full items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  effectiveLayout === 'wide' && wideMeta !== 'full' && 'w-24',
                 )}
               >
                 <span

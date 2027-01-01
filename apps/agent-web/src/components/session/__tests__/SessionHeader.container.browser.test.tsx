@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { page } from 'vitest/browser';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import { useContainerLayout } from '@/hooks/useContainerLayout';
+import { canInlineAttentionMessage } from '@/lib/session-header-actions';
 import SessionHeader from '../SessionHeader';
 
 interface HostProps {
@@ -145,14 +146,14 @@ function expectLeftClusterWithinToolbar() {
   expect(mainRect.right).toBeLessThanOrEqual(toolbarRect.left + 1);
   const candidates = [
     ...Array.from(main.children),
-    ...Array.from(main.querySelectorAll('[data-testid]')),
+    ...Array.from(main.querySelectorAll('*')),
   ] as HTMLElement[];
   for (const el of candidates) {
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) continue;
     expect(
       rect.right,
-      `${el.dataset.testid ?? el.tagName} right=${rect.right} 不应越过工具栏左边界 ${toolbarRect.left}`,
+      `${el.dataset?.testid ?? el.tagName} right=${rect.right} 不应越过工具栏左边界 ${toolbarRect.left}`,
     ).toBeLessThanOrEqual(toolbarRect.left + 1);
   }
 }
@@ -427,6 +428,223 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
       await screen.unmount();
     }
+  });
+
+  it('宽档 Emoji/非 BMP 宽字形关注摘要：超阈值完整进菜单，可内联时绝不溢出或覆盖相邻入口', async () => {
+    await setViewport({ width: 1900, height: 900 });
+    const emojiOverflowMessage = '😀'.repeat(12);
+    expect(canInlineAttentionMessage(emojiOverflowMessage)).toBe(false);
+    for (const width of [1680, 1440, 1264, 1104]) {
+      const screen = await renderAt(width, { cliAttentionMessage: emojiOverflowMessage });
+      await waitHost(width, 'wide');
+      const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+      expect(document.querySelector('[data-testid="session-cli-attention-message"]')).toBeNull();
+      expectLeftClusterWithinToolbar();
+
+      const auth = document.querySelector('[data-testid="session-auth-status-badge"]') as HTMLElement;
+      expect(auth).not.toBeNull();
+      expectCenterHitTarget(auth);
+
+      await screen.getByTestId('session-header-desktop-more').click();
+      await expect.element(screen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+      const menuItem = screen.getByTestId('overflow-cli-attention');
+      await expect.element(menuItem).toBeVisible();
+      expect(menuItem.element().textContent).toContain(emojiOverflowMessage);
+      expect(menuItem.element().getAttribute('title')).toBe(emojiOverflowMessage);
+      const menuItemEl = menuItem.element() as HTMLElement;
+      expect(menuItemEl.scrollWidth).toBeLessThanOrEqual(menuItemEl.clientWidth + 1);
+      expectNoHorizontalOverflow(header);
+      await screen.unmount();
+    }
+
+    const inlineEmojiMessage = '😀'.repeat(6);
+    expect(canInlineAttentionMessage(inlineEmojiMessage)).toBe(true);
+    for (const width of [1680, 1440, 1264]) {
+      const screen = await renderAt(width, { cliAttentionMessage: inlineEmojiMessage });
+      await waitHost(width, 'wide');
+      const main = document.querySelector('[data-testid="session-header-main"]') as HTMLElement;
+      const mainRect = main.getBoundingClientRect();
+      const attention = document.querySelector('[data-testid="session-cli-attention-message"]') as HTMLElement;
+      expect(attention).not.toBeNull();
+      expect(attention.textContent).toBe(inlineEmojiMessage);
+      expect(attention.scrollWidth).toBeLessThanOrEqual(attention.clientWidth + 1);
+      const attentionRect = attention.getBoundingClientRect();
+      expect(attentionRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+      const nextSibling = attention.nextElementSibling as HTMLElement | null;
+      if (nextSibling) {
+        expect(attentionRect.right).toBeLessThanOrEqual(nextSibling.getBoundingClientRect().left + 1);
+      }
+      expectLeftClusterWithinToolbar();
+      await screen.getByTestId('session-header-desktop-more').click();
+      await expect.element(screen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+      expect(document.querySelector('[data-testid="overflow-cli-attention"]')).toBeNull();
+      await screen.unmount();
+    }
+  });
+
+  it('1680 wide full：长 controllerName/harness 约束在环境胶囊包装层内截断，不越出左簇或遮挡接管操作', async () => {
+    await setViewport({ width: 1900, height: 900 });
+    const longControllerName = 'My Very Long Development Machine Name ' + 'x'.repeat(100);
+    const longHarness = 'very-long-harness-' + 'h'.repeat(60);
+    const onBeginTakeover = vi.fn();
+    const screen = await renderAt(1680, {
+      session: {
+        ...baseSession,
+        title: '超长无空格会话标题' + 'a'.repeat(160),
+        controllerName: longControllerName,
+        acpServerType: longHarness,
+      },
+      onBeginTakeover,
+    });
+    await waitHost(1680, 'wide');
+    const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+    const main = document.querySelector('[data-testid="session-header-main"]') as HTMLElement;
+    const toolbar = document.querySelector('[data-testid="session-header-toolbar"]') as HTMLElement;
+    const mainRect = main.getBoundingClientRect();
+    const toolbarRect = toolbar.getBoundingClientRect();
+    expectLeftClusterWithinToolbar();
+
+    const envEl = document.querySelector('[data-testid="session-env-capsule"]') as HTMLElement;
+    const envWrapper = envEl.parentElement as HTMLElement;
+    const envRect = envEl.getBoundingClientRect();
+    const envWrapperRect = envWrapper.getBoundingClientRect();
+    expect(envWrapperRect.width).toBeLessThanOrEqual(224 + 1);
+    expect(envRect.width).toBeLessThanOrEqual(envWrapperRect.width + 1);
+    expect(envWrapperRect.right).toBeLessThanOrEqual(mainRect.right + 1);
+    expect(envRect.right).toBeLessThanOrEqual(toolbarRect.left + 1);
+
+    const controller = document.querySelector('[data-testid="session-env-controller"]') as HTMLElement;
+    expect(controller.textContent).toBe(longControllerName);
+    expect(controller.getBoundingClientRect().right).toBeLessThanOrEqual(envRect.right + 1);
+    for (const span of Array.from(envEl.querySelectorAll('span'))) {
+      const rect = (span as HTMLElement).getBoundingClientRect();
+      expect(rect.right).toBeLessThanOrEqual(envRect.right + 1);
+    }
+
+    const takeover = screen.getByTestId('session-terminal-takeover');
+    await expect.element(takeover).toBeVisible();
+    expectCenterHitTarget(takeover.element() as HTMLElement);
+    await takeover.click();
+    expect(onBeginTakeover).toHaveBeenCalledTimes(1);
+
+    const envHit = document.elementFromPoint(
+      envRect.left + envRect.width / 2,
+      envRect.top + envRect.height / 2,
+    );
+    expect(Boolean(envHit && (envHit === envEl || envEl.contains(envHit)))).toBe(true);
+    await page.getByTestId('session-env-capsule').click();
+    await expect.element(page.getByTestId('session-env-popover')).toBeVisible();
+    await expect.element(page.getByTestId('session-env-popover')).toHaveTextContent(longControllerName);
+    await expect.element(page.getByTestId('session-env-popover')).toHaveTextContent(longHarness);
+    await page.getByTestId('session-env-capsule').click();
+    expectLeftClusterWithinToolbar();
+    expectNoHorizontalOverflow(header);
+    await screen.unmount();
+  });
+
+  it('1680 wide full：长环境/长分支/长来源/最大内联摘要与已归档/终端接管中满载组合仍不越界且操作可命中', async () => {
+    await setViewport({ width: 1900, height: 900 });
+    const longControllerName = 'My Very Long Development Machine Name ' + 'x'.repeat(100);
+    const longHarness = 'very-long-harness-' + 'h'.repeat(60);
+    const maxInlineAttentionMessage = '需要确认部署环境啊';
+    expect(maxInlineAttentionMessage.length).toBe(9);
+    expect(canInlineAttentionMessage(maxInlineAttentionMessage)).toBe(true);
+    const extremeSession = {
+      ...baseSession,
+      title: '超长无空格会话标题' + 'a'.repeat(160),
+      controllerName: longControllerName,
+      acpServerType: longHarness,
+      worktreeBranch: 'feature/very-long-branch-name-' + 'b'.repeat(80),
+      archived: true,
+    };
+    const extremeOverrides = {
+      session: extremeSession,
+      cliAttentionMessage: maxInlineAttentionMessage,
+      forkedFromTitle: '非常长的分叉来源会话标题用于占满宽度' + 'f'.repeat(40),
+      handedOffFromTitle: '非常长的接力来源会话标题用于占满宽度' + 'h'.repeat(40),
+    };
+
+    const onBeginTakeover = vi.fn();
+    const onOpenTerminal = vi.fn();
+    const onOpenGitChanges = vi.fn();
+    const onOpenReviewRecords = vi.fn();
+    const screen = await renderAt(1680, {
+      ...extremeOverrides,
+      onBeginTakeover,
+      onOpenTerminal,
+      onOpenGitChanges,
+      onOpenReviewRecords,
+    });
+    await waitHost(1680, 'wide');
+    const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+    expect(header.dataset.wideMeta).toBe('full');
+    expectLeftClusterWithinToolbar();
+    await expect.element(screen.getByTestId('session-archived-badge')).toBeVisible();
+    await expect.element(screen.getByTestId('session-cli-attention-message')).toHaveTextContent(maxInlineAttentionMessage);
+    const attention = document.querySelector('[data-testid="session-cli-attention-message"]') as HTMLElement;
+    expect(attention.scrollWidth).toBeLessThanOrEqual(attention.clientWidth + 1);
+    await expect.element(screen.getByTestId('session-source-group')).toBeVisible();
+
+    const toolbar = document.querySelector('[data-testid="session-header-toolbar"]') as HTMLElement;
+    const envEl = document.querySelector('[data-testid="session-env-capsule"]') as HTMLElement;
+    const envRect = envEl.getBoundingClientRect();
+    expect(envRect.width).toBeGreaterThanOrEqual(96 - 1);
+    expect(envRect.right).toBeLessThanOrEqual(toolbar.getBoundingClientRect().left + 1);
+
+    for (const testId of [
+      'session-terminal-takeover',
+      'session-terminal',
+      'session-git-changes',
+      'session-review-records',
+    ]) {
+      const button = document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+      expect(button, `${testId} 应渲染`).not.toBeNull();
+      expectCenterHitTarget(button as HTMLElement);
+    }
+    await screen.getByTestId('session-terminal-takeover').click();
+    expect(onBeginTakeover).toHaveBeenCalledTimes(1);
+    await screen.getByTestId('session-terminal').click();
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+    await screen.getByTestId('session-git-changes').click();
+    expect(onOpenGitChanges).toHaveBeenCalledTimes(1);
+    await screen.getByTestId('session-review-records').click();
+    expect(onOpenReviewRecords).toHaveBeenCalledTimes(1);
+    expectNoHorizontalOverflow(header);
+    expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+    await screen.unmount();
+
+    const onOpenGitChangesActive = vi.fn();
+    const onOpenReviewRecordsActive = vi.fn();
+    const activeScreen = await renderAt(1680, {
+      ...extremeOverrides,
+      terminalTakeoverActive: true,
+      tuiAttachAvailable: false,
+      onOpenGitChanges: onOpenGitChangesActive,
+      onOpenReviewRecords: onOpenReviewRecordsActive,
+    });
+    await waitHost(1680, 'wide');
+    const activeHeader = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+    expect(document.querySelector('[data-testid="session-terminal-takeover"]')).toBeNull();
+    expect(document.querySelector('[data-testid="session-terminal"]')).toBeNull();
+    expectLeftClusterWithinToolbar();
+    await expect.element(activeScreen.getByTestId('session-archived-badge')).toBeVisible();
+    await expect.element(activeScreen.getByTestId('session-takeover-active-badge')).toBeVisible();
+    await expect.element(activeScreen.getByTestId('session-cli-attention-message')).toHaveTextContent(maxInlineAttentionMessage);
+    await expect.element(activeScreen.getByTestId('session-source-group')).toBeVisible();
+
+    const activeEnvEl = document.querySelector('[data-testid="session-env-capsule"]') as HTMLElement;
+    expect(activeEnvEl.getBoundingClientRect().width).toBeGreaterThanOrEqual(96 - 1);
+    const activeGit = activeScreen.getByTestId('session-git-changes');
+    expectCenterHitTarget(activeGit.element() as HTMLElement);
+    await activeGit.click();
+    expect(onOpenGitChangesActive).toHaveBeenCalledTimes(1);
+    const activeReview = activeScreen.getByTestId('session-review-records');
+    expectCenterHitTarget(activeReview.element() as HTMLElement);
+    await activeReview.click();
+    expect(onOpenReviewRecordsActive).toHaveBeenCalledTimes(1);
+    expectNoHorizontalOverflow(activeHeader);
+    expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+    await activeScreen.unmount();
   });
 
   it('1680 wide full：低优先级元信息完整内联且不挤压关键元素/工具栏', async () => {

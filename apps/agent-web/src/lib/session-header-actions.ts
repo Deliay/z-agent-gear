@@ -120,12 +120,33 @@ function entry(id: HeaderActionId, testId: string): HeaderMenuEntry {
 export const ATTENTION_INLINE_MAX_WIDTH = 108;
 
 const WIDE_CHAR_PATTERN = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/u;
+/** Emoji 及默认 Emoji 呈现字形；字体回退宽度通常大于 1em，估算需保守放大 */
+const EMOJI_GLYPH_PATTERN = /(?:\p{Extended_Pictographic}|\p{Emoji_Presentation})/u;
 
-/** 保守估算 12px 字号下的单行文本宽度（宽字符按 1em、窄字符按 0.7em、空白按 0.35em） */
+function isEmojiOrAstralWideGlyph(char: string): boolean {
+  const codePoint = char.codePointAt(0);
+  if (codePoint === undefined) return false;
+  // 非 BMP 字符统一按宽字形处理（Emoji / 扩展 CJK 等），避免代理对按窄字符低估
+  if (codePoint > 0xffff) return true;
+  if (EMOJI_GLYPH_PATTERN.test(char)) return true;
+  // 变体选择符、组合用 enclosing keycap、ZWJ 组成的 Emoji 序列：按宽字形累加
+  return (
+    (codePoint >= 0xfe00 && codePoint <= 0xfe0f) ||
+    codePoint === 0x20e3 ||
+    codePoint === 0x200d
+  );
+}
+
+/**
+ * 保守估算 12px 字号下的单行文本宽度：
+ * Emoji/非 BMP 宽字形按 16px、CJK 等宽字符按 12px、窄字符按 8.4px、空白按 4.2px。
+ * 宁可低估内联容量（超阈值转入更多菜单），也不让内联文本溢出自身盒子或覆盖相邻入口。
+ */
 export function estimateAttentionMessageWidth(text: string): number {
   let width = 0;
   for (const char of Array.from(text)) {
     if (/\s/.test(char)) width += 4.2;
+    else if (isEmojiOrAstralWideGlyph(char)) width += 16;
     else if (WIDE_CHAR_PATTERN.test(char)) width += 12;
     else width += 8.4;
   }

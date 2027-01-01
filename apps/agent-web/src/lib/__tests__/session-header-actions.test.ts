@@ -256,6 +256,19 @@ describe('session-header-actions 动作/分组模型（T-SHC-AM）', () => {
     expect(canInlineAttentionMessage(longMessage)).toBe(false);
   });
 
+  it('T-SHC-AM13 关注摘要宽度估算对 Emoji/非 BMP 宽字形保守：12 个 Emoji 不可内联，6 个 Emoji 可内联', () => {
+    const emojiOverflow = '😀'.repeat(12);
+    expect(estimateAttentionMessageWidth(emojiOverflow)).toBeGreaterThan(ATTENTION_INLINE_MAX_WIDTH);
+    expect(canInlineAttentionMessage(emojiOverflow)).toBe(false);
+    expect(canInlineAttentionMessage('😀'.repeat(6))).toBe(true);
+    const nonBmpWide = '𠀀'.repeat(12);
+    expect(estimateAttentionMessageWidth(nonBmpWide)).toBeGreaterThan(ATTENTION_INLINE_MAX_WIDTH);
+    expect(canInlineAttentionMessage(nonBmpWide)).toBe(false);
+    const variationEmoji = '❤️'.repeat(8);
+    expect(estimateAttentionMessageWidth(variationEmoji)).toBeGreaterThan(ATTENTION_INLINE_MAX_WIDTH);
+    expect(canInlineAttentionMessage(variationEmoji)).toBe(false);
+  });
+
   it('T-SHC-AM11 窄档仅桌面（!isMobile）保留分屏三态/实况，不含左右分栏与预设', () => {
     const actions = resolveSessionHeaderActions(baseInput({
       layout: 'narrow',
