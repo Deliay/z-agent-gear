@@ -23,6 +23,7 @@ export type HeaderActionId =
   | 'handed-off-from'
   | 'auth-status'
   | 'archived'
+  | 'takeover-active'
   | 'cli-attention'
   | 'model-badge'
   | 'takeover'
@@ -110,6 +111,31 @@ export interface SessionHeaderActions {
 
 function entry(id: HeaderActionId, testId: string): HeaderMenuEntry {
   return { id, testId };
+}
+
+/**
+ * 宽档内联关注摘要的最大估算宽度（px）。
+ * 超过阈值时不内联（避免 truncate 截断丢失信息），完整摘要转入桌面「更多操作」菜单。
+ */
+export const ATTENTION_INLINE_MAX_WIDTH = 108;
+
+const WIDE_CHAR_PATTERN = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/u;
+
+/** 保守估算 12px 字号下的单行文本宽度（宽字符按 1em、窄字符按 0.7em、空白按 0.35em） */
+export function estimateAttentionMessageWidth(text: string): number {
+  let width = 0;
+  for (const char of Array.from(text)) {
+    if (/\s/.test(char)) width += 4.2;
+    else if (WIDE_CHAR_PATTERN.test(char)) width += 12;
+    else width += 8.4;
+  }
+  return width;
+}
+
+/** 宽档关注摘要是否可完整内联（不截断）；过长时返回 false 由菜单完整承载 */
+export function canInlineAttentionMessage(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return estimateAttentionMessageWidth(text) <= ATTENTION_INLINE_MAX_WIDTH;
 }
 
 export function resolveSessionHeaderActions(

@@ -30,8 +30,9 @@ import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
 import type { PresetId } from '../../lib/workbench-layout';
-import { resolveLayoutMetrics, type LayoutTier, type WideMetaMode } from '../../lib/container-layout';
+import { resolveLayoutMetrics, type LayoutTier, type WideMetaMode, type WideStatusMode } from '../../lib/container-layout';
 import {
+  canInlineAttentionMessage,
   resolveSessionHeaderActions,
   type HeaderActionId,
 } from '../../lib/session-header-actions';
@@ -117,6 +118,8 @@ interface SessionHeaderProps {
   denseWide?: boolean;
   /** wide 档次要元信息内联级别（省略默认 full；空间不足时由上层按容器实测传入将低优先级元信息收纳进更多菜单） */
   wideMeta?: WideMetaMode;
+  /** wide 档次要状态徽标（已归档/终端接管中）展示方式（省略默认 inline；紧/中宽档收起进更多菜单） */
+  wideStatus?: WideStatusMode;
   /** 会话所属控制器是否支持交互式 PTY 终端（false 置灰） */
   ptyAvailable?: boolean;
   /** 打开交互式终端（缺省不渲染入口） */
@@ -201,7 +204,7 @@ export default function SessionHeader({
   controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport,
   onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods,
   authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, presetId,
-  onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, layout, denseWide = false, wideMeta = 'full',
+  onApplyPreset, live, onLiveChange, wideEnoughForHorizontal, layout, denseWide = false, wideMeta = 'full', wideStatus = 'inline',
   onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing,
   handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges,
   reviewRecords, onOpenReviewRecords, activeGatewayCount = 0, onOpenAppPreview, ptyAvailable,
@@ -229,6 +232,7 @@ export default function SessionHeader({
   const canHorizontal = effectiveLayout === 'wide' && wideEnoughForHorizontal !== false;
   const showWideAttention = effectiveLayout !== 'wide' || wideMeta !== 'minimal';
   const showWideSources = effectiveLayout !== 'wide' || wideMeta === 'full';
+  const wideStatusInline = effectiveLayout !== 'wide' || wideStatus === 'inline';
 
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
@@ -330,13 +334,26 @@ export default function SessionHeader({
     showLiveToggle: splitMode !== 'chat' && Boolean(onLiveChange),
   });
   const headerActions = actions.header;
-  const wideMenuAttention = effectiveLayout === 'wide' && !showWideAttention
-    && headerActions.attentionMessage && Boolean(cliAttentionMessage);
+  const wideAttentionInline = effectiveLayout === 'wide'
+    && showWideAttention
+    && headerActions.attentionMessage
+    && canInlineAttentionMessage(cliAttentionMessage);
+  const wideMenuAttention = effectiveLayout === 'wide'
+    && headerActions.attentionMessage
+    && Boolean(cliAttentionMessage)
+    && !wideAttentionInline;
+  const wideMenuArchived = effectiveLayout === 'wide'
+    && Boolean(headerActions.archivedBadge && session?.archived)
+    && !wideStatusInline;
+  const wideMenuTakeoverActive = effectiveLayout === 'wide'
+    && terminalTakeoverActive
+    && !wideStatusInline;
   const wideMenuForkedFrom = effectiveLayout === 'wide' && !showWideSources
     && headerActions.forkedFrom && Boolean(forkedFromSessionId);
   const wideMenuHandedOffFrom = effectiveLayout === 'wide' && !showWideSources
     && headerActions.handedOffFrom && Boolean(handedOffFromSessionId);
-  const wideMenuHasMeta = wideMenuAttention || wideMenuForkedFrom || wideMenuHandedOffFrom;
+  const wideMenuHasMeta = wideMenuAttention || wideMenuArchived || wideMenuTakeoverActive
+    || wideMenuForkedFrom || wideMenuHandedOffFrom;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -444,16 +461,23 @@ export default function SessionHeader({
             已归档
           </DropdownMenuItem>
         );
+      case 'takeover-active':
+        return (
+          <DropdownMenuItem data-testid="overflow-takeover-active" disabled className="cursor-default">
+            <SquareTerminal className="size-4" />
+            终端接管中
+          </DropdownMenuItem>
+        );
       case 'cli-attention':
         return (
           <DropdownMenuItem
             data-testid="overflow-cli-attention"
             disabled
             title={cliAttentionMessage ?? undefined}
-            className="cursor-default"
+            className="cursor-default items-start whitespace-normal"
           >
-            <Info className="size-4" />
-            <span className="min-w-0 truncate">{cliAttentionMessage}</span>
+            <Info className="size-4 shrink-0" />
+            <span className="min-w-0 wrap-anywhere">{cliAttentionMessage}</span>
           </DropdownMenuItem>
         );
       case 'model-badge':
@@ -775,16 +799,17 @@ export default function SessionHeader({
           />
           <span>{statusLabel}</span>
         </span>
-        {headerActions.attentionMessage && cliAttentionMessage && showWideAttention && (
+        {headerActions.attentionMessage && cliAttentionMessage
+          && (effectiveLayout === 'wide' ? wideAttentionInline : true) && (
           <span
             data-testid="session-cli-attention-message"
             title={cliAttentionMessage}
-            className="min-w-0 max-w-36 shrink-0 truncate text-xs text-warning-text"
+            className="min-w-0 max-w-36 shrink-0 whitespace-nowrap text-xs text-warning-text"
           >
             {cliAttentionMessage}
           </span>
         )}
-        {terminalTakeoverActive && (
+        {terminalTakeoverActive && wideStatusInline && (
           effectiveLayout === 'wide' ? (
             <span
               data-testid="session-takeover-active-badge"
@@ -805,8 +830,8 @@ export default function SessionHeader({
             </span>
           )
         )}
-        {headerActions.archivedBadge && session?.archived && (
-          <span data-testid="session-archived-badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+        {headerActions.archivedBadge && session?.archived && wideStatusInline && (
+          <span data-testid="session-archived-badge" className="h-6 shrink-0 whitespace-nowrap rounded-full bg-muted px-2 text-xs font-medium leading-6 text-muted-foreground">
             已归档
           </span>
         )}
@@ -1314,6 +1339,8 @@ export default function SessionHeader({
               {wideMenuHasMeta && (
                 <>
                   {wideMenuAttention && renderOverflowEntry('cli-attention')}
+                  {wideMenuArchived && renderOverflowEntry('archived')}
+                  {wideMenuTakeoverActive && renderOverflowEntry('takeover-active')}
                   {wideMenuForkedFrom && renderOverflowEntry('forked-from')}
                   {wideMenuHandedOffFrom && renderOverflowEntry('handed-off-from')}
                   <DropdownMenuSeparator />

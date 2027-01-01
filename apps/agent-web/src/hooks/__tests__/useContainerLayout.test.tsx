@@ -38,6 +38,7 @@ function Harness({ renderCount }: { renderCount: { current: number } }) {
       data-horizontal={String(layout.allowHorizontal)}
       data-density={layout.density}
       data-wide-meta={layout.wideMeta}
+      data-wide-status={layout.wideStatus}
       data-measured={String(layout.measured)}
       data-width={String(layout.width)}
     />
@@ -318,14 +319,52 @@ describe('useContainerLayout（T-SHC-HK）', () => {
       observer.emit(1600);
     });
     flushRaf();
-    expect(renderCount.current).toBe(afterMount + 1);
+    expect(renderCount.current).toBe(afterMount + 2);
     expect(host.dataset.wideMeta).toBe('attention');
 
     act(() => {
       observer.emit(1680);
     });
     flushRaf();
-    expect(renderCount.current).toBe(afterMount + 2);
+    expect(renderCount.current).toBe(afterMount + 3);
     expect(host.dataset.wideMeta).toBe('full');
+  });
+
+  it('T-SHC-HK10 wide 次要状态徽标展示方式跨 1440 阈值更新，同级别逐像素变化不重渲染', () => {
+    rectWidth = 1240;
+    const renderCount = { current: 0 };
+    render(<Harness renderCount={renderCount} />);
+    const observer = MockResizeObserver.instances[0];
+    const host = screen.getByTestId('host');
+    const afterMount = renderCount.current;
+    expect(host.dataset.wideStatus).toBe('menu');
+
+    act(() => {
+      observer.emit(1264);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount);
+    expect(host.dataset.wideStatus).toBe('menu');
+
+    act(() => {
+      observer.emit(1439);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount);
+    expect(host.dataset.wideStatus).toBe('menu');
+
+    act(() => {
+      observer.emit(1440);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount + 1);
+    expect(host.dataset.wideStatus).toBe('inline');
+
+    act(() => {
+      observer.emit(1600);
+    });
+    flushRaf();
+    expect(renderCount.current).toBe(afterMount + 1);
+    expect(host.dataset.wideStatus).toBe('inline');
   });
 });

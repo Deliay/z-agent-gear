@@ -12,6 +12,7 @@ interface HostProps {
     denseWide: boolean;
     allowHorizontal: boolean;
     wideMeta: 'minimal' | 'attention' | 'full';
+    wideStatus: 'menu' | 'inline';
   }) => ReactNode;
 }
 
@@ -33,6 +34,7 @@ function ContainerWidthHost({ width, children }: HostProps) {
         denseWide: layout.density === 'dense' && layout.measured,
         allowHorizontal: layout.allowHorizontal,
         wideMeta: layout.wideMeta,
+        wideStatus: layout.wideStatus,
       })}
     </div>
   );
@@ -120,13 +122,14 @@ async function waitHost(width: number, tier: string) {
 function renderAt(width: number, props: Record<string, unknown> = {}) {
   return renderWithProviders(
     <ContainerWidthHost width={width}>
-      {({ tier, denseWide, allowHorizontal, wideMeta }) => (
+      {({ tier, denseWide, allowHorizontal, wideMeta, wideStatus }) => (
         <SessionHeader
           {...(fullProps(props) as React.ComponentProps<typeof SessionHeader>)}
           layout={tier}
           denseWide={denseWide}
           wideEnoughForHorizontal={allowHorizontal}
           wideMeta={wideMeta}
+          wideStatus={wideStatus}
         />
       )}
     </ContainerWidthHost>,
@@ -134,12 +137,54 @@ function renderAt(width: number, props: Record<string, unknown> = {}) {
   );
 }
 
+function expectLeftClusterWithinToolbar() {
+  const main = document.querySelector('[data-testid="session-header-main"]') as HTMLElement;
+  const toolbar = document.querySelector('[data-testid="session-header-toolbar"]') as HTMLElement;
+  const toolbarRect = toolbar.getBoundingClientRect();
+  const mainRect = main.getBoundingClientRect();
+  expect(mainRect.right).toBeLessThanOrEqual(toolbarRect.left + 1);
+  const candidates = [
+    ...Array.from(main.children),
+    ...Array.from(main.querySelectorAll('[data-testid]')),
+  ] as HTMLElement[];
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    expect(
+      rect.right,
+      `${el.dataset.testid ?? el.tagName} right=${rect.right} 不应越过工具栏左边界 ${toolbarRect.left}`,
+    ).toBeLessThanOrEqual(toolbarRect.left + 1);
+  }
+}
+
+function expectCenterHitTarget(el: HTMLElement) {
+  const rect = el.getBoundingClientRect();
+  const hit = document.elementFromPoint(
+    rect.left + rect.width / 2,
+    rect.top + rect.height / 2,
+  );
+  expect(
+    Boolean(hit && (hit === el || el.contains(hit))),
+    `${el.dataset.testid ?? el.tagName} 中心应命中自身，实际命中 ${hit?.getAttribute('data-testid') ?? hit?.tagName}`,
+  ).toBe(true);
+}
+
 describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () => {
   it('1104/1264/1440 wide：完整文本标签工具栏、标题可读、关键胶囊/认证不裁切可点击，低优先级元信息按规则收纳', async () => {
     await setViewport({ width: 1900, height: 900 });
     for (const width of [1440, 1264, 1104]) {
       const onOpenHandedOffFrom = vi.fn();
-      const screen = await renderAt(width, { onOpenHandedOffFrom });
+      const onBeginTakeover = vi.fn();
+      const onOpenTerminal = vi.fn();
+      const onOpenGitChanges = vi.fn();
+      const onOpenReviewRecords = vi.fn();
+      const screen = await renderAt(width, {
+        onOpenHandedOffFrom,
+        onBeginTakeover,
+        onOpenTerminal,
+        onOpenGitChanges,
+        onOpenReviewRecords,
+      });
       await waitHost(width, 'wide');
       const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
       expect(header.dataset.layout).toBe('wide');
@@ -155,6 +200,27 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       expect(mainRect.left).toBeGreaterThanOrEqual(headerRect.left - 1);
       expect(mainRect.right).toBeLessThanOrEqual(toolbarRect.left + 1);
       expect(toolbarRect.right).toBeLessThanOrEqual(headerRect.right + 1);
+      expectLeftClusterWithinToolbar();
+
+      // 关键工具栏按钮中心命中自身且可触发回调（防止左簇不可见溢出遮挡）
+      for (const testId of [
+        'session-terminal-takeover',
+        'session-terminal',
+        'session-git-changes',
+        'session-review-records',
+      ]) {
+        const button = document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+        expect(button, `${testId} 应渲染`).not.toBeNull();
+        expectCenterHitTarget(button as HTMLElement);
+      }
+      await screen.getByTestId('session-terminal-takeover').click();
+      expect(onBeginTakeover).toHaveBeenCalledTimes(1);
+      await screen.getByTestId('session-terminal').click();
+      expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+      await screen.getByTestId('session-git-changes').click();
+      expect(onOpenGitChanges).toHaveBeenCalledTimes(1);
+      await screen.getByTestId('session-review-records').click();
+      expect(onOpenReviewRecords).toHaveBeenCalledTimes(1);
 
       const title = document.querySelector('[data-testid="session-title"]') as HTMLElement;
       expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
@@ -249,7 +315,114 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
       }
       await screen.getByTestId('overflow-handed-off-from').click();
       expect(onOpenHandedOffFrom).toHaveBeenCalledWith('src-handoff');
+      expectLeftClusterWithinToolbar();
 
+      expectNoHorizontalOverflow(header);
+      expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+      await screen.unmount();
+    }
+  });
+
+  it('1104/1264/1440/1680 wide：已归档与已归档+终端接管中不溢出左簇、不遮挡工具栏，接管按钮可命中触发', async () => {
+    await setViewport({ width: 1900, height: 900 });
+    const archivedSession = {
+      ...baseSession,
+      title: '超长无空格会话标题' + 'a'.repeat(160),
+      archived: true,
+    };
+    for (const width of [1680, 1440, 1264, 1104]) {
+      const onBeginTakeover = vi.fn();
+      const screen = await renderAt(width, { session: archivedSession, onBeginTakeover });
+      await waitHost(width, 'wide');
+      const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+      expectLeftClusterWithinToolbar();
+
+      if (width >= 1440) {
+        const badge = screen.getByTestId('session-archived-badge');
+        await expect.element(badge).toBeVisible();
+        expect(badge.element().textContent).toBe('已归档');
+        expect((badge.element() as HTMLElement).getBoundingClientRect().height).toBeLessThanOrEqual(28);
+      } else {
+        expect(document.querySelector('[data-testid="session-archived-badge"]')).toBeNull();
+      }
+
+      const takeover = screen.getByTestId('session-terminal-takeover');
+      await expect.element(takeover).toBeVisible();
+      expectCenterHitTarget(takeover.element() as HTMLElement);
+      await takeover.click();
+      expect(onBeginTakeover).toHaveBeenCalledTimes(1);
+
+      await screen.getByTestId('session-header-desktop-more').click();
+      await expect.element(screen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+      if (width < 1440) {
+        const archivedMenu = screen.getByTestId('overflow-archived');
+        await expect.element(archivedMenu).toBeVisible();
+        expect(archivedMenu.element().textContent).toContain('已归档');
+      } else {
+        expect(document.querySelector('[data-testid="overflow-archived"]')).toBeNull();
+      }
+      expectNoHorizontalOverflow(header);
+      expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+      await screen.unmount();
+
+      const activeScreen = await renderAt(width, {
+        session: archivedSession,
+        terminalTakeoverActive: true,
+        tuiAttachAvailable: false,
+      });
+      await waitHost(width, 'wide');
+      const activeHeader = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+      expect(document.querySelector('[data-testid="session-terminal-takeover"]')).toBeNull();
+      expect(document.querySelector('[data-testid="session-terminal"]')).toBeNull();
+      expectLeftClusterWithinToolbar();
+
+      if (width >= 1440) {
+        await expect.element(activeScreen.getByTestId('session-archived-badge')).toBeVisible();
+        const activeBadge = activeScreen.getByTestId('session-takeover-active-badge');
+        await expect.element(activeBadge).toBeVisible();
+        expect(activeBadge.element().textContent).toContain('终端接管中');
+      } else {
+        expect(document.querySelector('[data-testid="session-archived-badge"]')).toBeNull();
+        expect(document.querySelector('[data-testid="session-takeover-active-badge"]')).toBeNull();
+      }
+
+      await activeScreen.getByTestId('session-header-desktop-more').click();
+      await expect.element(activeScreen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+      if (width < 1440) {
+        await expect.element(activeScreen.getByTestId('overflow-archived')).toBeVisible();
+        const takeoverMenu = activeScreen.getByTestId('overflow-takeover-active');
+        await expect.element(takeoverMenu).toBeVisible();
+        expect(takeoverMenu.element().textContent).toContain('终端接管中');
+      } else {
+        expect(document.querySelector('[data-testid="overflow-archived"]')).toBeNull();
+        expect(document.querySelector('[data-testid="overflow-takeover-active"]')).toBeNull();
+      }
+      expectLeftClusterWithinToolbar();
+      expectNoHorizontalOverflow(activeHeader);
+      expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
+      await activeScreen.unmount();
+    }
+  });
+
+  it('宽档超长关注摘要不截断内联：1104/1264/1440 attention 与 1680 full 均完整收纳进更多菜单', async () => {
+    await setViewport({ width: 1900, height: 900 });
+    const longMessage = 'CLI 正在等待确认：请选择部署目标环境并输入发布审批令牌，此提示文本较长用于验证完整收纳';
+    for (const width of [1680, 1440, 1264, 1104]) {
+      const screen = await renderAt(width, { cliAttentionMessage: longMessage });
+      await waitHost(width, 'wide');
+      const header = document.querySelector('[data-testid="session-header"]') as HTMLElement;
+      expect(header.dataset.layout).toBe('wide');
+      expect(document.querySelector('[data-testid="session-cli-attention-message"]')).toBeNull();
+      expectLeftClusterWithinToolbar();
+
+      await screen.getByTestId('session-header-desktop-more').click();
+      await expect.element(screen.getByTestId('session-header-desktop-more-menu')).toBeVisible();
+      const menuItem = screen.getByTestId('overflow-cli-attention');
+      await expect.element(menuItem).toBeVisible();
+      expect(menuItem.element().textContent).toContain(longMessage);
+      expect(menuItem.element().getAttribute('title')).toBe(longMessage);
+      const menuItemEl = menuItem.element() as HTMLElement;
+      expect(menuItemEl.scrollWidth).toBeLessThanOrEqual(menuItemEl.clientWidth + 1);
       expectNoHorizontalOverflow(header);
       expectNoHorizontalOverflow(document.querySelector('[data-testid="container-host"]') as HTMLElement);
       await screen.unmount();
@@ -266,6 +439,7 @@ describe('SessionHeader 容器档位与宽度溢出（browser，T-SHC-B）', () 
     const toolbar = document.querySelector('[data-testid="session-header-toolbar"]') as HTMLElement;
     const mainRect = main.getBoundingClientRect();
     expect(mainRect.right).toBeLessThanOrEqual(toolbar.getBoundingClientRect().left + 1);
+    expectLeftClusterWithinToolbar();
 
     const title = document.querySelector('[data-testid="session-title"]') as HTMLElement;
     expect(title.clientWidth).toBeGreaterThanOrEqual(100);

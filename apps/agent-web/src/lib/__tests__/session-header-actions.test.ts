@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ATTENTION_INLINE_MAX_WIDTH,
+  canInlineAttentionMessage,
+  estimateAttentionMessageWidth,
   resolveSessionHeaderActions,
   type SessionHeaderActionInput,
 } from '../session-header-actions';
@@ -240,6 +243,17 @@ describe('session-header-actions 动作/分组模型（T-SHC-AM）', () => {
     expect(narrow.menu.find((g) => g.id === 'meta')?.entries.map((e) => e.id)).toEqual(
       expect.arrayContaining(['archived', 'cli-attention', 'model-badge']),
     );
+  });
+
+  it('T-SHC-AM12 关注摘要内联宽度阈值：短文本可完整内联，长文本降级进菜单', () => {
+    expect(ATTENTION_INLINE_MAX_WIDTH).toBe(108);
+    expect(canInlineAttentionMessage('')).toBe(false);
+    expect(canInlineAttentionMessage(null)).toBe(false);
+    expect(canInlineAttentionMessage('CLI 等待输入确认')).toBe(true);
+    expect(canInlineAttentionMessage('需要确认部署')).toBe(true);
+    const longMessage = 'CLI 正在等待确认：请选择部署目标环境并输入发布审批令牌，此提示文本较长用于验证完整收纳';
+    expect(estimateAttentionMessageWidth(longMessage)).toBeGreaterThan(ATTENTION_INLINE_MAX_WIDTH);
+    expect(canInlineAttentionMessage(longMessage)).toBe(false);
   });
 
   it('T-SHC-AM11 窄档仅桌面（!isMobile）保留分屏三态/实况，不含左右分栏与预设', () => {

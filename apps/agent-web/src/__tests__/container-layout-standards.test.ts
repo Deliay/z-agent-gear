@@ -25,6 +25,8 @@ describe('container-layout-standards（Issue #945 L1 静态守卫）', () => {
     expect(text).not.toContain('md:min-w-[10rem]');
     expect(text).toMatch(/min-w-16 flex-auto truncate/);
     expect(text).toContain('wideMeta');
+    expect(text).toContain('wideStatus');
+    expect(text).toContain('canInlineAttentionMessage');
     expect(text).not.toContain('md:hidden');
     expect(text).not.toMatch(/className="hidden shrink-0 items-center[^"]*md:flex/);
     expect(text).toContain('resolveSessionHeaderActions');
