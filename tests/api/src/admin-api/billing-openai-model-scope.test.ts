@@ -903,12 +903,54 @@ describe('admin-api 模型网关作用域与同名解析（API-GW1~6）', () => 
           omitProviderEnabled: true,
         });
 
+        // 安全回归：当前工作区 user 模型绑定其他工作区/其他租户 provider 时不得列出/调用
+        const otherTenant = await seedTenantWorkspaces(base, `gw5-other-${stamp}`);
+        const crossWsProviderId = await seedProvider(base, {
+          scope: 'user',
+          tenantId: t.tenantId,
+          workspaceId: t.w2,
+          name: `gw5-cross-ws-provider-${stamp}`,
+        });
+        const crossWsModel = await seedUserModel(base, {
+          name: `gw5-cross-ws-${stamp}`,
+          tenantId: t.tenantId,
+          workspaceId: t.w1,
+          providerId: crossWsProviderId,
+        });
+        const crossTenantProviderId = await seedProvider(base, {
+          scope: 'user',
+          tenantId: otherTenant.tenantId,
+          workspaceId: otherTenant.w1,
+          name: `gw5-cross-tenant-provider-${stamp}`,
+        });
+        const crossTenantModel = await seedUserModel(base, {
+          name: `gw5-cross-tenant-${stamp}`,
+          tenantId: t.tenantId,
+          workspaceId: t.w1,
+          providerId: crossTenantProviderId,
+        });
+
         const ids = ((await listModels(key)).body.data ?? []).map((m) => m.id);
         for (const callable of [billable, free, providerDefault, userDefault]) {
           expect(ids).toContain(callable.name);
         }
-        for (const unavailable of [missing, incomplete, providerOff]) {
+        for (const unavailable of [
+          missing,
+          incomplete,
+          providerOff,
+          crossWsModel,
+          crossTenantModel,
+        ]) {
           expect(ids).not.toContain(unavailable.name);
+        }
+
+        for (const cross of [crossWsModel, crossTenantModel]) {
+          upstreamRequests.length = 0;
+          const res = await chatCompletion(key, cross.name);
+          expect(res.status, cross.name).toBe(404);
+          expect(openAiError(res.body)?.code).toBe('model_not_found');
+          expect(upstreamRequests, cross.name).toHaveLength(0);
+          expect(await latestBillingCall(cross.modelId), cross.name).toBeFalsy();
         }
 
         for (const callable of [billable, free, providerDefault, userDefault]) {

@@ -95,6 +95,37 @@ async function activeBillingKeys(sessionId: string): Promise<number> {
     .countDocuments({ sessionId: oid(sessionId), status: 'active' });
 }
 
+/**
+ * 共享测试库中是否已存在“平台 global 可调用模型”。
+ * BOTM7 的空候选断言要求环境中不存在这类模型；若存在则显式 skip 并说明原因。
+ */
+async function hasPlatformGlobalCallableModels(): Promise<boolean> {
+  const db = await getDb();
+  const models = await db
+    .collection('models')
+    .find({ scope: 'global', isEnabled: true })
+    .toArray();
+  if (models.length === 0) return false;
+  const providerIds = models.map((m) => m.providerId).filter(Boolean);
+  const providers = await db
+    .collection('providers')
+    .find({ _id: { $in: providerIds } })
+    .toArray();
+  const providerById = new Map(providers.map((p) => [String(p._id), p]));
+  return models.some((m) => {
+    const provider = providerById.get(String(m.providerId));
+    if (!provider || provider.isEnabled === false) return false;
+    const pricing = m.pricing as Record<string, unknown> | null | undefined;
+    if (!pricing || typeof pricing !== 'object') return false;
+    if (pricing.isBillable === false) return true;
+    return (
+      Number(pricing.inputPerMillion ?? 0) > 0 ||
+      Number(pricing.cachedInputPerMillion ?? 0) > 0 ||
+      Number(pricing.outputPerMillion ?? 0) > 0
+    );
+  });
+}
+
 async function createBotAndSession(
   token: string,
   options: { slug: string; defaultModelId: string | null; headers?: Record<string, string> },
@@ -420,13 +451,60 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
       expect(nullBot.defaultModelId).toBeNull();
       expect(await countBots()).toBe(beforeBots + 2);
 
-      const invalidUpdate = await gqlRaw(
+      const updateCountBots = await countBots();
+      const updateCountMem = await countMem();
+      const expectUpdateError = async (
+        modelId: string,
+        expectedMessage: string,
+        expectedCode?: string,
+      ) => {
+        const beforeDoc = await db.collection('bots').findOne({ _id: oid(okBot.id) });
+        expect(String(beforeDoc?.defaultModelId)).toBe(String(ok.modelId));
+        const res = await gqlRaw(
+          UPDATE_BOT,
+          { id: okBot.id, input: { defaultModelId: modelId } },
+          user.token,
+        );
+        expect(res.errors?.[0]?.message).toBe(expectedMessage);
+        if (expectedCode) expect(res.errors?.[0]?.extensions?.code).toBe(expectedCode);
+        else expect(res.errors?.[0]?.extensions?.code).toBeUndefined();
+        const afterDoc = await db.collection('bots').findOne({ _id: oid(okBot.id) });
+        expect(String(afterDoc?.defaultModelId)).toBe(String(ok.modelId));
+        expect(afterDoc?.name).toBe(beforeDoc?.name);
+        expect(afterDoc?.updatedAt).toEqual(beforeDoc?.updatedAt);
+        expect(await countBots()).toBe(updateCountBots);
+        expect(await countMem()).toBe(updateCountMem);
+      };
+
+      for (const id of [
+        'not-an-objectid',
+        new mongoose.Types.ObjectId().toString(),
+        otherWsModel.modelId,
+      ]) {
+        await expectUpdateError(id, 'model not found');
+      }
+      for (const id of [
+        disabled.modelId,
+        badProvider.modelId,
+        unpricedGlobal.modelId,
+        incompleteGlobal.modelId,
+        shadowUser.modelId,
+      ]) {
+        await expectUpdateError(id, 'MODEL_UNAVAILABLE', 'MODEL_UNAVAILABLE');
+      }
+
+      const beforeUnauthDoc = await db.collection('bots').findOne({ _id: oid(okBot.id) });
+      const unauthUpdate = await gqlRaw(
         UPDATE_BOT,
-        { id: okBot.id, input: { defaultModelId: disabled.modelId } },
-        user.token,
+        { id: okBot.id, input: { defaultModelId: ok.modelId } },
+        undefined,
       );
-      expect(invalidUpdate.errors?.[0]?.message).toBe('MODEL_UNAVAILABLE');
-      expect(invalidUpdate.errors?.[0]?.extensions?.code).toBe('MODEL_UNAVAILABLE');
+      expect(unauthUpdate.errors?.[0]?.message).toBe('Not authenticated');
+      const afterUnauthDoc = await db.collection('bots').findOne({ _id: oid(okBot.id) });
+      expect(String(afterUnauthDoc?.defaultModelId)).toBe(String(beforeUnauthDoc?.defaultModelId));
+      expect(afterUnauthDoc?.updatedAt).toEqual(beforeUnauthDoc?.updatedAt);
+      expect(await countBots()).toBe(updateCountBots);
+
       const unchanged = await gql<{ bot: { defaultModelId: string | null } }>(
         GET_BOT,
         { id: okBot.id },
@@ -467,6 +545,35 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
         globalHdr,
       );
       expect(roUpdate.errors?.[0]?.message).toBe('global workspace is read-only');
+
+      // 同租户跨工作区模型 id：对全局工作区 Bot 仍不可见 → updateBot 返回 model not found 且零写入
+      const teamW2 = await createExtraTeamWorkspace(
+        teamAdmin.token,
+        fixture.globalWorkspaceId,
+        makeSlug('bot4-w2'),
+      );
+      const crossWorkspaceModel = await seedCallableModel({
+        tenantId: fixture.tenantId,
+        workspaceId: teamW2,
+        name: makeSlug('cross-ws-model'),
+      });
+      records.push(crossWorkspaceModel);
+      const adminBotBefore = await getDb().then((d) =>
+        d.collection('bots').findOne({ _id: oid(adminBot.id) }),
+      );
+      const crossWorkspaceUpdate = await gqlRaw(
+        UPDATE_BOT,
+        { id: adminBot.id, input: { defaultModelId: crossWorkspaceModel.modelId } },
+        teamAdmin.token,
+        globalHdr,
+      );
+      expect(crossWorkspaceUpdate.errors?.[0]?.message).toBe('model not found');
+      expect(crossWorkspaceUpdate.errors?.[0]?.extensions?.code).toBeUndefined();
+      const adminBotAfterCross = await getDb().then((d) =>
+        d.collection('bots').findOne({ _id: oid(adminBot.id) }),
+      );
+      expect(String(adminBotAfterCross?.defaultModelId)).toBe(String(adminBotBefore?.defaultModelId));
+      expect(adminBotAfterCross?.updatedAt).toEqual(adminBotBefore?.updatedAt);
       const unauth = await gqlRaw(
         CREATE_BOT,
         { input: { scope: 'WORKSPACE', slug: makeSlug('unauth'), name: 'Unauth' } },
@@ -488,62 +595,131 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
       const records: Array<CallableModelRecord | null> = [];
       const botIds: string[] = [];
       try {
-        const oldModel = await seedCallableModel({ ...base, name: `old-${Date.now().toString(36)}` });
-        const newModel = await seedCallableModel({ ...base, name: `new-${Date.now().toString(36)}` });
-        records.push(oldModel, newModel);
-        const bot = await createBotFixture(user.token, {
-          slug: makeSlug('legacy-bot'),
-          defaultModelId: oldModel.modelId,
+        const newModel = await seedGlobalModel({
+          ...base,
+          name: `new-${Date.now().toString(36)}`,
+          pricing: 'complete',
+          sortOrder: 0,
         });
-        botIds.push(bot.id);
+        records.push(newModel);
 
-        await setModelCallableState({ modelId: oldModel.modelId, isEnabled: false, scope: 'user' });
-        const read = await gql<{ bot: { defaultModelId: string | null } }>(
-          GET_BOT,
-          { id: bot.id },
-          user.token,
-        );
-        expect(read.bot.defaultModelId).toBe(oldModel.modelId);
+        const assertBlockedWithoutClearing = async (
+          botId: string,
+          oldModel: CallableModelRecord,
+          label: string,
+        ) => {
+          const read = await gql<{ bot: { defaultModelId: string | null } }>(
+            GET_BOT,
+            { id: botId },
+            user.token,
+          );
+          expect(read.bot.defaultModelId, label).toBe(oldModel.modelId);
 
-        const explicitOld = await gqlRaw(
-          UPDATE_BOT,
-          { id: bot.id, input: { defaultModelId: oldModel.modelId } },
-          user.token,
-        );
-        expect(explicitOld.errors?.[0]?.message).toBe('MODEL_UNAVAILABLE');
-        expect(explicitOld.errors?.[0]?.extensions?.code).toBe('MODEL_UNAVAILABLE');
+          const before = await getDb().then((d) =>
+            d.collection('bots').findOne({ _id: oid(botId) }),
+          );
+          const explicitOld = await gqlRaw(
+            UPDATE_BOT,
+            { id: botId, input: { defaultModelId: oldModel.modelId } },
+            user.token,
+          );
+          expect(explicitOld.errors?.[0]?.message, label).toBe('MODEL_UNAVAILABLE');
+          expect(explicitOld.errors?.[0]?.extensions?.code, label).toBe('MODEL_UNAVAILABLE');
+          const afterFail = await getDb().then((d) =>
+            d.collection('bots').findOne({ _id: oid(botId) }),
+          );
+          expect(String(afterFail?.defaultModelId), label).toBe(String(before?.defaultModelId));
+          expect(afterFail?.name, label).toBe(before?.name);
+          expect(afterFail?.updatedAt, label).toEqual(before?.updatedAt);
 
-        const renameOnly = await gql<{ updateBot: { name: string; defaultModelId: string | null } }>(
-          UPDATE_BOT,
-          { id: bot.id, input: { name: 'Renamed Bot' } },
-          user.token,
-        );
-        expect(renameOnly.updateBot.defaultModelId).toBe(oldModel.modelId);
+          const renameOnly = await gql<{
+            updateBot: { name: string; defaultModelId: string | null };
+          }>(
+            UPDATE_BOT,
+            { id: botId, input: { name: `Renamed ${label}` } },
+            user.token,
+          );
+          expect(renameOnly.updateBot.name).toBe(`Renamed ${label}`);
+          expect(renameOnly.updateBot.defaultModelId, label).toBe(oldModel.modelId);
 
-        const candidates = await getCandidates(user.token);
-        expect(candidates.map((m) => m.id)).not.toContain(oldModel.modelId);
+          const candidates = await getCandidates(user.token);
+          expect(candidates.map((m) => m.id), label).not.toContain(oldModel.modelId);
+        };
 
-        const switched = await gql<{ updateBot: { defaultModelId: string | null } }>(
-          UPDATE_BOT,
-          { id: bot.id, input: { defaultModelId: newModel.modelId } },
-          user.token,
-        );
-        expect(switched.updateBot.defaultModelId).toBe(newModel.modelId);
+        const assertClearAndAutoSelect = async (botId: string, label: string) => {
+          const cleared = await gql<{ updateBot: { defaultModelId: string | null } }>(
+            UPDATE_BOT,
+            { id: botId, input: { defaultModelId: null } },
+            user.token,
+          );
+          expect(cleared.updateBot.defaultModelId, label).toBeNull();
 
-        const cleared = await gql<{ updateBot: { defaultModelId: string | null } }>(
-          UPDATE_BOT,
-          { id: bot.id, input: { defaultModelId: null } },
-          user.token,
-        );
-        expect(cleared.updateBot.defaultModelId).toBeNull();
+          modelMock?.reset();
+          modelMock?.setCallableModels([newModel.name]);
+          modelMock?.setReply(`legacy normalized ok ${label}`);
+          const sessionId = await openBotSession(user.token, botId);
+          const reply = await sendAndWaitForReply(user.token, sessionId, 'hi', 20_000);
+          expect(reply, label).toContain(`legacy normalized ok ${label}`);
+          expect(modelMock?.requests[0]?.model, label).toBe(newModel.name);
+        };
 
-        // 归一提交后自动选型可正常发起托管对话
-        modelMock?.reset();
-        modelMock?.setCallableModels([newModel.name]);
-        modelMock?.setReply('legacy normalized ok');
-        const sessionId = await openBotSession(user.token, bot.id);
-        await sendAndWaitForReply(user.token, sessionId, 'hi');
-        expect(modelMock?.requests[0]?.model).toBe(newModel.name);
+        // 场景 ①：user 模型被禁用
+        {
+          const oldDisabled = await seedCallableModel({
+            ...base,
+            name: `old-disabled-${Date.now().toString(36)}`,
+          });
+          records.push(oldDisabled);
+          const bot = await createBotFixture(user.token, {
+            slug: makeSlug('legacy-disabled'),
+            defaultModelId: oldDisabled.modelId,
+          });
+          botIds.push(bot.id);
+          await setModelCallableState({
+            modelId: oldDisabled.modelId,
+            isEnabled: false,
+            scope: 'user',
+          });
+          await assertBlockedWithoutClearing(bot.id, oldDisabled, 'disabled');
+          await assertClearAndAutoSelect(bot.id, 'disabled');
+        }
+
+        // 场景 ②：global 模型取消定价（pricing:null 与计费不完整）
+        {
+          const oldGlobal = await seedGlobalModel({
+            ...base,
+            name: `old-global-${Date.now().toString(36)}`,
+            pricing: 'complete',
+          });
+          records.push(oldGlobal);
+          const bot = await createBotFixture(user.token, {
+            slug: makeSlug('legacy-unpriced'),
+            defaultModelId: oldGlobal.modelId,
+          });
+          botIds.push(bot.id);
+          await setModelPricing(oldGlobal.modelId, null, 'global');
+          await assertBlockedWithoutClearing(bot.id, oldGlobal, 'pricing-null');
+          await setModelPricing(oldGlobal.modelId, 'incomplete', 'global');
+          await assertBlockedWithoutClearing(bot.id, oldGlobal, 'pricing-incomplete');
+          await assertClearAndAutoSelect(bot.id, 'pricing');
+        }
+
+        // 场景 ③：user 模型供应商被禁用
+        {
+          const oldProviderOff = await seedCallableModel({
+            ...base,
+            name: `old-provider-off-${Date.now().toString(36)}`,
+          });
+          records.push(oldProviderOff);
+          const bot = await createBotFixture(user.token, {
+            slug: makeSlug('legacy-provider-off'),
+            defaultModelId: oldProviderOff.modelId,
+          });
+          botIds.push(bot.id);
+          await setProviderEnabled(oldProviderOff.providerId, false);
+          await assertBlockedWithoutClearing(bot.id, oldProviderOff, 'provider-off');
+          await assertClearAndAutoSelect(bot.id, 'provider-off');
+        }
       } finally {
         for (const id of botIds) await cleanupBotFixture(id);
         await cleanupModelFixtures(records);
@@ -629,13 +805,19 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
 
   it.skipIf(!HAS_MONGO || !LOCAL_MODEL_BASE)(
     'API-BOTM7: 无任何可调用模型 -> MODEL_UNAVAILABLE、不请求网关、收敛 idling、历史保留 (需 CLOUD_HOST_MODEL_BASE_URL 与 MONGODB_URI)',
-    async () => {
+    async (ctx) => {
       const user = await createFrontUser();
       const { tenantId, globalWorkspaceId } = await personalTenantAndGlobalWorkspace(user);
       const base = { tenantId, workspaceId: globalWorkspaceId };
       const records: Array<CallableModelRecord | null> = [];
       const botIds: string[] = [];
       try {
+        if (await hasPlatformGlobalCallableModels()) {
+          ctx.skip(
+            '共享测试库存在其他平台 global 可调用模型，跳过空候选断言（需隔离数据库或清理平台模型后重跑）',
+          );
+          return;
+        }
         const unpriced = await seedGlobalModel({ ...base, name: `g-unpriced-${Date.now().toString(36)}`, pricing: null });
         const badProv = await seedGlobalModel({ ...base, name: `g-badprov-${Date.now().toString(36)}`, providerEnabled: false });
         const disabled = await seedCallableModel({ ...base, name: `u-disabled-${Date.now().toString(36)}`, isEnabled: false });
@@ -938,12 +1120,45 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
           workspaceId: otherTenant.globalWorkspaceId,
           name,
         });
-        records.push(w1Model, w2Model, bModel);
+        // 当前工作区 user 模型绑定其他工作区/其他租户的 provider（provider 作用域安全回归）
+        const w2ProviderCarrier = await seedCallableModel({
+          tenantId: fixture.tenantId,
+          workspaceId: w2,
+          name: makeSlug('w2-provider-carrier'),
+        });
+        const crossWorkspaceProviderModel = await seedCallableModel({
+          tenantId: fixture.tenantId,
+          workspaceId: fixture.workspaceId,
+          providerId: w2ProviderCarrier.providerId,
+          name: makeSlug('cross-ws-provider-model'),
+        });
+        const otherProviderCarrier = await seedCallableModel({
+          tenantId: otherTenant.tenantId,
+          workspaceId: otherTenant.globalWorkspaceId,
+          name: makeSlug('other-provider-carrier'),
+        });
+        const crossTenantProviderModel = await seedCallableModel({
+          tenantId: fixture.tenantId,
+          workspaceId: fixture.workspaceId,
+          providerId: otherProviderCarrier.providerId,
+          name: makeSlug('cross-tenant-provider-model'),
+        });
+        records.push(
+          w1Model,
+          w2Model,
+          bModel,
+          w2ProviderCarrier,
+          crossWorkspaceProviderModel,
+          otherProviderCarrier,
+          crossTenantProviderModel,
+        );
 
         const w1Candidates = await getCandidates(teamAdmin.token, w1Hdr);
         expect(w1Candidates.some((m) => m.id === w1Model.modelId)).toBe(true);
         expect(w1Candidates.some((m) => m.id === w2Model.modelId)).toBe(false);
         expect(w1Candidates.some((m) => m.id === bModel.modelId)).toBe(false);
+        expect(w1Candidates.some((m) => m.id === crossWorkspaceProviderModel.modelId)).toBe(false);
+        expect(w1Candidates.some((m) => m.id === crossTenantProviderModel.modelId)).toBe(false);
         const w2Candidates = await getCandidates(teamAdmin.token, w2Hdr);
         expect(w2Candidates.some((m) => m.id === w2Model.modelId)).toBe(true);
         expect(w2Candidates.some((m) => m.id === w1Model.modelId)).toBe(false);
@@ -959,6 +1174,26 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
             w1Hdr,
           );
           expect(res.errors?.[0]?.message).toBe('model not found');
+        }
+        for (const crossProviderModel of [
+          crossWorkspaceProviderModel,
+          crossTenantProviderModel,
+        ]) {
+          const res = await gqlRaw(
+            CREATE_BOT,
+            {
+              input: {
+                scope: 'WORKSPACE',
+                slug: makeSlug('iso-cross-provider'),
+                name: 'Iso Cross Provider',
+                defaultModelId: crossProviderModel.modelId,
+              },
+            },
+            teamAdmin.token,
+            w1Hdr,
+          );
+          expect(res.errors?.[0]?.message).toBe('MODEL_UNAVAILABLE');
+          expect(res.errors?.[0]?.extensions?.code).toBe('MODEL_UNAVAILABLE');
         }
 
         modelMock?.reset();
@@ -983,6 +1218,29 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
         expect(botW2.defaultModelId).toBe(w2Model.modelId);
         expect(botB.defaultModelId).toBe(bModel.modelId);
 
+        const db = await getDb();
+        const botW1BeforeCrossUpdate = await db
+          .collection('bots')
+          .findOne({ _id: oid(botW1.id) });
+        for (const crossProviderModel of [
+          crossWorkspaceProviderModel,
+          crossTenantProviderModel,
+        ]) {
+          const updateRes = await gqlRaw(
+            UPDATE_BOT,
+            { id: botW1.id, input: { defaultModelId: crossProviderModel.modelId } },
+            teamAdmin.token,
+            w1Hdr,
+          );
+          expect(updateRes.errors?.[0]?.message).toBe('MODEL_UNAVAILABLE');
+          expect(updateRes.errors?.[0]?.extensions?.code).toBe('MODEL_UNAVAILABLE');
+        }
+        const botW1AfterCrossUpdate = await db
+          .collection('bots')
+          .findOne({ _id: oid(botW1.id) });
+        expect(String(botW1AfterCrossUpdate?.defaultModelId)).toBe(w1Model.modelId);
+        expect(botW1AfterCrossUpdate?.updatedAt).toEqual(botW1BeforeCrossUpdate?.updatedAt);
+
         const s1 = await openBotSession(teamAdmin.token, botW1.id, w1Hdr);
         await sendAndWaitForReply(teamAdmin.token, s1, 'hi', 30_000, w1Hdr);
         expect(modelMock?.requests[0]?.model).toBe(name);
@@ -990,6 +1248,38 @@ describe('hosted Bot model availability API (API-BOTM1~12)', () => {
         await sendAndWaitForReply(teamAdmin.token, s2, 'hi', 30_000, w2Hdr);
         const sB = await openBotSession(other.token, botB.id);
         await sendAndWaitForReply(other.token, sB, 'hi');
+
+        // 运行时：Bot 显式默认模型指向跨作用域 provider 的可见 user 模型 → MODEL_NOT_FOUND，且不请求网关
+        for (const [label, crossProviderModel] of [
+          ['workspace', crossWorkspaceProviderModel],
+          ['tenant', crossTenantProviderModel],
+        ] as const) {
+          const botCross = await createBotFixture(teamAdmin.token, {
+            slug: makeSlug(`iso-cross-${label}`),
+            defaultModelId: null,
+            extraHeaders: w1Hdr,
+          });
+          botIds.push(botCross.id);
+          await db
+            .collection('bots')
+            .updateOne(
+              { _id: oid(botCross.id) },
+              { $set: { defaultModelId: oid(crossProviderModel.modelId) } },
+            );
+          modelMock?.reset();
+          modelMock?.setCallableModels([name]);
+          const crossSession = await openBotSession(teamAdmin.token, botCross.id, w1Hdr);
+          const code = await sendAndWaitForError(
+            teamAdmin.token,
+            crossSession,
+            'hi',
+            'MODEL_NOT_FOUND',
+            30_000,
+            w1Hdr,
+          );
+          expect(code, label).toBe('MODEL_NOT_FOUND');
+          expect(modelMock?.requests.length ?? 0, label).toBe(0);
+        }
       } finally {
         for (const id of botIds) await cleanupBotFixture(id);
         await cleanupModelFixtures(records);

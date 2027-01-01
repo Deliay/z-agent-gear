@@ -659,7 +659,7 @@ describe('HostedRunner 模型错误分类与收敛', () => {
     return bot;
   }
 
-  async function createSession(botId: mongoose.Types.ObjectId) {
+  async function createSession(botId: mongoose.Types.ObjectId, content = 'hi') {
     return runWithWorkspace(adminCtx, async () => {
       const s = await Session.create({
         userId,
@@ -669,18 +669,38 @@ describe('HostedRunner 模型错误分类与收敛', () => {
         botId,
         status: 'idling',
       });
-      await AcpMessage.create({ sessionId: s._id, direction: 'input', type: 'text', content: 'hi' });
+      await AcpMessage.create({ sessionId: s._id, direction: 'input', type: 'text', content });
       return s;
     });
   }
 
-  function buildRunner(streamImpl: () => AsyncGenerator<unknown>) {
+  function createCapturingLogger() {
+    const records: Array<{ level: 'info' | 'warn' | 'error'; fields: Record<string, unknown>; msg: unknown }> = [];
+    const capture =
+      (level: 'info' | 'warn' | 'error') =>
+      (fields: unknown, msg: unknown) => {
+        records.push({ level, fields: fields as Record<string, unknown>, msg });
+      };
+    return {
+      records,
+      logger: { info: capture('info'), warn: capture('warn'), error: capture('error') } as never,
+    };
+  }
+
+  function buildRunner(
+    streamImpl: () => AsyncGenerator<unknown>,
+    opts?: { baseUrl?: string; logger?: unknown; secret?: string },
+  ) {
     return new HostedRunner({
-      baseUrl: () => 'http://127.0.0.1:9999/v1',
+      baseUrl: () => opts?.baseUrl ?? 'http://127.0.0.1:9999/v1',
       workspaceResolver: vi.fn().mockResolvedValue(adminCtx),
+      ...(opts?.logger ? { logger: opts.logger as never } : {}),
       billing: {
         getOrCreateAccount: vi.fn().mockResolvedValue({ id: 'acc-1' }),
-        createSessionApiKey: vi.fn().mockResolvedValue({ apiKey: { id: 'key-err' }, secret: 'sk-err' }),
+        createSessionApiKey: vi.fn().mockResolvedValue({
+          apiKey: { id: 'key-err' },
+          secret: opts?.secret ?? 'sk-err',
+        }),
         revokeApiKeyById: vi.fn().mockResolvedValue(undefined),
       } as never,
       registry: {
@@ -752,5 +772,108 @@ describe('HostedRunner 模型错误分类与收敛', () => {
     expect(notices.some((m) => (m.content as { text?: string }).text === '已停止生成')).toBe(true);
     const errors = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
     expect(errors).toHaveLength(0);
+  });
+
+  it('treats stream ending cleanly after abort as cancelled notice and not model error', async () => {
+    await createCallableGlobalModel('mock-abort-clean');
+    const bot = await setupBot(null);
+    const session = await createSession(bot._id, 'slow prompt');
+    const capture = createCapturingLogger();
+    let runner!: HostedRunner;
+    runner = buildRunner(
+      async function* () {
+        yield { type: 'text_delta', delta: 'partial' };
+        runner.abortLocalTurn(String(session._id));
+        // 不抛错，模拟 SDK 流在 abort 后静默正常结束
+      },
+      { logger: capture.logger },
+    );
+    await runner.enqueueTurn(String(session._id), 'msg-abort-clean', {
+      initiatorUserId: String(userId),
+    });
+    const notices = await AcpMessage.find({ sessionId: session._id, type: 'notice' }).lean();
+    expect(notices.some((m) => (m.content as { text?: string }).text === '已停止生成')).toBe(true);
+    const errors = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
+    expect(errors).toHaveLength(0);
+    expect(capture.records.some((r) => r.msg === 'hosted.turn.cancelled')).toBe(true);
+    expect(capture.records.some((r) => r.msg === 'hosted.turn.model_error')).toBe(false);
+  });
+
+  it('logs whitelisted model_error fields for missing baseUrl without leaking secrets or prompt', async () => {
+    await createCallableGlobalModel('mock-no-base');
+    const bot = await setupBot(null);
+    const prompt = 'PROMPT-CONTENT-LEAK-CHECK Authorization: Bearer sk-prompt-secret';
+    const session = await createSession(bot._id, prompt);
+    const capture = createCapturingLogger();
+    const runner = buildRunner(
+      async function* () {
+        yield { type: 'done', content: '', toolCalls: [], finishReason: 'stop', model: 'x', usage: null };
+      },
+      { baseUrl: '', logger: capture.logger, secret: 'sk-sensitive-key' },
+    );
+    await runner.enqueueTurn(String(session._id), 'msg-no-base', { initiatorUserId: String(userId) });
+
+    const record = capture.records.find((r) => r.msg === 'hosted.turn.model_error');
+    expect(record).toBeTruthy();
+    expect(record!.level).toBe('warn');
+    expect(record!.fields).toEqual({
+      sessionId: String(session._id),
+      botId: String(bot._id),
+      turnId: expect.any(String),
+      code: 'MODEL_UNAVAILABLE',
+      httpStatus: null,
+      gatewayCode: null,
+    });
+    const serialized = JSON.stringify(record);
+    expect(serialized).not.toContain('sk-');
+    expect(serialized).not.toContain('Authorization');
+    expect(serialized).not.toContain('PROMPT-CONTENT-LEAK-CHECK');
+    expect(serialized).not.toContain('Bearer');
+    const errors = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
+    expect(errors).toHaveLength(1);
+    expect((errors[0].content as { text?: string }).text).toBe('MODEL_UNAVAILABLE');
+  });
+
+  it('logs whitelisted model_error fields for gateway errors without leaking secrets or prompt', async () => {
+    await createCallableGlobalModel('mock-gw-log');
+    const bot = await setupBot(null);
+    const prompt = 'PROMPT-CONTENT-LEAK-CHECK Authorization: Bearer sk-prompt-secret';
+    const session = await createSession(bot._id, prompt);
+    const capture = createCapturingLogger();
+    const runner = buildRunner(
+      async function* () {
+        throw Object.assign(
+          new Error('gateway failed sk-error-message Authorization: Bearer sk-message-secret'),
+          {
+            status: 404,
+            code: 'model_not_found',
+            headers: { authorization: 'Bearer sk-header-secret' },
+            config: { headers: { Authorization: 'Bearer sk-config-secret' } },
+          },
+        );
+      },
+      { logger: capture.logger, secret: 'sk-sensitive-key' },
+    );
+    await runner.enqueueTurn(String(session._id), 'msg-gw-log', { initiatorUserId: String(userId) });
+
+    const record = capture.records.find((r) => r.msg === 'hosted.turn.model_error');
+    expect(record).toBeTruthy();
+    expect(record!.level).toBe('warn');
+    expect(record!.fields).toEqual({
+      sessionId: String(session._id),
+      botId: String(bot._id),
+      turnId: expect.any(String),
+      code: 'MODEL_NOT_FOUND',
+      httpStatus: 404,
+      gatewayCode: 'model_not_found',
+    });
+    const serialized = JSON.stringify(record);
+    expect(serialized).not.toContain('sk-');
+    expect(serialized).not.toContain('Authorization');
+    expect(serialized).not.toContain('PROMPT-CONTENT-LEAK-CHECK');
+    expect(serialized).not.toContain('Bearer');
+    const errors = await AcpMessage.find({ sessionId: session._id, type: 'error' }).lean();
+    expect(errors).toHaveLength(1);
+    expect((errors[0].content as { text?: string }).text).toBe('MODEL_NOT_FOUND');
   });
 });

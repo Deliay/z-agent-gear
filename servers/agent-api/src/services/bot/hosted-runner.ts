@@ -43,6 +43,8 @@ export interface HostedRunnerDeps {
   permissionTimeoutMs?: () => number;
   permissionPollIntervalMs?: () => number;
   toolTimeoutMs?: () => number;
+  /** 可选注入结构化日志（测试断言白名单字段）；缺省使用模块级 pino child logger。 */
+  logger?: Pick<typeof log, 'info' | 'warn' | 'error'>;
 }
 
 export function truncateRawOutput(value: unknown, maxBytes = HOSTED_TOOL_OUTPUT_MAX_BYTES): {
@@ -435,6 +437,7 @@ export class HostedRunner {
     const registry = this.deps.registry ?? botToolRegistry;
     const turnId = crypto.randomUUID();
     const startedAt = Date.now();
+    const turnLog = this.deps.logger ?? log;
 
     const sessionMeta = await Session.findById(sessionId)
       .select('userId tenantId workspaceId botId runtimeKind status')
@@ -445,7 +448,7 @@ export class HostedRunner {
 
     const effectiveUserId = initiatorUserId ?? String(sessionMeta.userId);
     if (String(sessionMeta.userId) !== String(effectiveUserId)) {
-      log.warn({ sessionId, botId: String(sessionMeta.botId) }, 'hosted turn initiator mismatch');
+      turnLog.warn({ sessionId, botId: String(sessionMeta.botId) }, 'hosted turn initiator mismatch');
       return;
     }
 
@@ -455,7 +458,7 @@ export class HostedRunner {
 
     const lockToken = await this.acquireTurnLock(sessionId);
     if (!lockToken) {
-      log.info({ sessionId, botId }, 'hosted turn lock busy, skipping duplicate start');
+      turnLog.info({ sessionId, botId }, 'hosted turn lock busy, skipping duplicate start');
       return;
     }
 
@@ -489,7 +492,7 @@ export class HostedRunner {
         statusSeq: this.nextStatusSeq(),
       }).catch(() => undefined);
 
-      log.info({ sessionId, botId, turnId }, 'hosted.turn.start');
+      turnLog.info({ sessionId, botId, turnId }, 'hosted.turn.start');
 
       const wsResolver =
         this.deps.workspaceResolver ??
@@ -534,7 +537,7 @@ export class HostedRunner {
 
       const baseUrl = this.deps.baseUrl ? this.deps.baseUrl() : config.cloudHostModelBaseUrl;
       if (!baseUrl) {
-        log.warn(
+        turnLog.warn(
           {
             sessionId,
             botId,
@@ -542,7 +545,6 @@ export class HostedRunner {
             code: 'MODEL_UNAVAILABLE',
             httpStatus: null,
             gatewayCode: null,
-            err: null,
           },
           'hosted.turn.model_error',
         );
@@ -672,7 +674,7 @@ export class HostedRunner {
             }
             if (!authRetried && !stepText && isUnauthorizedError(streamErr)) {
               authRetried = true;
-              log.warn({ sessionId, botId, turnId }, 'hosted.turn.key_401_remint');
+              turnLog.warn({ sessionId, botId, turnId }, 'hosted.turn.key_401_remint');
               if (billingApiKeyId) {
                 await billing.revokeApiKeyById(billingApiKeyId).catch(() => undefined);
                 billingApiKeyId = null;
@@ -756,7 +758,7 @@ export class HostedRunner {
           let toolResult: { isError: boolean; code?: string; message?: string; output?: unknown };
 
           if (matchedTool?.approval === 'required') {
-            log.info({ sessionId, botId, turnId, toolCallId: tc.id, toolName: tc.function.name }, 'hosted.tool.approval_requested');
+            turnLog.info({ sessionId, botId, turnId, toolCallId: tc.id, toolName: tc.function.name }, 'hosted.tool.approval_requested');
             const approval = await this.waitForPermission({
               sessionId,
               userId: effectiveUserId,
@@ -766,7 +768,7 @@ export class HostedRunner {
               rawInput: parsedArgs,
               signal: abortController.signal,
             });
-            log.info({ sessionId, botId, turnId, toolCallId: tc.id, status: approval }, 'hosted.tool.approval_resolved');
+            turnLog.info({ sessionId, botId, turnId, toolCallId: tc.id, status: approval }, 'hosted.tool.approval_resolved');
             if (approval !== 'APPROVED') {
               toolResult = {
                 isError: true,
@@ -853,7 +855,7 @@ export class HostedRunner {
       }
 
       if (!completedNormally && step >= HOSTED_MAX_TOOL_STEPS) {
-        log.warn({ sessionId, botId, turnId, step }, 'hosted.turn.step_limit');
+        turnLog.warn({ sessionId, botId, turnId, step }, 'hosted.turn.step_limit');
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:notice:${turnId}`,
@@ -865,7 +867,7 @@ export class HostedRunner {
       }
     } catch (err) {
       if (isAbortError(err)) {
-        log.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.cancelled');
+        turnLog.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.cancelled');
         await this.upsertMessage({
           sessionId,
           messageId: `hosted:notice:${turnId}`,
@@ -874,6 +876,7 @@ export class HostedRunner {
         }).catch(() => undefined);
       } else {
         const classification = classifyModelError(err);
+        // 仅记录白名单结构字段：不落 err/message/headers/请求体/提示词，避免泄漏 Key 或正文。
         const logFields = {
           sessionId,
           botId,
@@ -881,12 +884,11 @@ export class HostedRunner {
           code: classification.code,
           httpStatus: classification.httpStatus ?? null,
           gatewayCode: classification.gatewayCode ?? null,
-          err,
         };
         if (classification.severity === 'warn') {
-          log.warn(logFields, 'hosted.turn.model_error');
+          turnLog.warn(logFields, 'hosted.turn.model_error');
         } else {
-          log.error(logFields, 'hosted.turn.model_error');
+          turnLog.error(logFields, 'hosted.turn.model_error');
         }
         await this.upsertMessage({
           sessionId,
@@ -921,13 +923,13 @@ export class HostedRunner {
         }).catch(() => undefined);
       }
 
-      log.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.end');
+      turnLog.info({ sessionId, botId, turnId, durationMs: Date.now() - startedAt }, 'hosted.turn.end');
 
       if (shouldAutoDistill && this.deps.autoDistill) {
         this.deps
           .autoDistill({ userId: effectiveUserId, sessionId, botId })
           .catch((err) => {
-            log.warn({ err, sessionId, botId }, 'auto distill failed');
+            turnLog.warn({ err, sessionId, botId }, 'auto distill failed');
           });
       }
     }
