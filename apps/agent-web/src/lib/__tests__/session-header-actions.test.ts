@@ -17,6 +17,7 @@ function baseInput(overrides: Partial<SessionHeaderActionInput> = {}): SessionHe
     authRequired: false,
     showModelBadge: false,
     cliAttentionMessage: false,
+    cliAttentionMessageCanInline: true,
     showArchived: false,
     showForkedFrom: false,
     showHandedOffFrom: false,
@@ -232,6 +233,17 @@ describe('session-header-actions 动作/分组模型（T-SHC-AM）', () => {
     const compactMeta = compact.menu.find((g) => g.id === 'meta')?.entries.map((e) => e.id) ?? [];
     expect(compactMeta).toEqual(expect.arrayContaining(['archived', 'model-badge']));
     expect(compactMeta).not.toContain('cli-attention');
+
+    // compact 不可完整内联（超长/Emoji 宽字形）时不渲染顶栏摘要，完整转入元信息区
+    const compactOverflow = resolveSessionHeaderActions(baseInput({
+      layout: 'compact',
+      cliAttentionMessage: true,
+      cliAttentionMessageCanInline: false,
+    }));
+    expect(compactOverflow.header.attentionMessage).toBe(false);
+    const compactOverflowMeta = compactOverflow.menu.find((g) => g.id === 'meta')
+      ?.entries.find((e) => e.id === 'cli-attention');
+    expect(compactOverflowMeta?.testId).toBe('overflow-cli-attention');
 
     const narrow = resolveSessionHeaderActions(baseInput({
       layout: 'narrow',

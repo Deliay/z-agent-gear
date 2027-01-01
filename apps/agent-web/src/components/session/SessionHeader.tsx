@@ -303,6 +303,7 @@ export default function SessionHeader({
     session?.createdAt,
   );
   const attentionMessage = cliAttentionActive && Boolean(cliAttentionMessage);
+  const attentionCanInline = canInlineAttentionMessage(cliAttentionMessage);
   const hasBranch = Boolean(branchLabel) && !isMobile && !isHosted;
 
   const actions = resolveSessionHeaderActions({
@@ -313,6 +314,7 @@ export default function SessionHeader({
     authRequired: Boolean(authRequired),
     showModelBadge,
     cliAttentionMessage: attentionMessage,
+    cliAttentionMessageCanInline: attentionCanInline,
     showArchived: Boolean(session?.archived),
     showForkedFrom: Boolean(forkedFromSessionId),
     showHandedOffFrom: Boolean(handedOffFromSessionId),
@@ -337,7 +339,10 @@ export default function SessionHeader({
   const wideAttentionInline = effectiveLayout === 'wide'
     && showWideAttention
     && headerActions.attentionMessage
-    && canInlineAttentionMessage(cliAttentionMessage);
+    && attentionCanInline;
+  const attentionInline = effectiveLayout === 'wide'
+    ? wideAttentionInline
+    : headerActions.attentionMessage && attentionCanInline;
   const wideMenuAttention = effectiveLayout === 'wide'
     && headerActions.attentionMessage
     && Boolean(cliAttentionMessage)
@@ -799,12 +804,11 @@ export default function SessionHeader({
           />
           <span>{statusLabel}</span>
         </span>
-        {headerActions.attentionMessage && cliAttentionMessage
-          && (effectiveLayout === 'wide' ? wideAttentionInline : true) && (
+        {attentionInline && cliAttentionMessage && (
           <span
             data-testid="session-cli-attention-message"
             title={cliAttentionMessage}
-            className="min-w-0 max-w-36 shrink-0 whitespace-nowrap text-xs text-warning-text"
+            className="min-w-0 max-w-36 shrink-0 truncate overflow-hidden text-xs text-warning-text"
           >
             {cliAttentionMessage}
           </span>
