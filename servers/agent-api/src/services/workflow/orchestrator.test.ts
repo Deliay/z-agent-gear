@@ -65,6 +65,7 @@ vi.mock('./compact.js', () => ({
     onControlledStop: vi.fn(),
     cancelFlowBySession: vi.fn(),
     cancelFlowsByInstance: vi.fn(),
+    getWorkflowInstanceIdForSession: vi.fn().mockReturnValue('inst-1'),
   },
 }));
 
@@ -1236,6 +1237,25 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
     await emit({ sessionId: 'sess-2', status: 'ended' });
     expect(compactCoordinator.onControlledStop).toHaveBeenCalledWith('sess-2');
   });
+
+  it('O18: 压缩状态处理异常日志带 workflowInstanceId 且无 instanceId 变体', async () => {
+    testLog.reset();
+    vi.mocked(compactCoordinator.onSessionStatusEvent).mockImplementationOnce(() => {
+      throw new Error('status handle boom');
+    });
+    await emit({ sessionId: 'sess-2', status: 'running' });
+    const record = testLog.records.find((r) => r.event === 'compact-session-status-handle-failed');
+    expect(record).toEqual(
+      expect.objectContaining({
+        level: 'warn',
+        workflowInstanceId: 'inst-1',
+        sessionId: 'sess-2',
+        status: 'running',
+        err: expect.objectContaining({ message: 'status handle boom' }),
+      }),
+    );
+    expect(record).not.toHaveProperty('instanceId');
+  });
 });
 
 // ---- 工作流打回/返工会话行为优化（#525）：四象限分流 ----
@@ -1613,6 +1633,27 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     vi.mocked(WorkflowInstance.findById).mockResolvedValue(removeInstance as never);
     await workflowOrchestrator.handleSessionRemoved('sess-2');
     expect(compactCoordinator.onSessionRemoved).toHaveBeenCalledWith('sess-2');
+  });
+
+  it('T-ORC-CLEAN-LOG: 压缩清理异常日志统一带 workflowInstanceId 且无 instanceId 变体', async () => {
+    testLog.reset();
+    vi.mocked(compactCoordinator.cancelFlowBySession).mockImplementationOnce(() => {
+      throw new Error('cleanup boom');
+    });
+    const instance = makeInstance([runningAiNode('sess-3')]);
+    vi.mocked(sessionService.close).mockResolvedValue(true);
+    await workflowOrchestrator.endNodeSession(instance, instance.nodes[0]);
+    const record = testLog.records.find((r) => r.event === 'compact-node-done-cleanup-failed');
+    expect(record).toEqual(
+      expect.objectContaining({
+        level: 'warn',
+        workflowInstanceId: 'inst-1',
+        nodeId: 'n3',
+        sessionId: 'sess-3',
+        err: expect.objectContaining({ message: 'cleanup boom' }),
+      }),
+    );
+    expect(record).not.toHaveProperty('instanceId');
   });
 
   it('T-ORC8: 复工开启压缩仅登记流程（不立即直发继续提示词）；登记失败才降级直发 + warn', async () => {

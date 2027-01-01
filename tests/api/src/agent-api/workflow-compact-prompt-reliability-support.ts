@@ -1,3 +1,4 @@
+import { expect } from 'vitest';
 import {
   API_URL,
   CONTROLLER_API_URL,
@@ -29,9 +30,11 @@ import {
   setSessionStatus,
   sleep,
   waitFor,
+  watchRedis,
   workflowInstantiateInput,
   type FakeController,
   type FakeControllerOptions,
+  type RedisWatcher,
 } from './workflow-resource-scope-support.js';
 import {
   ackAcpResume,
@@ -112,12 +115,14 @@ export {
   setSessionStatus,
   sleep,
   waitFor,
+  watchRedis,
   waitSessionIdling,
   waitWorkflowNode,
   workflowInstantiateInput,
   type FakeController,
   type FakeControllerOptions,
   type RaceFakeController,
+  type RedisWatcher,
 };
 
 export interface CompactBehavior {
@@ -755,4 +760,163 @@ export function isCompactCommandText(text: string, compactCommand: string): bool
 
 export async function readNodeDb(instanceId: string, nodeId: string): Promise<any | null> {
   return readWorkflowNodeDb(instanceId, nodeId);
+}
+
+// ---------------------------------------------------------------------------
+// 结构不变的轻量断言基线（API Spec §2.3 assertNoNewSchemaFields）
+// 仅作为「新增字段/信封键」守卫：响应/信封/内省字段必须全部落在既有允许键集合内。
+// ---------------------------------------------------------------------------
+
+export const BASELINE_WORKFLOW_NODE_FIELDS = [
+  'id',
+  'nodeKey',
+  'type',
+  'name',
+  'description',
+  'status',
+  'stage',
+  'sessionId',
+  'prompts',
+  'artifactTitles',
+  'agentConfig',
+  'requiresWorktree',
+  'dependsOn',
+  'linkUpstreamPullRequest',
+  'reworkSessionBehavior',
+  'reworkCompactOriginalContext',
+  'resumeSessionBehavior',
+  'resumeCompactOriginalContext',
+  'sortOrder',
+  'createdAt',
+  'startedAt',
+  'reworkedAt',
+  'reworkCount',
+  'retryCount',
+  'nextRetryAt',
+  'rejectInfo',
+  'failInfo',
+  'tokenUsage',
+  'queuedAt',
+  'queuePosition',
+] as const;
+
+export const BASELINE_WORKFLOW_INSTANCE_FIELDS = [
+  'resourceScope',
+  'resourceScopeRelation',
+  'isolationMode',
+  'resourceUnreleased',
+  'id',
+  'configuredWorkflowId',
+  'controllerId',
+  'workingDirectoryId',
+  'workspaceId',
+  'resourceWorkspaceId',
+  'name',
+  'currentNodeNames',
+  'lastNodeName',
+  'lastNodeStatus',
+  'archived',
+  'workflowWorktreePath',
+  'workflowWorktreeBranch',
+  'nodes',
+  'blackboard',
+  'blackboardTrash',
+  'additionalPrompts',
+  'pullRequestLinks',
+  'pendingInteractionSessionIds',
+  'unavailableReason',
+  'continuationHistory',
+  'workingDirectory',
+  'workspace',
+  'controller',
+  'createdAt',
+  'updatedAt',
+] as const;
+
+export const BASELINE_ACP_MESSAGE_FIELDS = [
+  'id',
+  'sessionId',
+  'direction',
+  'type',
+  'content',
+  'metadata',
+  'messageId',
+  'subagentId',
+  'subagentPath',
+  'checkpointId',
+  'reverted',
+  'createdAt',
+] as const;
+
+export const BASELINE_SESSION_STATUS_KEYS = [
+  'sessionId',
+  'status',
+  'error',
+  'statusSeq',
+  'modes',
+  'currentModeId',
+  'currentModel',
+  'availableModels',
+  'currentModelId',
+  'configOptions',
+  'promptCompleted',
+  'promptStarted',
+  'requiresAction',
+  'initialConfigError',
+  'title',
+  'configOptionError',
+  'providerAccessMode',
+  'reason',
+  'protocolMode',
+  'activePtyId',
+  'cliAttention',
+  'cliAttentionEdge',
+  'cliAttentionSeq',
+  'cliAttentionActive',
+  'cliAttentionMessage',
+  'protocolVersionMismatch',
+  '_meta',
+] as const;
+
+export const BASELINE_SESSION_STATUS_VALUES = [
+  'creating',
+  'connecting',
+  'idling',
+  'running',
+  'disconnected',
+  'ended',
+  'removed',
+] as const;
+
+/** 响应/信封字段必须全部落在既有允许键集合内（发现任何新键即失败并给出字段名）。 */
+export function assertNoNewSchemaFields(
+  actual: Record<string, unknown> | null | undefined,
+  allowedKeys: readonly string[],
+  label: string,
+): void {
+  expect(actual, `${label} should be an object`).toBeTruthy();
+  const actualKeys = Object.keys(actual ?? {});
+  const extraKeys = actualKeys.filter((key) => !allowedKeys.includes(key));
+  expect(extraKeys, `${label} has unexpected new fields: ${extraKeys.join(', ')}`).toEqual([]);
+}
+
+/** GraphQL 内省字段列表与既有允许字段对比（新增字段即失败）。 */
+export function assertAllowedFieldList(
+  actualFields: readonly string[],
+  allowedKeys: readonly string[],
+  label: string,
+): void {
+  const extraFields = actualFields.filter((field) => !allowedKeys.includes(field));
+  expect(extraFields, `${label} schema has unexpected new fields: ${extraFields.join(', ')}`).toEqual([]);
+}
+
+/** session:status 信封：不得出现新键/新状态值/新事件名（如 compact*）。 */
+export function assertSessionStatusEnvelope(
+  payload: Record<string, unknown>,
+  label = 'session:status envelope',
+): void {
+  assertNoNewSchemaFields(payload, BASELINE_SESSION_STATUS_KEYS, label);
+  expect(BASELINE_SESSION_STATUS_VALUES).toContain(payload.status as (typeof BASELINE_SESSION_STATUS_VALUES)[number]);
+  const newEventishKeys = Object.keys(payload).filter((key) => /compact|watchdog|activityWatch|flowId|^event$/i.test(key));
+  expect(newEventishKeys, `${label} has unexpected event fields: ${newEventishKeys.join(', ')}`).toEqual([]);
 }

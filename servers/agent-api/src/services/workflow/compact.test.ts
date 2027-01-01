@@ -150,6 +150,13 @@ describe('CompactCoordinator（Issue #946）', () => {
   });
 
   afterEach(() => {
+    for (const record of testLog.records) {
+      if (typeof record.event === 'string' && record.event.startsWith('compact')) {
+        expect(record).toHaveProperty('workflowInstanceId');
+        expect(typeof record.workflowInstanceId).toBe('string');
+        expect(record).not.toHaveProperty('instanceId');
+      }
+    }
     compactCoordinator.resetForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -803,6 +810,155 @@ describe('CompactCoordinator（Issue #946）', () => {
     }
   });
 
+  it('T-CMP21b: 引擎持有 NodeSessionGate 且 DB 仍旧状态时短兜底不误清理；释放并落库 REWORK 后后续提示词按序恰一次', async () => {
+    let releaseEngine!: () => void;
+    let engineEntered = false;
+    const engineGate = nodeSessionGate.runExclusive('inst-1', 'n1', async () => {
+      engineEntered = true;
+      await new Promise<void>((resolve) => {
+        releaseEngine = resolve;
+      });
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engineEntered).toBe(true);
+      expect(nodeSessionGate.isHeld('inst-1', 'n1')).toBe(true);
+
+      // 引擎 hook 尚未 finalize：DB 仍为旧状态 DONE
+      vi.mocked(WorkflowInstance.findOne).mockReturnValue(
+        leanQuery(makeInstance({ status: 'DONE' })) as never,
+      );
+      const send = deferred<Record<string, unknown>>();
+      const addMessage = vi.mocked(sessionService.addMessage);
+      addMessage.mockImplementationOnce(() => send.promise as never);
+      addMessage.mockImplementation(async () => ({ createdAt: new Date().toISOString() }) as never);
+      vi.mocked(sessionService.getSessionStatusRaw).mockResolvedValue('idling');
+
+      const startPromise = compactCoordinator.startCompactFlow(BASE_INPUT);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(addMessage).toHaveBeenCalledTimes(1);
+
+      // 短兜底窗口 >5s 触发，但流程仍处于引擎闸门临界区：等待落库，不得读到 DONE 误清理
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getCompactFlowForTests('sess-1')).not.toBeNull();
+      expect(getCompactFlowForTests('sess-1')?.phase).toBe('AWAITING_COMPACT_IDLE');
+      expect(recordsFor('compact-flow-cancelled')).toHaveLength(0);
+      expect(recordsFor('compact-idle-fallback')).toHaveLength(0);
+
+      // 引擎落库 REWORK 后释放闸门；压缩指令 addMessage 随后返回
+      vi.mocked(WorkflowInstance.findOne).mockReturnValue(
+        leanQuery(makeInstance({ status: 'REWORK' })) as never,
+      );
+      releaseEngine();
+      await engineGate;
+      send.resolve({ createdAt: new Date().toISOString() });
+      await expect(startPromise).resolves.toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const flow = getCompactFlowForTests('sess-1');
+      expect(flow?.phase).toBe('AWAITING_FOLLOWUP_ACTIVITY');
+      expect(flow?.followUpDispatched).toBe(true);
+      expect(recordsFor('compact-flow-cancelled')).toHaveLength(0);
+      expect(addMessage).toHaveBeenCalledTimes(2);
+      expect(addMessage.mock.calls[0][1]).toEqual(
+        expect.objectContaining({ direction: 'input', content: '/compact-secret-command' }),
+      );
+      expect(addMessage.mock.calls[1][1]).toEqual(
+        expect.objectContaining({ direction: 'input', content: 'SECRET_FOLLOW_UP_PROMPT' }),
+      );
+      expect(recordsFor('compact-followup-dispatched')).toHaveLength(1);
+      // 后续轮次无活动也只应保持单次后续提示词
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(recordsFor('compact-followup-dispatched')).toHaveLength(1);
+    } finally {
+      if (releaseEngine) releaseEngine();
+      await engineGate.catch(() => {});
+    }
+  });
+
+  it('T-CMP21c: addMessage 期间流程已被取消时 startCompactFlow 返回 true 不误降级并记录 stale（含失败路径）', async () => {
+    const send = deferred<Record<string, unknown>>();
+    vi.mocked(sessionService.addMessage).mockReturnValueOnce(send.promise as never);
+    const startPromise = compactCoordinator.startCompactFlow(BASE_INPUT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+
+    compactCoordinator.cancelFlowBySession('sess-1', 'node_restart');
+    send.resolve({ createdAt: new Date().toISOString() });
+    await expect(startPromise).resolves.toBe(true);
+
+    expect(getCompactFlowForTests('sess-1')).toBeNull();
+    expect(recordsFor('compact-flow-registered')).toHaveLength(0);
+    expect(recordsFor('compact-flow-stale-after-send')).toHaveLength(1);
+    expect(recordsFor('compact-flow-stale-after-send')[0]).toEqual(
+      expect.objectContaining({
+        level: 'warn',
+        workflowInstanceId: 'inst-1',
+        sessionId: 'sess-1',
+        nodeId: 'n1',
+        kind: 'rework',
+        replacementFlowId: null,
+        outcome: 'cancelled',
+      }),
+    );
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+
+    // 失败路径同样不得返回 false 触发降级补发
+    compactCoordinator.resetForTests();
+    testLog.reset();
+    const sendErr = deferred<Record<string, unknown>>();
+    vi.mocked(sessionService.addMessage).mockReturnValueOnce(sendErr.promise as never);
+    const failingStart = compactCoordinator.startCompactFlow(BASE_INPUT);
+    await vi.advanceTimersByTimeAsync(0);
+    compactCoordinator.onSessionRemoved('sess-1');
+    sendErr.reject(new Error('send failed after cancel'));
+    await expect(failingStart).resolves.toBe(true);
+    expect(recordsFor('compact-failed').at(-1)).toEqual(
+      expect.objectContaining({ workflowInstanceId: 'inst-1', replacementFlowId: null }),
+    );
+    expect(getCompactFlowForTests('sess-1')).toBeNull();
+  });
+
+  it('T-CMP21d: addMessage 期间流程被同会话新流程取代时 startCompactFlow 返回 true 且旧流程不再补发', async () => {
+    const sendFirst = deferred<Record<string, unknown>>();
+    vi.mocked(sessionService.addMessage)
+      .mockReturnValueOnce(sendFirst.promise as never)
+      .mockImplementation(async () => ({ createdAt: new Date().toISOString() }) as never);
+
+    const firstStart = compactCoordinator.startCompactFlow(BASE_INPUT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+
+    await expect(
+      compactCoordinator.startCompactFlow({
+        ...BASE_INPUT,
+        kind: 'resume',
+        followUp: { content: 'SECOND_FOLLOW_UP' },
+      }),
+    ).resolves.toBe(true);
+    const secondFlow = getCompactFlowForTests('sess-1');
+    expect(secondFlow).not.toBeNull();
+    expect(recordsFor('compact-flow-superseded')).toHaveLength(1);
+
+    sendFirst.resolve({ createdAt: new Date().toISOString() });
+    await expect(firstStart).resolves.toBe(true);
+    expect(getCompactFlowForTests('sess-1')?.flowId).toBe(secondFlow?.flowId);
+    expect(recordsFor('compact-flow-stale-after-send')).toHaveLength(1);
+    expect(recordsFor('compact-flow-stale-after-send')[0]).toEqual(
+      expect.objectContaining({
+        workflowInstanceId: 'inst-1',
+        outcome: 'superseded',
+        replacementFlowId: secondFlow?.flowId,
+      }),
+    );
+    expect(recordsFor('compact-flow-registered')).toHaveLength(1);
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(sessionService.addMessage).mock.calls[1][1]).toEqual(
+      expect.objectContaining({ content: '/compact-secret-command' }),
+    );
+  });
+
   it('T-CMP22: 生命周期清理：ended（resume 在途防御性延后）/removed/controlledStop/cancelBySession/cancelByInstance 清理定时器与条目，旧回调无效', async () => {
     await compactCoordinator.startCompactFlow(BASE_INPUT);
     vi.mocked(sessionService.isResumeInFlight).mockReturnValueOnce(true);
@@ -883,6 +1039,7 @@ describe('CompactCoordinator（Issue #946）', () => {
     }
     for (const record of testLog.records) {
       if (typeof record.event === 'string' && record.event.startsWith('compact')) {
+        expect(record).toHaveProperty('workflowInstanceId', 'inst-1');
         expect(record).not.toHaveProperty('instanceId');
       }
     }

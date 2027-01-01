@@ -88,7 +88,13 @@
 | `compact-watchdog-timeout` | warn / error | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `waitMs`, `proofQueryMs`, `retryAction`, `err?` | 活性观察超时（已做一次只读 `AcpMessage` 主会话输出补证且未命中），释放闸门后告警并复用 `scheduleInterruptionRetry(trigger='IDLED')` |
 | `compact-flow-cancelled` / `compact-flow-superseded` / `compact-flow-expired` | info | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `reason` | 流程清理/被取代/TTL 到期审计 |
 | `compact-suppression-expired` | warn | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `reason` | 流程安全 TTL 到期仍未收敛，记录告警并清理 |
-| `compact-failed` | warn | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId?`, `kind`, `err` | 压缩指令解析/发送失败并降级，不保留流程 |
+| `compact-failed` | warn | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId?`, `kind`, `replacementFlowId?`, `err` | 压缩指令解析/发送失败并降级，不保留流程（等待发送期间已被取消/取代时不返回降级信号） |
+| `compact-flow-stale-after-send` | warn | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `kind`, `replacementFlowId`, `outcome:'superseded'\|'cancelled'` | `startCompactFlow` 等待 `addMessage` 返回后复查发现流程已非当前活跃流程（被取消/取代）：记录并返回已接管，避免调用方误降级直发旧提示词 |
+| `compact-followup-handle-failed` | error | `sessionId`, `workflowInstanceId`, `nodeId`, `flowId`, `err` | 压缩轮次空闲路由内部异常兜底清理（best-effort，不向事件循环抛未处理拒绝） |
+| `compact-session-status-handle-failed` | warn | `workflowInstanceId`, `sessionId`, `status`, `err` | 编排层分发 `session:status` 到压缩协调器失败（best-effort） |
+| `compact-controlled-stop-cleanup-failed` / `compact-session-removed-cleanup-failed` / `compact-session-ended-cleanup-failed` | warn | `workflowInstanceId`, `sessionId`, `err` | 编排层受控关闭/会话移除/会话结束清理压缩流程失败（best-effort） |
+| `compact-node-restart-cleanup-failed` / `compact-node-done-cleanup-failed` | warn | `workflowInstanceId`, `nodeId`, `sessionId`, `err` | 编排层节点重启/完成清理压缩流程失败（best-effort） |
+| `delete-instance-compact-cleanup-failed` | warn | `workflowInstanceId`, `err` | 实例软删后清理该实例进程内压缩流程失败（best-effort 不阻塞删除返回） |
 
 ---
 

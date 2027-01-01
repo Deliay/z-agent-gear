@@ -2,11 +2,17 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   COMPACT_RESUME_OPTIONS,
   COMPACT_REWORK_OPTIONS,
+  BASELINE_ACP_MESSAGE_FIELDS,
+  BASELINE_WORKFLOW_INSTANCE_FIELDS,
+  BASELINE_WORKFLOW_NODE_FIELDS,
   HAS_MONGO,
   HAS_REDIS,
   ackAcpResume,
   ackAcpStart,
   acpMessageText,
+  assertAllowedFieldList,
+  assertNoNewSchemaFields,
+  assertSessionStatusEnvelope,
   callWorkflowTool,
   cleanupRaceFixtures,
   completeHumanNodeWithHeaders,
@@ -33,6 +39,7 @@ import {
   oid,
   publishSessionStatus,
   querySessionStatusWithHeaders,
+  queryWorkflowInstanceRequest,
   queryWorkflowNode,
   readAcpMessages,
   readSessionDoc,
@@ -52,8 +59,10 @@ import {
   waitForPromptInput,
   waitNodeWithHeaders,
   waitSessionStatusWithHeaders,
+  watchRedis,
   type CompactCase,
   type CompactWorkflow,
+  type RedisWatcher,
 } from './workflow-compact-prompt-reliability-support.js';
 
 let cleanupStates: CompactCase['cleanup'][] = [];
@@ -680,7 +689,7 @@ describe.skipIf(!HAS_MONGO)('Workflow Compact Prompt Reliability API (API-CPR1~1
     expect(terminalDb?.retryCount ?? 0).toBe(0);
   }, 90_000);
 
-  it('API-CPR13 未开启自动压缩/新会话路径零回归；GraphQL/WS 无结构变更', async () => {
+  it.skipIf(!HAS_REDIS)('API-CPR13 未开启自动压缩/新会话路径零回归；GraphQL/WS 无结构变更（需 REDIS_URL）', async () => {
     // ① 原会话无压缩
     const ctxA = await createReviewCase('cpr13a', {
       reworkSessionBehavior: 'ORIGINAL_SESSION',
@@ -689,82 +698,108 @@ describe.skipIf(!HAS_MONGO)('Workflow Compact Prompt Reliability API (API-CPR1~1
     const reasonA = '无压缩返工原因';
     const compactCommand = await getExpectedCompactCommand();
     const startsBefore = ctxA.fake.starts.length;
-    await rejectNodeWithHeaders(ctxA.user.token, ctxA.wf.instanceId, ctxA.reviewNodeId!, reasonA, ctxA.headers);
-    const promptA = await waitForPromptInput(
-      ctxA.execSessionId,
-      (text) => text.includes(reasonA) && text.includes('completeCurrentRework'),
-      12_000,
-      'non-compact rework prompt',
-    );
-    expect(promptA.text).toContain('completeCurrentRework');
-    expect(findInputMatching(await readAcpMessages(ctxA.execSessionId), (t) => isCompactCommandText(t, compactCommand))).toHaveLength(0);
-    await sleep(6_000);
-    const messagesA = await readAcpMessages(ctxA.execSessionId);
-    expect(findInputMatching(messagesA, (t) => t.includes(reasonA) && t.includes('completeCurrentRework'))).toHaveLength(1);
-    const nodeA = await readWorkflowNodeDb(ctxA.wf.instanceId, ctxA.wf.execNodeId);
-    expect(nodeA?.retryCount ?? 0).toBe(0);
-    expect(ctxA.fake.starts.length).toBe(startsBefore);
+    let statusWatcher: RedisWatcher | undefined;
+    try {
+      statusWatcher = await watchRedis('session:status');
+      await rejectNodeWithHeaders(ctxA.user.token, ctxA.wf.instanceId, ctxA.reviewNodeId!, reasonA, ctxA.headers);
+      const promptA = await waitForPromptInput(
+        ctxA.execSessionId,
+        (text) => text.includes(reasonA) && text.includes('completeCurrentRework'),
+        12_000,
+        'non-compact rework prompt',
+      );
+      expect(promptA.text).toContain('completeCurrentRework');
+      expect(findInputMatching(await readAcpMessages(ctxA.execSessionId), (t) => isCompactCommandText(t, compactCommand))).toHaveLength(0);
+      await sleep(6_000);
+      const messagesA = await readAcpMessages(ctxA.execSessionId);
+      expect(findInputMatching(messagesA, (t) => t.includes(reasonA) && t.includes('completeCurrentRework'))).toHaveLength(1);
+      const nodeA = await readWorkflowNodeDb(ctxA.wf.instanceId, ctxA.wf.execNodeId);
+      expect(nodeA?.retryCount ?? 0).toBe(0);
+      expect(ctxA.fake.starts.length).toBe(startsBefore);
 
-    // ② 新会话路径
-    const ctxB = await createReviewCase('cpr13b', {
-      reworkSessionBehavior: 'NEW_SESSION',
-      reworkCompactOriginalContext: false,
-    });
-    const reasonB = '新会话返工原因';
-    const newStartBaseline = ctxB.fake.starts.length;
-    await rejectNodeWithHeaders(ctxB.user.token, ctxB.wf.instanceId, ctxB.reviewNodeId!, reasonB, ctxB.headers);
-    const newStart = await waitFor(
-      () =>
-        (ctxB.fake.starts.slice(newStartBaseline).find((entry) => entry.sessionId && String(entry.sessionId) !== ctxB.execSessionId) as any) ??
-        undefined,
-      20_000,
-      'new session acp:start',
-    );
-    ackAcpStart(ctxB.fake, newStart);
-    await waitFor(
-      () => (ctxB.fake.stops.some((s) => String(s.sessionId) === ctxB.execSessionId) ? true : undefined),
-      10_000,
-      'old session stopped for new session rework',
-    );
-    const newMessages = await waitForInputCount(
-      String(newStart.sessionId),
-      (rows) => findInputMatching(rows, (t) => t.includes('## 返工说明') && t.includes(reasonB)).length === 1,
-      15_000,
-      'new session rework prompt',
-    );
-    const reworkPrompt = findInputMatching(newMessages, (t) => t.includes('## 返工说明') && t.includes(reasonB))[0];
-    expect(reworkPrompt.text).toContain('## 返工说明');
-    expect(reworkPrompt.text).toContain('completeCurrentRework');
-    expect(findInputMatching(newMessages, (t) => isCompactCommandText(t, compactCommand))).toHaveLength(0);
-    await sleep(2_000);
-    expect(findInputMatching(await readAcpMessages(String(newStart.sessionId)), reasonB)).toHaveLength(1);
+      // ② 新会话路径
+      const ctxB = await createReviewCase('cpr13b', {
+        reworkSessionBehavior: 'NEW_SESSION',
+        reworkCompactOriginalContext: false,
+      });
+      const reasonB = '新会话返工原因';
+      const newStartBaseline = ctxB.fake.starts.length;
+      await rejectNodeWithHeaders(ctxB.user.token, ctxB.wf.instanceId, ctxB.reviewNodeId!, reasonB, ctxB.headers);
+      const newStart = await waitFor(
+        () =>
+          (ctxB.fake.starts.slice(newStartBaseline).find((entry) => entry.sessionId && String(entry.sessionId) !== ctxB.execSessionId) as any) ??
+          undefined,
+        20_000,
+        'new session acp:start',
+      );
+      ackAcpStart(ctxB.fake, newStart);
+      await waitFor(
+        () => (ctxB.fake.stops.some((s) => String(s.sessionId) === ctxB.execSessionId) ? true : undefined),
+        10_000,
+        'old session stopped for new session rework',
+      );
+      const newMessages = await waitForInputCount(
+        String(newStart.sessionId),
+        (rows) => findInputMatching(rows, (t) => t.includes('## 返工说明') && t.includes(reasonB)).length === 1,
+        15_000,
+        'new session rework prompt',
+      );
+      const reworkPrompt = findInputMatching(newMessages, (t) => t.includes('## 返工说明') && t.includes(reasonB))[0];
+      expect(reworkPrompt.text).toContain('## 返工说明');
+      expect(reworkPrompt.text).toContain('completeCurrentRework');
+      expect(findInputMatching(newMessages, (t) => isCompactCommandText(t, compactCommand))).toHaveLength(0);
+      await sleep(2_000);
+      expect(findInputMatching(await readAcpMessages(String(newStart.sessionId)), reasonB)).toHaveLength(1);
 
-    // ③ 响应/契约结构零新增（节点与消息字段集合 + Schema 无压缩流程新字段）
+      // WS 信封结构断言：订阅期间所有 session:status 信封键/状态值均落在既有基线内，无 compact* 新键/新事件名
+      expect(statusWatcher.events.length).toBeGreaterThan(0);
+      for (const envelope of statusWatcher.events) {
+        assertSessionStatusEnvelope(envelope, `session:status(${String(envelope?.sessionId)})`);
+      }
+      expect(statusWatcher.events.some((event) => event?.sessionId === ctxA.execSessionId)).toBe(true);
+      expect(statusWatcher.events.some((event) => String(event?.sessionId) === String(newStart.sessionId))).toBe(true);
+    } finally {
+      await statusWatcher?.close();
+    }
+
+    // ③ 响应/契约结构零新增（assertNoNewSchemaFields：节点/实例/消息响应与内省字段集合）
     const nodeView = await queryWorkflowNode(ctxA.user.token, ctxA.wf.instanceId, ctxA.wf.execNodeId);
-    const nodeKeys = Object.keys(nodeView ?? {});
-    expect(nodeKeys.filter((key) => /compactFlow|watchdog|activityWatch|flowId/i.test(key))).toEqual([]);
+    assertNoNewSchemaFields(nodeView, BASELINE_WORKFLOW_NODE_FIELDS, 'workflowNode response');
+    const instanceResult = await queryWorkflowInstanceRequest(ctxA.user.token, ctxA.wf.instanceId, ctxA.headers);
+    expect(instanceResult.errors).toEqual([]);
+    assertNoNewSchemaFields(instanceResult.instance, BASELINE_WORKFLOW_INSTANCE_FIELDS, 'workflowInstance response');
+    for (const node of instanceResult.instance?.nodes ?? []) {
+      assertNoNewSchemaFields(node, BASELINE_WORKFLOW_NODE_FIELDS, 'workflowInstance.nodes[] response');
+    }
     const sessionMessages = await gql<{ sessionMessages: any[] }>(
       `query SessionMessagesShape($sessionId: ID!) {
-        sessionMessages(sessionId: $sessionId, limit: 10) { id direction type content metadata createdAt }
+        sessionMessages(sessionId: $sessionId, limit: 10) {
+          id sessionId direction type content metadata messageId subagentId subagentPath checkpointId reverted createdAt
+        }
       }`,
       { sessionId: ctxA.execSessionId },
       ctxA.user.token,
     );
-    for (const msg of sessionMessages.sessionMessages ?? []) {
-      expect(Object.keys(msg).filter((key) => /compactFlow|watchdog|activityWatch|flowId/i.test(key))).toEqual([]);
+    expect(sessionMessages.sessionMessages.length).toBeGreaterThan(0);
+    for (const msg of sessionMessages.sessionMessages) {
+      assertNoNewSchemaFields(msg, BASELINE_ACP_MESSAGE_FIELDS, 'sessionMessages[] response');
     }
-    const schema = await gql<{ __type: { fields: Array<{ name: string }> } | null }>(
-      `query WorkflowNodeFields { __type(name: "WorkflowNode") { fields { name } } }`,
+    const schema = await gql<{
+      nodeType: { fields: Array<{ name: string }> } | null;
+      instanceType: { fields: Array<{ name: string }> } | null;
+      acpMessageType: { fields: Array<{ name: string }> } | null;
+    }>(
+      `query SchemaShape {
+        nodeType: __type(name: "WorkflowNode") { fields { name } }
+        instanceType: __type(name: "WorkflowInstance") { fields { name } }
+        acpMessageType: __type(name: "AcpMessage") { fields { name } }
+      }`,
       undefined,
       ctxA.user.token,
     );
-    const schemaFields = (schema.__type?.fields ?? []).map((f) => f.name);
-    expect(schemaFields).toEqual(expect.arrayContaining(['status', 'sessionId', 'retryCount', 'nextRetryAt']));
-    expect(
-      schemaFields.filter((name) =>
-        ['compactFlowId', 'compactPhase', 'compactIdleObserved', 'activityWatchdogTimer', 'flowId'].includes(name),
-      ),
-    ).toEqual([]);
+    assertAllowedFieldList((schema.nodeType?.fields ?? []).map((f) => f.name), BASELINE_WORKFLOW_NODE_FIELDS, 'WorkflowNode');
+    assertAllowedFieldList((schema.instanceType?.fields ?? []).map((f) => f.name), BASELINE_WORKFLOW_INSTANCE_FIELDS, 'WorkflowInstance');
+    assertAllowedFieldList((schema.acpMessageType?.fields ?? []).map((f) => f.name), BASELINE_ACP_MESSAGE_FIELDS, 'AcpMessage');
 
     // ④ 普通非工作流会话消息收发正常
     const normal = await createGraphqlSession(ctxA.user.token, {

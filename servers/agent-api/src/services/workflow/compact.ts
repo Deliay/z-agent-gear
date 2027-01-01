@@ -179,24 +179,12 @@ class CompactCoordinator {
         type: 'text',
         content: command,
       });
-      logger.info(
-        {
-          event: 'compact-flow-registered',
-          workflowInstanceId: flow.workflowInstanceId,
-          sessionId: flow.sessionId,
-          nodeId: flow.nodeId,
-          flowId: flow.flowId,
-          kind: flow.kind,
-          commandLength: command.length,
-          followUpLength: flow.followUp.content.length,
-        },
-        'compact flow registered',
-      );
-      return true;
     } catch (err) {
-      if (isActiveFlow(flow)) {
+      const active = isActiveFlow(flow);
+      if (active) {
         this.disposeFlow(flow);
       }
+      const replacement = flows.get(flow.sessionId) ?? null;
       logger.warn(
         {
           event: 'compact-failed',
@@ -205,12 +193,47 @@ class CompactCoordinator {
           nodeId: flow.nodeId,
           flowId: flow.flowId,
           kind: flow.kind,
+          replacementFlowId: replacement?.flowId ?? null,
           err,
         },
         'compact command dispatch failed',
       );
-      return false;
+      // 等待 addMessage 期间流程若已被取消/取代，不返回 false 误降级直发旧提示词
+      return active ? false : true;
     }
+
+    if (!isActiveFlow(flow)) {
+      const replacement = flows.get(flow.sessionId) ?? null;
+      logger.warn(
+        {
+          event: 'compact-flow-stale-after-send',
+          workflowInstanceId: flow.workflowInstanceId,
+          sessionId: flow.sessionId,
+          nodeId: flow.nodeId,
+          flowId: flow.flowId,
+          kind: flow.kind,
+          replacementFlowId: replacement?.flowId ?? null,
+          outcome: replacement ? 'superseded' : 'cancelled',
+        },
+        'compact flow no longer active after command send',
+      );
+      return true;
+    }
+
+    logger.info(
+      {
+        event: 'compact-flow-registered',
+        workflowInstanceId: flow.workflowInstanceId,
+        sessionId: flow.sessionId,
+        nodeId: flow.nodeId,
+        flowId: flow.flowId,
+        kind: flow.kind,
+        commandLength: command.length,
+        followUpLength: flow.followUp.content.length,
+      },
+      'compact flow registered',
+    );
+    return true;
   }
 
   /**
@@ -322,6 +345,11 @@ class CompactCoordinator {
     }
   }
 
+  /** 读取会话当前活跃压缩流程所属实例（供编排层错误日志补齐 workflowInstanceId） */
+  getWorkflowInstanceIdForSession(sessionId: string): string | null {
+    return flows.get(sessionId)?.workflowInstanceId ?? null;
+  }
+
   /** 仅测试使用：清空全部流程与定时器，重置流水号 */
   resetForTests(): void {
     for (const flow of [...flows.values()]) {
@@ -419,9 +447,6 @@ class CompactCoordinator {
     const timer = setTimeout(() => {
       flow.compactIdleFallbackTimer = null;
       void this.reconcileIdleFallback(flow.sessionId, flow.flowId).catch((err) => {
-        if (isActiveFlow(flow)) {
-          this.cancelFlow(flow, 'idle_fallback_error');
-        }
         logger.error(
           {
             event: 'compact-idle-fallback',
@@ -434,6 +459,10 @@ class CompactCoordinator {
           },
           'compact idle fallback reconcile failed',
         );
+        // 兜底裁决异常（如等待闸门超时/瞬时 DB 抖动）不得清理流程丢失后续提示词；保留至 TTL 并重试
+        if (isActiveFlow(flow) && flow.phase === 'AWAITING_COMPACT_IDLE') {
+          this.scheduleIdleFallback(flow);
+        }
       });
     }, config.workflowCompactIdleFallbackMs);
     timer.unref?.();
@@ -445,9 +474,6 @@ class CompactCoordinator {
     const timer = setTimeout(() => {
       flow.activityWatchdogTimer = null;
       void this.reconcileActivityWatchdog(flow.sessionId, flow.flowId).catch((err) => {
-        if (isActiveFlow(flow)) {
-          this.cancelFlow(flow, 'activity_watchdog_error');
-        }
         logger.error(
           {
             event: 'compact-watchdog-timeout',
@@ -460,6 +486,9 @@ class CompactCoordinator {
           },
           'compact activity watchdog reconcile failed',
         );
+        if (isActiveFlow(flow) && flow.phase === 'AWAITING_FOLLOWUP_ACTIVITY') {
+          this.scheduleActivityWatchdog(flow, config.workflowCompactIdleFallbackMs);
+        }
       });
     }, delayMs);
     timer.unref?.();
@@ -643,39 +672,49 @@ class CompactCoordinator {
       if (!isActiveFlow(flow) || flow.flowId !== expectedFlowId || flow.phase !== 'AWAITING_COMPACT_IDLE') {
         return { kind: 'stale' };
       }
-      const instance = await loadLatestInstance(flow.workflowInstanceId);
-      if (!instance || instance.deletedAt) {
-        return { kind: 'cleanup', reason: 'instance_deleted' };
-      }
-      const node = findNode(instance, flow.nodeId);
-      if (!node) return { kind: 'cleanup', reason: 'node_inactive' };
-      if (String(node.sessionId ?? '') !== flow.sessionId) {
-        return { kind: 'cleanup', reason: 'binding_changed' };
-      }
-      if (node.status !== 'RUNNING' && node.status !== 'REWORK') {
-        return { kind: 'cleanup', reason: 'node_inactive' };
-      }
+      // 与外层引擎转移互斥：等待引擎落库最新节点状态后再裁决，避免 startCompactFlow 的短兜底
+      // 在引擎 hook 尚未 finalize 时读到旧状态（DONE/REJECT）误清理流程；runDetached 避免定时器
+      // 继承闸门 ALS held 视图导致同上下文 re-entrant。
+      return await nodeSessionGate.runDetached(flow.workflowInstanceId, flow.nodeId, () =>
+        nodeSessionGate.runExclusive(flow.workflowInstanceId, flow.nodeId, async (): Promise<IdleFallbackOutcome> => {
+          if (!isActiveFlow(flow) || flow.flowId !== expectedFlowId || flow.phase !== 'AWAITING_COMPACT_IDLE') {
+            return { kind: 'stale' };
+          }
+          const instance = await loadLatestInstance(flow.workflowInstanceId);
+          if (!instance || instance.deletedAt) {
+            return { kind: 'cleanup', reason: 'instance_deleted' };
+          }
+          const node = findNode(instance, flow.nodeId);
+          if (!node) return { kind: 'cleanup', reason: 'node_inactive' };
+          if (String(node.sessionId ?? '') !== flow.sessionId) {
+            return { kind: 'cleanup', reason: 'binding_changed' };
+          }
+          if (node.status !== 'RUNNING' && node.status !== 'REWORK') {
+            return { kind: 'cleanup', reason: 'node_inactive' };
+          }
 
-      const status = await sessionService.getSessionStatusRaw(flow.sessionId);
-      if (status === 'running') {
-        return { kind: 'reschedule', deferredReason: 'running', sessionStatus: status };
-      }
-      if (status === 'idling') {
-        return { kind: 'dispatch' };
-      }
-      if (status === 'creating' || status === 'connecting' || status === 'disconnected') {
-        return { kind: 'reschedule', deferredReason: 'not_ready', sessionStatus: status };
-      }
-      if (status === 'ended') {
-        if (sessionService.isResumeInFlight?.(flow.sessionId) === true) {
-          return { kind: 'reschedule', deferredReason: 'resume_in_flight', sessionStatus: status };
-        }
-        return { kind: 'cleanup', reason: 'session_ended', sessionStatus: status };
-      }
-      if (status === null) {
-        return { kind: 'cleanup', reason: 'session_missing' };
-      }
-      return { kind: 'reschedule', deferredReason: 'not_ready', sessionStatus: status };
+          const status = await sessionService.getSessionStatusRaw(flow.sessionId);
+          if (status === 'running') {
+            return { kind: 'reschedule', deferredReason: 'running', sessionStatus: status };
+          }
+          if (status === 'idling') {
+            return { kind: 'dispatch' };
+          }
+          if (status === 'creating' || status === 'connecting' || status === 'disconnected') {
+            return { kind: 'reschedule', deferredReason: 'not_ready', sessionStatus: status };
+          }
+          if (status === 'ended') {
+            if (sessionService.isResumeInFlight?.(flow.sessionId) === true) {
+              return { kind: 'reschedule', deferredReason: 'resume_in_flight', sessionStatus: status };
+            }
+            return { kind: 'cleanup', reason: 'session_ended', sessionStatus: status };
+          }
+          if (status === null) {
+            return { kind: 'cleanup', reason: 'session_missing' };
+          }
+          return { kind: 'reschedule', deferredReason: 'not_ready', sessionStatus: status };
+        }),
+      );
     });
 
     if (isMissingWorkspace(result)) {
