@@ -174,7 +174,8 @@ export class LLMAPIService {
 
   /**
    * 服务端流式 chat completions（支持 Tool Calling 与 usage 聚合；供 HostedRunner 使用）。
-   * 失败错误保留 SDK `status`，供上层归一 `INSUFFICIENT_BALANCE` / `MODEL_UNAVAILABLE`。
+   * 失败不吞/不改写 SDK 抛出错误：保留 `status` 与网关 `error.code`（不解析本地化 message），
+   * 供上层 `ModelErrorClassifier` 分类透传；调用取消由调用方 `AbortSignal` 控制。
    */
   async *streamChatCompletion(
     input: StreamChatCompletionInput,

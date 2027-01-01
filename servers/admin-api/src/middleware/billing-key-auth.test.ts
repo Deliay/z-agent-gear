@@ -14,7 +14,10 @@ function startGateway(): Promise<void> {
   return new Promise((resolve) => {
     const server = express();
     server.get('/probe', billingKeyAuth, (req, res) => {
-      res.json({ billing: (req as BillingRequest).billing ?? null });
+      res.json({
+        billing: (req as BillingRequest).billing ?? null,
+        billingModelScope: (req as BillingRequest).billingModelScope ?? null,
+      });
     });
     app = server.listen(0, '127.0.0.1', () => {
       baseUrl = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
@@ -29,12 +32,16 @@ async function seedCloudHost(input: {
   deletedAt?: Date | null;
   userId?: string;
   tenantId?: string;
+  resourceWorkspaceId?: string;
 } = {}): Promise<string> {
   const _id = new mongoose.Types.ObjectId();
   await mongoose.connection.db!.collection('cloudhosts').insertOne({
     _id,
     userId: input.userId ?? 'probe-user',
-    tenantId: input.tenantId ?? null,
+    tenantId: input.tenantId ? new mongoose.Types.ObjectId(input.tenantId) : null,
+    resourceWorkspaceId: input.resourceWorkspaceId
+      ? new mongoose.Types.ObjectId(input.resourceWorkspaceId)
+      : null,
     controllerId: new mongoose.Types.ObjectId(),
     status: input.status ?? 'RUNNING',
     deletedAt: input.deletedAt ?? null,
@@ -319,5 +326,77 @@ describe('billingKeyAuth（CLOUD_HOST Key 实时失效）', () => {
       { $set: { expiresAt: new Date(Date.now() - 1000) } },
     );
     expect((await probe(secret)).status).toBe(401);
+  });
+
+  it('populates billingModelScope for cloud_host with string-normalized tenant/workspace and nulls when missing', async () => {
+    const tenantId = new mongoose.Types.ObjectId().toString();
+    const workspaceId = new mongoose.Types.ObjectId().toString();
+    const cloudHostId = await seedCloudHost({
+      status: 'RUNNING',
+      tenantId,
+      resourceWorkspaceId: workspaceId,
+    });
+    const secret = await seedKey({
+      scope: 'cloud_host',
+      cloudHostId,
+      ownerType: 'tenant',
+      ownerId: tenantId,
+    });
+    const body = (await (await probe(secret)).json()) as {
+      billingModelScope: { keyScope: string; tenantId: string | null; workspaceId: string | null };
+    };
+    expect(body.billingModelScope).toEqual({
+      keyScope: 'cloud_host',
+      tenantId,
+      workspaceId,
+    });
+
+    const bareHostId = await seedCloudHost({ status: 'RUNNING' });
+    const bareSecret = await seedKey({ scope: 'cloud_host', cloudHostId: bareHostId });
+    const bareBody = (await (await probe(bareSecret)).json()) as {
+      billingModelScope: { keyScope: string; tenantId: string | null; workspaceId: string | null };
+    };
+    expect(bareBody.billingModelScope).toEqual({
+      keyScope: 'cloud_host',
+      tenantId: null,
+      workspaceId: null,
+    });
+  });
+
+  it('populates billingModelScope for session key and omits it for account key', async () => {
+    const tenantId = new mongoose.Types.ObjectId().toString();
+    const workspaceId = new mongoose.Types.ObjectId().toString();
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    await mongoose.connection.db!.collection('sessions').insertOne({
+      _id: new mongoose.Types.ObjectId(sessionId),
+      userId: 'probe-user',
+      tenantId: new mongoose.Types.ObjectId(tenantId),
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      status: 'idling',
+      endedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const { secret } = await apiKeyService.createSessionScopedKey({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'tenant',
+      ownerId: tenantId,
+      name: 'session-scope-key',
+      sessionId,
+    });
+    const body = (await (await probe(secret)).json()) as {
+      billingModelScope: { keyScope: string; tenantId: string | null; workspaceId: string | null };
+    };
+    expect(body.billingModelScope).toEqual({
+      keyScope: 'session',
+      tenantId,
+      workspaceId,
+    });
+
+    const accountSecret = await seedKey({ scope: 'account' });
+    const accountBody = (await (await probe(accountSecret)).json()) as {
+      billingModelScope: unknown;
+    };
+    expect(accountBody.billingModelScope).toBeNull();
   });
 });

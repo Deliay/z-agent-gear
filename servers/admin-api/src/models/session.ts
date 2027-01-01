@@ -10,6 +10,8 @@ const sessionSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', index: true },
+    // 只读镜像既有字段：会话所属工作区（由 agent-api/controller-api 写入），供网关作用域解析
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     status: {
       type: String,
       enum: ['creating', 'connecting', 'idling', 'running', 'disconnected', 'ended'],

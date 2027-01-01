@@ -483,7 +483,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     }
   });
 
-  it.skipIf(!LOCAL_MODEL_BASE || !HAS_MONGO)('API-BOT3b: 默认模型确定性优先级 scope=global → sortOrder 升序', async () => {
+  it.skipIf(!LOCAL_MODEL_BASE || !HAS_MONGO)('API-BOT3b: 默认模型确定性优先级 scope=global → sortOrder 升序 (需 CLOUD_HOST_MODEL_BASE_URL 与 MONGODB_URI)', async () => {
     const user = await createFrontUser();
     let provider: Awaited<ReturnType<typeof createBotMockModelProvider>> | null = null;
     let botId = '';
@@ -505,6 +505,18 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
         { _id: oid(provider.modelId) },
         { $set: { name: `model-user-low-${suffix}`, scope: 'user', sortOrder: 0, isEnabled: true } },
       );
+      const completePricing = {
+        inputPerMillion: 100,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 100,
+        isBillable: true,
+      };
+      // 夹具：global 模型须带完整计费定价且其供应商启用，才是网关可调用模型（Issue #942）
+      const providerDoc = await db.collection('providers').findOne({
+        _id: oid(provider.providerId),
+      });
+      expect(providerDoc).toBeTruthy();
+      expect(providerDoc?.isEnabled).not.toBe(false);
       await db.collection('models').insertMany([
         {
           _id: highId,
@@ -513,6 +525,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
           scope: 'global',
           sortOrder: 50,
           isEnabled: true,
+          pricing: completePricing,
           tenantId: null,
           workspaceId: null,
           createdAt: now,
@@ -525,6 +538,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
           scope: 'global',
           sortOrder: 5,
           isEnabled: true,
+          pricing: completePricing,
           tenantId: null,
           workspaceId: null,
           createdAt: now,
@@ -1652,7 +1666,7 @@ describe('workspace-project-bot API (API-BOT1~22)', () => {
     }
   });
 
-  it.skipIf(!HAS_MONGO)('API-BOT20: 项目 Bot 云电脑休眠/唤醒失败/全局只读与无悬挂会话', async () => {
+  it.skipIf(!HAS_MONGO)('API-BOT20: 项目 Bot 云电脑休眠/唤醒失败/全局只读与无悬挂会话 (需 MONGODB_URI)', async () => {
     const user = await createFrontUser();
     const fake = await createFakeBotController(user.token, `bot20-${Date.now()}`);
     const admin = await createFrontUser();

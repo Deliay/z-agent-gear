@@ -13,6 +13,11 @@ info:
       `session` Key 随会话终态实时失效（会话结束/删除即吊销），过期或已吊销同样返回 `401 invalid_api_key`。
     - 模型范围：`cloud_host` Key 的 `/v1/models` 返回系统启用模型 ∪ 用户启用模型（含自定义模型）；
       `account` Key 仍只返回定价完整的全局模型。
+    - `cloud_host` / `session` 用户模型按调用方租户/工作区作用域隔离：
+      `session` Key 取绑定会话的 `tenantId + workspaceId`；`cloud_host` Key 取绑定云容器的
+      `tenantId + resourceWorkspaceId`。用户模型可见范围 = 当前工作区（若为全局工作区则仅全局工作区）
+      ∪ 该租户全局工作区（`Workspace.type='global'`）；作用域缺失/非法时用户模型 fail-closed 排除
+      （仅平台 global 模型可用）。`account` Key 不进入用户模型解析，行为不变。
     - 计费：调用前统一预扣费检查（余额不足且无授信返回 402，不产生账单）；
       调用完成后按输入 / 缓存输入 / 输出三段 token 出账并生成收据；
       中断调用按已产生用量出账（标注中断），**输入 token 按 20% 未缓存 + 80% 缓存计价、输出 token 全价**；
@@ -33,10 +38,15 @@ paths:
       summary: 列出可用模型
       description: |
         - `account` Key：仅返回 `isEnabled && pricing.isBillable` 且定价完整的全局模型。
-        - `cloud_host` / `session` Key：返回系统启用模型（`scope=global,isEnabled=true`）∪ 用户启用模型
-          （`scope=user,isEnabled=true`，含未配置定价的自定义模型）；两者口径一致（global 同名优先）。
-          `session` Key 的模型可见口径与 `cloud_host` 一致（global 启用 ∪ 用户启用，global 同名优先）；
-          会话级最小权限由装配侧 spec 筛选承载，网关另逐请求实时校验会话非终态。
+        - `cloud_host` / `session` Key：返回系统启用模型（`scope=global,isEnabled=true`）∪ 作用域内用户启用模型
+          （`scope=user` 或存量缺省 scope，`isEnabled=true`，含未配置定价的自定义模型）；两者口径一致。
+          按模型名同名解析：启用 global 优先且唯一，否则取作用域内同名 user 模型中
+          `sortOrder asc → createdAt asc → _id asc` 第一条；胜出模型不可调用时名称整体不可用，
+          **不回退到同名下位模型**；列表只返回解析胜出且可调用模型。
+          可调用判定：供应商存在且 `isEnabled !== false`（user 模型供应商须位于同作用域）；
+          global 要求 `pricing` 对象存在且（`isBillable=false` 或至少一项单价 > 0）；
+          user 模型不要求定价。作用域缺失 fail-closed 仅剩 global 模型。
+          `session` Key 的模型可见口径与 `cloud_host` 一致；网关逐请求实时校验会话非终态。
         - 每个模型对象可选携带 `context_length`（最长上下文，单位 token）；未设置时**不返回**该字段。
       security:
         - bearerAuth: []
@@ -72,9 +82,14 @@ paths:
         由网关过滤，上游始终使用供应商凭据。
 
         模型解析顺序：先查系统模型（`scope=global,isEnabled=true`）；未命中且 Key 为
-        `cloud_host` 时查用户自定义模型（`scope=user,isEnabled=true`，按 `sortOrder,createdAt`
-        取第一条）。同名时系统模型优先。自定义模型不要求定价，返回内容由网关代转发且不计费
+        `cloud_host` 或 `session` 时查作用域内用户自定义模型（`scope=user` 或存量缺省 scope，
+        `isEnabled=true`，限定租户 `tenantId` 与可见工作区 `workspaceId ∈ {当前工作区 ∪ 租户全局工作区}`，
+        按 `sortOrder,createdAt,_id` 取第一条）。同名时启用系统模型优先且不可调用时**不回退**用户模型；
+        已禁用系统模型不遮蔽同名用户模型。作用域缺失 fail-closed 不查用户模型。
+        自定义模型不要求定价，返回内容由网关代转发且不计费
         （`BillingApiCall.billable=false,cost=0`）。
+        供应商/定价错误码口径不变：供应商不存在/禁用/不在同作用域 → 404 `model_not_found`；
+        global 未定价或计费定价不完整 → 400 `model_not_priced`。
       security:
         - bearerAuth: []
       requestBody:

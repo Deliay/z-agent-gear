@@ -18,6 +18,8 @@ export const BOT_ERRORS = {
   controllerNotFound: 'controller not found',
   workingDirectoryNotFound: 'working directory not found',
   modelNotFound: 'model not found',
+  modelNotFoundCode: 'MODEL_NOT_FOUND',
+  modelNotPriced: 'MODEL_NOT_PRICED',
   memoryNotFound: 'bot memory not found',
   workspaceMemoryUnsupportedForProject: 'workspace bot memory not supported for project bot',
   projectMemoryUnsupportedForWorkspace: 'project bot memory not supported for workspace bot',
@@ -65,6 +67,8 @@ export const BOT_ERROR_CODE_SET: ReadonlySet<string> = new Set([
   BOT_ERRORS.workspaceReadOnlyCode,
   BOT_ERRORS.insufficientBalance,
   BOT_ERRORS.modelUnavailable,
+  BOT_ERRORS.modelNotFoundCode,
+  BOT_ERRORS.modelNotPriced,
 ]);
 
 export const PROJECT_MEMORY_NOTICE = (slug: string): string =>

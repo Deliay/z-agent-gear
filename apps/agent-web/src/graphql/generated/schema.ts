@@ -4101,6 +4101,7 @@ export type Query = {
   bot?: Maybe<Bot>;
   /** 指定 Bot 的 IM 频道路由绑定（Bot 所属工作区可见） */
   botImChannelBindings: Array<BotImChannelBinding>;
+  botModelCandidates: Array<Model>;
   botToolGroups: Array<BotToolGroupMeta>;
   bots: Array<Bot>;
   browseFolder: Array<FolderEntry>;

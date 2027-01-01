@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import BotFormPage from '../BotFormPage';
-import type { BotData } from '@/graphql/types';
+import type { BotData, ModelData } from '@/graphql/types';
 
 const { mockNavigate, mockParams, mockSearchParams, access, capturedForm } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
@@ -74,6 +74,24 @@ function bot(overrides: Partial<BotData> = {}): BotData {
   };
 }
 
+function candidateModel(overrides: Partial<ModelData> = {}): ModelData {
+  return {
+    id: 'model-1',
+    providerId: null,
+    provider: { id: 'provider-1', name: '平台供应商', type: 'OpenAI', isEnabled: true },
+    name: '全局模型',
+    isCustom: false,
+    isEnabled: true,
+    sortOrder: 0,
+    contextLength: null,
+    scope: 'global',
+    workspaceId: null,
+    createdAt: '2026-12-29T00:00:00Z',
+    updatedAt: '2026-12-29T00:00:00Z',
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockParams.id = undefined;
@@ -88,6 +106,7 @@ beforeEach(() => {
   queryState.GetControllers = { data: { controllers: [] } };
   queryState.GetVisibleWorkingDirectories = { data: { visibleWorkingDirectories: [] } };
   queryState.GetModels = { data: { models: [] } };
+  queryState.GetBotModelCandidates = { data: { botModelCandidates: [] } };
   mutationState.CreateBot = vi.fn().mockResolvedValue({ data: { createBot: { id: 'bot-new' } } });
   mutationState.UpdateBot = vi.fn().mockResolvedValue({ data: { updateBot: { id: 'bot-1' } } });
 });
@@ -172,23 +191,107 @@ describe('BotFormPage', () => {
     expect(refetchToolGroups).toHaveBeenCalled();
   });
 
-  it('控制器/工作目录/模型查询失败时展示内联错误提示与重试入口', () => {
+  it('默认模型候选通过 botModelCandidates 查询并按服务端顺序透传给表单', async () => {
+    const refetchModels = vi.fn().mockResolvedValue({});
+    const candidates = [
+      candidateModel({ id: 'cand-global', name: '全局模型' }),
+      candidateModel({
+        id: 'cand-user',
+        name: '用户模型',
+        scope: 'user',
+        workspaceId: 'ws-1',
+        providerId: 'provider-2',
+        provider: { id: 'provider-2', name: '我的供应商', type: 'OpenAI', isEnabled: true },
+        isCustom: true,
+      }),
+    ];
+    queryState.GetBotModelCandidates = {
+      data: { botModelCandidates: candidates },
+      loading: false,
+      refetch: refetchModels,
+    };
+    render(<BotFormPage />);
+    await waitFor(() => expect(capturedForm.props).not.toBeNull());
+    expect(capturedForm.props?.models).toEqual(candidates);
+    expect(capturedForm.props?.modelsLoading).toBe(false);
+    expect(capturedForm.props?.modelsReady).toBe(true);
+    expect(capturedForm.props).not.toHaveProperty('onRetryModels');
+  });
+
+  it('模型候选加载中时 modelsLoading=true、modelsReady=false，且保留表单渲染', async () => {
+    const candidates = [candidateModel()];
+    queryState.GetBotModelCandidates = {
+      data: { botModelCandidates: candidates },
+      loading: true,
+    };
+    render(<BotFormPage />);
+    await waitFor(() => expect(capturedForm.props).not.toBeNull());
+    expect(capturedForm.props?.models).toEqual(candidates);
+    expect(capturedForm.props?.modelsLoading).toBe(true);
+    expect(capturedForm.props?.modelsReady).toBe(false);
+  });
+
+  it('编辑态旧 defaultModelId 交由表单在候选就绪后归一，不提前改写初始值', async () => {
+    mockParams.id = 'bot-1';
+    queryState.GetBot = {
+      data: { bot: bot({ defaultModelId: 'legacy-model' }) },
+      loading: false,
+    };
+    queryState.GetBotModelCandidates = {
+      data: { botModelCandidates: [candidateModel({ id: 'cand-1', name: '可用模型' })] },
+      loading: false,
+    };
+    render(<BotFormPage />);
+    await waitFor(() => expect(capturedForm.props).not.toBeNull());
+    expect(capturedForm.props?.initialValues).toMatchObject({ defaultModelId: 'legacy-model' });
+    expect(capturedForm.props?.modelsReady).toBe(true);
+    expect(capturedForm.props?.models).toHaveLength(1);
+  });
+
+  it('控制器/工作目录/模型候选查询失败时展示内联错误提示与重试入口', () => {
     const refetchControllers = vi.fn().mockResolvedValue({});
     const refetchDirs = vi.fn().mockResolvedValue({});
     const refetchModels = vi.fn().mockResolvedValue({});
     queryState.GetControllers = { data: undefined, error: new Error('c'), refetch: refetchControllers };
     queryState.GetVisibleWorkingDirectories = { data: undefined, error: new Error('d'), refetch: refetchDirs };
-    queryState.GetModels = { data: undefined, error: new Error('m'), refetch: refetchModels };
+    queryState.GetBotModelCandidates = {
+      data: undefined,
+      loading: false,
+      error: new Error('m'),
+      refetch: refetchModels,
+    };
     render(<BotFormPage />);
     const notice = screen.getByTestId('bot-form-metadata-errors');
     expect(notice).toHaveTextContent('控制器列表加载失败');
     expect(notice).toHaveTextContent('工作目录列表加载失败');
-    expect(notice).toHaveTextContent('模型列表加载失败');
+    expect(notice).toHaveTextContent('模型候选加载失败，可稍后重试选择默认模型');
+    expect(notice.querySelectorAll('button')).toHaveLength(3);
+    expect(capturedForm.props?.modelsLoading).toBe(false);
+    expect(capturedForm.props?.modelsReady).toBe(false);
+    expect(capturedForm.props?.models).toEqual([]);
+    expect(capturedForm.props).not.toHaveProperty('onRetryModels');
     fireEvent.click(notice.querySelectorAll('button')[0]);
     fireEvent.click(notice.querySelectorAll('button')[1]);
     fireEvent.click(notice.querySelectorAll('button')[2]);
     expect(refetchControllers).toHaveBeenCalled();
     expect(refetchDirs).toHaveBeenCalled();
     expect(refetchModels).toHaveBeenCalled();
+  });
+
+  it('仅模型候选查询失败时页面内联错误条只展示一处文案与一个重试入口', () => {
+    const refetchModels = vi.fn().mockResolvedValue({});
+    queryState.GetBotModelCandidates = {
+      data: undefined,
+      loading: false,
+      error: new Error('m'),
+      refetch: refetchModels,
+    };
+    render(<BotFormPage />);
+    const notice = screen.getByTestId('bot-form-metadata-errors');
+    expect(notice).toHaveTextContent('模型候选加载失败，可稍后重试选择默认模型');
+    expect(notice.querySelectorAll('button')).toHaveLength(1);
+    expect(capturedForm.props?.modelsReady).toBe(false);
+    fireEvent.click(notice.querySelector('button') as HTMLButtonElement);
+    expect(refetchModels).toHaveBeenCalledTimes(1);
   });
 });

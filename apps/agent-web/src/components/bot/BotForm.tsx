@@ -60,6 +60,8 @@ export interface BotFormProps {
   controllers?: ControllerData[];
   workingDirectories?: WorkingDirectoryData[];
   models?: ModelData[];
+  modelsLoading?: boolean;
+  modelsReady?: boolean;
   harnessOptions?: string[];
   modeOptions?: Array<{ id: string; name: string }>;
   readOnly?: boolean;
@@ -229,6 +231,8 @@ export default function BotForm({
   controllers = [],
   workingDirectories = [],
   models = [],
+  modelsLoading = false,
+  modelsReady = true,
   harnessOptions,
   modeOptions,
   readOnly = false,
@@ -255,6 +259,22 @@ export default function BotForm({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [soulPreview, setSoulPreview] = useState(false);
+  const [unavailableDefaultModelId, setUnavailableDefaultModelId] = useState('');
+
+  const candidateModelIds = useMemo(() => new Set(models.map((model) => model.id)), [models]);
+
+  useEffect(() => {
+    if (!modelsReady) return;
+    const savedDefaultModelId = baseline.defaultModelId;
+    const savedUnavailable =
+      Boolean(savedDefaultModelId) && !candidateModelIds.has(savedDefaultModelId);
+    setUnavailableDefaultModelId(savedUnavailable ? savedDefaultModelId : '');
+    setValues((prev) => {
+      const currentDefaultModelId = prev.defaultModelId;
+      if (!currentDefaultModelId || candidateModelIds.has(currentDefaultModelId)) return prev;
+      return { ...prev, defaultModelId: '' };
+    });
+  }, [baseline.defaultModelId, candidateModelIds, modelsReady]);
 
   const bindingChanged =
     values.controllerId !== baseline.controllerId ||
@@ -881,19 +901,59 @@ export default function BotForm({
               id="bot-model"
               data-testid="bot-model-select"
               value={values.defaultModelId}
-              disabled={disabled}
+              disabled={disabled || modelsLoading || !modelsReady}
+              aria-busy={modelsLoading ? true : undefined}
+              aria-describedby={
+                [
+                  modelsReady && !modelsLoading && models.length === 0
+                    ? 'bot-model-empty-hint'
+                    : null,
+                  unavailableDefaultModelId && values.defaultModelId === ''
+                    ? 'bot-model-unavailable-hint'
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
               onChange={(event) => update('defaultModelId', event.target.value)}
               className="h-8 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 py-1 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
             >
-              <option value="">使用默认模型</option>
-              {models
-                .filter((model) => model.isEnabled)
-                .map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.name}
-                  </option>
-                ))}
+              {modelsLoading ? (
+                <option value="">模型加载中…</option>
+              ) : !modelsReady ? (
+                <option value="">模型候选加载失败</option>
+              ) : (
+                <>
+                  <option value="">使用默认模型</option>
+                  {models.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+                </>
+              )}
             </select>
+            {modelsReady && !modelsLoading && models.length === 0 && (
+              <p
+                id="bot-model-empty-hint"
+                className="text-xs text-muted-foreground wrap-anywhere"
+                data-testid="bot-model-empty"
+              >
+                当前工作区没有可用模型，请检查模型与供应商配置
+              </p>
+            )}
+            {unavailableDefaultModelId && values.defaultModelId === '' && (
+              <p
+                id="bot-model-unavailable-hint"
+                role="status"
+                className="text-xs text-warning-text wrap-anywhere"
+                data-testid="bot-model-unavailable-notice"
+              >
+                {readOnly
+                  ? '当前默认模型已不可用，请联系工作区管理员调整'
+                  : '当前默认模型已不可用，请重新选择可用的模型或改为「使用默认模型」'}
+              </p>
+            )}
           </div>
 
           <div className="min-w-0 space-y-1.5">

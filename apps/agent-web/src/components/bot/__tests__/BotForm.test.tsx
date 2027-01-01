@@ -4,6 +4,7 @@ import BotForm from '../BotForm';
 import type {
   BotToolGroupMetaData,
   ControllerData,
+  ModelData,
   WorkingDirectoryData,
 } from '@/graphql/types';
 
@@ -49,6 +50,24 @@ function directory(overrides: Partial<WorkingDirectoryData> = {}): WorkingDirect
     isEnabled: true,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function model(overrides: Partial<ModelData> = {}): ModelData {
+  return {
+    id: 'model-global',
+    providerId: null,
+    provider: { id: 'provider-1', name: '平台供应商', type: 'OpenAI', isEnabled: true },
+    name: '全局模型',
+    isCustom: false,
+    isEnabled: true,
+    sortOrder: 0,
+    contextLength: null,
+    scope: 'global',
+    workspaceId: null,
+    createdAt: '2026-12-29T00:00:00Z',
+    updatedAt: '2026-12-29T00:00:00Z',
     ...overrides,
   };
 }
@@ -529,5 +548,301 @@ describe('BotForm', () => {
       autoWakeCloudHost: false,
     });
     expect(onSubmit.mock.calls[0][0].enabledToolGroups).toContain('bot_memory');
+  });
+
+  it('默认模型仅渲染传入候选并按服务端顺序展示，保留「使用默认模型」空选项', () => {
+    const models = [
+      model({ id: 'cand-global', name: '全局模型', scope: 'global' }),
+      model({
+        id: 'cand-user',
+        name: '用户模型',
+        scope: 'user',
+        workspaceId: 'ws-1',
+        providerId: 'provider-2',
+        provider: { id: 'provider-2', name: '我的供应商', type: 'OpenAI', isEnabled: true },
+        isCustom: true,
+      }),
+    ];
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          models,
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            name: '旧 Bot',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'legacy-model',
+          },
+        })}
+      />,
+    );
+    const select = screen.getByTestId('bot-model-select') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      '使用默认模型',
+      '全局模型',
+      '用户模型',
+    ]);
+    expect(select.querySelector('option[value="legacy-model"]')).toBeNull();
+  });
+
+  it('无可用候选时展示空态提示，保留「使用默认模型」并可正常保存 null', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          onSubmit,
+          models: [],
+          modelsLoading: false,
+          modelsReady: true,
+          draftKey: 'empty-models-draft',
+        })}
+      />,
+    );
+    expect(screen.getByTestId('bot-model-empty')).toHaveTextContent(
+      '当前工作区没有可用模型，请检查模型与供应商配置',
+    );
+    const select = screen.getByTestId('bot-model-select') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['使用默认模型']);
+    expect(select).toHaveAttribute('aria-describedby', 'bot-model-empty-hint');
+    fillRequired();
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: null });
+  });
+
+  it('模型候选未就绪（loading/error）时保留旧默认模型与草稿，不触发归一清空', async () => {
+    const cases = [
+      { modelsLoading: true, modelsReady: false, placeholder: '模型加载中…' },
+      { modelsLoading: false, modelsReady: false, placeholder: '模型候选加载失败' },
+    ];
+    for (const item of cases) {
+      localStorage.clear();
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const draftKey = `bot-form-draft:edit:WORKSPACE:not-ready-${String(item.modelsLoading)}`;
+      const { unmount } = render(
+        <BotForm
+          {...baseProps({
+            mode: 'edit',
+            onSubmit,
+            draftKey,
+            models: [model({ id: 'cand-1', name: '可用模型' })],
+            modelsLoading: item.modelsLoading,
+            modelsReady: item.modelsReady,
+            initialValues: {
+              id: 'bot-1',
+              scope: 'WORKSPACE',
+              name: '旧 Bot',
+              runtimeMode: 'HOSTED',
+              defaultModelId: 'legacy-model',
+            },
+          })}
+        />,
+      );
+      expect(screen.getByTestId('bot-model-select')).toHaveTextContent(item.placeholder);
+      expect(screen.getByTestId('bot-model-select')).toBeDisabled();
+      expect(screen.queryByTestId('bot-model-load-error')).toBeNull();
+      expect(screen.queryByTestId('bot-model-retry')).toBeNull();
+      expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
+      expect(localStorage.getItem(draftKey)).toContain('legacy-model');
+      fireEvent.click(screen.getByTestId('bot-form-submit'));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: 'legacy-model' });
+      unmount();
+    }
+  });
+
+  it('候选加载完成后才判定旧默认模型不可用：提示并归一为空，保存提交 null 或新候选 id', async () => {
+    const draftKey = 'bot-form-draft:edit:WORKSPACE:ready-normalize';
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const props = baseProps({
+      mode: 'edit',
+      onSubmit,
+      draftKey,
+      models: [model({ id: 'cand-1', name: '可用模型' })],
+      modelsLoading: true,
+      modelsReady: false,
+      initialValues: {
+        id: 'bot-1',
+        scope: 'WORKSPACE',
+        name: '旧 Bot',
+        runtimeMode: 'HOSTED',
+        defaultModelId: 'legacy-model',
+      },
+    });
+    const { rerender } = render(<BotForm {...props} />);
+    expect(screen.getByTestId('bot-model-select')).toHaveTextContent('模型加载中…');
+    expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
+    expect(localStorage.getItem(draftKey)).toContain('legacy-model');
+
+    rerender(<BotForm {...props} modelsLoading={false} modelsReady />);
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-model-unavailable-notice')).toHaveTextContent(
+        '当前默认模型已不可用，请重新选择可用的模型或改为「使用默认模型」',
+      ),
+    );
+    expect(screen.getByTestId('bot-model-select')).toHaveValue('');
+    expect(screen.getByTestId('bot-model-select')).toHaveAttribute(
+      'aria-describedby',
+      'bot-model-unavailable-hint',
+    );
+    await waitFor(() => expect(localStorage.getItem(draftKey)).toContain('"defaultModelId":""'));
+
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: null });
+
+    fireEvent.change(screen.getByTestId('bot-model-select'), { target: { value: 'cand-1' } });
+    expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
+    expect(screen.getByTestId('bot-model-select')).not.toHaveAttribute('aria-describedby');
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({ defaultModelId: 'cand-1' });
+  });
+
+  it('草稿已持久化空 defaultModelId 后重新挂载编辑页仍提示旧默认模型不可用并提交 null', async () => {
+    const draftKey = 'bot-form-draft:edit:WORKSPACE:empty-draft-remount';
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        scope: 'WORKSPACE',
+        slug: 'old-bot',
+        name: '旧 Bot',
+        runtimeMode: 'HOSTED',
+        defaultModelId: '',
+        enabledToolGroups: ['control_plane'],
+      }),
+    );
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          onSubmit,
+          draftKey,
+          models: [model({ id: 'cand-1', name: '可用模型' })],
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            slug: 'old-bot',
+            name: '旧 Bot',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'legacy-model',
+            enabledToolGroups: ['control_plane'],
+          },
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-model-unavailable-notice')).toHaveTextContent(
+        '当前默认模型已不可用，请重新选择可用的模型或改为「使用默认模型」',
+      ),
+    );
+    expect(screen.getByTestId('bot-model-select')).toHaveValue('');
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: null });
+  });
+
+  it('服务端默认模型可用但草稿残留不可用 id 时不误报提示，并归一无效草稿值', async () => {
+    const draftKey = 'bot-form-draft:edit:WORKSPACE:stale-invalid-draft';
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        scope: 'WORKSPACE',
+        slug: 'ops-bot',
+        name: '运维助手',
+        runtimeMode: 'HOSTED',
+        defaultModelId: 'stale-model',
+        enabledToolGroups: ['control_plane'],
+      }),
+    );
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          onSubmit,
+          draftKey,
+          models: [model({ id: 'cand-1', name: '可用模型' })],
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            slug: 'ops-bot',
+            name: '运维助手',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'cand-1',
+            enabledToolGroups: ['control_plane'],
+          },
+        })}
+      />,
+    );
+    await waitFor(() => expect(localStorage.getItem(draftKey)).toContain('"defaultModelId":""'));
+    expect(screen.queryByTestId('bot-model-unavailable-notice')).toBeNull();
+    expect(screen.getByTestId('bot-model-select')).toHaveValue('');
+    expect(
+      screen.getByTestId('bot-model-select').getAttribute('aria-describedby') ?? '',
+    ).not.toContain('bot-model-unavailable-hint');
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ defaultModelId: null });
+  });
+
+  it('只读态展示不可用旧默认模型时改为联系管理员提示，不引导重新选择且无保存入口', async () => {
+    render(
+      <BotForm
+        {...baseProps({
+          mode: 'edit',
+          readOnly: true,
+          draftKey: 'bot-form-draft:edit:WORKSPACE:readonly-model',
+          models: [model({ id: 'cand-1', name: '可用模型' })],
+          modelsLoading: false,
+          modelsReady: true,
+          initialValues: {
+            id: 'bot-1',
+            scope: 'WORKSPACE',
+            name: '旧 Bot',
+            runtimeMode: 'HOSTED',
+            defaultModelId: 'legacy-model',
+          },
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-model-unavailable-notice')).toHaveTextContent(
+        '当前默认模型已不可用，请联系工作区管理员调整',
+      ),
+    );
+    expect(screen.getByTestId('bot-model-unavailable-notice')).not.toHaveTextContent('请重新选择');
+    expect(screen.queryByTestId('bot-form-submit')).toBeNull();
+  });
+
+  it('保存返回 MODEL_UNAVAILABLE / model not found 时展示中文可读提示', async () => {
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'))
+      .mockRejectedValueOnce(new Error('model not found'));
+    render(
+      <BotForm
+        {...baseProps({ onSubmit, models: [model()], modelsReady: true, draftKey: 'save-model-error' })}
+      />,
+    );
+    fillRequired();
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    expect(await screen.findByTestId('bot-form-error')).toHaveTextContent(
+      '模型不可用，请检查模型配置后重试',
+    );
+    await waitFor(() => expect(screen.getByTestId('bot-form-submit')).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId('bot-form-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-form-error')).toHaveTextContent('模型不存在或无权访问'),
+    );
   });
 });
