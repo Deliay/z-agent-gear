@@ -6,7 +6,7 @@ type: Permanent
 # 站内浏览 GitHub Issue 详情内容可滚动
 
 **功能名称**：站内浏览 GitHub Issue 详情内容可滚动
-**PRD 版本**：v1.0
+**PRD 版本**：v1.1
 **创建日期**：2027-01-01
 **作者**：ZeroAsh Agent
 **关联 Issue**：[Deliay/z-agent-gear#950](https://github.com/Deliay/z-agent-gear/issues/950)
