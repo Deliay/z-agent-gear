@@ -143,6 +143,18 @@ export const githubTypeDefs = `#graphql
     description: String
   }
 
+  """仓库标签列表只读派生结果（不落库；与 Tracker 读模型同权限/缓存/来源口径）"""
+  type RepoLabelList {
+    """当前仓库标签，按名称升序（大小写不敏感）去重排序；最多返回 500 项"""
+    items: [RepoIssueLabel!]!
+    """数据来源（平台 GitHub App 只读 token 或本地 gh 只读回退）"""
+    source: GitHubTrackerSource!
+    """数据获取时间（ISO 8601）；命中缓存时保留写入时时间"""
+    fetchedAt: String!
+    """仓库标签总数超过单次上限（500）时为 true；前端提示可手动输入其他标签"""
+    truncated: Boolean!
+  }
+
   type RepoIssueSummary {
     id: ID!
     repoFullName: String!
@@ -306,5 +318,20 @@ export const githubTypeDefs = `#graphql
       controllerId: ID
       workingDirectoryId: ID
     ): RepoPullRequestDetail!
+
+    """
+    仓库已有标签列表只读查询（Issue #949 方案）。
+    鉴权、来源解析、缓存隔离与错误码口径与 repoIssues 完全一致：
+    - App 授权命中优先（只读权限档案 token 调用 REST GET /repos/{owner}/{repo}/labels）；
+    - 未命中且提供 controllerId + workingDirectoryId 成对上下文时经只读 gh \`label_list\` 回退；
+    - 未授权/不存在/跨工作区统一 GITHUB_REPO_NOT_AUTHORIZED（不泄露仓库存在性）；
+    - controllerId 与 workingDirectoryId 必须成对提供，否则 GITHUB_VALIDATION_ERROR。
+    """
+    repoLabels(
+      repoFullName: String!
+      refresh: Boolean = false
+      controllerId: ID
+      workingDirectoryId: ID
+    ): RepoLabelList!
   }
 `;

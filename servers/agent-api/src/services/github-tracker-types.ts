@@ -134,6 +134,11 @@ export interface RepoPullRequestConnectionData {
   hasMore: boolean;
 }
 
+export interface RepoLabelListData {
+  items: RepoIssueLabelData[];
+  truncated: boolean;
+}
+
 export interface RepoIssueDetailResult extends RepoIssueDetailData {
   source: TrackerSource;
   fetchedAt: string;
@@ -150,6 +155,11 @@ export interface RepoPullRequestDetailResult extends RepoPullRequestDetailData {
 }
 
 export interface RepoPullRequestConnectionResult extends RepoPullRequestConnectionData {
+  source: TrackerSource;
+  fetchedAt: string;
+}
+
+export interface RepoLabelListResult extends RepoLabelListData {
   source: TrackerSource;
   fetchedAt: string;
 }

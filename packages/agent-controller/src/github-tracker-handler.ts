@@ -6,7 +6,14 @@ export const GITHUB_TRACKER_MAX_BUFFER = 1024 * 1024;
 export const GITHUB_TRACKER_LOG_TAIL_BYTES = 8192;
 const LOG_TAIL_PREFIX = '…（日志前部已截断）\n';
 
-const ACTIONS = new Set(['issue_list', 'issue_detail', 'pr_list', 'pr_detail', 'check_log']);
+const ACTIONS = new Set([
+  'issue_list',
+  'issue_detail',
+  'pr_list',
+  'pr_detail',
+  'check_log',
+  'label_list',
+]);
 const ALLOWED_KEYS = new Set([
   'type',
   'requestId',
@@ -243,6 +250,61 @@ function mapAuthor(raw: unknown): { login: string | null; avatarUrl: string | nu
         : typeof author.avatar_url === 'string'
           ? author.avatar_url
           : null,
+  };
+}
+
+const LABEL_LIST_LIMIT = 500;
+const LABEL_NAME_MAX_CHARS = 50;
+const LABEL_DESCRIPTION_MAX_CHARS = 200;
+const LABEL_DESCRIPTION_TRUNCATED_MARKER = '…（已截断）';
+const LABEL_HEX_COLOR_PATTERN = /^[0-9a-fA-F]{6}$/;
+
+function normalizeGhLabelColor(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().replace(/^#/, '');
+  if (!LABEL_HEX_COLOR_PATTERN.test(value)) return null;
+  return value.toLowerCase();
+}
+
+function normalizeGhLabelDescription(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const chars = Array.from(trimmed);
+  if (chars.length <= LABEL_DESCRIPTION_MAX_CHARS) return trimmed;
+  const markerChars = Array.from(LABEL_DESCRIPTION_TRUNCATED_MARKER);
+  const keep = Math.max(0, LABEL_DESCRIPTION_MAX_CHARS - markerChars.length);
+  return `${chars.slice(0, keep).join('')}${LABEL_DESCRIPTION_TRUNCATED_MARKER}`;
+}
+
+function normalizeGhLabels(rows: unknown[]) {
+  const deduped: Array<{ name: string; color: string | null; description: string | null }> = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const record = row as Record<string, unknown>;
+    if (typeof record.name !== 'string') continue;
+    const name = record.name.trim();
+    if (!name || Array.from(name).length > LABEL_NAME_MAX_CHARS) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({
+      name,
+      color: normalizeGhLabelColor(record.color),
+      description: normalizeGhLabelDescription(record.description),
+    });
+  }
+  deduped.sort((a, b) => {
+    const aKey = a.name.toLowerCase();
+    const bKey = b.name.toLowerCase();
+    if (aKey < bKey) return -1;
+    if (aKey > bKey) return 1;
+    return 0;
+  });
+  return {
+    items: deduped.slice(0, LABEL_LIST_LIMIT),
+    truncated: rows.length > LABEL_LIST_LIMIT,
   };
 }
 
@@ -536,6 +598,9 @@ export class GitHubTrackerHandler {
         case 'check_log':
           result = await this.handleCheckLog(payload, path, repoFullName);
           break;
+        case 'label_list':
+          result = await this.handleLabelList(path, repoFullName);
+          break;
         default:
           result = failure('INVALID_PAYLOAD');
       }
@@ -826,6 +891,33 @@ export class GitHubTrackerHandler {
         reviewThreadsTruncated,
         checkRunsTruncated,
       },
+    };
+  }
+
+  private async handleLabelList(
+    path: string,
+    repoFullName: string,
+  ): Promise<GitHubTrackerResult> {
+    const args = [
+      'label',
+      'list',
+      '--repo',
+      repoFullName,
+      '--limit',
+      '501',
+      '--json',
+      'name,color,description',
+      '--sort',
+      'name',
+      '--order',
+      'asc',
+    ];
+    const { stdout } = await this.runGh(path, args);
+    const parsed = parseJsonOutput(stdout);
+    if (!Array.isArray(parsed)) return failure('GH_UNAVAILABLE');
+    return {
+      success: true,
+      data: normalizeGhLabels(parsed),
     };
   }
 

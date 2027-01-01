@@ -30,6 +30,7 @@ vi.mock('./github.js', () => ({
     fetchRepoIssueDetail: vi.fn(),
     fetchRepoPullRequestsREST: vi.fn(),
     fetchRepoPullRequestDetail: vi.fn(),
+    fetchRepoLabelsREST: vi.fn(),
     fetchCheckRunJobLogTail: vi.fn(),
     resolveRepoReadAuthorization: vi.fn(),
     parseActionsJobRef: vi.fn((url: string | null | undefined) => {
@@ -200,6 +201,275 @@ describe('GitHubTrackerService 输入校验', () => {
     ).rejects.toMatchObject({ code: 'GITHUB_VALIDATION_ERROR' });
     expect(resolveTrackerAuthorization).not.toHaveBeenCalled();
     expect(redisMock.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitHubTrackerService repoLabels 标签列表', () => {
+  it('参数校验拒绝非法 repo/单边上下文且不触达授权与缓存；双空串等价未提供', async () => {
+    const service = makeService();
+    await expect(
+      service.repoLabels('user-1', { repoFullName: 'bad repo' }),
+    ).rejects.toMatchObject({ code: 'GITHUB_VALIDATION_ERROR' });
+    await expect(
+      service.repoLabels('user-1', { repoFullName: 'a/b/c' }),
+    ).rejects.toMatchObject({ code: 'GITHUB_VALIDATION_ERROR' });
+    await expect(
+      service.repoLabels('user-1', { repoFullName: 'owner/repo', controllerId: 'ctrl-only' }),
+    ).rejects.toMatchObject({ code: 'GITHUB_VALIDATION_ERROR' });
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        controllerId: 'ctrl-only',
+        workingDirectoryId: '',
+      }),
+    ).rejects.toMatchObject({ code: 'GITHUB_VALIDATION_ERROR' });
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        workingDirectoryId: 'wd-only',
+      }),
+    ).rejects.toMatchObject({ code: 'GITHUB_VALIDATION_ERROR' });
+    expect(resolveTrackerAuthorization).not.toHaveBeenCalled();
+    expect(redisMock.get).not.toHaveBeenCalled();
+
+    vi.mocked(resolveTrackerAuthorization).mockResolvedValue(APP_AUTH);
+    vi.mocked(githubService.fetchRepoLabelsREST).mockResolvedValue({ items: [], truncated: false });
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        controllerId: '',
+        workingDirectoryId: '',
+      }),
+    ).resolves.toMatchObject({ source: 'GITHUB_APP', items: [], truncated: false });
+  });
+
+  it('App 通道统一归一、缓存键/TTL 60s、命中与 refresh 穿透、失败不覆盖、非法缓存丢弃、Redis 降级', async () => {
+    vi.mocked(resolveTrackerAuthorization).mockResolvedValue(APP_AUTH);
+    vi.mocked(githubService.fetchRepoLabelsREST).mockResolvedValue({
+      items: [
+        { name: ' beta ', color: '#00AAFF', description: ' 描述B ' },
+        { name: 'Alpha', color: 'd73a4a', description: '   ' },
+        { name: 'alpha', color: 'FFFFFF', description: '重复' },
+        { name: '   ', color: '123456', description: '空名' },
+        { name: 'gamma', color: 'red', description: 'bar' },
+        { name: 'emoji😀', color: 'ABCDEF', description: `${'长'.repeat(205)}😀` },
+      ],
+      truncated: false,
+    });
+    const service = makeService();
+    const args = { repoFullName: 'OWNER/REPO' };
+    const first = await service.repoLabels('user-1', args);
+    expect(first.source).toBe('GITHUB_APP');
+    expect(first.fetchedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(first.truncated).toBe(false);
+    expect(first.items.map((item) => item.name)).toEqual([
+      'Alpha',
+      'beta',
+      'emoji😀',
+      'gamma',
+    ]);
+    expect(first.items[0]).toEqual({ name: 'Alpha', color: 'd73a4a', description: null });
+    expect(first.items[1]).toEqual({ name: 'beta', color: '00aaff', description: '描述B' });
+    expect(first.items[2].color).toBe('abcdef');
+    expect(Array.from(first.items[2].description!).length).toBeLessThanOrEqual(200);
+    expect(first.items[2].description).toContain('…（已截断）');
+    expect(first.items[3]).toEqual({ name: 'gamma', color: null, description: 'bar' });
+    const key = 'github:tracker:app:tenant-1:ws-1:owner/repo:labels';
+    expect(setCalls[0].key).toBe(key);
+    expect(setCalls[0].ttl).toBe(60);
+    expect(githubService.fetchRepoLabelsREST).toHaveBeenCalledWith('acc-1', 'OWNER/REPO', {
+      managementUrl: APP_AUTH.managementUrl,
+    });
+    const cached = JSON.parse(store.get(key)!);
+    expect(cached.data.items).toHaveLength(4);
+    expect(cached.data.truncated).toBe(false);
+    expect(cached.source).toBe('GITHUB_APP');
+
+    // 命中缓存不重复请求，fetchedAt 保持不变
+    const second = await service.repoLabels('user-1', args);
+    expect(second.fetchedAt).toBe(first.fetchedAt);
+    expect(githubService.fetchRepoLabelsREST).toHaveBeenCalledTimes(1);
+
+    // refresh 穿透并更新（用定时器确保毫秒边沿）
+    vi.mocked(githubService.fetchRepoLabelsREST).mockResolvedValueOnce({
+      items: [{ name: 'enhancement', color: '00aaff', description: null }],
+      truncated: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const refreshed = await service.repoLabels('user-1', { ...args, refresh: true });
+    expect(refreshed.items).toEqual([{ name: 'enhancement', color: '00aaff', description: null }]);
+    expect(refreshed.truncated).toBe(true);
+    expect(refreshed.fetchedAt).not.toBe(first.fetchedAt);
+    expect(githubService.fetchRepoLabelsREST).toHaveBeenCalledTimes(2);
+
+    // 失败不覆盖旧缓存且不写负缓存
+    const before = store.get(key)!;
+    vi.mocked(githubService.fetchRepoLabelsREST).mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_UPSTREAM_ERROR'),
+    );
+    await expect(
+      service.repoLabels('user-1', { ...args, refresh: true }),
+    ).rejects.toMatchObject({ code: 'GITHUB_UPSTREAM_ERROR' });
+    expect(store.get(key)).toBe(before);
+
+    // 非法缓存结构丢弃并重拉
+    store.set(key, '{"data":{"items":"bad"},"fetchedAt":"x","source":"GITHUB_APP"}');
+    vi.mocked(githubService.fetchRepoLabelsREST).mockResolvedValueOnce({
+      items: [{ name: 'docs', color: null, description: null }],
+      truncated: false,
+    });
+    const repaired = await service.repoLabels('user-1', args);
+    expect(repaired.items).toEqual([{ name: 'docs', color: null, description: null }]);
+
+    // Redis 异常降级直连
+    redisMock.get.mockRejectedValueOnce(new Error('redis down'));
+    vi.mocked(githubService.fetchRepoLabelsREST).mockResolvedValueOnce({
+      items: [{ name: 'direct', color: null, description: null }],
+      truncated: false,
+    });
+    const degraded = await service.repoLabels('user-1', args);
+    expect(degraded.items[0].name).toBe('direct');
+  });
+
+  it('gh 回退 label_list 发布白名单载荷、结果键读取后 DEL、缓存键隔离、防御性归一与截断', async () => {
+    vi.mocked(resolveTrackerAuthorization).mockResolvedValue(GH_AUTH);
+    const items = [
+      { name: ' bug ', color: '#FF0000', description: '  描述 ' },
+      { name: 'Bug', color: '00ff00', description: '重复' },
+      { name: '', color: '123456', description: '空名' },
+      { name: 'x'.repeat(51), color: '123456', description: '超长' },
+      ...Array.from({ length: 500 }, (_, index) => ({
+        name: `p-${String(index).padStart(3, '0')}`,
+        color: 'd73a4a',
+        description: null,
+      })),
+    ];
+    vi.mocked(publish).mockImplementation(async (_channel, payload) => {
+      const command = payload as Record<string, unknown>;
+      store.set(
+        `github:tracker:${String(command.requestId)}`,
+        JSON.stringify({ success: true, data: { items, truncated: false } }),
+      );
+      return 1;
+    });
+    const service = makeService();
+    const result = await service.repoLabels('user-1', {
+      repoFullName: 'owner/repo',
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+    });
+    expect(result.source).toBe('GH_CLI');
+    expect(result.truncated).toBe(true);
+    expect(result.items).toHaveLength(500);
+    expect(result.items[0]).toEqual({ name: 'bug', color: 'ff0000', description: '描述' });
+    expect(result.items.some((item) => item.name.toLowerCase() === 'bug')).toBe(true);
+    expect(result.items.filter((item) => item.name.toLowerCase() === 'bug')).toHaveLength(1);
+
+    const [channel, command] = vi.mocked(publish).mock.calls[0] as [string, Record<string, unknown>];
+    expect(channel).toBe('session:command');
+    expect(command).toMatchObject({
+      type: 'github:tracker',
+      controllerId: 'ctrl-1',
+      path: '/home/fake/project',
+      action: 'label_list',
+      repoFullName: 'owner/repo',
+    });
+    expect(Object.keys(command).sort()).toEqual([
+      'action',
+      'controllerId',
+      'path',
+      'repoFullName',
+      'requestId',
+      'type',
+    ]);
+    const resultKey = `github:tracker:${String(command.requestId)}`;
+    expect(store.has(resultKey)).toBe(false);
+
+    const ghKey = 'github:tracker:gh:user-1:ctrl-1:wd-1:owner/repo:labels';
+    expect(setCalls.at(-1)?.key).toBe(ghKey);
+    expect(setCalls.at(-1)?.ttl).toBe(60);
+    const cached = JSON.parse(store.get(ghKey)!);
+    expect(cached.source).toBe('GH_CLI');
+    expect(cached.data.truncated).toBe(true);
+    expect(cached.data.items).toHaveLength(500);
+
+    // 二次命中 gh 缓存不发新命令
+    await service.repoLabels('user-1', {
+      repoFullName: 'owner/repo',
+      controllerId: 'ctrl-1',
+      workingDirectoryId: 'wd-1',
+    });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('gh 回退错误码映射：GH_NOT_FOUND→REPO_NOT_AUTHORIZED、INVALID_PAYLOAD→UPSTREAM_ERROR、超时→GH_UNAVAILABLE', async () => {
+    vi.mocked(resolveTrackerAuthorization).mockResolvedValue(GH_AUTH);
+    const service = makeService({ ghTimeoutMs: 30 });
+    vi.mocked(publish).mockImplementation(async (_channel, payload) => {
+      const command = payload as Record<string, unknown>;
+      store.set(
+        `github:tracker:${String(command.requestId)}`,
+        JSON.stringify({ success: false, code: 'GH_NOT_FOUND', error: 'github not found' }),
+      );
+      return 1;
+    });
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+      }),
+    ).rejects.toMatchObject({ code: 'GITHUB_REPO_NOT_AUTHORIZED' });
+
+    vi.mocked(publish).mockImplementation(async (_channel, payload) => {
+      const command = payload as Record<string, unknown>;
+      store.set(
+        `github:tracker:${String(command.requestId)}`,
+        JSON.stringify({ success: false, code: 'INVALID_PAYLOAD', error: 'invalid payload' }),
+      );
+      return 1;
+    });
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+        refresh: true,
+      }),
+    ).rejects.toMatchObject({ code: 'GITHUB_UPSTREAM_ERROR' });
+
+    vi.mocked(publish).mockImplementation(async (_channel, payload) => {
+      const command = payload as Record<string, unknown>;
+      store.set(
+        `github:tracker:${String(command.requestId)}`,
+        JSON.stringify({
+          success: false,
+          code: 'GH_RATE_LIMITED',
+          error: 'github rate limited',
+          retryAfterSeconds: 30,
+        }),
+      );
+      return 1;
+    });
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+        refresh: true,
+      }),
+    ).rejects.toMatchObject({ code: 'GITHUB_RATE_LIMITED', retryAfterSeconds: 30 });
+
+    // 静默超时
+    vi.mocked(publish).mockResolvedValue(1);
+    await expect(
+      service.repoLabels('user-1', {
+        repoFullName: 'owner/repo',
+        controllerId: 'ctrl-1',
+        workingDirectoryId: 'wd-1',
+        refresh: true,
+      }),
+    ).rejects.toMatchObject({ code: 'GITHUB_GH_UNAVAILABLE' });
   });
 });
 

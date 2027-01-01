@@ -1,25 +1,39 @@
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_PR_FEEDBACK_SELECTION,
+  FILTER_LABEL_LENGTH_ERROR,
+  FILTER_LABEL_MAX_ERROR,
+  TRACKER_LABEL_MAX_CHARS,
+  applyFilterLabelToggle,
+  buildLabelLookup,
+  buildLabelLookupFromIssues,
   checkConclusionLabel,
   computeCiSummary,
   countUnresolvedReviewThreads,
   filterPrTargetSessions,
+  filterRepoLabels,
   formatCiSummary,
   formatFetchedAt,
+  isLabelSelected,
+  isSameLabel,
   isSelectableCheckRun,
   isSelectableReviewThread,
   issueStateVisual,
+  labelCharLength,
+  labelNameKey,
   parseGitHubTrackerSearchParams,
   parseRepoFullNameFromPullRequestUrl,
   prFeedbackDraftKey,
   prTargetSessionStatusLabel,
   pullRequestStateVisual,
   reconcileSelection,
+  resolveFilterLabelColor,
+  resolveLabelDotColor,
   resolvePrFeedbackReadOnlyReason,
   selectDefaultTargetSession,
   serializeGitHubTrackerSearchParams,
   sourceLabel,
+  validateLabelDraft,
   type PrTargetSession,
   type RepoPullRequestDetailData,
 } from '../github-tracker'
@@ -236,5 +250,156 @@ describe('github-tracker helpers', () => {
     expect(formatFetchedAt('2026-12-24T03:00:00.000Z')).not.toContain('T03')
     expect(formatFetchedAt('not-a-date')).toBe('not-a-date')
     expect(formatFetchedAt(null)).toBe('时间未知')
+  })
+})
+
+describe('github-tracker label helpers', () => {
+  it('Unicode code point 长度与大小写不敏感键：emoji 代理对按 1 字符计数', () => {
+    const emoji50 = '😀'.repeat(TRACKER_LABEL_MAX_CHARS)
+    const emoji51 = '😀'.repeat(TRACKER_LABEL_MAX_CHARS + 1)
+    expect(emoji50.length).toBe(100)
+    expect(labelCharLength(`  ${emoji50}  `)).toBe(50)
+    expect(labelCharLength(emoji51)).toBe(51)
+    expect(labelNameKey('  Bug  ')).toBe('bug')
+    expect(isSameLabel('BUG', 'bug')).toBe(true)
+    expect(isLabelSelected(['BUG'], 'bug')).toBe(true)
+    expect(isLabelSelected(['p1'], 'bug')).toBe(false)
+  })
+
+  it('深链 labels 大小写不敏感去重保留首次、Unicode 长度过滤与逗号格式兼容', () => {
+    const emoji50 = '😀'.repeat(50)
+    const emoji51 = '😀'.repeat(51)
+    const parsed = parseGitHubTrackerSearchParams(
+      `?labels=BUG,bug,p1,${encodeURIComponent(emoji50)},${encodeURIComponent(emoji51)},P1`,
+    )
+    expect(parsed.labels).toEqual(['BUG', 'p1', emoji50])
+    expect(parseGitHubTrackerSearchParams('?labels=bug,p1').labels).toEqual(['bug', 'p1'])
+    expect(
+      serializeGitHubTrackerSearchParams({
+        controllerId: null,
+        workingDirectoryId: null,
+        tab: 'issues',
+        repo: 'owner/repo',
+        state: 'OPEN',
+        labels: ['BUG', 'p1'],
+      }),
+    ).toContain('labels=BUG%2Cp1')
+  })
+
+  it('filterRepoLabels 按名称/描述大小写不敏感包含过滤，空关键字保持原顺序', () => {
+    const labels = [
+      { name: 'beta', color: '00aaff', description: '性能优化' },
+      { name: 'Alpha', color: 'd73a4a', description: '缺陷修复' },
+      { name: 'docs', color: null, description: null },
+    ]
+    expect(filterRepoLabels(labels, '')).toEqual(labels)
+    expect(filterRepoLabels(labels, '  ')).toEqual(labels)
+    expect(filterRepoLabels(labels, 'BUG').map((label) => label.name)).toEqual([])
+    expect(filterRepoLabels(labels, 'ALP').map((label) => label.name)).toEqual(['Alpha'])
+    expect(filterRepoLabels(labels, '性能').map((label) => label.name)).toEqual(['beta'])
+    expect(filterRepoLabels(labels, '不存在的描述')).toEqual([])
+  })
+
+  it('颜色归一/lookup 构建：大小写不敏感、重复保留首个、非法色值中性回退', () => {
+    expect(resolveLabelDotColor('ABCDEF')).toBe('#abcdef')
+    expect(resolveLabelDotColor('#00aAff')).toBe('#00aaff')
+    expect(resolveLabelDotColor('red')).toBeNull()
+    expect(resolveLabelDotColor('12345')).toBeNull()
+    expect(resolveLabelDotColor('abcdef0')).toBeNull()
+    expect(resolveLabelDotColor(null)).toBeNull()
+
+    const lookup = buildLabelLookup([
+      { name: 'Bug', color: 'ABCDEF', description: 'first' },
+      { name: 'bug', color: '000000', description: 'duplicate' },
+      { name: 'p1', color: 'red', description: null },
+    ])
+    expect(lookup.get('bug')).toEqual({ name: 'Bug', color: 'ABCDEF', description: 'first' })
+    expect(resolveFilterLabelColor('BUG', lookup)).toBe('#abcdef')
+    expect(resolveFilterLabelColor('p1', lookup)).toBeNull()
+    expect(resolveFilterLabelColor('unknown', lookup)).toBeNull()
+
+    const fromIssues = buildLabelLookupFromIssues([
+      { labels: [{ name: 'bug', color: 'FF0000', description: null }] },
+      { labels: [{ name: 'BUG', color: '000000', description: 'dup' }] },
+      { title: 'pull request without labels' },
+    ])
+    expect(fromIssues.get('bug')).toEqual({ name: 'bug', color: 'FF0000', description: null })
+    expect(resolveFilterLabelColor('Bug', fromIssues)).toBe('#ff0000')
+  })
+
+  it('applyFilterLabelToggle：点击切换、精确匹配复用仓库标签大小写、上限与长度校验', () => {
+    expect(applyFilterLabelToggle([], '  ')).toEqual({ labels: [], error: null, action: 'unchanged' })
+    expect(applyFilterLabelToggle([], 'bug')).toEqual({ labels: ['bug'], error: null, action: 'added' })
+    expect(applyFilterLabelToggle(['bug'], 'BUG')).toEqual({ labels: [], error: null, action: 'removed' })
+    expect(
+      applyFilterLabelToggle([], 'BUG', [{ name: 'bug', color: 'd73a4a', description: null }]),
+    ).toEqual({ labels: ['bug'], error: null, action: 'added' })
+
+    const ten = Array.from({ length: 10 }, (_, index) => `label-${index}`)
+    expect(applyFilterLabelToggle(ten, 'new-label')).toEqual({
+      labels: ten,
+      error: FILTER_LABEL_MAX_ERROR,
+      action: 'unchanged',
+    })
+    // 达到上限仍允许取消已选标签（移除不受上限限制）
+    expect(applyFilterLabelToggle(ten, 'LABEL-0')).toEqual({
+      labels: ten.slice(1),
+      error: null,
+      action: 'removed',
+    })
+    const tooLong = '😀'.repeat(51)
+    expect(applyFilterLabelToggle([], tooLong)).toEqual({
+      labels: [],
+      error: FILTER_LABEL_LENGTH_ERROR,
+      action: 'unchanged',
+    })
+    expect(applyFilterLabelToggle([], '😀'.repeat(50)).action).toBe('added')
+  })
+
+  it('validateLabelDraft：手输兜底、精确匹配已有标签切换、自定义重复保持与校验提示', () => {
+    const repoLabels = [
+      { name: 'bug', color: 'd73a4a', description: null },
+      { name: 'P1', color: '00aaff', description: null },
+    ]
+    expect(validateLabelDraft('  ', [], repoLabels)).toEqual({
+      labels: [],
+      error: null,
+      action: 'unchanged',
+    })
+    // 与仓库标签名称完全匹配（忽略大小写）→ 切换已有标签（复用仓库大小写）
+    expect(validateLabelDraft('BUG', [], repoLabels)).toEqual({
+      labels: ['bug'],
+      error: null,
+      action: 'added',
+    })
+    expect(validateLabelDraft('bug', ['BUG'], repoLabels)).toEqual({
+      labels: [],
+      error: null,
+      action: 'removed',
+    })
+    // 自定义新标签
+    expect(validateLabelDraft('custom', [], repoLabels)).toEqual({
+      labels: ['custom'],
+      error: null,
+      action: 'added',
+    })
+    // 自定义标签与已选大小写不敏感同名：保持已有筛选不重复添加、不报错
+    expect(validateLabelDraft('CUSTOM', ['custom'], repoLabels)).toEqual({
+      labels: ['custom'],
+      error: null,
+      action: 'unchanged',
+    })
+    const tooLong = '长'.repeat(51)
+    expect(validateLabelDraft(tooLong, [], repoLabels)).toEqual({
+      labels: [],
+      error: FILTER_LABEL_LENGTH_ERROR,
+      action: 'unchanged',
+    })
+    const ten = Array.from({ length: 10 }, (_, index) => `custom-${index}`)
+    expect(validateLabelDraft('eleven', ten, repoLabels)).toEqual({
+      labels: ten,
+      error: FILTER_LABEL_MAX_ERROR,
+      action: 'unchanged',
+    })
   })
 })

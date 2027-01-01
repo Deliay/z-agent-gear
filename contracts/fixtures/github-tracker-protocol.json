@@ -7,7 +7,8 @@
     "checkLog": "ght_check_log_1",
     "checkLogJob": "ght_check_log_2",
     "checkLogLarge": "ght_check_log_large_1",
-    "invalid": "ght_invalid_1"
+    "invalid": "ght_invalid_1",
+    "labelList": "ght_label_list_1"
   },
   "engine": {
     "controllerId": "64b000000000000000000001",
@@ -92,6 +93,14 @@
       "repoFullName": "owner/repo",
       "unknown": "forbidden",
       "shell": "rm -rf /"
+    },
+    "label_list": {
+      "type": "github:tracker",
+      "requestId": "ght_label_list_1",
+      "controllerId": "64b000000000000000000001",
+      "path": "/home/fake/project",
+      "action": "label_list",
+      "repoFullName": "owner/repo"
     }
   },
   "issueSummary": {
@@ -114,6 +123,23 @@
     "updatedAt": "2026-12-21T01:00:00.000Z",
     "url": "https://github.com/owner/repo/issues/123"
   },
+  "labelList": [
+    {
+      "name": "bug",
+      "color": "d73a4a",
+      "description": "Something is broken"
+    },
+    {
+      "name": "enhancement",
+      "color": "#00AAFF",
+      "description": "New feature"
+    },
+    {
+      "name": "docs",
+      "color": null,
+      "description": null
+    }
+  ],
   "issueDetail": {
     "repoFullName": "owner/repo",
     "issue": {
@@ -465,6 +491,29 @@
         "code": "INVALID_PAYLOAD",
         "error": "invalid payload"
       }
+    },
+    "label_list": {
+      "success": true,
+      "data": {
+        "items": [
+          {
+            "name": "bug",
+            "color": "d73a4a",
+            "description": "Something is broken"
+          },
+          {
+            "name": "enhancement",
+            "color": "#00AAFF",
+            "description": "New feature"
+          },
+          {
+            "name": "docs",
+            "color": null,
+            "description": null
+          }
+        ],
+        "truncated": false
+      }
     }
   },
   "handlerExpectations": {
@@ -520,6 +569,22 @@
         "owner/repo",
         "--json",
         "number,title,state,isDraft,author,body,additions,deletions,changedFiles,commits,comments,createdAt,updatedAt,url,headRefName,baseRefName,headRefOid"
+      ]
+    },
+    "label_list": {
+      "args": [
+        "label",
+        "list",
+        "--repo",
+        "owner/repo",
+        "--limit",
+        "501",
+        "--json",
+        "name,color,description",
+        "--sort",
+        "name",
+        "--order",
+        "asc"
       ]
     }
   },

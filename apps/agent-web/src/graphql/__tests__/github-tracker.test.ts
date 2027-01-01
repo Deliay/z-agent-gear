@@ -4,6 +4,7 @@ import {
   CREATE_SESSION_FROM_ISSUE,
   DISPATCH_PR_FEEDBACK_TO_SESSION,
   PR_FEEDBACK_TARGET_SESSIONS,
+  REPO_LABELS,
   REPO_ISSUES,
   REPO_ISSUE_DETAIL,
   REPO_PULL_REQUESTS,
@@ -61,6 +62,20 @@ describe('github-tracker GraphQL 文档守卫（L1）', () => {
       expect(prDetail).toContain(field)
     }
     expect(prDetail).not.toContain('commentsTruncated')
+  })
+
+  it('REPO_LABELS 查询复用 RepoIssueLabelFields 并展开 items/source/fetchedAt/truncated', () => {
+    const labels = print(REPO_LABELS)
+    expect(labels).toContain('query RepoLabels')
+    expect(labels).toContain('repoLabels(')
+    expect(labels).toContain('fragment RepoIssueLabelFields')
+    for (const variable of ['repoFullName', 'refresh', 'controllerId', 'workingDirectoryId']) {
+      expect(labels).toContain(`$${variable}`)
+    }
+    for (const field of ['items', 'source', 'fetchedAt', 'truncated']) {
+      expect(labels).toContain(field)
+    }
+    expect(labels).toContain('refresh: Boolean = false')
   })
 
   it('工作目录发现、会话 PR 详情与建会话/回传 mutation 参数正确', () => {

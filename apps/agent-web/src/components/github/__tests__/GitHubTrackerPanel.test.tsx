@@ -6,11 +6,16 @@ import {
   PR_FEEDBACK_TARGET_SESSIONS,
   REPO_ISSUES,
   REPO_ISSUE_DETAIL,
+  REPO_LABELS,
   REPO_PULL_REQUESTS,
   REPO_PULL_REQUEST_DETAIL,
 } from '@/graphql/github-tracker'
-import type { RepoListState } from '@/graphql/generated/schema'
-import type { RepoIssueDetailData, RepoPullRequestDetailData } from '@/lib/github-tracker'
+import type { GitHubTrackerSource, RepoListState } from '@/graphql/generated/schema'
+import type {
+  RepoIssueDetailData,
+  RepoIssueLabelData,
+  RepoPullRequestDetailData,
+} from '@/lib/github-tracker'
 
 const mockUseQuery = vi.fn()
 const mockUseMutation = vi.fn()
@@ -96,6 +101,12 @@ function prDetail(number = 9): RepoPullRequestDetailData {
   }
 }
 
+const defaultRepoLabels: RepoIssueLabelData[] = [
+  { name: 'bug', color: 'd73a4a', description: '缺陷修复' },
+  { name: 'p1', color: '00aaff', description: null },
+  { name: 'docs', color: null, description: '文档' },
+]
+
 const targetSessions = [
   { id: 'sess-match', title: '匹配会话', status: 'idling', controllerId: 'ctrl-1', controllerName: '本机', workingDirectoryId: 'wd-1', worktreeBranch: 'feat/x', archived: false, readOnlyReason: null },
   { id: 'sess-other', title: '其他会话', status: 'running', controllerId: 'ctrl-1', controllerName: '本机', workingDirectoryId: 'wd-1', worktreeBranch: 'feat/y', archived: false, readOnlyReason: null },
@@ -104,6 +115,9 @@ const targetSessions = [
 
 interface HarnessProps {
   initialTab?: 'issues' | 'pulls'
+  initialLabels?: string[]
+  repo?: string
+  source?: GitHubTrackerSource
   readOnly?: boolean
   onCreateSession?: (detail: RepoIssueDetailData) => void
   onCreateWorkflow?: (detail: RepoIssueDetailData) => void
@@ -114,6 +128,9 @@ interface HarnessProps {
 
 function Harness({
   initialTab = 'issues',
+  initialLabels = [],
+  repo = 'owner/repo',
+  source = 'GITHUB_APP',
   readOnly = false,
   onCreateSession = vi.fn(),
   onCreateWorkflow = vi.fn(),
@@ -123,11 +140,11 @@ function Harness({
 }: HarnessProps) {
   const [tab, setTab] = useState<'issues' | 'pulls'>(initialTab)
   const [state, setState] = useState<RepoListState>('OPEN')
-  const [labels, setLabels] = useState<string[]>([])
+  const [labels, setLabels] = useState<string[]>(initialLabels)
   return (
     <GitHubTrackerPanel
-      repo="owner/repo"
-      source="GITHUB_APP"
+      repo={repo}
+      source={source}
       context={context}
       tab={tab}
       state={state}
@@ -149,6 +166,7 @@ let prRefetch: ReturnType<typeof vi.fn>
 let issueDetailRefetch: ReturnType<typeof vi.fn>
 let prDetailRefetch: ReturnType<typeof vi.fn>
 let targetSessionsRefetch: ReturnType<typeof vi.fn>
+let labelRefetch: ReturnType<typeof vi.fn>
 
 function setupQueries(overrides: {
   issueConnection?: { items: unknown[]; hasMore?: boolean; loading?: boolean; error?: unknown; fetchedAt?: string } | undefined
@@ -161,15 +179,48 @@ function setupQueries(overrides: {
   issueDetailLoading?: boolean
   targetSessionsData?: unknown[]
   targetSessionsError?: unknown
+  labelItems?: RepoIssueLabelData[] | null
+  labelTruncated?: boolean
+  labelLoading?: boolean
+  labelError?: unknown
 } = {}) {
   issueRefetch = vi.fn().mockResolvedValue({ data: undefined })
   prRefetch = vi.fn().mockResolvedValue({ data: undefined })
   issueDetailRefetch = vi.fn().mockResolvedValue({ data: undefined })
   prDetailRefetch = vi.fn().mockResolvedValue({ data: undefined })
   targetSessionsRefetch = vi.fn().mockResolvedValue({ data: undefined })
+  labelRefetch = vi.fn().mockResolvedValue({
+    data: {
+      repoLabels: {
+        items: defaultRepoLabels,
+        source: 'GITHUB_APP',
+        fetchedAt: '2026-12-24T03:00:00.000Z',
+        truncated: false,
+      },
+    },
+  })
 
   mockUseQuery.mockImplementation((query: unknown, options?: { skip?: boolean; variables?: Record<string, unknown> }) => {
     if (options?.skip) return { data: undefined, loading: false, error: undefined, refetch: vi.fn() }
+    if (query === REPO_LABELS) {
+      const items = overrides.labelItems === undefined ? defaultRepoLabels : overrides.labelItems
+      return {
+        data:
+          items === null
+            ? undefined
+            : {
+                repoLabels: {
+                  items,
+                  source: 'GITHUB_APP',
+                  fetchedAt: '2026-12-24T03:00:00.000Z',
+                  truncated: overrides.labelTruncated ?? false,
+                },
+              },
+        loading: overrides.labelLoading ?? false,
+        error: overrides.labelError,
+        refetch: labelRefetch,
+      }
+    }
     if (query === REPO_ISSUES) {
       const overridesIssue = overrides.issueConnection
       if (overridesIssue === undefined) {
@@ -311,6 +362,229 @@ describe('GitHubTrackerPanel', () => {
     dispatchMutate.mockResolvedValue({ data: { dispatchPrFeedbackToSession: { id: 'qp-1' } } })
   })
 
+  it('标签查询按需懒加载：首屏 skip=true，首次打开选择器才查询；选择标签更新列表变量并展示胶囊色点', async () => {
+    render(<Harness />)
+    await screen.findByTestId('github-list-item-42')
+    const initialLabelCalls = mockUseQuery.mock.calls.filter(([query]) => query === REPO_LABELS)
+    expect(initialLabelCalls.length).toBeGreaterThan(0)
+    expect(initialLabelCalls.every(([, opts]) => opts?.skip === true)).toBe(true)
+
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const openLabelCalls = mockUseQuery.mock.calls.filter(
+      ([query, opts]) => query === REPO_LABELS && opts?.skip === false,
+    )
+    expect(openLabelCalls.length).toBeGreaterThan(0)
+    expect(openLabelCalls[openLabelCalls.length - 1]?.[1]?.variables).toMatchObject({
+      repoFullName: 'owner/repo',
+      refresh: false,
+    })
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
+    const chip = screen.getByTestId('github-label-chip')
+    expect(chip).toHaveTextContent('bug')
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#d73a4a')
+    const labelsCall = mockUseQuery.mock.calls.find(
+      ([query, opts]) =>
+        query === REPO_ISSUES && JSON.stringify(opts?.variables?.labels) === JSON.stringify(['bug']),
+    )
+    expect(labelsCall).toBeTruthy()
+  })
+
+  it('关闭浮层（data 回落 undefined）后已选胶囊仍按最近成功快照保留颜色；加载/刷新不卸载搜索框', async () => {
+    const { rerender } = render(<Harness />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
+    const chip = screen.getByTestId('github-label-chip')
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#d73a4a')
+    const search = screen.getByTestId('github-label-search')
+    fireEvent.change(search, { target: { value: 'p' } })
+
+    // 关闭浮层：skip 重新为 true，mock 返回 data undefined
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByTestId('github-label-selector')).toBeNull()
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#d73a4a')
+    // 重新打开清空搜索词，仍保留权威颜色
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const reopenedSearch = screen.getByTestId('github-label-search')
+    expect(reopenedSearch).toHaveValue('')
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#d73a4a')
+    rerender(<Harness />)
+  })
+
+  it('选择器未加载前胶囊颜色从 Issue 列表标签零请求回退；未知/非法色值回退中性色', async () => {
+    const { unmount } = render(<Harness initialLabels={['bug', 'unknown']} />)
+    await screen.findByTestId('github-list-item-42')
+    // 未打开选择器：不发 repoLabels 请求
+    expect(
+      mockUseQuery.mock.calls.every(([query, opts]) => query !== REPO_LABELS || opts?.skip === true),
+    ).toBe(true)
+    const chips = screen.getAllByTestId('github-label-chip')
+    const bugChip = chips.find((chip) => chip.textContent?.includes('bug'))!
+    const unknownChip = chips.find((chip) => chip.textContent?.includes('unknown'))!
+    // issueSummary 标签颜色为 ff0000，优先于默认 repoLabels 的 d73a4a（未加载快照）
+    expect(within(bugChip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#ff0000')
+    expect(within(unknownChip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', 'neutral')
+    unmount()
+
+    render(<Harness initialLabels={['docs']} />)
+    await screen.findByTestId('github-list-item-42')
+    // docs 在默认 repoLabels 中 color=null，但未打开选择器走 Issue fallback（issue labels 中无 docs）→ 中性
+    const docsChip = screen.getByTestId('github-label-chip')
+    expect(within(docsChip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', 'neutral')
+  })
+
+  it('切换仓库/来源/上下文后快照失效重建，不沿用旧仓库颜色', async () => {
+    const { rerender } = render(<Harness repo="owner/repo" />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
+    // 关闭后保留权威色
+    fireEvent.mouseDown(document.body)
+    let chip = screen.getByTestId('github-label-chip')
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#d73a4a')
+
+    // 切换仓库且新查询无数据：旧快照 scope 不匹配 → 中性 fallback
+    setupQueries({ labelItems: null, issueConnection: { items: [] } })
+    rerender(<Harness repo="owner/other" />)
+    await waitFor(() => expect(screen.getByTestId('github-label-chip')).toBeInTheDocument())
+    chip = screen.getByTestId('github-label-chip')
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', 'neutral')
+  })
+
+  it('大小写不敏感深链标签识别与移除：?labels=BUG 选中 bug 并同步取消选择器选中态', async () => {
+    render(<Harness initialLabels={['BUG']} />)
+    await screen.findByTestId('github-list-item-42')
+    const chip = screen.getByTestId('github-label-chip')
+    expect(chip).toHaveTextContent('BUG')
+    // Issue fallback 颜色
+    expect(within(chip).getByTestId('github-label-chip-color')).toHaveAttribute('data-color', '#ff0000')
+
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const option = screen.getByTestId('github-label-option-bug')
+    expect(option).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(option)
+    expect(screen.queryByTestId('github-label-chip')).toBeNull()
+    const issueCalls = mockUseQuery.mock.calls.filter(([query]) => query === REPO_ISSUES)
+    const lastIssueVars = issueCalls[issueCalls.length - 1]?.[1]?.variables
+    expect(lastIssueVars?.labels).toBeUndefined()
+  })
+
+  it('上限 10 个、50 Unicode 字符校验与去重：达到上限仍可移除，错误提示且不改筛选', async () => {
+    const tenLabels = Array.from({ length: 10 }, (_, index) => `label-${index}`)
+    render(<Harness initialLabels={tenLabels} />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
+    const selector = screen.getByTestId('github-label-selector')
+    const maxError = within(selector).getByTestId('github-label-error')
+    expect(maxError).toHaveTextContent('最多筛选 10 个标签')
+    expect(maxError).toHaveAttribute('role', 'alert')
+    expect(maxError).toHaveAttribute('aria-live', 'assertive')
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(10)
+    // 达到上限仍可移除
+    fireEvent.click(screen.getByRole('button', { name: '移除标签 label-0' }))
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(9)
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(10)
+
+    // 50 Unicode code point（emoji 边界）
+    const search = screen.getByTestId('github-label-search')
+    const emoji50 = '😀'.repeat(50)
+    const emoji51 = '😀'.repeat(51)
+    // 先移除一个以腾出上限
+    fireEvent.click(screen.getByRole('button', { name: '移除标签 label-1' }))
+    fireEvent.change(search, { target: { value: emoji51 } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    const lengthError = within(selector).getByTestId('github-label-error')
+    expect(lengthError).toHaveTextContent('标签长度不能超过 50 个字符')
+    expect(lengthError).toHaveAttribute('role', 'alert')
+    expect(search).toHaveValue(emoji51)
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(9)
+    fireEvent.change(search, { target: { value: emoji50 } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(10)
+    expect(screen.getAllByTestId('github-label-chip').some((chip) => chip.textContent?.includes(emoji50))).toBe(true)
+  })
+
+  it('自定义标签重复（大小写不敏感）保持已有筛选不重复添加；精确匹配已有标签回车切换', async () => {
+    render(<Harness initialLabels={['custom']} />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const search = screen.getByTestId('github-label-search')
+    fireEvent.change(search, { target: { value: 'CUSTOM' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(1)
+    expect(screen.queryByTestId('github-label-error')).toBeNull()
+    expect(search).toHaveValue('')
+
+    // 精确匹配仓库标签 bug（未选）→ 添加 canonical bug
+    fireEvent.change(search, { target: { value: 'Bug' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(2)
+    expect(screen.getAllByTestId('github-label-chip').some((chip) => chip.textContent?.includes('bug'))).toBe(true)
+  })
+
+  it('异常降级：未授权/限流/旧控制器错误内联展示+重试，不清空已选/列表且手输兜底成功', async () => {
+    setupQueries({ labelItems: null, labelError: queueError('GITHUB_RATE_LIMITED', { retryAfterSeconds: 17 }) })
+    render(
+      <Harness
+        initialLabels={['bug']}
+        managementUrlFallback="https://github.com/settings/installations/123"
+      />,
+    )
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const error = screen.getByTestId('github-label-query-error')
+    expect(error).toHaveTextContent('GitHub 请求过于频繁')
+    expect(error).toHaveTextContent('17')
+    // 已选胶囊与 Issue 列表保留
+    expect(screen.getByTestId('github-label-chip')).toHaveTextContent('bug')
+    expect(screen.getByTestId('github-list-item-42')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('github-label-retry'))
+    expect(labelRefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: 'owner/repo', refresh: true }),
+    )
+
+    const search = screen.getByTestId('github-label-search')
+    fireEvent.change(search, { target: { value: 'manual-label' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getAllByTestId('github-label-chip')).toHaveLength(2)
+  })
+
+  it('权限不足展示授权管理链接（含兜底地址）；PR 页签不渲染/不查询标签选择器；只读角色可使用', async () => {
+    setupQueries({
+      labelItems: null,
+      labelError: queueError('GITHUB_SCOPE_INSUFFICIENT'),
+    })
+    const first = render(
+      <Harness initialLabels={['bug']} managementUrlFallback="https://github.com/settings/installations/123" />,
+    )
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const link = screen.getByTestId('github-label-management-link')
+    expect(link).toHaveAttribute('href', 'https://github.com/settings/installations/123')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    first.unmount()
+
+    setupQueries()
+    mockUseQuery.mockClear()
+    const pr = render(<Harness initialTab="pulls" />)
+    await screen.findByTestId('github-list-item-9')
+    expect(screen.queryByTestId('github-label-trigger')).toBeNull()
+    expect(
+      mockUseQuery.mock.calls.every(([query, opts]) => query !== REPO_LABELS || opts?.skip === true),
+    ).toBe(true)
+    pr.unmount()
+
+    setupQueries()
+    render(<Harness readOnly />)
+    await screen.findByTestId('github-list-item-42')
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
+    expect(screen.getByTestId('github-label-chip')).toHaveTextContent('bug')
+  })
+
   it('Issue 列表展示编号/标题/状态/标签/元信息与来源时间；未选中显示详情引导；点击加载详情', async () => {
     const onCreateSession = vi.fn()
     render(<Harness onCreateSession={onCreateSession} />)
@@ -366,11 +640,13 @@ describe('GitHubTrackerPanel', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Open' }))
     await screen.findByTestId('github-list-item-42')
-    fireEvent.change(screen.getByTestId('github-label-input'), { target: { value: 'bug' } })
-    fireEvent.click(screen.getByTestId('github-label-add'))
+    fireEvent.click(screen.getByTestId('github-label-trigger'))
+    const search = screen.getByTestId('github-label-search')
+    fireEvent.change(search, { target: { value: 'bug' } })
+    fireEvent.click(screen.getByTestId('github-label-option-bug'))
     expect(screen.getByTestId('github-label-chip')).toHaveTextContent('bug')
-    fireEvent.change(screen.getByTestId('github-label-input'), { target: { value: 'p1' } })
-    fireEvent.keyDown(screen.getByTestId('github-label-input'), { key: 'Enter' })
+    fireEvent.change(search, { target: { value: 'p1' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
     expect(screen.getAllByTestId('github-label-chip')).toHaveLength(2)
     const labelsCall = mockUseQuery.mock.calls.find(
       ([query, opts]) => query === REPO_ISSUES && JSON.stringify(opts?.variables?.labels) === JSON.stringify(['bug', 'p1']),

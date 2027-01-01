@@ -15,6 +15,7 @@ import {
   GitHubTrackerError,
   mapGhResultCode,
 } from './github-tracker-errors.js';
+import { normalizeRepoLabelList } from './github-tracker-labels.js';
 import {
   CHECK_LOG_TAIL_MAX_BYTES,
   excerptFailureText,
@@ -34,6 +35,8 @@ import {
   type RepoIssueDetailResult,
   type RepoIssueLabelData,
   type RepoIssueState,
+  type RepoLabelListData,
+  type RepoLabelListResult,
   type RepoIssueSummaryData,
   type RepoPullRequestConnectionData,
   type RepoPullRequestConnectionResult,
@@ -51,14 +54,22 @@ const logger = rootLogger.child({ component: 'github-tracker' });
 
 export const TRACKER_LIST_TTL_SECONDS = 30;
 export const TRACKER_DETAIL_TTL_SECONDS = 60;
+export const TRACKER_LABELS_TTL_SECONDS = 60;
 export const DEFAULT_TRACKER_GH_TIMEOUT_MS = 12_000;
 export const DEFAULT_TRACKER_GH_POLL_INTERVAL_MS = 200;
 
 const REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_LIST_STATES = new Set(['OPEN', 'CLOSED', 'ALL']);
 
-type GhAction = 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log';
-type GhErrorContext = 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log' | 'generic';
+type GhAction = 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log' | 'label_list';
+type GhErrorContext =
+  | 'issue_list'
+  | 'issue_detail'
+  | 'pr_list'
+  | 'pr_detail'
+  | 'check_log'
+  | 'label_list'
+  | 'generic';
 
 export interface RepoListStateArgs {
   repoFullName: string;
@@ -84,6 +95,13 @@ export interface RepoPullListStateArgs {
 export interface RepoDetailArgs {
   repoFullName: string;
   number: number;
+  refresh?: boolean | null;
+  controllerId?: string | null;
+  workingDirectoryId?: string | null;
+}
+
+export interface RepoLabelsArgs {
+  repoFullName: string;
   refresh?: boolean | null;
   controllerId?: string | null;
   workingDirectoryId?: string | null;
@@ -183,7 +201,7 @@ export function trackerCacheKey(
   auth: TrackerAuth,
   userId: string,
   resource: {
-    kind: 'issues' | 'issue' | 'prs' | 'pr';
+    kind: 'issues' | 'issue' | 'prs' | 'pr' | 'labels';
     state?: string;
     labels?: string[];
     page?: number;
@@ -200,7 +218,9 @@ export function trackerCacheKey(
         ? `issue:${resource.number}`
         : resource.kind === 'prs'
           ? `prs:${resource.state}:${resource.page}:${resource.perPage}`
-          : `pr:${resource.number}`;
+          : resource.kind === 'pr'
+            ? `pr:${resource.number}`
+            : 'labels';
   if (auth.source === 'GITHUB_APP') {
     const { tenantId, workspaceId } = workspaceScopeParts(userId);
     return `github:tracker:app:${tenantId}:${workspaceId}:${repoLower}:${suffix}`;
@@ -598,6 +618,7 @@ export class GitHubTrackerService {
     checkCount?: number;
     threadCount?: number;
     truncated?: boolean;
+    resource?: string;
   }): void {
     const workspaceId = getWorkspaceContext()?.id ?? null;
     logger.info(
@@ -606,6 +627,7 @@ export class GitHubTrackerService {
         userId: input.userId,
         workspaceId,
         repoFullName: input.repoFullName,
+        ...(input.resource ? { resource: input.resource } : {}),
         ...(input.number !== undefined ? { number: input.number } : {}),
         source: input.source,
         cacheHit: input.cacheHit,
@@ -625,6 +647,7 @@ export class GitHubTrackerService {
     source?: TrackerSource;
     startedAt: number;
     err: GitHubTrackerError;
+    resource?: string;
   }): void {
     const workspaceId = getWorkspaceContext()?.id ?? null;
     logger.warn(
@@ -633,9 +656,11 @@ export class GitHubTrackerService {
         userId: input.userId,
         workspaceId,
         repoFullName: input.repoFullName,
+        ...(input.resource ? { resource: input.resource } : {}),
         ...(input.source ? { source: input.source } : {}),
         code: input.err.code,
         durationMs: this.now() - input.startedAt,
+        err: input.err,
       },
       'github tracker read failed',
     );
@@ -790,6 +815,23 @@ export class GitHubTrackerService {
     return normalizePullRequestDetail(raw, auth.repoFullName, number);
   }
 
+  private async fetchLabelListData(
+    auth: TrackerAuth,
+    repoFullName: string,
+  ): Promise<RepoLabelListData> {
+    if (auth.source === 'GITHUB_APP') {
+      const raw = await githubService.fetchRepoLabelsREST(auth.accountId, repoFullName, {
+        managementUrl: auth.managementUrl,
+      });
+      return normalizeRepoLabelList(raw.items, raw.truncated);
+    }
+    const raw = await this.callGh<unknown>(auth, 'label_list', {}, 'label_list');
+    const payload = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    return normalizeRepoLabelList(payload.items, payload.truncated === true);
+  }
+
   private async withCache<T extends object>(
     userId: string,
     repoFullName: string,
@@ -801,6 +843,7 @@ export class GitHubTrackerService {
     fetcher: () => Promise<T>,
     logContext: {
     number?: number;
+    resource?: string;
     summarize: (data: T) => Record<string, unknown>;
     validate?: (data: T) => boolean;
   },
@@ -821,6 +864,7 @@ export class GitHubTrackerService {
             cacheHit: true,
             startedAt,
             ...(logContext.number !== undefined ? { number: logContext.number } : {}),
+            ...(logContext.resource ? { resource: logContext.resource } : {}),
             ...summary,
           });
           return {
@@ -852,6 +896,7 @@ export class GitHubTrackerService {
         source: auth.source,
         startedAt,
         err: trackerError,
+        ...(logContext.resource ? { resource: logContext.resource } : {}),
       });
       throw trackerError;
     }
@@ -868,6 +913,7 @@ export class GitHubTrackerService {
       cacheHit: false,
       startedAt,
       ...(logContext.number !== undefined ? { number: logContext.number } : {}),
+      ...(logContext.resource ? { resource: logContext.resource } : {}),
       ...logContext.summarize(result),
     });
     return result;
@@ -949,6 +995,36 @@ export class GitHubTrackerService {
           Boolean(data.issue)
           && Array.isArray(data.comments)
           && typeof data.commentsTruncated === 'boolean',
+      },
+    );
+  }
+
+  async repoLabels(
+    userId: string,
+    args: RepoLabelsArgs,
+  ): Promise<RepoLabelListResult> {
+    const repoFullName = validateRepoFullName(args.repoFullName);
+    validatePair(args.controllerId, args.workingDirectoryId);
+    const auth = await this.resolveAuth({
+      userId,
+      repoFullName,
+      controllerId: args.controllerId,
+      workingDirectoryId: args.workingDirectoryId,
+    });
+    const key = trackerCacheKey(auth, userId, { kind: 'labels', repoFullName });
+    return this.withCache(
+      userId,
+      repoFullName,
+      auth,
+      key,
+      TRACKER_LABELS_TTL_SECONDS,
+      args.refresh === true,
+      false,
+      () => this.fetchLabelListData(auth, repoFullName),
+      {
+        resource: 'labels',
+        summarize: (data) => ({ itemCount: data.items.length, truncated: data.truncated }),
+        validate: (data) => Array.isArray(data.items) && typeof data.truncated === 'boolean',
       },
     );
   }
