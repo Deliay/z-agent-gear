@@ -22,6 +22,7 @@ vi.mock('../../services/github-tracker-service.js', () => ({
     repoIssueDetail: vi.fn(),
     repoPullRequests: vi.fn(),
     repoPullRequestDetail: vi.fn(),
+    repoLabels: vi.fn(),
   },
 }));
 
@@ -173,6 +174,9 @@ describe('GitHub Tracker Resolvers（Issue #892 / #515）', () => {
     await expect(
       githubResolvers.Query.repoPullRequestDetail({}, { repoFullName: 'owner/repo', number: 1 }, emptyContext as never),
     ).rejects.toThrow('Not authenticated');
+    await expect(
+      githubResolvers.Query.repoLabels({}, { repoFullName: 'owner/repo' }, emptyContext as never),
+    ).rejects.toThrow('Not authenticated');
   });
 
   it('五个 Query 正确委托 Tracker 服务并返回读模型', async () => {
@@ -187,6 +191,13 @@ describe('GitHub Tracker Resolvers（Issue #892 / #515）', () => {
     vi.mocked(githubTrackerService.repoIssueDetail).mockResolvedValue({ issue: { number: 1 } } as never);
     vi.mocked(githubTrackerService.repoPullRequests).mockResolvedValue({ ...connection, items: [] } as never);
     vi.mocked(githubTrackerService.repoPullRequestDetail).mockResolvedValue({ pullRequest: { number: 42 } } as never);
+    const labelList = {
+      items: [{ name: 'bug', color: 'd73a4a', description: 'Something is broken' }],
+      source: 'GITHUB_APP',
+      fetchedAt: '2026-12-20T00:00:00.000Z',
+      truncated: false,
+    };
+    vi.mocked(githubTrackerService.repoLabels).mockResolvedValue(labelList as never);
 
     await expect(
       githubResolvers.Query.workingDirectoryGitHubRepo({}, { controllerId: 'c', workingDirectoryId: 'w' }, mockContext as never),
@@ -234,6 +245,17 @@ describe('GitHub Tracker Resolvers（Issue #892 / #515）', () => {
       repoFullName: 'owner/repo',
       number: 42,
     });
+
+    const labelArgs = {
+      repoFullName: 'owner/repo',
+      refresh: true,
+      controllerId: 'c',
+      workingDirectoryId: 'w',
+    };
+    await expect(
+      githubResolvers.Query.repoLabels({}, labelArgs, mockContext as never),
+    ).resolves.toEqual(labelList);
+    expect(githubTrackerService.repoLabels).toHaveBeenCalledWith('user1', labelArgs);
   });
 
   it('GitHubTrackerError 映射 GraphQLError extensions（code/managementUrl/retryAfterSeconds），未知错误遮蔽 internal error', async () => {
@@ -277,6 +299,39 @@ describe('GitHub Tracker Resolvers（Issue #892 / #515）', () => {
     );
     await expect(
       githubResolvers.Query.repoIssueDetail({}, { repoFullName: 'owner/repo', number: 1 }, mockContext as never),
+    ).rejects.toMatchObject({ message: 'internal error' });
+  });
+
+  it('repoLabels 透传 GitHubTrackerError extensions 且未知错误收敛 internal error', async () => {
+    vi.mocked(githubTrackerService.repoLabels).mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_SCOPE_INSUFFICIENT', undefined, {
+        managementUrl: 'https://github.com/organizations/octo-org/settings/installations/456',
+      }),
+    );
+    await expect(
+      githubResolvers.Query.repoLabels({}, { repoFullName: 'owner/repo' }, mockContext as never),
+    ).rejects.toMatchObject({
+      message: 'github scope insufficient',
+      extensions: {
+        code: 'GITHUB_SCOPE_INSUFFICIENT',
+        managementUrl: 'https://github.com/organizations/octo-org/settings/installations/456',
+      },
+    });
+
+    vi.mocked(githubTrackerService.repoLabels).mockRejectedValueOnce(
+      new GitHubTrackerError('GITHUB_RATE_LIMITED', undefined, { retryAfterSeconds: 17 }),
+    );
+    await expect(
+      githubResolvers.Query.repoLabels({}, { repoFullName: 'owner/repo' }, mockContext as never),
+    ).rejects.toMatchObject({
+      extensions: { code: 'GITHUB_RATE_LIMITED', retryAfterSeconds: 17 },
+    });
+
+    vi.mocked(githubTrackerService.repoLabels).mockRejectedValueOnce(
+      new Error('SECRET_TOKEN=abc'),
+    );
+    await expect(
+      githubResolvers.Query.repoLabels({}, { repoFullName: 'owner/repo' }, mockContext as never),
     ).rejects.toMatchObject({ message: 'internal error' });
   });
 });

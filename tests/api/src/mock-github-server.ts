@@ -157,6 +157,11 @@ export interface MockGitHubServer {
   setPullRequestComments(number: number, comments: MockPullRequestComment[]): void;
   setJobLog(jobId: string | number, text: string | null, status?: number): void;
   setInstallationTokenFailure(status: number | null): void;
+  /** 设置某仓库的标签夹具（覆盖写入，键大小写不敏感）。 */
+  seedRepoLabels(repoFullName: string, labels: MockIssueLabelSeed[]): void;
+  setRepoLabels(repoFullName: string, labels: MockIssueLabelSeed[]): void;
+  /** 下一次标签 REST 请求返回 200 非数组/非法 JSON 响应（仅一次）。 */
+  setLabelsInvalidJsonOnce(): void;
   failNext(status: number, times?: number, message?: string): void;
   failNextWithHeaders(status: number, headers: Record<string, string>, times?: number, message?: string): void;
   /** GitHub OAuth 登录：设置 `GET /user` 返回的外部身份。 */
@@ -203,6 +208,8 @@ export async function startMockGitHubServer(options?: {
   const checkRuns: MockCheckRun[] = [];
   const pullRequests: MockPullRequest[] = [];
   const issues: MockIssue[] = [];
+  const repoLabels = new Map<string, MockIssueLabelSeed[]>();
+  let labelsInvalidJsonOnce = false;
   const threadStore = new Map<string, MockReviewThreadSeed>();
   const jobLogs = new Map<string, { text: string | null; status: number }>();
   let nextId = 1000;
@@ -591,6 +598,47 @@ export async function startMockGitHubServer(options?: {
       return;
     }
 
+    // 仓库标签列表（Tracker repoLabels / label_list REST mock）：固定分页 + 真实 Link rel=next
+    const labelsMatch = /^\/repos\/([^/]+)\/([^/]+)\/labels(\?.*)?$/.exec(url);
+    if (method === 'GET' && labelsMatch) {
+      if (labelsInvalidJsonOnce) {
+        labelsInvalidJsonOnce = false;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('not-json');
+        return;
+      }
+      const parsedUrl = parseUrl(url);
+      const perPageParam = parsedUrl.searchParams.get('per_page');
+      const pageParam = parsedUrl.searchParams.get('page');
+      const perPage = perPageParam === null ? 100 : Number(perPageParam);
+      const page = pageParam === null ? 1 : Number(pageParam);
+      if (
+        !Number.isInteger(perPage) ||
+        perPage < 1 ||
+        perPage > 100 ||
+        !Number.isInteger(page) ||
+        page < 1
+      ) {
+        json(res, 422, { message: 'Validation Failed: invalid pagination parameters' });
+        return;
+      }
+      const repoKey = `${labelsMatch[1]}/${labelsMatch[2]}`.toLowerCase();
+      const rows = repoLabels.get(repoKey) ?? [];
+      const total = rows.length;
+      const slice = rows.slice((page - 1) * perPage, page * perPage);
+      const headers: Record<string, string> = {};
+      if (page * perPage < total) {
+        const host = req.headers.host ?? '127.0.0.1';
+        headers.Link = `<http://${host}/repos/${labelsMatch[1]}/${labelsMatch[2]}/labels?per_page=${perPage}&page=${page + 1}>; rel="next"`;
+      }
+      json(res, 200, slice.map((label) => ({
+        name: label.name,
+        color: label.color ?? null,
+        description: label.description ?? null,
+      })), headers);
+      return;
+    }
+
     // 仓库元数据（默认分支）
     if (method === 'GET' && /^\/repos\/[^/]+\/[^/]+$/.test(url)) {
       json(res, 200, { full_name: url.replace(/^\/repos\//, ''), default_branch: 'main' });
@@ -872,6 +920,15 @@ export async function startMockGitHubServer(options?: {
     setInstallationTokenFailure(status) {
       installationTokenFailure = status;
     },
+    seedRepoLabels(repoFullName, labels) {
+      repoLabels.set(repoFullName.trim().toLowerCase(), labels.map((label) => ({ ...label })));
+    },
+    setRepoLabels(repoFullName, labels) {
+      repoLabels.set(repoFullName.trim().toLowerCase(), labels.map((label) => ({ ...label })));
+    },
+    setLabelsInvalidJsonOnce() {
+      labelsInvalidJsonOnce = true;
+    },
     failNext(nextStatus: number, times = 1, message = 'injected failure') {
       for (let i = 0; i < times; i += 1) {
         failures.push({ status: nextStatus, message });
@@ -896,6 +953,8 @@ export async function startMockGitHubServer(options?: {
       checkRuns.length = 0;
       pullRequests.length = 0;
       issues.length = 0;
+      repoLabels.clear();
+      labelsInvalidJsonOnce = false;
       threadStore.clear();
       jobLogs.clear();
       failures.length = 0;

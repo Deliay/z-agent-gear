@@ -125,7 +125,14 @@ export function normalizeGitHubHttpError(input: {
 
 export function mapGhResultCode(
   code: unknown,
-  context: 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log' | 'generic' = 'generic',
+  context:
+    | 'issue_list'
+    | 'issue_detail'
+    | 'pr_list'
+    | 'pr_detail'
+    | 'check_log'
+    | 'label_list'
+    | 'generic' = 'generic',
   retryAfterSeconds?: unknown,
 ): GitHubTrackerError {
   const normalized = typeof code === 'string' ? code : '';
