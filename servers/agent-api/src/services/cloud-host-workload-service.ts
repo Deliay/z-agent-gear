@@ -13,10 +13,13 @@ import {
 } from './cloud-controller-client.js';
 import {
   cloudWorkloadCatalog,
-  DEFAULT_CONTAINER_KEY,
   resolveWorkloadContainerKeyMap,
   type CloudWorkloadCatalogItem,
 } from './cloud-workload-catalog.js';
+import {
+  assertWorkloadCompatibleWithContainer,
+  resolveHostContainerKey,
+} from './cloud-workload-compatibility.js';
 import { actorFilter } from './workspace-context.js';
 import { cloudHostService } from './cloud-host-service.js';
 import { invalidateAcpHarnessInstall } from './acp-options-cache.js';
@@ -38,6 +41,7 @@ export interface CloudHostWorkloadItem {
   source: string | null;
   harnessKey: string | null;
   containerKey: string | null;
+  presetKey: string | null;
 }
 
 interface CloudHostWorkloadServiceDeps {
@@ -183,10 +187,7 @@ export class CloudHostWorkloadService {
   async list(userId: string, controllerId: string): Promise<CloudHostWorkloadItem[]> {
     const host = await this.requireCloudHost(userId, controllerId);
     const tenantId = host.tenantId ? String(host.tenantId) : null;
-    const hostContainerKey =
-      typeof host.containerKey === 'string' && host.containerKey.trim()
-        ? host.containerKey.trim()
-        : DEFAULT_CONTAINER_KEY;
+    const hostContainerKey = resolveHostContainerKey(host);
     const installed = await this.installedMap(String(host._id));
     const [visible, allUnfiltered] = await Promise.all([
       this.catalog.listAll(tenantId),
@@ -227,6 +228,7 @@ export class CloudHostWorkloadService {
         source: record.source,
         harnessKey: null,
         containerKey: null,
+        presetKey: null,
       });
     }
     return items;
@@ -251,6 +253,7 @@ export class CloudHostWorkloadService {
       source: record?.source ?? null,
       harnessKey: item.harnessKey ?? null,
       containerKey,
+      presetKey: item.presetKey ?? null,
     };
   }
 
@@ -292,6 +295,7 @@ export class CloudHostWorkloadService {
       source: null,
       harnessKey: item.harnessKey ?? null,
       containerKey: containerKeyMap.get(item.id) ?? null,
+      presetKey: item.presetKey ?? null,
     }));
   }
 
@@ -351,17 +355,11 @@ export class CloudHostWorkloadService {
     if (!INSTALLABLE_WORKLOAD_KINDS.has(kindLower)) {
       throw new Error('Workload not found');
     }
-    // 校验待安装负载与当前云容器基础镜像兼容
-    const hostContainerKey =
-      typeof host.containerKey === 'string' && host.containerKey.trim()
-        ? host.containerKey.trim()
-        : DEFAULT_CONTAINER_KEY;
+    // 校验待安装负载与当前云容器基础镜像兼容（与 CloudHostGithubService 共用判定）
+    const hostContainerKey = resolveHostContainerKey(host);
     const allUnfiltered = await this.catalog.listAllUnfiltered();
     const containerKeyMap = resolveWorkloadContainerKeyMap(allUnfiltered);
-    const workloadContainerKey = containerKeyMap.get(workload.id) ?? null;
-    if (workloadContainerKey && workloadContainerKey !== hostContainerKey) {
-      throw new Error(`workload is incompatible with selected container: ${workload.name}`);
-    }
+    assertWorkloadCompatibleWithContainer({ workload, containerKeyMap, hostContainerKey });
 
     const operation = await CloudHostSetupOperation.create(({
       userId: input.userId,

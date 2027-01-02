@@ -249,7 +249,8 @@ describe('NixOS runtime refresh API (Issue #971)', () => {
 
     expect(script).toContain('WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST');
     expect(script).toContain('PLAYWRIGHT_DOWNLOAD_HOST');
-    expect(script).toContain(PLAYWRIGHT_DOWNLOAD_HOST_DEFAULT);
+    // V3 脚本不内置默认下载 URL（默认值唯一来源为 paramSchema）
+    expect(script).not.toContain(PLAYWRIGHT_DOWNLOAD_HOST_DEFAULT);
     expect(script).toContain('/etc/profile.d/playwright.sh');
     expect(script).toContain('export PLAYWRIGHT_DOWNLOAD_HOST=');
     expect(script).toContain('export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=');
@@ -672,7 +673,7 @@ describe('NixOS runtime refresh API (Issue #971)', () => {
         if (key === 'playwright-nixos') {
           const dbDownload = dbParams.find((param) => param.key === 'playwright_download_host');
           expect(dbDownload?.defaultValue).toBe(PLAYWRIGHT_DOWNLOAD_HOST_DEFAULT);
-          expect(doc.initScript ?? '').toContain(PLAYWRIGHT_DOWNLOAD_HOST_DEFAULT);
+          expect(doc.initScript ?? '').not.toContain(PLAYWRIGHT_DOWNLOAD_HOST_DEFAULT);
           expect(doc.initScript ?? '').not.toContain('nexus.internal.fffdan.com');
           expect(JSON.stringify(dbParams)).not.toContain('nexus.internal.fffdan.com');
         } else {

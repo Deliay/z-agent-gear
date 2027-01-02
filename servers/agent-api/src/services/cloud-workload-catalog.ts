@@ -29,6 +29,8 @@ export interface CloudWorkloadCatalogItem {
   containerKey?: string | null;
   /** 容器 OCI 镜像地址（仅 container 有值）。 */
   containerImage?: string | null;
+  /** 派生：预制播种键（仅 preset 行有值；自定义/普通项为 null）。 */
+  presetKey?: string | null;
   acpCommand?: string | null;
   acpArgs?: string[];
   probeCommand?: string | null;
@@ -204,6 +206,7 @@ export class CloudWorkloadCatalog {
         typeof doc.containerKey === 'string' && doc.containerKey ? doc.containerKey : null,
       containerImage:
         typeof doc.containerImage === 'string' && doc.containerImage ? doc.containerImage : null,
+      presetKey: typeof doc.presetKey === 'string' && doc.presetKey ? doc.presetKey : null,
       acpCommand: typeof doc.acpCommand === 'string' && doc.acpCommand ? doc.acpCommand : null,
       acpArgs: Array.isArray(doc.acpArgs) ? (doc.acpArgs as unknown[]).map(String) : [],
       probeCommand:

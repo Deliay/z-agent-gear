@@ -71,6 +71,36 @@ describe('CloudHostHarnessOption containerKey 双写守卫（T-AG-SC1）', () =>
   });
 });
 
+describe('CloudHostWorkloadItem presetKey 双写守卫（T-AG-NPF-SC1）', () => {
+  it('契约与运行时 schema 均声明可空 presetKey: String（非 String!），既有 containerKey 定义不变', () => {
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    expect(cloudHostTypeDefs).toMatch(
+      /type CloudHostWorkloadItem \{[^}]*\bpresetKey: String\b[^}]*\}/,
+    );
+    expect(contract).toMatch(
+      /type CloudHostWorkloadItem \{[^}]*\bpresetKey: String\b[^}]*\}/,
+    );
+    expect(cloudHostTypeDefs).not.toMatch(
+      /type CloudHostWorkloadItem \{[^}]*\bpresetKey: String![^}]*\}/,
+    );
+    expect(contract).not.toMatch(
+      /type CloudHostWorkloadItem \{[^}]*\bpresetKey: String![^}]*\}/,
+    );
+    expect(cloudHostTypeDefs).toMatch(
+      /type CloudHostWorkloadItem \{[^}]*\bcontainerKey: String\b[^}]*\}/,
+    );
+    expect(contract).toMatch(
+      /type CloudHostWorkloadItem \{[^}]*\bcontainerKey: String\b[^}]*\}/,
+    );
+    expect(cloudHostTypeDefs).toMatch(
+      /input CreateCloudHostInput \{[^}]*\bcontainerKey: String\b[^}]*\}/,
+    );
+    expect(contract).toMatch(
+      /input CreateCloudHostInput \{[^}]*\bcontainerKey: String\b[^}]*\}/,
+    );
+  });
+});
+
 describe('CloudHost 工作目录命名契约双写守卫（#482）', () => {
   it('CloudHost 暴露 canonical 与 legacy 默认目录字段，资源工作区字段保持租户语义', () => {
     expect(cloudHostTypeDefs).toContain('workingDirectoryId: ID');
