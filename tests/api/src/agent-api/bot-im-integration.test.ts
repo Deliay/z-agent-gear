@@ -1724,7 +1724,7 @@ describe('API-IM 契约集成', () => {
     const categories = [
       'PERMISSION_REQUEST', 'ELICITATION_REQUEST', 'HARNESS_LOGIN_REQUEST', 'WORKFLOW_INTERVENTION',
       'WORKGROUP_INTERVENTION', 'SESSION_COMPLETED', 'SESSION_FAILED', 'SESSION_DISCONNECTED',
-      'SESSION_REVIEW_REQUESTED', 'AUTOMATION_FAILED',
+      'SESSION_REVIEW_REQUESTED', 'AUTOMATION_FAILED', 'CLI_ATTENTION_REQUEST',
     ];
     const setPrefs = async (permissionEnabled: boolean) => {
       await gql(
@@ -2505,7 +2505,7 @@ describe('API-IM 契约集成', () => {
       undefined,
       user.token,
     );
-    expect(data.notificationSettings.preferences.categories).toHaveLength(10);
+    expect(data.notificationSettings.preferences.categories).toHaveLength(11);
     expect(data.imBindableApps).toEqual([]);
     expect(data.imUserBindings).toEqual([]);
     expect((await gqlError('query { getTodoList { id } }')).message).toBe('Not authenticated');
