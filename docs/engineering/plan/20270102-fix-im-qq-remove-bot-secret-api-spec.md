@@ -1,5 +1,5 @@
 ---
-description: QQ 官方机器人接入移除 Bot Secret 并统一 App Secret 验签（Issue #952）后端 API 集成测试 spec——范围、Aspire 测试环境与串行纪律、数据准备与历史密文受控夹具、API-QQ1~12 用例清单与逐项断言、既有 QQ 夹具迁移与失败判定；覆盖仅 App Secret 创建/校验顺序、历史 appSecret+botSecret 优先与仅 botSecret 回退、未配置公钥自动派生 OpCode 13/事件验签、显式公钥优先与失败不回退、显式公钥无有效密钥 op=13 401、轮换即时生效、非 QQ 平台回归
+description: QQ 官方机器人接入移除 Bot Secret 并统一 App Secret 验签（Issue #952）后端 API 集成测试 spec——范围、Aspire 测试环境与串行纪律、数据准备与历史密文受控夹具（含加解密 helper 与 CREDENTIAL_ENCRYPTION_KEY 门控）、API-QQ1~13 用例清单与逐项断言、既有 QQ 夹具迁移与失败判定；覆盖仅 App Secret 创建/校验顺序（含混合空白值与非法键两轮校验）、历史 appSecret+botSecret 优先与仅 botSecret 回退、未配置公钥自动派生 OpCode 13/事件验签、显式公钥优先与失败不回退、显式公钥无有效密钥 op=13 401、轮换即时生效、失败关闭、QQ 管理鉴权（未登录/非管理员）与多租户/跨连接回调隔离、非 QQ 平台回归
 type: Permanent
 tags: [IM, QQ, 凭据, 验签, API, 契约回归, 测试Spec]
 ---
@@ -8,7 +8,7 @@ tags: [IM, QQ, 凭据, 验签, API, 契约回归, 测试Spec]
 
 **功能名称**：QQ 官方机器人接入凭据收敛为 App ID + App Secret（Issue #952）
 **关联 PRD**：[[../../product/draft/20270102-im-qq-remove-bot-secret.md]]
-**关联实现计划**：[[20270102-feat-im-qq-remove-bot-secret.md]]
+**关联实现计划**：[[20270102-fix-im-qq-remove-bot-secret.md]]
 **关联技术提案**：[[../proposals/20270102-fix-im-qq-remove-bot-secret.md]]
 **关联 Issue**：[Deliay/z-agent-gear#952](https://github.com/Deliay/z-agent-gear/issues/952)
 **Spec 版本**：v1.0
@@ -17,7 +17,7 @@ tags: [IM, QQ, 凭据, 验签, API, 契约回归, 测试Spec]
 **feat-branch**：`feature/20270102-im-qq-remove-bot-secret`
 **领域模型影响**：无新增领域模型变更；本 spec 验证的 `ImAppConnection` QQ 凭据白名单/必填校验、历史 `botSecret` 只读回退与 QQ Ed25519 验签/OpCode 13 口径均已由技术提案同步至 `docs/knowledges/domain/F0-常驻Bot/00-上下文概览.md`（核心不变量 #32）与 `01-聚合与实体.md`（凭据白名单与 QQ 接入验签口径）。
 
-> 本 spec 是 [[20270102-feat-im-qq-remove-bot-secret.md]] §3.5/§5 引用的**可独立执行交付物**。用例在 `tests/api/src/agent-api/bot-im-integration.test.ts` 落地（不新建测试文件），夹具与 helper 收敛在 `tests/api/src/agent-api/bot-im-integration-support.ts`。
+> 本 spec 是 [[20270102-fix-im-qq-remove-bot-secret.md]] §3.5/§5 引用的**可独立执行交付物**。用例在 `tests/api/src/agent-api/bot-im-integration.test.ts` 落地（不新建测试文件），夹具与 helper 收敛在 `tests/api/src/agent-api/bot-im-integration-support.ts`。
 >
 > **被测产品范围**：仅 `servers/agent-api` IM 平台配置/凭据存储/QQ 回调验签/QQ REST/WS 密钥读取；不包含前端表单/弹窗（由 `agent-web` L1/L2 覆盖）、不包含真实 QQ 开放平台联网验证（使用本地 fake 平台 HTTP/WS + 自签 QQ v2 Ed25519 报文）。
 
@@ -27,7 +27,8 @@ tags: [IM, QQ, 凭据, 验签, API, 契约回归, 测试Spec]
 
 | 被测面 | 入口/路径 | 覆盖用例 |
 |---|---|---|
-| QQ 接入创建/更新校验：App ID（publicConfig）必填、App Secret（credentials）必填、`botSecret` 非法键、无非法键缺/空白 App Secret 必填；先键白名单后必填校验 | GraphQL `createImAppConnection` / `updateImAppConnection` / `imAppConnections` / `imAppConnection`；MongoDB `imappconnections` | API-QQ1、API-QQ2、API-QQ3 |
+| QQ 接入创建/更新校验：App ID（publicConfig）必填、App Secret（credentials）必填、`botSecret` 非法键、无非法键缺/空白 App Secret 必填；两轮校验顺序（先全部键白名单/非空/去重，再全部 secret 非空白；混合空白 App Secret + botSecret 仍非法键）；创建/更新租户管理员门禁与未登录拒绝 | GraphQL `createImAppConnection` / `updateImAppConnection` / `imAppConnections` / `imAppConnection`；MongoDB `imappconnections` | API-QQ1、API-QQ2、API-QQ3、API-QQ13 |
+| QQ 管理鉴权与多租户隔离：团队 developer `IM_ADMIN_REQUIRED` / 未登录 `Not authenticated`；跨租户查询 `imAppConnection(connA)` null、更新 `Im connection not found`；跨租户/跨连接回调按本接入 ID 与自有凭据验签，不串用其他租户/连接 `appSecret` | GraphQL 管理 Query/Mutation；HTTP 回调 `POST /api/im/:connectionId/qq/events`；MongoDB `imappconnections`/`iminboundevents` | API-QQ13、API-QQ11 |
 | 历史 QQ 接入零迁移兼容：直接存量密文含 `appSecret+botSecret` / 仅 `botSecret` / 仅显式公钥无有效密钥；编辑仅改名称/启停/公开配置、轮换 App Secret | GraphQL 更新/查询；受控 DB 直写 `imappconnections.credentialsEncrypted`/`credentialKeys`（仅历史夹具） | API-QQ3、API-QQ8、API-QQ9、API-QQ10 |
 | QQ Webhook 回调 `POST /api/im/:connectionId/qq/events`：未配置 `publicConfig.publicKey` 自动由有效密钥派生公钥；OpCode 13 响应签名可验；事件验签；非 ASCII/短密钥按 QQ v2 seed 规则；显式公钥优先与失败不回退；有效密钥为空时 op=13 401；失败关闭 | agent-api HTTP 原始字节回调；MongoDB `iminboundevents`；本地 fake QQ 平台 HTTP（取令牌/发送）；Redis `im:dedupe:*`/`im:connection:health:*` | API-QQ4、API-QQ5、API-QQ6、API-QQ7、API-QQ8、API-QQ9、API-QQ10、API-QQ11 |
 | QQ REST 取令牌与 WebSocket Gateway 有效密钥读取：`appSecret` 优先、历史 `botSecret` 回退；轮换后新密钥即时生效 | fake QQ 平台 `POST /qq/app/getAppAccessToken` 记录请求体 `clientSecret`、`POST /qq/v2/.../messages`；QQ `WEBSOCKET` 握手/Identify（fake 平台 WS） | API-QQ8、API-QQ9、API-QQ10 |
@@ -111,7 +112,7 @@ pnpm --dir tests/api test
 | F2 | 本地 fake QQ 平台 | `startImPlatformMockServer()` 按 `IM_QQ_API_BASE_URL` 提供 `POST /qq/app/getAppAccessToken`、`GET /qq/gateway`、`POST /qq/v2/(users|groups)/.../messages`，记录请求 path/header/JSON body；支持 WS `/qq/ws` | `afterEach` 关闭 mock；断言请求体 `clientSecret` 时不打印密钥；不访问真实 QQ 平台 |
 | F3 | QQ 接入正常创建夹具 | 通过 GraphQL `createImAppConnection` 创建 `platform:'QQ'`、`mode:'WEBHOOK'|'WEBSOCKET'`、`publicConfig:{appId}`、`credentials:[{key:'appSecret',secret}]`（`WEBHOOK` 可选不传 `publicKey` 以覆盖自动派生） | 通过 tracker.connectionIds 入清理；不通过 DB 直写正常创建结果 |
 | F4 | QQ v2 签名/密钥对照 helper | 在 `bot-im-integration-support.ts` 实现测试侧独立 QQ v2 seed：`bytes = Buffer.from(secret,'utf8'); seed[i]=bytes[i%bytes.length]`（i=0..31）→ PKCS#8 派生私钥/公钥；`deriveQqPublicKey(secret)` 返回 base64 raw；`signQqRequest(secret,payload,{timestamp,badSignature})` 对 `timestamp + rawBody` 签名；新增 `verifyQqResponseSignature(publicKey, eventTs, plainToken, signature)` 校验 op=13 响应签名 | 测试侧独立实现，不复用生产代码内部私有函数；所有 QQ 签名夹具使用 v2 seed，禁止 hex/base64/SHA-256 旧派生作为期望基准 |
-| F5 | 历史 QQ 密文直写夹具（受控、仅兼容场景） | 在 support 新增 `encryptImCredentialsForDb(map)`（AES-256-GCM，返回 `{iv,ciphertext,tag}`，与 `services/crypto.ts` 同构）与 `setLegacyQqConnectionCredentials(connectionId, map, options?)`：对已通过 GraphQL 创建的 QQ 连接执行受控 `imappconnections.updateOne`，覆盖 `credentialsEncrypted` 为指定历史映射（如 `{appSecret,botSecret}`、`{botSecret}`、空映射）+ 对应 `credentialKeys`，可选覆盖 `publicConfig`；显式注释「仅模拟升级前历史数据/空有效密钥边界，非正常业务写入」 | 仅用于 API-QQ3/7/8/9/10 的历史模拟；记录 connectionId 入 tracker；不直写 `iminboundevents` 正常结果，不批量改历史数据，不执行迁移/syncIndexes |
+| F5 | 历史 QQ 密文直写夹具（受控、仅兼容场景） | 在 support 新增 `encryptImCredentialsForDb(map)`（AES-256-GCM，返回 `{iv,ciphertext,tag}`，与 `services/crypto.ts` 同构）、配对 `decryptImCredentialsForDb(encrypted)`（解密并 `JSON.parse` 为 `Record<string,string>`，供 API-QQ3/8/9/10 断言 DB 密文映射，不打印明文）与 `setLegacyQqConnectionCredentials(connectionId, map, options?)`：对已通过 GraphQL 创建的 QQ 连接执行受控 `imappconnections.updateOne`，覆盖 `credentialsEncrypted` 为指定历史映射（如 `{appSecret,botSecret}`、`{botSecret}`、空映射）+ 对应 `credentialKeys`，可选覆盖 `publicConfig`；显式注释「仅模拟升级前历史数据/空有效密钥边界，非正常业务写入」。新增 `HAS_CREDENTIAL_KEY = Boolean(process.env.CREDENTIAL_ENCRYPTION_KEY)` 与 `NEED_DB_CREDENTIAL_KEY = NEED_DB || !HAS_CREDENTIAL_KEY` 门控（或复用 `assertImEnv` 显式校验）；缺 `CREDENTIAL_ENCRYPTION_KEY` 时 helper 显式抛错，依赖解密/加密断言的用例 `skipIf(NEED_DB_CREDENTIAL_KEY)` 并标注，避免与 `NEED_DB` 脱节假绿 | 仅用于 API-QQ3/7/8/9/10 的历史模拟与密文断言；记录 connectionId 入 tracker；不直写 `iminboundevents` 正常结果，不批量改历史数据，不执行迁移/syncIndexes |
 | F6 | 历史显式公钥+无有效密钥夹具 | 通过 `setLegacyQqConnectionCredentials(connectionId, {}, {publicConfig:{appId, publicKey: deriveQqPublicKey(secretK)}})` 构造历史升级前配置（`credentialsEncrypted` 为合法密文且解密为空映射 `{}` 或 `appSecret`/`botSecret` 仅空白，**不得**用 `credentialsEncrypted:null` 绕过严格解密路径），测试用 `secretK` 私钥签名 | 仅 API-QQ7；验证 op=13 空有效密钥 `401 {"ok":false}` 与普通事件仍凭显式公钥验签；不泄露密钥到断言输出 |
 | F7 | 既有 API-IM 夹具迁移 | `qqCredentials()` 只返回 `[{key:'appSecret',secret}]`；`createQqWithSecret` 不再提交 `botSecret`，返回 `{connection, appSecret, appId, publicKey}`（`publicKey` 由 appSecret v2 派生，可选显式写入）；`bindViaQqLink`/`signQqRequest` 参数改 `secret`/`appSecret`；所有既有 QQ 用例（消息/群/频道/阶段进度/Outbox 配额）签名改为 appSecret v2 派生 | 必须全量迁移，否则既有 QQ 用例在新后端下 RED；清理逻辑仍复用 `cleanupImFixtures`（含 QQ passive/quota Redis key） |
 | F8 | 断言用 DB 集合 | `imappconnections`（`credentialsEncrypted`、`credentialKeys`、`credentialsUpdatedAt`、`publicConfig`、`deletedAt`）、`iminboundevents`（`externalEventId`、`platform`、`appConnectionId`、`payload` 不含凭据）、`imuserbindings` 等既有集合 | 只读断言既有集合；不新增集合/索引/迁移 |
@@ -132,7 +133,7 @@ pnpm --dir tests/api test
   4. 构造缺 `publicConfig.appId`（仅 App Secret）创建请求。
   5. 对返回/错误响应做脱敏断言。
 - **断言**：
-  - 步骤 1/2 成功无 errors；`configuredCredentials` 严格等于 `['appSecret']`（不含 `botSecret`）；`callbackEndpoints` Webhook 返回 `purpose:'EVENTS'` 且 URL 为 `${PUBLIC_BASE_URL}/api/im/${id}/qq/events`、WebSocket 为 `[]`；响应 JSON 不含 `credentialsEncrypted`、不含任何明文 secret。
+  - 步骤 1/2 成功无 errors；`configuredCredentials` 严格等于 `['appSecret']`（不含 `botSecret`）；`callbackEndpoints` Webhook 返回 `purpose:'EVENTS'`，其 URL 为 `http://`/`https://` 绝对地址且 `url.endsWith('/api/im/' + id + '/qq/events')`（断言非空前缀 + 精确后缀，不依赖测试进程是否注入 `PUBLIC_BASE_URL`）；WebSocket `callbackEndpoints` 为 `[]`；响应 JSON 不含 `credentialsEncrypted`、不含任何明文 secret。
   - DB 文档 `platform='QQ'`、`credentialsEncrypted:{iv,ciphertext,tag}` 均为字符串且密文不等于明文；`credentialKeys` 等于 `['appSecret']`；`credentialsUpdatedAt` 非空；`publicConfig` 无 `publicKey` 键（未配置）。
   - 步骤 4 返回 `IM_INVALID_CONFIGURATION` 且 DB 无新 QQ 文档。
   - 响应/错误文本不包含 `appSecret` 明文或派生公钥全文（如断言 `JSON.stringify(response)` 不含 secret）。
@@ -144,16 +145,17 @@ pnpm --dir tests/api test
 - **步骤**：依次调用 `createImAppConnection`（`platform:'QQ'`，`mode:'WEBHOOK'` 与 `'WEBSOCKET'` 各覆盖）：
   1. 仅提交 `credentials:[{key:'botSecret',secret:'legacy-bot-secret'}]`（publicConfig 含 appId）。
   2. 同时提交 `[{key:'appSecret',secret:'A'}, {key:'botSecret',secret:'B'}]`。
-  3. 提交 `credentials:[]`。
-  4. 提交 `credentials:[{key:'appSecret',secret:'   '}]`（仅空白）。
-  5. 提交 `credentials:[{key:'appSecret',secret:'A'}, {key:'unknownKey',secret:'X'}]`。
-  6. 每次获取 GraphQL error 后查 DB 对应名称/用户 QQ 文档数量。
+  3. **混合顺序用例**：提交 `[{key:'appSecret',secret:'   '}, {key:'botSecret',secret:'B'}]`（旧缓存页面未填 App Secret 但填了 Bot Secret 的典型形态；必须先完成全部键白名单扫描再校验 secret，不得先抛必填错误）。
+  4. 提交 `credentials:[]`。
+  5. 提交 `credentials:[{key:'appSecret',secret:'   '}]`（仅空白）。
+  6. 提交 `credentials:[{key:'appSecret',secret:'A'}, {key:'unknownKey',secret:'X'}]`。
+  7. 每次获取 GraphQL error 后查 DB 对应名称/用户 QQ 文档数量。
 - **断言**：
-  - 步骤 1/2：error message 逐字 `im credential key invalid`；**不得**返回 `im credentials required`；DB 零新增 QQ 文档，也未写入任何 `botSecret` 密文（无法解密验证则断言无文档/现有文档未变）。
-  - 步骤 3/4：error message 逐字 `im credentials required`；DB 零新增。
-  - 步骤 5：`im credential key invalid`；DB 零新增。
+  - 步骤 1/2/3：error message 逐字 `im credential key invalid`；**不得**返回 `im credentials required`；DB 零新增 QQ 文档，也未写入任何 `botSecret` 密文（无法解密验证则断言无文档/现有文档未变）。
+  - 步骤 4/5：error message 逐字 `im credentials required`；DB 零新增。
+  - 步骤 6：`im credential key invalid`；DB 零新增。
   - 后续可用合法 `appId + appSecret` 成功创建同一名称（证明失败调用零副作用/未占用唯一索引）。
-- **对应验收**：A2；PRD §3.6。
+- **对应验收**：A2；PRD §3.3 功能点 1 / §3.6；技术提案 §3.2 校验先后顺序。
 
 ### API-QQ3：编辑/更新语义——不重填 App Secret 可保存、轮换即时生效、历史含 Bot Secret 不失败、仅历史 Bot Secret 需补 App Secret
 
@@ -178,12 +180,12 @@ pnpm --dir tests/api test
   1. 用测试侧 QQ v2 seed 从 `appSecret` 派生私钥，对 `op:13, d:{plain_token:'pt-qq4', event_ts:'1700000000'}` 报文签名（`X-Signature-Ed25519` + `X-Signature-Timestamp`），`POST /api/im/:id/qq/events` 原始字节。
   2. 用 `deriveQqPublicKey(appSecret)` 校验响应体中 `signature` 对 `'1700000000pt-qq4'` 的 Ed25519 签名，断言可验。
   3. 用同一 appSecret 派生私钥签名普通事件，投递回调。
-  4. 立即查 DB `iminboundevents` 对应 `externalEventId`。
+  4. 使用 `waitFor` 轮询 DB `iminboundevents` 命中 `externalEventId`（不硬断言瞬态 `status`，避免 Aspire 在线 Worker 毫秒级消费 `PENDING → PROCESSING/DONE/SKIPPED` 的竞态）。
 - **断言**：
   - 步骤 1 返回 HTTP 200，JSON 包含 `plain_token:'pt-qq4'`、`signature` 为 hex 字符串；响应不含 secret/seed。
   - 步骤 2 Ed25519 验签通过（证明响应签名与派生公钥来自同一 QQ v2 seed 规则）；**不**写入 `iminboundevents`（op=13 不入箱）。
-  - 步骤 3 返回 HTTP 200 `{"ok":true}`；步骤 4 存在恰好 1 条 `platform:'QQ'、eventKind:'MESSAGE'、status:'PENDING'` 的事件，`payload` 不含 `appSecret`/签名头；Redis `im:connection:health:{id}` 被标记事件（既有逻辑）。
-- **对应验收**：A3/A5；PRD 功能点 2。
+  - 步骤 3 返回 HTTP 200 `{"ok":true}`；步骤 4 `waitFor` 命中后断言该 `externalEventId` 的 `iminboundevents` 文档**恰好 1 条**，`platform === 'QQ'`、`eventKind === 'MESSAGE'`、`appConnectionId` 等于 `oid(connection.id)`，`status` 属于合法生命周期枚举（`PENDING|PROCESSING|DONE|FAILED|SKIPPED|DEAD_LETTER`，不断言瞬态 `PENDING`），`payload` 不含 `appSecret`/签名头；Redis `im:connection:health:{id}` 按既有轮询口径断言事件时间/健康标记（如有异步写入则 `waitFor`）。
+- **对应验收**：A3/A5；PRD 功能点 2；代码事实 F12（`im-inbound-service.ts` accept 后立即 XADD 唤醒 Worker）。
 
 ### API-QQ5：非 ASCII 与短/长 App Secret 的 v2 派生一致性；旧算法签名不再通过
 
@@ -296,12 +298,26 @@ pnpm --dir tests/api test
   - 静态守卫均通过：契约/手写 schema 注释 QQ 过期描述 0 残留；`graphql:check` 无 diff；无新增 GraphQL 字段/类型/枚举/错误码。
 - **对应验收**：A8；PRD 功能点 4、§3.6（其他 IM 平台无回归）。
 
+### API-QQ13：QQ 管理接口鉴权（未登录 / 非管理员）与多租户、跨连接隔离
+
+- **前置**：团队租户场景使用 `createTeamWorkspaceFixture`/`addTeamMember` 创建 `admin` 与 `developer` 成员（`developer` 通过既有 helper 加入同一团队租户）；另建两个独立租户 A、B（各自 `createFrontUser()`，分别创建未配置 `publicKey` 的 QQ `WEBHOOK` 接入 `connA`、`connB`，使用各自不同 `appSecret`，`publicConfig` 仅 `{appId}`）；tracker 记录用户/连接。
+- **步骤**：
+  1. **鉴权门禁**：① 未携带 token 调用 GraphQL `imAppConnections` / `createImAppConnection`（QQ 合法输入）/ `updateImAppConnection`（QQ）均断言错误 `Not authenticated`；② 团队租户 `developer` 携带登录 token 调用 QQ `createImAppConnection`（合法仅 App ID+App Secret 输入）、`updateImAppConnection`（传入 `connA.id` 或任意已存在 QQ 连接 id，管理权限校验先于连接查找/跨租户判断）、`imAppConnections`、`imAppConnection(connA.id)`、`deleteImAppConnection` 等管理接口，断言均返回 `IM_ADMIN_REQUIRED` 且 DB 无对应写入/变更（确认非管理员不能创建/修改/读取管理配置）。
+  2. **跨租户读写隔离**：租户 B 管理员查询 `imAppConnection(id: connA.id)` 返回 `null`（不泄露存在性）；租户 B 管理员调用 `updateImAppConnection(id: connA.id, input:{name:'cross-tenant'})` 返回 GraphQL error 逐字 `Im connection not found`，DB `connA` 的 `name`/凭据/publicConfig/updatedAt 均未变；租户 B 的 `imAppConnections` 列表仅包含 `connB` 不含 `connA`；租户 A 管理员访问 `connB` 同理被隔离。
+  3. **跨租户/跨连接 QQ 回调验签隔离（自动派生公钥路径）**：向 `POST /api/im/${connA.id}/qq/events` 投递用租户 B `connB.appSecret` 签名（QQ v2 seed）的 `op:13` 请求与普通事件请求（新 `externalEventId`），断言均返回 `401 {"ok":false}`，且 DB `iminboundevents` 不存在该事件/没有为 `connA` 写入；同理用 `connA.appSecret` 签名投递到 `connB` 回调地址返回 `401 {"ok":false}` 且不写 `connB` 事件。
+  4. **隔离后的正向对照**：向 `connA` 投递用 `connA.appSecret` 正确签名的 `op:13`（断言 200 且响应签名可用 `deriveQqPublicKey(connA.appSecret)` 验签）与普通事件（断言 200，`waitFor` 命中 `iminboundevents` 且 `appConnectionId === oid(connA.id)`）；向 `connB` 用 `connB.appSecret` 同样通过，证明隔离不是因配置错误导致全拒。
+- **断言**：
+  - 未登录管理接口一律 `Not authenticated`；团队 `developer` 的 QQ 管理 Query/Mutation 一律 `IM_ADMIN_REQUIRED` 且零写入；无跨租户泄露接入存在性（查询 null、更新 `Im connection not found`）。
+  - `connA` 回调只接受由 `connA` 自身有效密钥（或显式公钥）派生的签名，`connB` 密钥签名 401 且零入箱；反向亦然；`connA`/`connB` 各自合法签名均 200，证明跨租户/跨连接不读取其他连接凭据、不串用自动派生公钥。
+  - 响应/错误文本不含任何 `appSecret`/派生公钥；测试不通过跨租户直写绕过 API 权限路径（仅使用正常 GraphQL/HTTP）。
+- **对应验收**：A7/A7b；技术提案 §3.3「鉴权与多租户边界」；PRD §3.6「多租户场景」、§4.2 安全性要求。
+
 ### 4.1 用例—验收映射速查
 
 | 用例 | 覆盖验收/PRD 条目 |
 |---|---|
 | API-QQ1 | A1/A2/A7；仅 App ID+App Secret 创建 Webhook/WebSocket、无明文/键名投影 |
-| API-QQ2 | A2；白名单先于必填、`botSecret` 非法键、缺/空白 App Secret 必填、失败零落库 |
+| API-QQ2 | A2；两轮校验顺序（先键白名单后 secret 非空）、`botSecret` 非法键、混合空白 App Secret + botSecret 仍非法键、缺/空白 App Secret 必填、失败零落库 |
 | API-QQ3 | A1/A2/A6/A7；编辑不重填、历史双键/仅 Bot Secret 更新语义、轮换 |
 | API-QQ4 | A3/A5；未配置公钥自动派生 op13/事件验签 |
 | API-QQ5 | A3/A4/A5；非 ASCII/短/长密钥 v2 一致性、旧算法失效 |
@@ -312,19 +328,20 @@ pnpm --dir tests/api test
 | API-QQ10 | A3/A5/A6；轮换 App Secret 即时生效、旧密钥失效 |
 | API-QQ11 | A4/A7；失败关闭/连接状态边界/畸形 JSON 容忍 |
 | API-QQ12 | A8；非 QQ 平台与既有 QQ 业务回归 + 契约/生成物守卫 |
+| API-QQ13 | A7/A7b；QQ 管理权限（未登录 `Not authenticated` / 非管理员 `IM_ADMIN_REQUIRED`）、跨租户读写隔离（查询 null/更新 `Im connection not found`）、跨租户/跨连接自动派生回调验签隔离与双向正向对照 |
 
 ## 5. 失败判定与执行纪律
 
 ### 5.1 通过判定
 
-- 全部 `API-QQ1~12`（环境前提满足时）执行且断言全部通过；受环境限制按既有 skipIf 规则标注跳过的仅允许依赖 fake 平台 env 的子断言，核心 GraphQL/回调/DB 断言不得跳过。
+- 全部 `API-QQ1~13`（环境前提满足时）执行且断言全部通过；受环境限制按既有 skipIf 规则标注跳过的仅允许依赖 fake 平台 env 或 `CREDENTIAL_ENCRYPTION_KEY` 门控的子断言，核心 GraphQL/回调/DB 断言不得跳过。
 - 既有 `API-IM1~22` 迁移后全量通过；`servers/agent-api` 受影响单测（T-QQ-CFG1/2、T-QQ-SEC1、T-QQ-VER1~3、T-QQ-SVC1/2、T-QQ-CB1~3、T-QQ-CL1、T-QQ-WS1、T-QQ-CON1）与 `agent-web` T-QQ-FORM1/2、T-QQ-DLG1/2、T-QQ-UI1/2 通过；构建/`graphql:check` 通过。
 - 响应/错误/DB payload/日志断言不含凭据明文、seed、私钥、完整公钥、签名原文（A7）。
 
 ### 5.2 任一命中即失败（不变量）
 
 1. 新创建 QQ 接入响应/DB `credentialKeys`/`configuredCredentials` 出现 `botSecret`，或合法仅 `appId+appSecret` 创建失败。
-2. 提交仅 `botSecret` 或 `appSecret+botSecret` 返回 `im credentials required` 或成功创建/写入 `botSecret`（必须 `im credential key invalid` 且零落库）。
+2. 提交仅 `botSecret` 或 `appSecret+botSecret`（含 `appSecret` 为空白但含 `botSecret` 的混合顺序）返回 `im credentials required` 或成功创建/写入 `botSecret`（必须 `im credential key invalid` 且零落库）。
 3. 无非法键但缺/空白 `appSecret` 返回 `im credential key invalid` 或成功创建（必须 `im credentials required`）。
 4. 未配置 `publicConfig.publicKey` 时，合法 App Secret 派生的 `op=13` 请求 401、响应签名无法由派生公钥验签、或合法事件被拒；或旧 SHA-256/hex/base64 派生签名仍被接受。
 5. 显式 `publicConfig.publicKey` 存在时错误公钥签名被静默回退到 App Secret 派生公钥通过；或 `op=13` 响应签名未使用有效密钥（使用了显式公钥或 `botSecret` 而忽略 `appSecret`）。
@@ -334,6 +351,7 @@ pnpm --dir tests/api test
 9. 错误签名、缺签名、超窗时间戳、连接停用/软删/不存在返回非 401 或写入 `iminboundevents`；畸形 JSON 行为从 `200 {"ok":true}` 退化为 4xx/5xx/写事件。
 10. 任一非 QQ 平台用例或既有 QQ 业务链路（发送/路由/阶段进度/审批/配额/通知）回归失败；契约/手写 schema 仍有「QQ 需要 botSecret」过期口径或 GraphQL 生成物出现非预期 diff。
 11. 响应/错误/DB payload/日志泄露 `appSecret`/`botSecret` 明文、seed、私钥、完整公钥或签名原文；测试通过弱化/删除既有断言规避失败。
+12. 未登录或非管理员（团队 developer）可调用 QQ 管理 Query/Mutation 或写入成功；跨租户可查询/更新/删除他租户 QQ 接入；向 `connA` 回调投递 `connB` `appSecret` 签名请求返回非 401/写入 `iminboundevents`，或 `connA` 自身 `appSecret` 正确签名被误拒（跨租户/跨连接串用凭据或自动派生公钥）。
 
 ### 5.3 执行纪律
 
