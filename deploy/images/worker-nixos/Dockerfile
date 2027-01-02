@@ -7,16 +7,16 @@
 # agent-gear 仍由 entrypoint.sh 运行期安装与周期自升级（不进镜像层）。
 #
 # 运行期源（构建完成后写入镜像，均可通过同名 build-arg 覆盖）：
-#   NIX_SUBSTITUTERS          Nix 二进制缓存镜像（默认内网 Nexus → 清华 TUNA → 官方 cache.nixos.org）
+#   NIX_SUBSTITUTERS          Nix 二进制缓存镜像（默认清华 TUNA → 官方 cache.nixos.org）
 #   NIX_TRUSTED_PUBLIC_KEYS   Nix 缓存公钥
-#   NPM_REGISTRY              npm/pnpm registry（默认内网 Nexus npm-proxy）
+#   NPM_REGISTRY              npm/pnpm registry（默认国内 npmmirror）
 #   PNPM_VERSION              固定预装 pnpm 版本（默认 12.16.1）
 
 FROM nixos/nix:2.28.3
 
-ARG NPM_REGISTRY=https://nexus.internal.fffdan.com/repository/npm-proxy/
+ARG NPM_REGISTRY=https://registry.npmmirror.com/
 ARG PNPM_VERSION=12.16.1
-ARG NIX_SUBSTITUTERS="https://nexus.internal.fffdan.com/repository/nixos/ https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://cache.nixos.org"
+ARG NIX_SUBSTITUTERS="https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store https://cache.nixos.org"
 ARG NIX_TRUSTED_PUBLIC_KEYS="cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
 
 ENV NPM_REGISTRY=${NPM_REGISTRY} \
@@ -136,7 +136,7 @@ RUN set -eu; \
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# 8) 构建完成后切换为运行期内网优先镜像源（npm / Nix）
+# 8) 构建完成后切换为运行期国内镜像源（npm / Nix）
 RUN printf 'registry=%s\n' "$NPM_REGISTRY" > /etc/npmrc \
  && printf '%s\n' \
       'experimental-features = nix-command flakes' \

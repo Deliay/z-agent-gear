@@ -122,7 +122,7 @@ describe('migration 016-preset-mongodb', () => {
     expect(CloudWorkload.create).not.toHaveBeenCalled();
   });
 
-  it('T-MIG-MDB5: 脚本不变量（内网源、幂等锚点、版本硬校验、无实例拉起、bash -n）', () => {
+  it('T-MIG-MDB5: 脚本不变量（国内镜像源、幂等锚点、版本硬校验、无实例拉起、bash -n）', () => {
     const script = migration.MONGODB_INIT_SCRIPT;
 
     // ① bash -n 语法通过
@@ -149,11 +149,11 @@ describe('migration 016-preset-mongodb', () => {
     expect(idempotentAnchor).toBeGreaterThan(-1);
     expect(keyring).toBeGreaterThan(idempotentAnchor);
 
-    // ④ 需求指定内网 Nexus GPG + apt 源（不回退公网）
+    // ④ 官方 GPG + 清华 TUNA apt 镜像源（不回退公网）
     expect(script).toContain(
-      'https://nexus.internal.fffdan.com/repository/misc-cache/mongodb/server-8.0.asc',
+      'https://pgp.mongodb.com/server-8.0.asc',
     );
-    expect(script).toContain('https://nexus.internal.fffdan.com/repository/mongodb-apt-proxy');
+    expect(script).toContain('https://mirrors.tuna.tsinghua.edu.cn/mongodb/apt/ubuntu');
     expect(script).toContain('${VERSION_CODENAME}/mongodb-org/8.0 multiverse');
     expect(script).toContain('${SUDO} apt-get update');
     expect(script).toContain('${SUDO} apt-get install -y mongodb-org');

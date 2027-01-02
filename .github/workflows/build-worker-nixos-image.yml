@@ -68,7 +68,6 @@ jobs:
             if command -v agent-gear >/dev/null 2>&1; then
               echo "agent-gear unexpectedly preinstalled"; exit 1
             fi
-            grep -q "https://nexus.internal.fffdan.com/repository/nixos/" /etc/nix/nix.conf
             grep -q "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store" /etc/nix/nix.conf
             echo "NixOS worker image static verification passed"
           '

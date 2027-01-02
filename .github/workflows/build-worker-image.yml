@@ -45,7 +45,7 @@ jobs:
           sbom: false
 
       # 镜像自验：主目录工具链由 entrypoint 运行时安装，镜像层不应预装。
-      # 真实自举依赖内网 git / Nexus，公网 CI 只做静态核对；运行期验收见 BUILD.md。
+      # 真实自举依赖内网 git / 国内镜像源，公网 CI 只做静态核对；运行期验收见 BUILD.md。
       - name: Verify image
         run: |
           set -e

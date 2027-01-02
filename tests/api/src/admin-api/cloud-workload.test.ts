@@ -681,13 +681,13 @@ describe('Admin Cloud Workload API', () => {
     // Aspire 依赖 Docker → .NET（顺序即初始化顺序）
     expect(aspire.dependsOnWorkloadIds).toEqual([docker.id, dotnet.id]);
 
-    // Docker：迁移 021 口径——registry-mirrors 参数（默认内网 Harbor）+ 脚本 v6 无 shim 残留。
+    // Docker：迁移 021 口径——registry-mirrors 参数（默认国内镜像）+ 脚本 v6 无 shim 残留。
     // 参数按 key 查找而非下标断言：追加顺序是迁移实现细节，不作为产品约束（实现计划 裁决 5）。
     const dockerParams = new Map(docker.paramSchema?.map((field) => [field.key, field]));
     expect([...dockerParams.keys()].sort()).toEqual(['docker_apt_url', 'docker_registry_mirrors']);
     expect(dockerParams.get('docker_registry_mirrors')).toMatchObject({
       type: 'TEXT',
-      defaultValue: 'https://core.harbor.internal.fffdan.com/docker-hub-proxy',
+      defaultValue: 'https://docker.m.daocloud.io',
     });
     expect(docker.initScript).toContain('registry-mirrors');
     expect(docker.initScript).toContain('/etc/docker/daemon.json');
@@ -743,7 +743,7 @@ describe('Admin Cloud Workload API', () => {
     expect(deepseek.initScript).not.toContain('0.1.2-alpha.2');
     expect(deepseek.dependsOnWorkloadIds).toEqual([]);
 
-    // MongoDB：标准预制负载、零参数零依赖、内网 apt 安装 8.0、版本硬校验且不拉起实例
+    // MongoDB：标准预制负载、零参数零依赖、国内镜像 apt 安装 8.0、版本硬校验且不拉起实例
     const mongodb = byName.get('MongoDB')!;
     expect(mongodb.workloadKind).toBe('STANDARD');
     expect(mongodb.harnessType).toBeNull();
@@ -753,9 +753,9 @@ describe('Admin Cloud Workload API', () => {
     const mongoScript = mongodb.initScript ?? '';
     expect(mongoScript).toContain('command -v mongod');
     expect(mongoScript).toContain(
-      'https://nexus.internal.fffdan.com/repository/misc-cache/mongodb/server-8.0.asc',
+      'https://pgp.mongodb.com/server-8.0.asc',
     );
-    expect(mongoScript).toContain('https://nexus.internal.fffdan.com/repository/mongodb-apt-proxy');
+    expect(mongoScript).toContain('https://mirrors.tuna.tsinghua.edu.cn/mongodb/apt/ubuntu');
     expect(mongoScript).toContain('apt-get install -y mongodb-org');
     expect(mongoScript).toContain('mongod --version');
     expect(mongoScript).not.toMatch(/--fork|nohup|runuser|systemctl|mongosh/);
@@ -770,7 +770,7 @@ describe('Admin Cloud Workload API', () => {
       label: 'Playwright 浏览器下载地址',
       type: 'TEXT',
       options: [],
-      defaultValue: 'https://nexus.internal.fffdan.com/repository/playwright-proxy/',
+      defaultValue: 'https://npmmirror.com/mirrors/playwright',
     });
     expect(playwright.dependsOnWorkloadIds).toEqual([nodejs.id]);
     const playwrightScript = playwright.initScript ?? '';
@@ -782,11 +782,9 @@ describe('Admin Cloud Workload API', () => {
     expect(playwrightScript).toContain('/home/worker/.bashrc');
     expect(playwrightScript).toContain('playwright --version');
     expect(playwrightScript).toContain("grep -q '^chromium-'");
-    // 脚本内不内置浏览器下载地址（playwright-proxy 仅出现在失败指引的占位形态中）
-    expect(playwrightScript).not.toContain(
-      'https://nexus.internal.fffdan.com/repository/playwright-proxy/',
-    );
-    expect(playwrightScript.match(/playwright-proxy/g) ?? []).toHaveLength(1);
+    // 脚本内不内置浏览器下载地址（仅失败指引含占位形态）
+    expect(playwrightScript).not.toContain('https://npmmirror.com/mirrors/playwright');
+    expect(playwrightScript).toContain('https://<mirror-host>/playwright');
 
     for (const workload of all) {
       expect(['STANDARD', 'HARNESS']).toContain(workload.workloadKind);
@@ -833,16 +831,16 @@ describe('Admin Cloud Workload API', () => {
   });
 
   it('T-IA: preset Aspire uses the proxied-package init script (migration 004 upgrade)', async () => {
-    // 内网缓存代理安装包直链（与迁移 004 ASPIRE_CLI_URL_DEFAULT 一致）
+    // 国内 GitHub 加速镜像安装包直链（与迁移 004 ASPIRE_CLI_URL_DEFAULT 一致）
     const aspireCliUrlDefault =
-      'https://nexus.internal.fffdan.com/repository/misc-cache/dotnet/aspire-cli-linux-x64.tar.gz';
+      'https://ghfast.top/https://github.com/microsoft/aspire/releases/download/v17.0.2/aspire-cli-linux-x64-17.0.2.tar.gz';
 
     const res = await adminGql<{ adminCloudWorkloads: WorkloadNode[] }>(LIST, undefined, token);
     expect(res.errors).toBeUndefined();
     const aspire = res.data!.adminCloudWorkloads.find((workload) => workload.name === 'Aspire');
     expect(aspire, 'preset Aspire should exist').toBeTruthy();
 
-    // 下载地址成为可见参数，默认值为内网代理安装包直链
+    // 下载地址成为可见参数，默认值为国内镜像安装包直链
     const param = aspire!.paramSchema?.find((field) => field.key === 'aspire_cli_url');
     expect(param, 'aspire_cli_url param should exist').toBeTruthy();
     expect(param).toMatchObject({

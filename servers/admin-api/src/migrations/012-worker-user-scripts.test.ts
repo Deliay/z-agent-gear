@@ -132,9 +132,8 @@ describe('012 root-write anchors', () => {
     expect(migration.DOCKER_SCRIPT_V4).toContain("${SUDO} sh -c 'nohup dockerd -G worker");
   });
   it('github v2 falls back with sudo', () => {
-    expect(migration.GITHUB_SCRIPT_V2).toContain('${SUDO} install -m 0755 -d /etc/apt/keyrings');
-    expect(migration.GITHUB_SCRIPT_V2).toContain('${SUDO} curl ');
-    expect(migration.GITHUB_SCRIPT_V2).toContain('| ${SUDO} tee /etc/apt/sources.list.d/github-cli.list');
+    expect(migration.GITHUB_SCRIPT_V2).toContain('${SUDO} apt-get update');
+    expect(migration.GITHUB_SCRIPT_V2).toContain('${SUDO} apt-get install -y gh');
   });
   it('aspire v3 elevates link and profile writes', () => {
     expect(migration.ASPIRE_SCRIPT_V3).toContain('${SUDO} ln -sfn "$HOME/.aspire/bin/aspire" /usr/local/bin/aspire');

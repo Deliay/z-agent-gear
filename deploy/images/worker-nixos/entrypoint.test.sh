@@ -73,7 +73,7 @@ STUB
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/pnpm_invocations"
 if [ "${1:-}" = "--version" ]; then echo "12.16.1"; exit 0; fi
-if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then echo "https://nexus.internal.fffdan.com/repository/npm-proxy/"; exit 0; fi
+if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then echo "https://registry.npmmirror.com/"; exit 0; fi
 if [ "${1:-}" = "info" ] && [ "${2:-}" = "agent-gear" ] && [ "${3:-}" = "--json" ]; then
   printf '{"version":"2.35.0"}\n'
   exit 0
@@ -109,7 +109,6 @@ teardown_env() {
 
 echo "== T-NIX-1: NixOS Dockerfile / flake.nix 静态核对 =="
 assert_contains "$DOCKERFILE" "FROM nixos/nix:" "T-NIX-1 Dockerfile 使用 nixos/nix 基础镜像"
-assert_contains "$DOCKERFILE" "https://nexus.internal.fffdan.com/repository/nixos/" "T-NIX-1 默认内网 NixOS 镜像源"
 assert_contains "$DOCKERFILE" "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store" "T-NIX-1 默认清华 NixOS 镜像源"
 assert_contains "$DOCKERFILE" "pnpm@\${PNPM_VERSION}" "T-NIX-1 镜像层预装固定版本 pnpm"
 assert_contains "$DOCKERFILE" "/usr/bin/docker" "T-NIX-1 创建 /usr/bin/docker 兼容软链"

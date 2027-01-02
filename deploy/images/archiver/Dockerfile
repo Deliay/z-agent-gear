@@ -3,12 +3,12 @@
 # 独立于 worker 镜像：只包含 tar / bzip2 压缩链与 coreutils，以 root 运行
 # （需要读取 uid 1000 worker 的文件并写入归档 PVC）。
 #
-# 内网构建：Ubuntu apt 源走内网 Nexus 代理（--build-arg UBUNTU_MIRROR 可覆盖）。
+# 国内镜像构建：Ubuntu apt 源默认走清华 TUNA 镜像（--build-arg UBUNTU_MIRROR 可覆盖）。
 # 构建与自验命令见同目录 BUILD.md。
 
 FROM ubuntu:24.04
 
-ARG UBUNTU_MIRROR=http://nexus.internal.fffdan.com/repository/ubuntu-proxy/
+ARG UBUNTU_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu/
 
 ENV DEBIAN_FRONTEND=noninteractive
 

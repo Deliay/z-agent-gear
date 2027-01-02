@@ -32,7 +32,7 @@ export const name = '021-docker-registry-mirrors';
 
 /** 「Docker」工作负载镜像加速地址默认值（无尾斜杠；单一事实源，脚本内不内置）。 */
 export const DOCKER_REGISTRY_MIRRORS_DEFAULT =
-  'https://core.harbor.internal.fffdan.com/docker-hub-proxy';
+  'https://docker.m.daocloud.io';
 
 interface WorkloadParamDefinition {
   key: string;

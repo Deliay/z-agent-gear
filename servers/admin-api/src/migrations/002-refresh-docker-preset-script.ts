@@ -28,9 +28,9 @@ const DOCKER_PRESET_NAME = 'Docker';
  * 是否同时存在判定安装、`docker info` 判定就绪。安装源 `DOCKER_APT_URL` 与 shim 路径
  * `ZAG_DOCKER_SHIM_PATH` 均可经环境覆盖。
  *
- * 安装来源必须由环境注入：当前内网 Nexus **未提供** docker-ce apt 代理仓库，故脚本不留任何未经证实的
+ * 安装来源必须由环境注入：早期内网镜像未提供 docker-ce apt 代理仓库，故脚本不留任何未经证实的
  * 默认值；未注入 `DOCKER_APT_URL` 且需安装时快速失败并打印明确指引（已安装完成则跳过、不校验该变量）。
- * 待运维提供真实可达的内网 docker-ce 代理后，可将其设为默认值（见提案 §9.3 发布前置）。
+ * 期 003 起默认值改为国内 Docker CE 镜像源（见提案与迁移 003）。
  */
 export const DOCKER_SCRIPT_V2 = `#!/usr/bin/env bash
 set -euo pipefail
@@ -45,7 +45,7 @@ SHIM_PATH="\${ZAG_DOCKER_SHIM_PATH:-/usr/local/bin/docker}"
 #    注意：docker-ce 包提供 /usr/bin/dockerd，docker-ce-cli 仅提供客户端，二者都必须安装。
 if [ ! -x /usr/bin/docker ] || [ ! -x /usr/bin/dockerd ]; then
   if [ -z "\$DOCKER_APT_URL" ]; then
-    echo "DOCKER_APT_URL 未设置：请配置内网 Docker CE apt 代理地址（形如 https://<nexus-host>/repository/<docker-ce-apt-proxy>/linux/ubuntu/）后重试" >&2
+    echo "DOCKER_APT_URL 未设置：请配置 Docker CE apt 镜像地址（形如 https://<mirror-host>/docker-ce/linux/ubuntu）后重试" >&2
     exit 2
   fi
   apt-get update
@@ -68,23 +68,24 @@ fi
 # 2) 装配镜像引用规范化 shim（逻辑同一期 entrypoint 版本；exec /usr/bin/docker，故须在 CLI 安装之后）
 cat > "\$SHIM_PATH" <<'SHIM'
 #!/usr/bin/env bash
-HARBOR_PROXY="core.harbor.internal.fffdan.com"
+DOCKER_PROXY="docker.m.daocloud.io"
+GHCR_PROXY="ghcr.m.daocloud.io"
 
 normalize_image() {
   local img="\$1"
   case "\$img" in
-    ghcr.io/*) echo "\${HARBOR_PROXY}/ghcr/\${img#ghcr.io/}" ;;
-    lscr.io/*) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img#lscr.io/}" ;;
-    docker.io/*) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img#docker.io/}" ;;
-    registry-1.docker.io/*) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img#registry-1.docker.io/}" ;;
-    "\${HARBOR_PROXY}"/*) echo "\$img" ;;
+    ghcr.io/*) echo "\${GHCR_PROXY}/\${img#ghcr.io/}" ;;
+    lscr.io/*) echo "\${DOCKER_PROXY}/\${img#lscr.io/}" ;;
+    docker.io/*) echo "\${DOCKER_PROXY}/\${img#docker.io/}" ;;
+    registry-1.docker.io/*) echo "\${DOCKER_PROXY}/\${img#registry-1.docker.io/}" ;;
+    "\${DOCKER_PROXY}"/*|"\${GHCR_PROXY}"/*) echo "\$img" ;;
     */*)
       local first="\${img%%/*}"
       case "\$first" in
         *.*|*:*|localhost) echo "\$img" ;;
-        *) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img}" ;;
+        *) echo "\${DOCKER_PROXY}/\${img}" ;;
       esac ;;
-    *) echo "\${HARBOR_PROXY}/docker-hub-proxy/\${img}" ;;
+    *) echo "\${DOCKER_PROXY}/\${img}" ;;
   esac
 }
 
