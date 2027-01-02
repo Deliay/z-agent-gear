@@ -227,6 +227,16 @@ enum CloudHostSetupStepStatus {
   SKIPPED
 }
 
+# 工作负载直接依赖的可读派生项（面向展示，由 agent-api 按当前可见目录实时派生，不落库）：
+# - 按 dependsOnWorkloadIds 顺序返回；已剔除 CONTAINER 容器基础镜像节点以及隐藏/已删除/缺失依赖；
+# - displayName 使用目录展示名（空值回退 name）；workloadKind 归一为 STANDARD/HARNESS。
+type CloudHostWorkloadDependency {
+  workloadId: ID!
+  name: String!
+  displayName: String!
+  workloadKind: CloudWorkloadKind!
+}
+
 type CloudHostWorkloadItem {
   workloadId: ID!
   name: String!
@@ -234,7 +244,11 @@ type CloudHostWorkloadItem {
   displayName: String!
   workloadKind: CloudWorkloadKind!
   paramSchema: JSON!
+  # 存量兼容字段：原始依赖 ID 列表（含容器/隐藏依赖，不因可见性过滤改变语义）；
+  # 仅兼容保留，前台展示必须使用 dependsOnWorkloads，禁止回退渲染原始 ID。
   dependsOnWorkloadIds: [ID!]!
+  # 派生：面向展示的直接依赖（按 dependsOnWorkloadIds 顺序，剔除容器基础镜像与不可见/已删除/缺失项）
+  dependsOnWorkloads: [CloudHostWorkloadDependency!]!
   isPreset: Boolean!
   installed: Boolean!
   installedAt: String
