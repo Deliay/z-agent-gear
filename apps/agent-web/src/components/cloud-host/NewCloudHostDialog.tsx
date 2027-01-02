@@ -344,8 +344,9 @@ export default function NewCloudHostDialog({
   }, [open, containerOptions.length, effectiveContainerKey, supportedHarnesses, selectedHarnesses])
 
   // 切换基础镜像时自动清理与新镜像不兼容的已选工作负载并提示
+  // 目录数据未就绪（加载中/失败且无数据）时不可按空列表清理，避免误清通用兼容项
   useEffect(() => {
-    if (!open || containerOptions.length === 0) return
+    if (!open || containerOptions.length === 0 || !catalogData) return
     const validIds = new Set(workloads.map((w) => w.workloadId))
     const removed = selectedWorkloadIds.some((id) => !validIds.has(id))
     setSelectedWorkloadIds((prev) => {
@@ -355,7 +356,7 @@ export default function NewCloudHostDialog({
     if (removed && previousContainerKeyRef.current !== null) {
       setWorkloadCleanupNotice(true)
     }
-  }, [open, containerOptions.length, effectiveContainerKey, workloads, selectedWorkloadIds])
+  }, [open, containerOptions.length, effectiveContainerKey, workloads, selectedWorkloadIds, catalogData])
 
   useEffect(() => {
     if (!open || containerOptions.length === 0) return
