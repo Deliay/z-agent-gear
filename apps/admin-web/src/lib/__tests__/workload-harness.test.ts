@@ -343,9 +343,16 @@ describe('workload-harness 纯函数', () => {
     expect(input.hookEnvName).toBeNull();
   });
 
-  it('T-WL-FORM-INPUT8: 容器镜像工作负载提交时脚本强制为 null 且清空依赖', () => {
+  it('T-WL-FORM-INPUT8: 容器镜像工作负载提交时脚本强制为 null、参数空数组且清空依赖', () => {
     const input = toWorkloadInput(
-      { ...base, initScript: 'echo init', postScript: 'echo cleanup' },
+      {
+        ...base,
+        initScript: 'echo init',
+        postScript: 'echo cleanup',
+        paramSchema: [
+          { key: 'mode', label: '模式', type: 'TEXT', options: [], defaultValue: 'dev' },
+        ],
+      },
       harnessForm({
         workloadKind: 'CONTAINER',
         containerKey: ' ubuntu-container ',
@@ -361,10 +368,40 @@ describe('workload-harness 纯函数', () => {
       displayName: 'Ubuntu',
       initScript: null,
       postScript: null,
+      paramSchema: [],
       dependsOnWorkloadIds: [],
     });
     expect(input).not.toHaveProperty('harnessKey');
     expect(input).not.toHaveProperty('acpCommand');
+  });
+
+  it('T-WL-FORM-INPUT9: 更新容器镜像不提交 containerKey 且归一参数/脚本/依赖', () => {
+    const input = toWorkloadInput(
+      {
+        ...base,
+        initScript: 'echo legacy',
+        postScript: 'echo legacy-post',
+        paramSchema: [{ key: 'p', label: 'P', type: 'TEXT', options: [], defaultValue: 'x' }],
+        dependsOnWorkloadIds: ['img-u'],
+      },
+      harnessForm({
+        workloadKind: 'CONTAINER',
+        containerKey: 'nixos-container',
+        containerImage: ' nixos:latest ',
+        displayName: '',
+      }),
+      { mode: 'update' },
+    );
+    expect(input).toMatchObject({
+      containerImage: 'nixos:latest',
+      displayName: null,
+      initScript: null,
+      postScript: null,
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+    });
+    expect(input).not.toHaveProperty('workloadKind');
+    expect(input).not.toHaveProperty('containerKey');
   });
 
   it('T-WL-FORM-INIT2: 回填 PTY_CLI 形态与命令/Hook，带空值归一', () => {

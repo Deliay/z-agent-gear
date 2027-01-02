@@ -37,17 +37,34 @@ vi.mock('@apollo/client/react', () => ({
   }),
 }));
 
-const workloads = Array.from({ length: 14 }, (_, index) => ({
-  id: `w-${index}`,
-  name: `宿主机组件-${index}-很长很长的名称用于窄屏布局与内部滚动测试`,
-  initScript: 'echo init',
-  postScript: null,
-  paramSchema: [{ key: 'version', label: '版本', type: 'TEXT' as const, options: [], defaultValue: '22' }],
-  dependsOnWorkloadIds: [],
-  isPreset: false,
-  createdAt: '2026-10-01T00:00:00Z',
-  updatedAt: '2026-10-01T00:00:00Z',
-}));
+const workloads = [
+  {
+    id: 'img-u',
+    name: 'ubuntu-container',
+    initScript: null,
+    postScript: null,
+    paramSchema: [],
+    dependsOnWorkloadIds: [],
+    isPreset: true,
+    workloadKind: 'CONTAINER' as const,
+    containerKey: 'ubuntu-container',
+    containerImage: 'ubuntu:22.04',
+    displayName: 'Ubuntu 22.04',
+    createdAt: '2026-10-01T00:00:00Z',
+    updatedAt: '2026-10-01T00:00:00Z',
+  },
+  ...Array.from({ length: 14 }, (_, index) => ({
+    id: `w-${index}`,
+    name: `宿主机组件-${index}-很长很长的名称用于窄屏布局与内部滚动测试`,
+    initScript: 'echo init',
+    postScript: null,
+    paramSchema: [{ key: 'version', label: '版本', type: 'TEXT' as const, options: [], defaultValue: '22' }],
+    dependsOnWorkloadIds: [],
+    isPreset: false,
+    createdAt: '2026-10-01T00:00:00Z',
+    updatedAt: '2026-10-01T00:00:00Z',
+  })),
+];
 
 function dialogContent(): HTMLElement {
   const el = document.querySelector('[data-slot="dialog-content"]') as HTMLElement | null;
@@ -69,6 +86,7 @@ describe('admin 业务弹窗（L2 real Chromium 有效视口帧）', () => {
       />,
     );
     await expect.element(page.getByRole('dialog')).toBeVisible();
+    await expect.element(page.getByLabelText('基础镜像')).toBeVisible();
     const content = dialogContent();
     expectElementWithinAppViewport(content);
     expect(content.scrollHeight).toBeGreaterThan(content.clientHeight);

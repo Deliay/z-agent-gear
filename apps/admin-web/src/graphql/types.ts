@@ -378,6 +378,10 @@ export interface CloudContainerData {
   workloads: CloudContainerWorkloadData[];
   /** 初始化中当前执行的工作负载名称；非初始化中为 null */
   currentWorkloadName: string | null;
+  /** 容器基础镜像标识（如 ubuntu-container）；历史数据可空 */
+  containerKey?: string | null;
+  /** 容器实际使用的镜像地址；历史数据可空 */
+  image?: string | null;
 }
 
 export interface CloudContainerControlPlaneData {
@@ -388,6 +392,13 @@ export interface CloudContainerControlPlaneData {
 export interface GetAdminCloudContainersQuery {
   adminCloudContainers: CloudContainerData[];
   adminCloudContainerControlPlane: CloudContainerControlPlaneData;
+}
+
+export interface AdminStartCloudContainerMutationVariables {
+  purpose: CloudContainerPurpose;
+  workloadIds?: string[] | null;
+  workloads?: CloudWorkloadSelectionData[] | null;
+  containerKey?: string | null;
 }
 
 export interface AdminStartCloudContainerMutation {

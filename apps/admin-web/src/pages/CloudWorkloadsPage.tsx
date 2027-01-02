@@ -16,7 +16,7 @@ import type {
   CloudWorkloadInputData,
   GetAdminCloudWorkloadsQuery,
 } from '@/graphql/types';
-import { mapHarnessConfigError } from '@/lib/harness-config';
+import { mapWorkloadError } from '@/lib/workload-errors';
 import { Button } from '@/components/ui/button';
 import { QueryError } from '@/components/ui/query-error';
 import { LoadingSkeleton } from '@/components/ui/skeleton';
@@ -42,7 +42,7 @@ export default function CloudWorkloadsPage() {
   // 初始加载失败走整页错误态；已有数据后的刷新失败不替换内容，改用 toast 显式提示
   useEffect(() => {
     if (error && data) {
-      toast.error(mapHarnessConfigError(error.message || '数据刷新失败'));
+      toast.error(mapWorkloadError(error.message || '数据刷新失败'));
     }
   }, [error, data]);
 
@@ -82,7 +82,7 @@ export default function CloudWorkloadsPage() {
       setDeleting(null);
     } catch (err) {
       toast.error(
-        err instanceof Error ? mapHarnessConfigError(err.message) : '删除失败，请重试',
+        err instanceof Error ? mapWorkloadError(err.message) : '删除失败，请重试',
       );
     } finally {
       setDeletingBusy(false);
@@ -106,7 +106,7 @@ export default function CloudWorkloadsPage() {
       {loading && !data ? (
         <LoadingSkeleton rows={4} />
       ) : error && !data ? (
-        <QueryError message={error.message} onRetry={() => refetch()} />
+        <QueryError message={mapWorkloadError(error.message)} onRetry={() => refetch()} />
       ) : (
         <WorkloadTable
           workloads={workloads}

@@ -248,7 +248,7 @@ export function toWorkloadInput(
     name: base.name.trim(),
     initScript: !isContainer && base.initScript.trim() ? base.initScript : null,
     postScript: !isContainer && base.postScript.trim() ? base.postScript : null,
-    paramSchema: base.paramSchema,
+    paramSchema: isContainer ? [] : base.paramSchema,
     dependsOnWorkloadIds: isContainer ? [] : base.dependsOnWorkloadIds,
     visibility,
     visibleTenantIds:

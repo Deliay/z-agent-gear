@@ -59,8 +59,9 @@ export type CloudContainerStatus =
   | 'INITIALIZING'
   | 'ONLINE';
 
-/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness（底层运行实例统一称容器运行时实例） */
+/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness，container = 容器基础镜像 */
 export type CloudWorkloadKind =
+  | 'CONTAINER'
   | 'HARNESS'
   | 'STANDARD';
 
@@ -107,6 +108,8 @@ export type CreateCloudWorkloadInput = {
   acpArgs?: Array<string> | null | undefined;
   acpCommand?: string | null | undefined;
   compactCommand?: string | null | undefined;
+  containerImage?: string | null | undefined;
+  containerKey?: string | null | undefined;
   dependsOnWorkloadIds?: Array<string | number> | null | undefined;
   displayName?: string | null | undefined;
   harnessKey?: string | null | undefined;
@@ -204,6 +207,7 @@ export type UpdateCloudWorkloadInput = {
   acpArgs?: Array<string> | null | undefined;
   acpCommand?: string | null | undefined;
   compactCommand?: string | null | undefined;
+  containerImage?: string | null | undefined;
   dependsOnWorkloadIds?: Array<string | number> | null | undefined;
   displayName?: string | null | undefined;
   hookEnvName?: string | null | undefined;
@@ -433,16 +437,17 @@ export type DeleteBaseImageMutationVariables = Exact<{
 
 export type DeleteBaseImageMutation = { deleteBaseImage: boolean };
 
-export type AdminCloudContainerFieldsFragment = { id: string, name: string, status: CloudContainerStatus, purpose: CloudContainerPurpose, refId: string | null, createdAt: string, connectedAt: string | null, exitedAt: string | null, exitReason: string | null, currentWorkloadName: string | null, workloads: Array<{ id: string, name: string }> };
+export type AdminCloudContainerFieldsFragment = { id: string, name: string, status: CloudContainerStatus, purpose: CloudContainerPurpose, refId: string | null, createdAt: string, connectedAt: string | null, exitedAt: string | null, exitReason: string | null, currentWorkloadName: string | null, containerKey: string | null, image: string | null, workloads: Array<{ id: string, name: string }> };
 
 export type AdminStartCloudContainerMutationVariables = Exact<{
   purpose: CloudContainerPurpose;
   workloadIds?: Array<string | number> | string | number | null | undefined;
   workloads?: Array<CloudWorkloadSelectionInput> | CloudWorkloadSelectionInput | null | undefined;
+  containerKey?: string | null | undefined;
 }>;
 
 
-export type AdminStartCloudContainerMutation = { adminStartCloudContainer: { id: string, name: string, status: CloudContainerStatus, purpose: CloudContainerPurpose, refId: string | null, createdAt: string, connectedAt: string | null, exitedAt: string | null, exitReason: string | null, currentWorkloadName: string | null, workloads: Array<{ id: string, name: string }> } };
+export type AdminStartCloudContainerMutation = { adminStartCloudContainer: { id: string, name: string, status: CloudContainerStatus, purpose: CloudContainerPurpose, refId: string | null, createdAt: string, connectedAt: string | null, exitedAt: string | null, exitReason: string | null, currentWorkloadName: string | null, containerKey: string | null, image: string | null, workloads: Array<{ id: string, name: string }> } };
 
 export type AdminDestroyCloudContainerMutationVariables = Exact<{
   id: string | number;
@@ -451,14 +456,14 @@ export type AdminDestroyCloudContainerMutationVariables = Exact<{
 
 export type AdminDestroyCloudContainerMutation = { adminDestroyCloudContainer: boolean };
 
-export type AdminCloudWorkloadFieldsFragment = { id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> };
+export type AdminCloudWorkloadFieldsFragment = { id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, containerKey: string | null, containerImage: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> };
 
 export type AdminCreateCloudWorkloadMutationVariables = Exact<{
   input: CreateCloudWorkloadInput;
 }>;
 
 
-export type AdminCreateCloudWorkloadMutation = { adminCreateCloudWorkload: { id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> } };
+export type AdminCreateCloudWorkloadMutation = { adminCreateCloudWorkload: { id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, containerKey: string | null, containerImage: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> } };
 
 export type AdminUpdateCloudWorkloadMutationVariables = Exact<{
   id: string | number;
@@ -466,7 +471,7 @@ export type AdminUpdateCloudWorkloadMutationVariables = Exact<{
 }>;
 
 
-export type AdminUpdateCloudWorkloadMutation = { adminUpdateCloudWorkload: { id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> } };
+export type AdminUpdateCloudWorkloadMutation = { adminUpdateCloudWorkload: { id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, containerKey: string | null, containerImage: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> } };
 
 export type AdminDeleteCloudWorkloadMutationVariables = Exact<{
   id: string | number;
@@ -641,12 +646,12 @@ export type BaseImageQuery = { baseImage: { id: string, name: string, descriptio
 export type AdminCloudContainersQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type AdminCloudContainersQuery = { adminCloudContainers: Array<{ id: string, name: string, status: CloudContainerStatus, purpose: CloudContainerPurpose, refId: string | null, createdAt: string, connectedAt: string | null, exitedAt: string | null, exitReason: string | null, currentWorkloadName: string | null, workloads: Array<{ id: string, name: string }> }>, adminCloudContainerControlPlane: { online: boolean, message: string | null } };
+export type AdminCloudContainersQuery = { adminCloudContainers: Array<{ id: string, name: string, status: CloudContainerStatus, purpose: CloudContainerPurpose, refId: string | null, createdAt: string, connectedAt: string | null, exitedAt: string | null, exitReason: string | null, currentWorkloadName: string | null, containerKey: string | null, image: string | null, workloads: Array<{ id: string, name: string }> }>, adminCloudContainerControlPlane: { online: boolean, message: string | null } };
 
 export type AdminCloudWorkloadsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type AdminCloudWorkloadsQuery = { adminCloudWorkloads: Array<{ id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> }> };
+export type AdminCloudWorkloadsQuery = { adminCloudWorkloads: Array<{ id: string, name: string, initScript: string | null, postScript: string | null, dependsOnWorkloadIds: Array<string>, isPreset: boolean, workloadKind: CloudWorkloadKind, harnessType: string | null, harnessKey: string | null, containerKey: string | null, containerImage: string | null, displayName: string, acpCommand: string | null, acpArgs: Array<string>, protocolMode: HarnessProtocolMode, ptyCliCommand: Array<string>, hookEnvName: string | null, probeCommand: string | null, visibility: CloudWorkloadVisibility, visibleTenantIds: Array<string>, createdAt: string, updatedAt: string, paramSchema: Array<{ key: string, label: string, type: CloudWorkloadParamType, options: Array<string>, defaultValue: unknown }> }> };
 
 export type AdminCloudContainerWorkloadLogsQueryVariables = Exact<{
   containerId: string | number;

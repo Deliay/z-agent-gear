@@ -44,6 +44,8 @@ function container(overrides: Record<string, unknown> = {}) {
     exitReason: null,
     workloads: [],
     currentWorkloadName: null,
+    containerKey: null,
+    image: null,
     ...overrides,
   };
 }
@@ -277,11 +279,17 @@ describe('CloudContainersPage', () => {
   });
 
   it('T-W5: shows a control-plane offline banner (via contract field) while keeping degraded data', () => {
-    setupContainers([container()], { online: false, message: '控制面离线' });
+    setupContainers(
+      [container({ containerKey: 'nixos-container', image: 'nixos:latest' })],
+      { online: false, message: '控制面离线' },
+    );
     render(<CloudContainersPage />);
 
     expect(screen.getByText(/控制面离线/)).toBeDefined();
     expect(screen.getByText('zag-worker-abc123')).toBeDefined();
+    // 离线降级数据同样展示基础镜像字段
+    expect(screen.getByText('nixos-container')).toBeDefined();
+    expect(screen.getByText('nixos:latest')).toBeDefined();
   });
 
   it('T-W6: shows empty state with start guidance', () => {
@@ -872,4 +880,165 @@ describe('CloudContainersPage', () => {
     expect(within(harnessRow).queryByText('idle')).toBeNull();
   });
 
+
+  it('T-AWCI-PAGE1: 表格展示基础镜像徽标与地址，历史空值回退 Ubuntu 语义、缺失地址显示 -', () => {
+    setupData({
+      containers: [
+        container({
+          id: 'c-nixos',
+          name: 'zag-worker-nixos',
+          containerKey: 'nixos-container',
+          image: 'registry.example.com/zero-tools/worker-nixos:latest',
+        }),
+        container({ id: 'c-legacy', name: 'zag-worker-legacy', containerKey: null, image: null }),
+        container({
+          id: 'c-custom',
+          name: 'zag-worker-custom',
+          containerKey: 'custom-container',
+          image: 'custom:v1',
+        }),
+      ],
+      workloads: [
+        workload('img-u', 'ubuntu-container', {
+          workloadKind: 'CONTAINER',
+          containerKey: 'ubuntu-container',
+          containerImage: 'ubuntu:22.04',
+          displayName: 'Ubuntu 22.04',
+          initScript: null,
+        }),
+        workload('img-n', 'nixos-container', {
+          workloadKind: 'CONTAINER',
+          containerKey: 'nixos-container',
+          containerImage: 'nixos:latest',
+          displayName: 'NixOS',
+          initScript: null,
+        }),
+      ],
+    });
+    render(<CloudContainersPage />);
+
+    const nixosRow = screen.getByText('zag-worker-nixos').closest('tr') as HTMLElement;
+    expect(within(nixosRow).getByText('NixOS')).toBeDefined();
+    expect(within(nixosRow).getByText('nixos-container')).toBeDefined();
+    expect(
+      within(nixosRow).getByText('registry.example.com/zero-tools/worker-nixos:latest'),
+    ).toBeDefined();
+
+    const legacyRow = screen.getByText('zag-worker-legacy').closest('tr') as HTMLElement;
+    expect(within(legacyRow).getByText('Ubuntu 22.04')).toBeDefined();
+    expect(within(legacyRow).getByText('ubuntu-container')).toBeDefined();
+    expect(within(legacyRow).getAllByText('-').length).toBeGreaterThanOrEqual(1);
+
+    const customRow = screen.getByText('zag-worker-custom').closest('tr') as HTMLElement;
+    expect(within(customRow).getByText('custom-container')).toBeDefined();
+    expect(within(customRow).getByText('custom:v1')).toBeDefined();
+  });
+
+  it('T-AWCI-PAGE2: 有基础镜像目录时启动 mutation variables 携带所选 containerKey，且可切换镜像', async () => {
+    setupData({
+      containers: [],
+      workloads: [
+        workload('img-u', 'ubuntu-container', {
+          workloadKind: 'CONTAINER',
+          containerKey: 'ubuntu-container',
+          containerImage: 'ubuntu:22.04',
+          displayName: 'Ubuntu 22.04',
+          initScript: null,
+        }),
+        workload('img-n', 'nixos-container', {
+          workloadKind: 'CONTAINER',
+          containerKey: 'nixos-container',
+          containerImage: 'nixos:latest',
+          displayName: 'NixOS',
+          initScript: null,
+        }),
+        workload('w1', 'generic-load'),
+      ],
+    });
+    mocks.start.mockResolvedValue({});
+    render(<CloudContainersPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '启动' }));
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('Ubuntu 22.04');
+    // 切换基础镜像为 NixOS
+    fireEvent.click(screen.getByLabelText('基础镜像'));
+    const nixosOption = await screen.findByRole('option', { name: /NixOS/ });
+    fireEvent.pointerDown(nixosOption, { pointerType: 'mouse' });
+    fireEvent.click(nixosOption);
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('NixOS');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'generic-load' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+
+    await waitFor(() =>
+      expect(mocks.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: {
+            purpose: 'IDLE',
+            workloads: [{ workloadId: 'w1', params: {} }],
+            containerKey: 'nixos-container',
+          },
+        }),
+      ),
+    );
+  });
+
+  it('T-AWCI-PAGE3: 容器刷新错误与销毁失败经共享错误映射为中文', async () => {
+    setupData({
+      containers: [container()],
+      workloads: [],
+    });
+    mocks.destroy.mockRejectedValue(
+      new Error('container image is not available: nixos-container'),
+    );
+    const { rerender } = render(<CloudContainersPage />);
+
+    // 刷新错误映射
+    mocks.useQuery.mockImplementation((doc: unknown) => {
+      const source = String(doc);
+      if (source.includes('AdminCloudContainerWorkloadLogs')) {
+        return { data: { adminCloudContainerWorkloadLogs: [] }, loading: false };
+      }
+      if (source.includes('AdminCloudWorkloads')) {
+        return { data: { adminCloudWorkloads: [] }, loading: false };
+      }
+      return {
+        data: {
+          adminCloudContainers: [container()],
+          adminCloudContainerControlPlane: { online: true, message: null },
+        },
+        loading: false,
+        error: new Error('workload cannot depend on multiple containers'),
+        refetch: mocks.refetch,
+      };
+    });
+    rerender(<CloudContainersPage />);
+    expect(mocks.toastError).toHaveBeenCalledWith('工作负载不能同时依赖多个容器镜像');
+
+    // 销毁失败映射
+    mocks.useQuery.mockImplementation(() => ({
+      data: {
+        adminCloudContainers: [container()],
+        adminCloudContainerControlPlane: { online: true, message: null },
+      },
+      loading: false,
+      error: undefined,
+      refetch: mocks.refetch,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: '强制销毁 zag-worker-abc123' }));
+    fireEvent.click(screen.getByRole('button', { name: '强制销毁' }));
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith('容器镜像不可用：nixos-container'),
+    );
+  });
+
+  it('T-AWCI-PAGE4: 初始加载错误经共享错误映射展示', () => {
+    mocks.useQuery.mockReturnValue({
+      data: undefined,
+      loading: false,
+      error: new Error('container key already exists'),
+      refetch: mocks.refetch,
+    });
+    render(<CloudContainersPage />);
+    expect(screen.getByRole('alert').textContent).toContain('镜像标识已存在');
+  });
 });

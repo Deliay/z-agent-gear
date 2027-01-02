@@ -282,11 +282,13 @@ export type CloudContainer = {
   billingAccountId?: Maybe<Scalars['ID']['output']>;
   billingStartedAt?: Maybe<Scalars['String']['output']>;
   connectedAt?: Maybe<Scalars['String']['output']>;
+  containerKey?: Maybe<Scalars['String']['output']>;
   createdAt: Scalars['String']['output'];
   currentWorkloadName?: Maybe<Scalars['String']['output']>;
   exitReason?: Maybe<Scalars['String']['output']>;
   exitedAt?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
+  image?: Maybe<Scalars['String']['output']>;
   installedWorkloads?: Maybe<Array<CloudContainerInstalledWorkload>>;
   name: Scalars['String']['output'];
   purpose: CloudContainerPurpose;
@@ -329,6 +331,8 @@ export type CloudWorkload = {
   __typename?: 'CloudWorkload';
   acpArgs: Array<Scalars['String']['output']>;
   acpCommand?: Maybe<Scalars['String']['output']>;
+  containerImage?: Maybe<Scalars['String']['output']>;
+  containerKey?: Maybe<Scalars['String']['output']>;
   createdAt: Scalars['String']['output'];
   dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
   displayName: Scalars['String']['output'];
@@ -351,8 +355,9 @@ export type CloudWorkload = {
   workloadKind: CloudWorkloadKind;
 };
 
-/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness（底层运行实例统一称容器运行时实例） */
+/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness，container = 容器基础镜像 */
 export type CloudWorkloadKind =
+  | 'CONTAINER'
   | 'HARNESS'
   | 'STANDARD';
 
@@ -437,6 +442,8 @@ export type CreateCloudWorkloadInput = {
   acpArgs?: InputMaybe<Array<Scalars['String']['input']>>;
   acpCommand?: InputMaybe<Scalars['String']['input']>;
   compactCommand?: InputMaybe<Scalars['String']['input']>;
+  containerImage?: InputMaybe<Scalars['String']['input']>;
+  containerKey?: InputMaybe<Scalars['String']['input']>;
   dependsOnWorkloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   displayName?: InputMaybe<Scalars['String']['input']>;
   harnessKey?: InputMaybe<Scalars['String']['input']>;
@@ -683,6 +690,7 @@ export type MutationAdminRemoveTenantMemberArgs = {
 
 export type MutationAdminStartCloudContainerArgs = {
   billingAccountId?: InputMaybe<Scalars['ID']['input']>;
+  containerKey?: InputMaybe<Scalars['String']['input']>;
   purpose: CloudContainerPurpose;
   workloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   workloads?: InputMaybe<Array<CloudWorkloadSelectionInput>>;
@@ -1118,6 +1126,7 @@ export type UpdateCloudWorkloadInput = {
   acpArgs?: InputMaybe<Array<Scalars['String']['input']>>;
   acpCommand?: InputMaybe<Scalars['String']['input']>;
   compactCommand?: InputMaybe<Scalars['String']['input']>;
+  containerImage?: InputMaybe<Scalars['String']['input']>;
   dependsOnWorkloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   displayName?: InputMaybe<Scalars['String']['input']>;
   hookEnvName?: InputMaybe<Scalars['String']['input']>;
