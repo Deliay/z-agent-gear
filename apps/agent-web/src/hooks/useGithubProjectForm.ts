@@ -13,9 +13,16 @@ import {
   workspacePrefixError,
 } from '../lib/working-directory-path'
 
-/** 云容器预制的 Github 工作负载（固定选中且不可取消） */
+const GITHUB_PRESET_KEYS = new Set(['github', 'github-nixos'])
+const GITHUB_PRESET_NAMES = new Set(['Github', 'Github (NixOS)'])
+
+/** 云容器预制的 Github 工作负载（固定选中且不可取消）；优先 presetKey，旧服务端按名称回退 */
 export function isGithubPresetWorkload(workload: CloudHostWorkloadItemData): boolean {
-  return Boolean(workload.isPreset) && workload.name === 'Github'
+  if (workload.isPreset !== true) return false
+  if (typeof workload.presetKey === 'string' && workload.presetKey.length > 0) {
+    return GITHUB_PRESET_KEYS.has(workload.presetKey)
+  }
+  return GITHUB_PRESET_NAMES.has(workload.name)
 }
 
 /** 合并所有 installation 的仓库，按 fullName 去重 */
@@ -112,7 +119,13 @@ export function useGithubProjectForm({
 
   const accounts = useMemo(() => accountsData?.githubAccounts ?? [], [accountsData])
   const workloads = useMemo(
-    () => (includeWorkloads ? workloadsData?.cloudHostWorkloads ?? [] : []),
+    () =>
+      includeWorkloads
+        ? (workloadsData?.cloudHostWorkloads ?? []).filter(
+            // Git 项目设置仅接受 standard 额外负载；缺省 workloadKind 兼容旧夹具/旧服务端
+            (workload) => (workload.workloadKind ?? 'STANDARD') === 'STANDARD',
+          )
+        : [],
     [includeWorkloads, workloadsData],
   )
   const githubPresetId = useMemo(
@@ -166,6 +179,11 @@ export function useGithubProjectForm({
   }
 
   const toggleWorkload = (workloadId: string, checked: boolean) => {
+    if (workloadId === githubPresetId) {
+      if (!checked) return
+      setSelectedWorkloadIds((prev) => [workloadId, ...prev.filter((id) => id !== workloadId)])
+      return
+    }
     setSelectedWorkloadIds((prev) =>
       checked
         ? [...prev.filter((id) => id !== workloadId), workloadId]

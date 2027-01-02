@@ -8,7 +8,7 @@ import type {
   SetupCloudHostGithubProjectMutation,
 } from '../../graphql/types'
 import GithubSetupProgressDialog from './GithubSetupProgressDialog'
-import { useGithubProjectForm } from '../../hooks/useGithubProjectForm'
+import { isGithubPresetWorkload, useGithubProjectForm } from '../../hooks/useGithubProjectForm'
 import {
   Dialog,
   DialogContent,
@@ -248,7 +248,7 @@ export default function GithubProjectSetupDialog({
             ) : (
               <div className="space-y-2 rounded-md border border-border p-3">
                 {workloads.map((workload) => {
-                  const preset = Boolean(workload.isPreset) && workload.name === 'Github'
+                  const preset = isGithubPresetWorkload(workload)
                   return (
                     <label key={workload.workloadId} className="flex min-w-0 items-center gap-2">
                       <input

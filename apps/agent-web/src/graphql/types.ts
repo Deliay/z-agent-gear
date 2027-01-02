@@ -410,6 +410,8 @@ export interface CloudHostWorkloadItemData {
   paramSchema: CloudHostWorkloadParamFieldData[]
   dependsOnWorkloadIds: string[]
   isPreset: boolean
+  /** 派生：工作负载的预制播种键（仅 preset 行有值；自定义/普通项为 null）；旧服务端可能缺省 */
+  presetKey?: string | null
   installed: boolean
   installedAt?: string | null
   source?: string | null
