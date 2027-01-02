@@ -27,6 +27,24 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Build and load image locally
+        uses: docker/build-push-action@v6
+        with:
+          context: deploy/images/worker-nixos
+          file: deploy/images/worker-nixos/Dockerfile
+          load: true
+          push: false
+          tags: worker-nixos:${{ github.sha }}
+          provenance: false
+          sbom: false
+
+      - name: Verify image
+        run: |
+          set -euo pipefail
+          docker run --rm --tmpfs /home/worker:rw,exec,uid=1000,gid=1000 \
+            --entrypoint bash "worker-nixos:${GITHUB_SHA}" -s \
+            < deploy/images/worker-nixos/verify-image.sh
+
       - name: Log in to registry
         uses: docker/login-action@v3
         with:
@@ -34,41 +52,13 @@ jobs:
           username: ${{ secrets.DOCKER_USER }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: deploy/images/worker-nixos
-          file: deploy/images/worker-nixos/Dockerfile
-          load: true
-          push: true
-          tags: |
-            ${{ secrets.DOCKER_ENDPOINT }}/${{ env.IMAGE_NAMESPACE }}/worker-nixos:${{ github.sha }}
-            ${{ secrets.DOCKER_ENDPOINT }}/${{ env.IMAGE_NAMESPACE }}/worker-nixos:latest
-          provenance: false
-          sbom: false
-
-      - name: Verify image
+      - name: Tag and push verified image
+        env:
+          DOCKER_ENDPOINT: ${{ secrets.DOCKER_ENDPOINT }}
         run: |
-          set -e
-          IMAGE="${{ secrets.DOCKER_ENDPOINT }}/${{ env.IMAGE_NAMESPACE }}/worker-nixos:${{ github.sha }}"
-          docker run --rm --tmpfs /home/worker:rw,exec,uid=1000,gid=1000 --entrypoint bash "$IMAGE" -lc '
-            set -e
-            id worker
-            su - worker -c "sudo id" | grep -q "uid=0(root)"
-            nix --version
-            docker --version
-            dockerd --version
-            docker buildx version
-            [ -x /usr/bin/docker ]
-            [ -x /usr/bin/dockerd ]
-            node -v
-            pnpm -v | grep -qx "12.16.1"
-            git --version
-            gh --version
-            if command -v agent-gear >/dev/null 2>&1; then
-              echo "agent-gear unexpectedly preinstalled"; exit 1
-            fi
-            grep -q "https://nexus.internal.fffdan.com/repository/nixos/" /etc/nix/nix.conf
-            grep -q "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store" /etc/nix/nix.conf
-            echo "NixOS worker image static verification passed"
-          '
+          set -euo pipefail
+          REPO="${DOCKER_ENDPOINT}/${IMAGE_NAMESPACE}/worker-nixos"
+          docker tag "worker-nixos:${GITHUB_SHA}" "${REPO}:${GITHUB_SHA}"
+          docker tag "worker-nixos:${GITHUB_SHA}" "${REPO}:latest"
+          docker push "${REPO}:${GITHUB_SHA}"
+          docker push "${REPO}:latest"

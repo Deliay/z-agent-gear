@@ -18,7 +18,7 @@ assert_arg() { if tr ' ' '\n' < "$1" 2>/dev/null | grep -qxF -- "$2"; then pass 
 count_lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
 count_agent_gear_updates() {
   if [ -f "$STUB_DIR/pnpm_invocations" ]; then
-    grep -c 'add -g agent-gear' "$STUB_DIR/pnpm_invocations" 2>/dev/null || true
+    grep -c 'add -g --allow-build=node-pty agent-gear' "$STUB_DIR/pnpm_invocations" 2>/dev/null || true
   else
     echo 0
   fi
@@ -118,15 +118,15 @@ if [ "${1:-}" = "info" ] && [ "${2:-}" = "agent-gear" ] && [ "${3:-}" = "--json"
   exit 0
 fi
 case "${STUB_PNPM_MODE:-ok}" in
-  fail) case "$*" in *"add -g agent-gear"*) exit 1 ;; esac ;;
+  fail) case "$*" in *"add -g --allow-build=node-pty agent-gear"*) exit 1 ;; esac ;;
 esac
 # STUB_PNPM_ADD_NOOP=1：模拟 pnpm 成功退出但版本未变（pnpm 默认 minimumReleaseAge
 # 会把刚发布的 registry latest 排除在解析之外，`pnpm add -g` 实际仍装旧版）。
 case "${STUB_PNPM_ADD_NOOP:-0}" in
-  1) case "$*" in *"add -g agent-gear"*) exit 0 ;; esac ;;
+  1) case "$*" in *"add -g --allow-build=node-pty agent-gear"*) exit 0 ;; esac ;;
 esac
 # 安装成功即切换本地版本到 registry latest（模拟 pnpm add -g 覆盖全局安装）
-case "$*" in *"add -g agent-gear"*) latest_version > "$STUB_DIR/version" ;; esac
+case "$*" in *"add -g --allow-build=node-pty agent-gear"*) latest_version > "$STUB_DIR/version" ;; esac
 exit 0
 STUB
   cat > "$STUB_DIR/agent-gear" <<'STUB'
@@ -980,7 +980,7 @@ export STUB_AGENT_EXITS="42"
 rc=$(run_entrypoint)
 assert_eq 0 "$rc" "T-EP30 入口正常退出"
 assert_contains "$STUB_DIR/pnpm_invocations" "info agent-gear --json" "T-EP30 通过 info --json 取最新版"
-assert_contains "$STUB_DIR/pnpm_invocations" "add -g agent-gear@9.9.9" "T-EP30 安装参数为精确版本"
+assert_contains "$STUB_DIR/pnpm_invocations" "add -g --allow-build=node-pty agent-gear@9.9.9" "T-EP30 安装参数为精确版本"
 assert_not_contains "$STUB_DIR/pnpm_invocations" "agent-gear@latest" "T-EP30 安装参数不含 @latest"
 assert_eq "9.9.9" "$(cat "$STUB_DIR/version" 2>/dev/null)" "T-EP30 已安装到精确最新版"
 if grep -qF 'agent-gear@latest' "$ENTRYPOINT"; then fail "T-EP30 entrypoint 仍含 agent-gear@latest"; else pass "T-EP30 entrypoint 无 @latest 安装"; fi
@@ -1017,7 +1017,7 @@ export STUB_PNPM_LATEST_VERSION=3.1.4
 export STUB_AGENT_EXITS="42"
 rc=$(run_entrypoint)
 assert_eq 0 "$rc" "T-EP33 启动路径入口正常退出"
-assert_contains "$STUB_DIR/pnpm_invocations" "add -g agent-gear@3.1.4" "T-EP33 启动路径钉版安装"
+assert_contains "$STUB_DIR/pnpm_invocations" "add -g --allow-build=node-pty agent-gear@3.1.4" "T-EP33 启动路径钉版安装"
 assert_not_contains "$STUB_DIR/pnpm_invocations" "agent-gear@latest" "T-EP33 启动路径不含 @latest"
 teardown_env
 
@@ -1049,7 +1049,7 @@ if wait_until '[ -f "$STUB_DIR/agent_ready" ]' 200; then
   assert_eq 0 "$(count_lines "$STUB_DIR/signals")" "T-EP34 版本未变零 TERM"
   assert_eq 1 "$(count_lines "$STUB_DIR/agent_starts")" "T-EP34 持续运行不重启"
   assert_eq "2.13.0" "$(cat "$STUB_DIR/version" 2>/dev/null)" "T-EP34 本地版本保持旧版"
-  assert_contains "$STUB_DIR/pnpm_invocations" "add -g agent-gear@9.9.9" "T-EP34 仍按精确版本尝试安装"
+  assert_contains "$STUB_DIR/pnpm_invocations" "add -g --allow-build=node-pty agent-gear@9.9.9" "T-EP34 仍按精确版本尝试安装"
 else
   fail "T-EP34 agent-gear 未进入运行状态"
 fi
@@ -1070,7 +1070,7 @@ if wait_until '[ -f "$STUB_DIR/agent_ready" ]' 200; then
   else
     fail "T-EP35 超时未完成周期钉版升级"
   fi
-  assert_contains "$STUB_DIR/pnpm_invocations" "add -g agent-gear@9.9.9" "T-EP35 周期安装参数为精确版本"
+  assert_contains "$STUB_DIR/pnpm_invocations" "add -g --allow-build=node-pty agent-gear@9.9.9" "T-EP35 周期安装参数为精确版本"
   assert_not_contains "$STUB_DIR/pnpm_invocations" "agent-gear@latest" "T-EP35 周期安装不含 @latest"
 else
   fail "T-EP35 agent-gear 未进入运行状态"
@@ -1092,7 +1092,7 @@ if wait_until '[ -f "$STUB_DIR/agent_ready" ]' 200; then
   else
     fail "T-EP36 超时未完成回滚目标安装"
   fi
-  assert_contains "$STUB_DIR/pnpm_invocations" "add -g agent-gear@2.12.0" "T-EP36 按回滚目标精确版本安装"
+  assert_contains "$STUB_DIR/pnpm_invocations" "add -g --allow-build=node-pty agent-gear@2.12.0" "T-EP36 按回滚目标精确版本安装"
 else
   fail "T-EP36 agent-gear 未进入运行状态"
 fi
