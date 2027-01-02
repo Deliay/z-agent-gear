@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+### 修复（2.38.1）
+
+- 修复云容器基础镜像选择、缺省镜像可见性校验与 Harness 联动（Issue #970，方案与文档 PR #1000，实现 PR #1002 #1005，补充修复 PR #1006）：新建云容器按所选基础镜像透传 `containerKey`，缺省基础镜像不再绕过租户可见性校验，自定义 Harness 透出所属 `containerKey` 并按所选镜像联动过滤；`agent-web` 在目录加载中不再误清兼容已选项；契约追加 `CloudHostHarnessOption.containerKey`，无破坏性变更
+- 修复 NixOS 云容器运行期环境（Issue #971，方案与文档 PR #1004，实现与测试 PR #1008）：默认镜像源切换为公开国内镜像源并支持配置覆盖；单用户 Nix 采用受控特权 profile 安装并清理 Node.js 多版本切换同名冲突，统一镜像 `ENV PATH`、`/etc/profile` 与 `entrypoint` 三端 PATH；固定本地 `nixpkgs` 来源与 GC Root、禁用远端 Flake Registry、`nix-ld` 非登录环境回退；新增幂等迁移 029 刷新存量 NixOS 预制脚本与参数默认值
+- 修复 NixOS 预制工作负载与 GitHub 项目设置（Issue #972，方案与文档 PR #1007，实现 PR #1009 #1010）：补齐 `github-nixos` 参数定义与真实 `gh` 凭据 wrapper、调整 `worker-nixos` PATH 顺序，GitHub 项目设置链路按云容器基础镜像做兼容校验，前端以 `presetKey` 识别并锁定 `Github (NixOS)` 预制项；补齐 Playwright / Docker / Aspire NixOS 预制脚本能力与入口；新增幂等迁移 030 刷新存量预制工作负载；契约追加 `CloudHostWorkloadItem.presetKey`
+- 修复云容器镜像依赖校验与执行计划配额（Issue #973，方案与文档 PR #1012，实现 PR #1014 #1015）：工作负载依赖更新按候选依赖图校验反向上游（全图容器镜像依赖至多 1 个）；管理端启动容器支持基础镜像选择与兼容校验，容器镜像节点不进入执行计划、不占 10 条配额且禁止配置脚本；同步澄清 `contracts/admin-cloud-container.graphql`、`contracts/admin-cloud-workload.graphql` 与 `contracts/cloud-controller-websocket.md`
+- 修复云容器基础镜像展示与工作负载依赖体验（方案与文档 PR #1011，实现 PR #1013 #1016）：新增派生读模型 `CloudHostWorkloadItem.dependsOnWorkloads`，前台依赖只展示可读名称并剔除容器镜像节点；云容器详情与侧边栏卡片展示基础镜像徽标，切换基础镜像时列出被移除的不兼容项名称
+- 修复管理后台容器镜像工作负载与启动容器适配（Issue #975，方案与实现 PR #1017 #1018）：容器镜像工作负载表单纯净化（不展示、不提交脚本 / 参数 / 依赖）并中文化校验错误提示；标准 / Harness 工作负载依赖按基础镜像独立分组并限制至多一个；启动容器支持基础镜像选择与兼容过滤；容器列表展示基础镜像标识与镜像地址；工作负载保存返回补齐基础镜像信息
+- 修复 QQ 官方机器人接入凭据口径（Issue #952，实现与测试 PR #996 #998 #999）：移除不存在的 `botSecret` 必填与凭据键，仅使用 AppId（`publicConfig`）与 AppSecret；Webhook Ed25519 验签按 QQ Bot API v2 规范由 App Secret 派生公钥与 seed；历史 `botSecret` 保留运行时只读回退、零数据迁移
+- 修复个人微信扫码绑定二维码展示与状态刷新（Issue #951，方案 PR #997，实现 PR #1001 #1003）：弹窗展示服务端渲染的可直接扫描二维码图片，扫码确认后状态由等待扫码推进至已扫码 / 已绑定；等待期间临时无响应不再误判失败，覆盖过期、重试与绑定冲突等边界；同步澄清 `contracts/im-integration.graphql`
+
+### 变更（2.38.1）
+
+- agent-gear 包版本提升至 `2.38.1`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.38.0`，本次均为缺陷修复、文档 / 测试与内部调整，无新增用户能力且无破坏性变更，按语义化版本递增 patch）；保留既有发版条目与 CHANGELOG 历史
+- 契约追加 / 语义澄清：`contracts/admin-cloud-container.graphql`、`contracts/admin-cloud-workload.graphql`、`contracts/cloud-controller-websocket.md`、`contracts/cloud-host.graphql`（新增 `CloudHostWorkloadDependency`、`CloudHostWorkloadItem.dependsOnWorkloads` / `presetKey`、`CloudHostHarnessOption.containerKey`）、`contracts/im-integration.graphql`，均为追加式兼容或语义澄清，无破坏性移除
+- 数据迁移与内部调整：admin-api 新增幂等迁移 029（NixOS 运行期刷新）与 030（NixOS 预制工作负载修复）；`deploy/images/worker-nixos` 镜像、入口脚本、构建说明与新增 `verify-image.sh` 及 `.github/workflows/build-worker-nixos-image.yml` 随修复更新；`packages/observability` 与各服务 `log-context` 内部调整
+
+### 文档（2.38.1）
+
+- 新增产品方案：`docs/product/draft/20270102-*.md`（8 份）
+- 新增技术提案：`docs/engineering/proposals/20270102-*.md`（8 份）
+- 新增实现计划与 API Spec：`docs/engineering/plan/20270102-*.md`（16 份）
+- 同步领域模型：`docs/knowledges/domain/40-云资源与Harness/*`、`F0-常驻Bot/*`、`A0-GitHub集成/*`、`00-领域模型库-索引.md`、`01-通用语言-术语表.md`
+- 更新镜像说明：`deploy/images/worker-nixos/BUILD.md`
+
+### 测试与验收（2.38.1）
+
+- 新增 / 更新 API 集成套件：NixOS 运行期刷新（`nixos-runtime-refresh.test.ts`）、NixOS 预制修复（`nixos-preset-fixes.test.ts`、`nixos-preset-workloads-fix.test.ts`）、云容器镜像依赖校验与执行计划配额（`workload-container-validation-quota.test.ts`）、云容器基础镜像选择（`cloud-host-container-selection.test.ts`）、云容器基础镜像展示与可读依赖（`cloud-host-workload-dependency.test.ts`）、个人微信扫码绑定（`wechat-qr-binding.test.ts`）与 IM 集成（`bot-im-integration.test.ts`）
+- 各实现 PR 分项验证：admin-api / agent-api / cloud-controller / admin-web / agent-web 的单测、构建、lint 与定向校验按 PR 说明通过
+- 本次为快速发版流程，集成测试未在发版前运行，上线前验证项见后续上线单
+
 ### 新增能力（2.36.0）
 
 - 云容器基础镜像选择与 NixOS 镜像支持（PR #955）：新增「容器镜像」工作负载类别与 `ubuntu-container` / `nixos-container` 预制镜像；幂等迁移 028 为存量标准工作负载补充 Ubuntu 镜像依赖并播种 7 条 NixOS 对等预制工作负载；新建云容器支持选择基础镜像并按镜像联动过滤工作负载/Harness，创建、运行期安装、GitHub 项目设置与休眠唤醒均按镜像快照校验和路由，存量未指定镜像的入口默认保持 Ubuntu 语义；新增独立 NixOS Worker 基础镜像（预装 Docker、Node.js 24 与 pnpm，含 `nix-ld` 兼容层）及独立构建流水线；契约与内部接口变更均为追加式兼容（`CloudWorkloadKind` 新增 `CONTAINER`，新增可选字段/参数与内部 `image`/`containerKey` 可选入参）
