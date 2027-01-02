@@ -81,19 +81,33 @@ type Mutation {
   # 启动一个工作容器；本期 purpose 仅支持 IDLE。
   # workloadIds 与 workloads 二选一，同时非空返回错误
   # `workloadIds and workloads cannot both be provided`：
+  # - containerKey（可选）：容器基础镜像标识（如 ubuntu-container / nixos-container）；缺省/空白按
+  #   `ubuntu-container` 解析当前 `containerImage` 并落库 `containerKey='ubuntu-container'`。
+  #   显式 key 不可用报 `container image is not available: <key>`；缺省 key 缺失/无镜像时不阻断，
+  #   仅下发 `containerKey='ubuntu-container'` 由控制面回落 `WORKER_IMAGE` 并记录结构化 warn。
+  # - 镜像兼容（workloads 与 workloadIds 两条路径均校验所选工作负载含传递依赖与目标镜像兼容）：
+  #   通用负载（无容器依赖）兼容任意镜像；绑定其他容器镜像报
+  #   `workload is incompatible with selected container: <name>`（name 为显式被选负载名）；
+  #   多容器冲突报 `workload cannot depend on multiple containers`；缺失显式 ID 报 `workload not found`。
+  # - 容器节点（workloadKind=CONTAINER）不进入执行计划、不占 10 条可执行配额：
+  #   workloads 显式包含且与目标镜像一致的容器节点视为镜像声明并跳过；
+  #   workloadIds 派生的计划仅含可执行条目，全选容器节点时计划为空；
+  #   仅当可执行条目超过 10 条才报 `expanded workloads exceed 10`。
   # - workloadIds（兼容旧调用）：缺省或空数组行为与现状完全一致（不挂载工作负载，回连后直接 ONLINE）；
-  #   传入时按数组顺序挂载，去重保序，等价于所有工作负载使用默认参数；服务端校验存在/数组长度
-  #   （去重前）≤10，非法返回错误（内部 API 400 INVALID_WORKLOAD）。
+  #   传入时按数组顺序落库且去重保序，等价于所有工作负载使用默认参数；原始输入校验顺序保持：
+  #   数组、非空字符串元素、去重前长度 ≤10，非法统一报
+  #   `INVALID_WORKLOAD: workloadIds 非法（须为已存在、去重且不超过 10 个的工作负载 ID）`；
+  #   去重后校验每个 ID 存在（缺失报 `workload not found`）再校验镜像兼容；控制面兜底展开跳过 container 且不计配额。
   # - workloads（新调用）：每项携带 `params`（缺省字段使用默认值）与可选的 `required`
-  #   （本次启动是否将该项标记为「必须」）；服务端展开隐式依赖、去重、
-  #   按拓扑序排序并归一参数后下发；展开后超过 10 个返回 `expanded workloads exceed 10`；
+  #   （本次启动是否将该项标记为「必须」）；服务端校验镜像兼容后展开隐式依赖、去重、
+  #   按拓扑序排序并归一参数后下发（跳过容器节点）；展开后超过 10 个可执行条目返回 `expanded workloads exceed 10`；
   #   重复 `workloadId` 返回 `duplicate workload selection`；依赖不存在返回 `dependency workload not found`。
   #   `required` 语义：缺省 false；仅 `=== true`（显式选择）生效且仅作用于初始化阶段，
   #   隐式依赖永远按 false 处理；被标记为「必须」的工作负载初始化失败/超时/执行前被删除时，
   #   服务端会中断剩余初始化并强制注销容器（不重试、不退避），详见 contracts/cloud-controller-websocket.md §2.9。
   # - workloadIds（兼容旧调用）等价于全部 `required=false`。
+  # - 所有校验失败均不调用控制面、不创建容器、不产生计费/生命周期副作用。
   # billingAccountId（可选）：容器计费归属账户；缺省为当前管理员账户（get-or-create）。
-  # containerKey（可选）：容器基础镜像标识（如 ubuntu-container / nixos-container）；缺省回落默认镜像。
   adminStartCloudContainer(
     purpose: CloudContainerPurpose!
     workloadIds: [ID!]

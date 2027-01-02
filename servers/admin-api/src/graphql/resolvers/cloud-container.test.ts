@@ -16,7 +16,7 @@ vi.mock('../../models/cloud-container.js', () => ({
 }));
 
 vi.mock('../../services/cloud-workload.js', () => ({
-  cloudWorkloadService: { getByIds: vi.fn(), list: vi.fn() },
+  cloudWorkloadService: { getByIds: vi.fn(), list: vi.fn(), findContainerByKey: vi.fn() },
 }));
 
 // 费用中心：默认账户由 account-service 提供（测试固定为 acct-1）
@@ -93,6 +93,8 @@ describe('cloudContainerResolvers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testLog.reset();
+    (cloudWorkloadService.list as any).mockResolvedValue([]);
+    (cloudWorkloadService.findContainerByKey as any).mockResolvedValue(null);
   });
 
   describe('guard (T-IA5)', () => {
@@ -221,19 +223,45 @@ describe('cloudContainerResolvers', () => {
   });
 
   describe('adminStartCloudContainer (T-IA3/T-IA6)', () => {
-    it('T-IA3: proxies IDLE to the internal API', async () => {
+    it('T-IA3: proxies IDLE to the internal API with default Ubuntu fallback options and warn', async () => {
       (cloudControllerClient.start as any).mockResolvedValue(container);
 
       await expect(Mutation.adminStartCloudContainer({}, { purpose: 'IDLE' }, good())).resolves.toEqual(container);
-      expect(cloudControllerClient.start).toHaveBeenCalledWith('IDLE', undefined, [], 'acct-1', undefined);
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        [],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
+      expect(cloudWorkloadService.findContainerByKey).toHaveBeenCalledWith('ubuntu-container');
+      const warn = testLog.records.find(
+        (record) => record.event === 'admin-default-container-image-fallback',
+      );
+      expect(warn).toMatchObject({
+        level: 'warn',
+        component: 'cloud-container',
+        containerKey: 'ubuntu-container',
+        reason: 'container_missing',
+      });
     });
 
     it('T-W7: passes the selected workloadIds through to the internal API (no plan)', async () => {
       (cloudControllerClient.start as any).mockResolvedValue(container);
+      (cloudWorkloadService.list as any).mockResolvedValue([
+        { id: 'w1', name: 'w1', workloadKind: 'STANDARD', containerKey: null, paramSchema: [], dependsOnWorkloadIds: [] },
+        { id: 'w2', name: 'w2', workloadKind: 'STANDARD', containerKey: null, paramSchema: [], dependsOnWorkloadIds: [] },
+      ]);
 
       await Mutation.adminStartCloudContainer({}, { purpose: 'IDLE', workloadIds: ['w2', 'w1'] }, good());
 
-      expect(cloudControllerClient.start).toHaveBeenCalledWith('IDLE', undefined, ['w2', 'w1'], 'acct-1', undefined);
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        ['w2', 'w1'],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
     });
 
     it('PRD §3.5: 冻结账户拒绝启动容器并给出明确提示', async () => {
@@ -312,7 +340,7 @@ describe('cloudContainerResolvers', () => {
         [{ workloadId: 'w2', params: { version: '20' }, implicit: false, required: false }],
         ['w2'],
         'acct-1',
-        undefined,
+        { containerKey: 'ubuntu-container' },
       );
     });
 
@@ -339,7 +367,7 @@ describe('cloudContainerResolvers', () => {
         ],
         ['docker', 'dotnet', 'aspire'],
         'acct-1',
-        undefined,
+        { containerKey: 'ubuntu-container' },
       );
     });
 
@@ -369,7 +397,7 @@ describe('cloudContainerResolvers', () => {
         ],
         ['docker', 'dotnet', 'aspire'],
         'acct-1',
-        undefined,
+        { containerKey: 'ubuntu-container' },
       );
     });
 
@@ -390,7 +418,7 @@ describe('cloudContainerResolvers', () => {
         [{ workloadId: 'w1', params: {}, implicit: false, required: false }],
         ['w1'],
         'acct-1',
-        undefined,
+        { containerKey: 'ubuntu-container' },
       );
     });
 
@@ -422,6 +450,399 @@ describe('cloudContainerResolvers', () => {
         Mutation.adminStartCloudContainer({}, { purpose: 'IDLE', workloads: [{ workloadId: 'ghost' }] }, good()),
       ).rejects.toThrow('workload not found');
       expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('adminStartCloudContainer image resolution & compatibility', () => {
+    const ubuntuContainer = {
+      id: 'ubuntu',
+      name: 'Ubuntu',
+      workloadKind: 'CONTAINER',
+      containerKey: 'ubuntu-container',
+      containerImage: 'registry.example.test/ubuntu:v2',
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+    };
+    const nixosContainer = {
+      id: 'nixos',
+      name: 'NixOS',
+      workloadKind: 'CONTAINER',
+      containerKey: 'nixos-container',
+      containerImage: 'registry.example.test/nixos:v1',
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+    };
+    const ubuntuTool = {
+      id: 'ubuntu-tool',
+      name: 'Ubuntu Tool',
+      workloadKind: 'STANDARD',
+      containerKey: null,
+      paramSchema: [],
+      dependsOnWorkloadIds: ['ubuntu'],
+    };
+    const nixosTool = {
+      id: 'nixos-tool',
+      name: 'NixOS Tool',
+      workloadKind: 'STANDARD',
+      containerKey: null,
+      paramSchema: [],
+      dependsOnWorkloadIds: ['nixos'],
+    };
+    const generic = {
+      id: 'generic',
+      name: 'Generic',
+      workloadKind: 'STANDARD',
+      containerKey: null,
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+    };
+    const definitions = [
+      ubuntuContainer,
+      nixosContainer,
+      ubuntuTool,
+      nixosTool,
+      generic,
+    ];
+
+    it('resolves the default ubuntu-container image dynamically and persists containerKey', async () => {
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      (cloudWorkloadService.findContainerByKey as any).mockResolvedValue(ubuntuContainer);
+
+      await Mutation.adminStartCloudContainer({}, { purpose: 'IDLE' }, good());
+
+      expect(cloudWorkloadService.findContainerByKey).toHaveBeenCalledWith('ubuntu-container');
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        [],
+        'acct-1',
+        { image: 'registry.example.test/ubuntu:v2', containerKey: 'ubuntu-container' },
+      );
+      expect(testLog.records.some((r) => r.event === 'admin-default-container-image-fallback')).toBe(false);
+    });
+
+    it('falls back to containerKey-only options with structured warn when ubuntu-container has no image', async () => {
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      (cloudWorkloadService.findContainerByKey as any).mockResolvedValue({
+        ...ubuntuContainer,
+        containerImage: null,
+      });
+
+      await Mutation.adminStartCloudContainer({}, { purpose: 'IDLE' }, good());
+
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        [],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
+      const warn = testLog.records.find(
+        (record) => record.event === 'admin-default-container-image-fallback',
+      );
+      expect(warn).toMatchObject({
+        level: 'warn',
+        component: 'cloud-container',
+        containerKey: 'ubuntu-container',
+        reason: 'image_missing',
+      });
+      expect(JSON.stringify(warn)).not.toContain('script');
+    });
+
+    it('uses explicit containerKey image and treats blank key as default', async () => {
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      (cloudWorkloadService.findContainerByKey as any).mockImplementation(async (key: string) =>
+        key === 'nixos-container' ? nixosContainer : ubuntuContainer,
+      );
+
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', containerKey: ' nixos-container ' },
+        good(),
+      );
+      expect(cloudControllerClient.start).toHaveBeenLastCalledWith(
+        'IDLE',
+        undefined,
+        [],
+        'acct-1',
+        { image: 'registry.example.test/nixos:v1', containerKey: 'nixos-container' },
+      );
+
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', containerKey: '   ' },
+        good(),
+      );
+      expect(cloudControllerClient.start).toHaveBeenLastCalledWith(
+        'IDLE',
+        undefined,
+        [],
+        'acct-1',
+        { image: 'registry.example.test/ubuntu:v2', containerKey: 'ubuntu-container' },
+      );
+    });
+
+    it('rejects explicit containerKey when missing or without an image', async () => {
+      (cloudWorkloadService.findContainerByKey as any).mockResolvedValueOnce(null);
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', containerKey: 'ghost' },
+          good(),
+        ),
+      ).rejects.toThrow('container image is not available: ghost');
+
+      (cloudWorkloadService.findContainerByKey as any).mockResolvedValueOnce({
+        ...nixosContainer,
+        containerImage: null,
+      });
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', containerKey: 'nixos-container' },
+          good(),
+        ),
+      ).rejects.toThrow('container image is not available: nixos-container');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('rejects incompatible direct/transitive workloads naming the explicit workload', async () => {
+      (cloudWorkloadService.list as any).mockResolvedValue(definitions);
+
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', workloads: [{ workloadId: 'nixos-tool' }] },
+          good(),
+        ),
+      ).rejects.toThrow('workload is incompatible with selected container: NixOS Tool');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('allows generic workloads with any container and rejects incompatible explicit container node', async () => {
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      (cloudWorkloadService.list as any).mockResolvedValue(definitions);
+      (cloudWorkloadService.findContainerByKey as any).mockResolvedValue(nixosContainer);
+
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', containerKey: 'nixos-container', workloads: [{ workloadId: 'generic' }] },
+        good(),
+      );
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        [{ workloadId: 'generic', params: {}, implicit: false, required: false }],
+        ['generic'],
+        'acct-1',
+        { image: 'registry.example.test/nixos:v1', containerKey: 'nixos-container' },
+      );
+
+      (cloudControllerClient.start as any).mockClear();
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', workloads: [{ workloadId: 'nixos' }] },
+          good(),
+        ),
+      ).rejects.toThrow('workload is incompatible with selected container: NixOS');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('skips compatible explicit container nodes and yields an empty plan when only containers are selected', async () => {
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      (cloudWorkloadService.list as any).mockResolvedValue(definitions);
+
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', workloads: [{ workloadId: 'ubuntu' }] },
+        good(),
+      );
+
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        [],
+        [],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
+    });
+
+    it('rejects multi-container dirty definitions before incompatible errors', async () => {
+      const dirty = {
+        id: 'dirty',
+        name: 'Dirty',
+        workloadKind: 'STANDARD',
+        containerKey: null,
+        paramSchema: [],
+        dependsOnWorkloadIds: ['ubuntu', 'nixos'],
+      };
+      (cloudWorkloadService.list as any).mockResolvedValue([...definitions, dirty]);
+
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', workloads: [{ workloadId: 'dirty' }] },
+          good(),
+        ),
+      ).rejects.toThrow('workload cannot depend on multiple containers');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('allows 10 executable workloads plus an explicit compatible container and rejects 11 executables', async () => {
+      const executables = Array.from({ length: 11 }, (_, i) => ({
+        id: `w${i}`,
+        name: `Workload ${i}`,
+        workloadKind: 'STANDARD',
+        containerKey: null,
+        paramSchema: [],
+        dependsOnWorkloadIds: ['ubuntu'],
+      }));
+      (cloudWorkloadService.list as any).mockResolvedValue([...definitions, ...executables]);
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+
+      await Mutation.adminStartCloudContainer(
+        {},
+        {
+          purpose: 'IDLE',
+          workloads: [
+            ...executables.slice(0, 10).map((item) => ({ workloadId: item.id })),
+            { workloadId: 'ubuntu' },
+          ],
+        },
+        good(),
+      );
+      const call = (cloudControllerClient.start as any).mock.calls[0];
+      expect(call[1]).toHaveLength(10);
+      expect(call[1].some((item: { workloadId: string }) => item.workloadId === 'ubuntu')).toBe(false);
+      expect(call[2]).toHaveLength(10);
+
+      (cloudControllerClient.start as any).mockClear();
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          {
+            purpose: 'IDLE',
+            workloads: [
+              ...executables.map((item) => ({ workloadId: item.id })),
+              { workloadId: 'ubuntu' },
+            ],
+          },
+          good(),
+        ),
+      ).rejects.toThrow('expanded workloads exceed 10');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('validates workloadIds raw shape/length before querying definitions and preserves the legacy error surface', async () => {
+      const expected =
+        'INVALID_WORKLOAD: workloadIds 非法（须为已存在、去重且不超过 10 个的工作负载 ID）';
+      const cases: unknown[] = [
+        'not-an-array',
+        [''],
+        [123],
+        Array.from({ length: 11 }, () => 'w1'),
+      ];
+      for (const workloadIds of cases) {
+        await expect(
+          Mutation.adminStartCloudContainer(
+            {},
+            { purpose: 'IDLE', workloadIds: workloadIds as string[] },
+            good(),
+          ),
+        ).rejects.toThrow(expected);
+      }
+      expect(cloudWorkloadService.list).not.toHaveBeenCalled();
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('rejects unknown workloadIds with workload not found and dedupes valid ids preserving order', async () => {
+      (cloudWorkloadService.list as any).mockResolvedValue([ubuntuContainer, generic, ubuntuTool]);
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', workloadIds: ['ghost'] },
+          good(),
+        ),
+      ).rejects.toThrow('workload not found');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', workloadIds: ['ubuntu-tool', 'generic', 'ubuntu-tool'] },
+        good(),
+      );
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        ['ubuntu-tool', 'generic'],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
+    });
+
+    it('rejects workloadIds with incompatible container or multi-container conflict without calling control plane', async () => {
+      const dirty = {
+        id: 'dirty',
+        name: 'Dirty',
+        workloadKind: 'STANDARD',
+        containerKey: null,
+        paramSchema: [],
+        dependsOnWorkloadIds: ['ubuntu', 'nixos'],
+      };
+      (cloudWorkloadService.list as any).mockResolvedValue([...definitions, dirty]);
+
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', workloadIds: ['nixos-tool'] },
+          good(),
+        ),
+      ).rejects.toThrow('workload is incompatible with selected container: NixOS Tool');
+      await expect(
+        Mutation.adminStartCloudContainer(
+          {},
+          { purpose: 'IDLE', workloadIds: ['dirty'] },
+          good(),
+        ),
+      ).rejects.toThrow('workload cannot depend on multiple containers');
+      expect(cloudControllerClient.start).not.toHaveBeenCalled();
+    });
+
+    it('allows compatible container-only workloadIds and forwards only workloadIds (no plan)', async () => {
+      (cloudWorkloadService.list as any).mockResolvedValue(definitions);
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', workloadIds: ['ubuntu'] },
+        good(),
+      );
+
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        ['ubuntu'],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
+    });
+
+    it('does not query definitions for an empty workloadIds array', async () => {
+      (cloudControllerClient.start as any).mockResolvedValue(container);
+      await Mutation.adminStartCloudContainer(
+        {},
+        { purpose: 'IDLE', workloadIds: [] },
+        good(),
+      );
+      expect(cloudWorkloadService.list).not.toHaveBeenCalled();
+      expect(cloudControllerClient.start).toHaveBeenCalledWith(
+        'IDLE',
+        undefined,
+        [],
+        'acct-1',
+        { containerKey: 'ubuntu-container' },
+      );
     });
   });
 

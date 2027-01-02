@@ -637,17 +637,17 @@ Content-Type: application/json
 - `secrets.modelProviders` 为**可选**字段（agent-gear 2.20.0 起）：`ModelProvision` JSON 字符串（多 vendor 模型清单，见 §2.13），用于运行期全量替换模型配置；缺省/空串表示旧调用方（读取侧回退由 `modelIds` / `modelContextLengths` 合成的单 `zag` 组），不纳入「secrets 各字段非空」必填校验；携带时持久化到 `cloudcontainersecrets.modelProviders` 并经 `workload:run.env` 的 `ZAG_MODEL_PROVIDERS` 透传给 worker。
 - Job env：`ZAG_SERVER_ENDPOINT` + `ZAG_CONTROLLER_KEY`（`/worker` 一次性 token）维持不变；harness 追加 `ZAG_HOST_ENDPOINT`、`ZAG_HOST_KEY`（标准连接）、`ZAG_HOST_NAME`、`ZAG_HARNESS_TYPES`、`ZAG_DEFAULT_WORKSPACE`、`ZAG_USER_TYPE`、`ZAG_USER_ID`、`ZAG_AGENT_API_ENDPOINT`（agent-api 内部地址，来自 `AGENT_API_URL`）、`ZAG_CONTROLLER_ID`（云容器 controllerId）。携带 `harnessSpecs` 时额外注入 `ZAG_HARNESS_SPECS`（JSON 数组引导快照；不持久化）。模型 Key/BaseURL/模型列表仅经 `workload:run.env` 下发，不进入 Job env。
 - `workloadIds` 可选（缺省或空数组行为与现状一致）。传入时服务端校验：必须为字符串数组、**数组长度（去重前）≤ 10**、去重且保持选择顺序、每个 ID 均为已存在的 `cloudworkloads` 记录；校验通过后按选择顺序落库到容器 `workloadIds`。
-- `workloadPlan` 可选，为**已展开、已排序、已去重**的最终执行计划，数组顺序即执行顺序。服务端校验：必须为数组、**长度 ≤ 10**、`workloadId` 去重且全部存在、`params` 为对象（缺省归一为 `{}`）、`implicit` 为布尔（缺省归一为 `false`）、`required` 为布尔（缺省或 `null` 归一为 `false`；非布尔返回 `400` `INVALID_WORKLOAD`）；非法返回 `400` `INVALID_WORKLOAD`。
+- `workloadPlan` 可选，为**已展开、已排序、已去重**的最终执行计划，数组顺序即执行顺序。服务端校验：必须为数组、**可执行 `standard`/`harness` 条目长度 ≤ 10**、`workloadId` 去重且全部存在、`params` 为对象（缺省归一为 `{}`）、`implicit` 为布尔（缺省归一为 `false`）、`required` 为布尔（缺省或 `null` 归一为 `false`；非布尔返回 `400` `INVALID_WORKLOAD`）；非法返回 `400` `INVALID_WORKLOAD`。**`container` 节点不得出现在 `workloadPlan`**：显式传入含 `workloadKind='container'` 条目的 `workloadPlan` 返回 `400 INVALID_WORKLOAD`（沿用既有 generic 文案 `workloadPlan 非法（须为已展开、去重且不超过 10 个条目的数组）`）。
 - `workloadPlan[].required`（可选）语义：本次启动该条是否为「必须」；缺省/`null` 归一 `false`，仅 `true` 生效；仅对含初始化脚本的工作负载产生硬失败语义（见 §2.9「必须失败语义」）。
 - 新版 cloud-controller 优先使用 `workloadPlan`：落库到容器 `workloadPlan`，并由 plan 派生出 `workloadIds`（保序），`workloadIds` 字段与 plan 同时下发时为滚动升级兼容。
-- 若请求只有 `workloadIds`（旧版 admin-api），cloud-controller 以只读定义做依赖展开与默认参数归一兜底（含隐式依赖），行为与新 admin-api 一致（依赖先于依赖方、去重、参数取默认值；非法默认值返回 `400` `INVALID_WORKLOAD`）。此时容器 `workloadIds` **按选择顺序落库**（不含隐式依赖），兜底展开得到的 `workloadPlan` 仅用于执行——旧版调用方读回 `workloadIds` 时不会看到选择之外的 ID。
+- 若请求只有 `workloadIds`（旧版 admin-api），cloud-controller 以只读定义做依赖展开与默认参数归一兜底（含隐式依赖），行为与新 admin-api 一致（依赖先于依赖方、去重、参数取默认值；非法默认值返回 `400` `INVALID_WORKLOAD`）。兜底展开跳过 `workloadKind='container'` 节点（不推入 `effectivePlan`、不归一参数、不参与 10 条可执行条目计数；全为容器节点时 `workloadPlan=[]`）。此时容器 `workloadIds` **按选择顺序落库**（不含隐式依赖，保持兼容语义），兜底展开得到的 `workloadPlan` 仅用于执行——旧版调用方读回 `workloadIds` 时不会看到选择之外的 ID。
 
 **响应 201：** 新建的 `CloudContainer`。
 
 **错误：**
 - `400` —— `purpose` 非法（仅接受 `idle|harness`；其余用途返回 `UNSUPPORTED_PURPOSE`「该任务类型暂未开放」）。
 - `400` `INVALID_HARNESS` —— `purpose=harness` 时缺字段/`secrets` 不完整/`harnessTypes` 非数组或含非法 key/`harnessSpecs` 与 `harnessTypes` 集合不一致或字段非法（空数组合法）。
-- `400` `INVALID_WORKLOAD` —— `workloadIds` 非数组 / 超过 10 个 / 含不存在的 ID；或 `workloadPlan` 非数组 / 超过 10 个 / `workloadId` 重复或不存在 / `params` 非对象 / `implicit` 非布尔 / `required` 非布尔。
+- `400` `INVALID_WORKLOAD` —— `workloadIds` 非数组 / 超过 10 个 / 含不存在的 ID；或 `workloadPlan` 非数组 / 超过 10 个可执行条目 / `workloadId` 重复或不存在 / 含 `container` 条目 / `params` 非对象 / `implicit` 非布尔 / `required` 非布尔；或仅 `workloadIds` 兜底展开后超过 10 个可执行条目（`expanded workloads exceed 10`）。
 - `500` —— 创建 Job 失败（容器记录标记 `failed` 并保留，可被强制销毁清理）。
 
 #### A.2.3 强制销毁
@@ -699,7 +699,7 @@ Content-Type: application/json
 ```
 
 - `source` 可选：`user` | `mcp`（缺省 `user`）。
-- 服务端按只读定义做后序 DFS 展开（依赖先行、去重、≤10），显式工作负载合并用户参数并按 `paramSchema` 校验；隐式依赖取默认参数。`required` 固定 `false`。
+- 服务端按只读定义做后序 DFS 展开（依赖先行、去重、≤10 可执行条目），显式工作负载合并用户参数并按 `paramSchema` 校验；隐式依赖取默认参数。`required` 固定 `false`。目标工作负载 `workloadKind='container'` 显式返回 `400 INVALID_WORKLOAD` / 逐字 `container workload cannot be installed at runtime`；目标为 `standard`/`harness` 时依赖链中的 `container` 节点在展开时跳过（不执行、不占配额、不进入 `entries` 与执行日志），其脚本不会被下发。
 - `workloadId` 可为 harness 负载（`workloadKind=harness`，可选工作负载）：安装成功后容器读模型 `harnessTypes` **追加**该负载的 `harnessKey`（回退 `harnessType`；去重，仅成功结果；失败不追加；standard 负载不动），并触发 `harness:specs` 全量收敛（无需重建容器）。
 - harness 负载安装前做**逐类型版本门禁**：所需版本 =
   `harnessMinVersion([harnessKey])`：内置 key 按 `MIN_HARNESS_VERSION_BY_TYPE` 与 2.17.1 基线取 max；
@@ -719,7 +719,7 @@ Content-Type: application/json
 
 | 状态 | code | 说明 |
 |------|------|------|
-| 400 | `INVALID_WORKLOAD` | 工作负载不存在 / 参数非法 / 依赖展开失败 |
+| 400 | `INVALID_WORKLOAD` | 工作负载不存在 / 参数非法 / 依赖展开失败 / 目标为 `container`（`container workload cannot be installed at runtime`） |
 | 404 | `NOT_FOUND` | 容器不存在 |
 | 409 | `CONTAINER_NOT_ONLINE` | 容器非 `online` |
 | 409 | `CONTAINER_BUSY` | 该容器已有 runtime 批次 |
@@ -1035,7 +1035,7 @@ Content-Type: application/json
 | `exitedAt` | `string \| null` | 退出时间 |
 | `exitReason` | `string \| null` | 退出/失败原因 |
 | `workloadIds` | `string[]` | 启动时挂载的工作负载 ID，按选择顺序（缺省为 `[]`） |
-| `workloadPlan` | `object[]` | 本次启动最终执行计划，顺序即执行顺序；每项 `{ workloadId, params, implicit, required }`（缺省为 `[]`） |
+| `workloadPlan` | `object[]` | 本次启动最终执行计划，顺序即执行顺序；仅含可执行 `standard`/`harness` 条目（不含 `container`），每项 `{ workloadId, params, implicit, required }`（缺省为 `[]`） |
 | `currentWorkloadName` | `string \| null` | 初始化中当前正在执行的工作负载脚本名称；非初始化中为 `null` |
 | `billingAccountId` | `string \| null` | 计费账户 ID；`null` 表示不计费（存量/未接入计费） |
 | `billingStartedAt` | `string \| null` | 就绪计费起点（首次 `markOnline` 的时刻，ISO 时间戳）；`null` 表示未就绪/不计费 |

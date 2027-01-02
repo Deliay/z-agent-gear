@@ -166,7 +166,11 @@ beforeAll(async () => {
   });
 
   // 兜底展开失败用例：依赖环 / 依赖缺失 / 展开超 10 / 非法默认值。
-  const addWorkload = (id: string, dependsOnWorkloadIds: string[] = []) =>
+  const addWorkload = (
+    id: string,
+    dependsOnWorkloadIds: string[] = [],
+    extra: Partial<Parameters<typeof workloadRepository.add>[0]> = {},
+  ) =>
     workloadRepository.add({
       id,
       name: `workload-${id}`,
@@ -176,6 +180,7 @@ beforeAll(async () => {
       dependsOnWorkloadIds,
       createdAt: new Date(),
       updatedAt: new Date(),
+      ...extra,
     });
   addWorkload('wl-cyc-a', ['wl-cyc-b']);
   addWorkload('wl-cyc-b', ['wl-cyc-a']);
@@ -183,6 +188,19 @@ beforeAll(async () => {
   const bigDeps = Array.from({ length: 10 }, (_, i) => `wl-big-dep-${i}`);
   bigDeps.forEach((id) => addWorkload(id));
   addWorkload('wl-big', bigDeps);
+
+  // 容器镜像工作负载夹具（workloadKind='container'）：显式计划拒绝/兜底跳过与配额。
+  addWorkload('wl-container-a', [], {
+    workloadKind: 'container',
+    containerKey: 'qa-container-a',
+    containerImage: 'registry.example.test/qa-worker:a',
+  });
+  addWorkload('wl-std-dep-container', ['wl-container-a']);
+  const containerLeaves = Array.from({ length: 10 }, (_, i) => `wl-c-leaf-${i}`);
+  containerLeaves.forEach((id) => addWorkload(id));
+  addWorkload('wl-root-too-many', [...containerLeaves, 'wl-container-a']);
+  const tenExecWithContainer = Array.from({ length: 10 }, (_, i) => `wl-c-exec-${i}`);
+  tenExecWithContainer.forEach((id) => addWorkload(id, ['wl-container-a']));
   workloadRepository.add({
     id: 'wl-bad-default',
     name: 'workload-wl-bad-default',
@@ -213,6 +231,50 @@ beforeAll(async () => {
     postScript: null,
     workloadKind: 'harness',
     harnessType: 'deepseek_harness',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  // runtime 容器目标/容器依赖夹具（workloadId 需为合法 ObjectId）。
+  workloadRepository.add({
+    id: '507f1f77bcf86cd7994391a0',
+    name: 'Runtime Container A',
+    initScript: 'echo forbidden-container-script',
+    postScript: null,
+    workloadKind: 'container',
+    containerKey: 'qa-runtime-container-a',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  workloadRepository.add({
+    id: '507f1f77bcf86cd7994391a1',
+    name: 'Runtime Standard Dep Container',
+    initScript: 'echo runtime-std',
+    postScript: null,
+    workloadKind: 'standard',
+    dependsOnWorkloadIds: ['507f1f77bcf86cd7994391a0'],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const runtimeLeaves = Array.from({ length: 9 }, (_, i) => `507f1f77bcf86cd7994392a${i}`);
+  runtimeLeaves.forEach((id) => {
+    workloadRepository.add({
+      id,
+      name: `Runtime Leaf ${id}`,
+      initScript: `echo leaf-${id}`,
+      postScript: null,
+      workloadKind: 'standard',
+      dependsOnWorkloadIds: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  });
+  workloadRepository.add({
+    id: '507f1f77bcf86cd7994391a2',
+    name: 'Runtime Root Quota',
+    initScript: 'echo runtime-root',
+    postScript: null,
+    workloadKind: 'standard',
+    dependsOnWorkloadIds: [...runtimeLeaves, '507f1f77bcf86cd7994391a0'],
     createdAt: new Date(),
     updatedAt: new Date(),
   });
@@ -587,6 +649,43 @@ describe('internal management API', () => {
     }
   });
 
+  it('T-ICC2b: explicit workloadPlan containing a container entry → 400 generic message, no container created', async () => {
+    const listBefore = (await (
+      await fetch(`${baseUrl}/internal/containers`, { headers: authHeaders() })
+    ).json()) as unknown[];
+    const cases: Array<Record<string, unknown>> = [
+      {
+        workloadPlan: [
+          { workloadId: 'wl-container-a', params: {}, implicit: false, required: false },
+        ],
+      },
+      {
+        workloadPlan: [
+          { workloadId: 'wl-a', params: {}, implicit: false, required: false },
+          { workloadId: 'wl-container-a', params: {}, implicit: false, required: false },
+        ],
+      },
+      {
+        workloadIds: ['wl-container-a'],
+        workloadPlan: [
+          { workloadId: 'wl-container-a', params: {}, implicit: false, required: false },
+        ],
+      },
+    ];
+    for (const body of cases) {
+      const res = await createContainer({ purpose: 'idle', ...body });
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({
+        error: 'INVALID_WORKLOAD',
+        message: 'workloadPlan 非法（须为已展开、去重且不超过 10 个条目的数组）',
+      });
+    }
+    const listAfter = (await (
+      await fetch(`${baseUrl}/internal/containers`, { headers: authHeaders() })
+    ).json()) as unknown[];
+    expect(listAfter.length).toBe(listBefore.length);
+  });
+
   it('T-ICC3: 仅 workloadIds（旧客户端）→ 兜底展开执行，workloadIds 按选择顺序落库', async () => {
     const res = await createContainer({ purpose: 'idle', workloadIds: ['wl-dep'] });
     expect(res.status).toBe(201);
@@ -602,6 +701,53 @@ describe('internal management API', () => {
     ]);
     // 契约 A.2.2：workloadIds 按选择顺序落库（不含隐式依赖）
     expect(body.workloadIds).toEqual(['wl-dep']);
+  });
+
+  it('T-ICC3b: workloadIds fallback skips container dependencies, ignores container quota, and returns [] for container-only', async () => {
+    const tenIds = Array.from({ length: 10 }, (_, i) => `wl-c-exec-${i}`);
+    const ten = await createContainer({ purpose: 'idle', workloadIds: tenIds });
+    expect(ten.status).toBe(201);
+    const tenBody = (await ten.json()) as {
+      workloadIds: string[];
+      workloadPlan: Array<{ workloadId: string }>;
+      containerKey: string | null;
+    };
+    expect(tenBody.workloadPlan).toHaveLength(10);
+    expect(tenBody.workloadPlan.map((entry) => entry.workloadId)).toEqual(tenIds);
+    expect(tenBody.workloadIds).toEqual(tenIds);
+    expect(tenBody.containerKey).toBeNull();
+
+    const simple = await createContainer({
+      purpose: 'idle',
+      workloadIds: ['wl-std-dep-container'],
+    });
+    expect(simple.status).toBe(201);
+    await expect(simple.json()).resolves.toMatchObject({
+      workloadIds: ['wl-std-dep-container'],
+      workloadPlan: [
+        { workloadId: 'wl-std-dep-container', params: {}, implicit: false, required: false },
+      ],
+    });
+
+    const containerOnly = await createContainer({
+      purpose: 'idle',
+      workloadIds: ['wl-container-a'],
+    });
+    expect(containerOnly.status).toBe(201);
+    await expect(containerOnly.json()).resolves.toMatchObject({
+      workloadIds: ['wl-container-a'],
+      workloadPlan: [],
+    });
+
+    const tooMany = await createContainer({
+      purpose: 'idle',
+      workloadIds: ['wl-root-too-many'],
+    });
+    expect(tooMany.status).toBe(400);
+    await expect(tooMany.json()).resolves.toEqual({
+      error: 'INVALID_WORKLOAD',
+      message: 'expanded workloads exceed 10',
+    });
   });
 
   it('T-ICC9: plan 条目缺省 params/implicit → 归一为 {}/false（不报错）', async () => {
@@ -1193,6 +1339,41 @@ describe('internal management API', () => {
       entries: Array<{ requiresHarnessEnv?: boolean }>;
     };
     expect(standardInput.entries[0]!.requiresHarnessEnv).toBe(false);
+  });
+
+  it('T-CC-R5: runtime rejects container target and skips implicit container dependencies with quota', async () => {
+    runtimeDispatcher.startRuntimeBatch.mockClear();
+
+    const rejected = await startRuntimeOnOnlineContainer('507f1f77bcf86cd7994391a0');
+    expect(rejected.status).toBe(400);
+    await expect(rejected.json()).resolves.toEqual({
+      error: 'INVALID_WORKLOAD',
+      message: 'container workload cannot be installed at runtime',
+    });
+    expect(runtimeDispatcher.startRuntimeBatch).not.toHaveBeenCalled();
+
+    const standard = await startRuntimeOnOnlineContainer('507f1f77bcf86cd7994391a1');
+    expect(standard.status).toBe(200);
+    expect(runtimeDispatcher.startRuntimeBatch).toHaveBeenCalledTimes(1);
+    const standardInput = runtimeDispatcher.startRuntimeBatch.mock.calls[0]![1] as {
+      entries: Array<{ workloadId: string; script: string }>;
+    };
+    expect(standardInput.entries).toHaveLength(1);
+    expect(standardInput.entries[0]?.workloadId).toBe('507f1f77bcf86cd7994391a1');
+    expect(standardInput.entries.some((entry) => entry.workloadId === '507f1f77bcf86cd7994391a0')).toBe(
+      false,
+    );
+
+    runtimeDispatcher.startRuntimeBatch.mockClear();
+    const quota = await startRuntimeOnOnlineContainer('507f1f77bcf86cd7994391a2');
+    expect(quota.status).toBe(200);
+    const quotaInput = runtimeDispatcher.startRuntimeBatch.mock.calls[0]![1] as {
+      entries: Array<{ workloadId: string }>;
+    };
+    expect(quotaInput.entries).toHaveLength(10);
+    expect(quotaInput.entries.some((entry) => entry.workloadId === '507f1f77bcf86cd7994391a0')).toBe(
+      false,
+    );
   });
 
   it('T-CC-RS1~3: runtime-scripts 透传可选 githubRepoFullName 且非法 400', async () => {

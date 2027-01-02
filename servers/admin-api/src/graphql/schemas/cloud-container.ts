@@ -66,7 +66,15 @@ export const cloudContainerTypeDefs = `#graphql
     # 启动一个工作容器；本期 purpose 仅支持 IDLE。
     # workloadIds 与 workloads 二选一，同时非空返回错误
     # "workloadIds and workloads cannot both be provided"：
-    # - workloadIds（兼容旧调用）：等价于所有工作负载使用默认参数；
+    # - containerKey 缺省/空白按 ubuntu-container 解析当前 containerImage 并落库 containerKey；显式 key 不可用报
+    #   "container image is not available: <key>"；缺省缺失/无镜像回落 WORKER_IMAGE 并记录结构化 warn。
+    # - workloads 与 workloadIds 均校验所选负载（含传递依赖）与目标镜像兼容：
+    #   不兼容 → "workload is incompatible with selected container: <name>"，
+    #   多容器冲突 → "workload cannot depend on multiple containers"，缺失 → "workload not found"。
+    # - container 节点不进入执行计划、不占 10 条配额；仅可执行条目计入 expanded workloads exceed 10。
+    # - workloadIds（兼容旧调用）：原始输入校验非法统一报
+    #   "INVALID_WORKLOAD: workloadIds 非法（须为已存在、去重且不超过 10 个的工作负载 ID）"；
+    #   去重保序、等价于所有工作负载使用默认参数，控制面兜底展开跳过 container；
     # - workloads（新调用）：每项携带 params（缺省字段使用默认值）与可选的 required
     #   （本次启动是否将该项标记为「必须」）；服务端展开隐式依赖、
     #   去重、按拓扑序排序并归一参数后下发（展开后 >10 → "expanded workloads exceed 10"，

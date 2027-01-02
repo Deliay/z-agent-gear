@@ -332,6 +332,96 @@ describe('StartContainerDialog (T-FP5/T-FP6/T-FP7)', () => {
     expect(screen.queryByText('容器运行时实例（harness）')).toBeNull();
   });
 
+  it('T-WCVQ-DLG1: 10 executable workloads depending on one CONTAINER node start without over-limit', async () => {
+    const image = workload({
+      id: 'img-u',
+      name: 'Ubuntu 镜像',
+      workloadKind: 'CONTAINER',
+      initScript: null,
+    });
+    const executables = Array.from({ length: 10 }, (_, i) =>
+      workload({
+        id: `e${i}`,
+        name: `Exec-${i}`,
+        workloadKind: 'STANDARD',
+        dependsOnWorkloadIds: ['img-u'],
+      }),
+    );
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={() => {}}
+        workloads={[image, ...executables]}
+        onStart={onStart}
+      />,
+    );
+
+    // 容器镜像分组不进入显式选择列表
+    expect(screen.queryByRole('checkbox', { name: 'Ubuntu 镜像' })).toBeNull();
+    for (const item of executables) {
+      fireEvent.click(screen.getByRole('checkbox', { name: item.name }));
+    }
+
+    expect(screen.queryByText('展开依赖后超过单次挂载上限（10 个），无法启动。')).toBeNull();
+    expect(screen.queryByText(/将自动初始化/)).toBeNull();
+    const previewSection = screen.getByText('初始化顺序预览').closest('div') as HTMLElement;
+    const order = within(previewSection)
+      .getAllByRole('listitem')
+      .map((item) => item.textContent);
+    expect(order).toEqual(executables.map((item) => item.name));
+    expect(order.some((text) => text?.includes('Ubuntu 镜像'))).toBe(false);
+
+    const confirm = screen.getByRole('button', { name: '确认启动' });
+    expect(confirm).not.toBeDisabled();
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(onStart).toHaveBeenCalledWith(
+        'IDLE',
+        executables.map((item) => ({ workloadId: item.id, params: {} })),
+      ),
+    );
+  });
+
+  it('T-WCVQ-DLG1: 11 executable workloads (including CONTAINER dependency) are still over-limit', () => {
+    const image = workload({
+      id: 'img-u',
+      name: 'Ubuntu 镜像',
+      workloadKind: 'CONTAINER',
+      initScript: null,
+    });
+    const many = Array.from({ length: 10 }, (_, i) =>
+      workload({
+        id: `m${i}`,
+        name: `dep-${i}`,
+        workloadKind: 'STANDARD',
+        dependsOnWorkloadIds: ['img-u'],
+      }),
+    );
+    const boss = workload({
+      id: 'boss',
+      name: 'Boss',
+      workloadKind: 'STANDARD',
+      dependsOnWorkloadIds: [...many.map((item) => item.id), 'img-u'],
+    });
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={() => {}}
+        workloads={[image, ...many, boss]}
+        onStart={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Boss' }));
+
+    expect(
+      screen.getByText('展开依赖后超过单次挂载上限（10 个），无法启动。'),
+    ).toBeDefined();
+    expect(screen.getByRole('button', { name: '确认启动' })).toBeDisabled();
+  });
+
   it('T-CPSA-DIALOG1: 任务类型仅提供 idle 选项，不开放 Harness 或其他用途启动入口', async () => {
     const onStart = renderDialog();
     const trigger = screen.getByLabelText('任务类型');

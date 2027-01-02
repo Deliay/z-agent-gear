@@ -1,8 +1,9 @@
 // 与 contracts/admin-cloud-workload.graphql 逐字段一致。
 // 鉴权：所有 Query/Mutation 需 admin JWT；未认证 UNAUTHENTICATED（由 resolver 守卫抛出）。
-// 校验：name trim 后 1~64 且唯一；initScript/postScript 各自 ≤16 KiB 且至少其一非空；
+// 校验：name trim 后 1~64 且唯一；initScript/postScript 各自 ≤16 KiB 且 STANDARD/HARNESS 至少其一非空，
+//      CONTAINER 必须均为空（空白归一 null，任一非空报 container workload cannot have scripts）；
 //      paramSchema（≤20、key 正则、label 1~64、options 1~50 去重、defaultValue 按类型合法）；
-//      dependsOnWorkloadIds（≤5、存在、非自身、去重、禁环）。
+//      dependsOnWorkloadIds（≤5、存在、非自身、去重、禁环；候选图受影响集合可达 CONTAINER ≤1）。
 // `scalar JSON` 在 admin-api 全部 typeDefs 中仅声明一次（本文件）。
 export const cloudWorkloadTypeDefs = `#graphql
   # 参数值、默认值使用的 JSON 标量（string | string[] | boolean）。
@@ -111,6 +112,7 @@ export const cloudWorkloadTypeDefs = `#graphql
     paramSchema: [CloudWorkloadParamFieldInput!]
     dependsOnWorkloadIds: [ID!]
     # 可改：displayName / containerImage / acpCommand / acpArgs / probeCommand / visibility / visibleTenantIds
+    # CONTAINER 的 initScript/postScript 必须均为空（更新按合并后的最终状态校验）
     displayName: String
     containerImage: String
     acpCommand: String

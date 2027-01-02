@@ -76,6 +76,56 @@ describe('previewWorkloadPlan (T-FP1)', () => {
     expect(preview.items).toEqual([]);
     expect(preview.implicitIds).toEqual([]);
   });
+
+  it('excludes CONTAINER dependencies from items/implicitIds and the 10-item quota', () => {
+    const ubuntu: WorkloadPlanDefinition = {
+      id: 'img-u',
+      name: 'Ubuntu 镜像',
+      dependsOnWorkloadIds: [],
+      workloadKind: 'CONTAINER',
+    };
+    const executables = Array.from({ length: 10 }, (_, i) =>
+      def(`e${i}`, `Exec-${i}`, ['img-u']),
+    );
+
+    const preview = previewWorkloadPlan(
+      executables.map((item) => item.id),
+      [ubuntu, ...executables],
+    );
+
+    expect(preview.items).toHaveLength(10);
+    expect(preview.items.map((item) => item.workloadId)).toEqual(
+      executables.map((item) => item.id),
+    );
+    expect(preview.items.some((item) => item.workloadId === 'img-u')).toBe(false);
+    expect(preview.implicitIds).toEqual([]);
+    expect(preview.missingDependencyIds).toEqual([]);
+    expect(preview.cycle).toBeNull();
+  });
+
+  it('still reports missing dependencies on an excluded CONTAINER node', () => {
+    const container: WorkloadPlanDefinition = {
+      id: 'img-missing-dep',
+      name: 'Broken Image',
+      dependsOnWorkloadIds: ['ghost'],
+      workloadKind: 'container',
+    };
+    const app = def('a', 'A', ['img-missing-dep']);
+
+    const preview = previewWorkloadPlan(['a'], [container, app]);
+
+    expect(preview.items.map((item) => item.workloadId)).toEqual(['a']);
+    expect(preview.missingDependencyIds).toEqual(['ghost']);
+  });
+
+  it('reports a missing CONTAINER dependency referenced by an executable workload', () => {
+    const app = def('a', 'A', ['img-gone']);
+
+    const preview = previewWorkloadPlan(['a'], [app]);
+
+    expect(preview.items.map((item) => item.workloadId)).toEqual(['a']);
+    expect(preview.missingDependencyIds).toEqual(['img-gone']);
+  });
 });
 
 describe('detectDependencyCycle (T-FP1/T-FP4)', () => {

@@ -10,7 +10,11 @@ import {
 } from '../../services/cloud-controller-client.js';
 import { findStoredCloudContainers } from '../../models/cloud-container.js';
 import { cloudWorkloadService, type CloudWorkloadDTO } from '../../services/cloud-workload.js';
-import { resolveWorkloadPlan } from '../../services/workload-plan.js';
+import {
+  assertWorkloadsCompatibleWithContainer,
+  resolveWorkloadPlan,
+  type WorkloadDefinitionSnapshot,
+} from '../../services/workload-plan.js';
 import { accountService } from '../../services/billing/account-service.js';
 import { assertAdmin } from './guard.js';
 import type { AdminAuthContext } from './auth.js';
@@ -170,25 +174,52 @@ export const cloudContainerResolvers = {
         });
       }
 
-      const workloadIds = args.workloadIds ?? [];
+      const rawWorkloadIds = args.workloadIds;
+      const workloadIdsHasInput =
+        Array.isArray(rawWorkloadIds)
+          ? rawWorkloadIds.length > 0
+          : rawWorkloadIds !== undefined && rawWorkloadIds !== null;
       const workloads = args.workloads ?? [];
       // workloadIds 与 workloads 二选一（裁决 13）
-      if (workloadIds.length > 0 && workloads.length > 0) {
+      if (workloadIdsHasInput && workloads.length > 0) {
         throw new GraphQLError('workloadIds and workloads cannot both be provided');
       }
 
+      // 目标基础镜像解析：缺省/空白按 ubuntu-container；显式 key 不可用直接拒绝，
+      // 缺省 key 缺失/无镜像则回落控制面 WORKER_IMAGE 并记录结构化 warn（不阻断）。
+      const trimmedContainerKey = args.containerKey?.trim() ?? '';
+      const targetContainerKey = trimmedContainerKey || 'ubuntu-container';
+      const isExplicitContainerKey = trimmedContainerKey.length > 0;
+      const containerWorkload = await cloudWorkloadService.findContainerByKey(targetContainerKey);
       let containerOptions: { image?: string | null; containerKey?: string | null } | undefined;
-      if (args.containerKey && args.containerKey.trim().length > 0) {
-        const key = args.containerKey.trim();
-        const containerWorkload = await cloudWorkloadService.findContainerByKey(key);
-        if (!containerWorkload || !containerWorkload.containerImage) {
-          throw new GraphQLError(`container image is not available: ${key}`);
-        }
+      if (containerWorkload?.containerImage) {
         containerOptions = {
           image: containerWorkload.containerImage,
-          containerKey: containerWorkload.containerKey,
+          containerKey: containerWorkload.containerKey ?? targetContainerKey,
         };
+      } else if (isExplicitContainerKey) {
+        throw new GraphQLError(`container image is not available: ${targetContainerKey}`);
+      } else {
+        logger.warn(
+          {
+            event: 'admin-default-container-image-fallback',
+            containerKey: 'ubuntu-container',
+            reason: containerWorkload ? 'image_missing' : 'container_missing',
+          },
+          'default container image unavailable; falling back to control-plane worker image',
+        );
+        containerOptions = { containerKey: 'ubuntu-container' };
       }
+
+      const toDefinitionSnapshots = (definitions: CloudWorkloadDTO[]): WorkloadDefinitionSnapshot[] =>
+        definitions.map((definition) => ({
+          id: definition.id,
+          name: definition.name,
+          workloadKind: definition.workloadKind,
+          containerKey: definition.containerKey,
+          paramSchema: definition.paramSchema,
+          dependsOnWorkloadIds: definition.dependsOnWorkloadIds,
+        }));
 
       try {
         if (workloads.length > 0) {
@@ -199,13 +230,12 @@ export const cloudContainerResolvers = {
             seen.add(id);
           }
 
-          // 一次批量查询全部定义快照（含依赖链目标）→ 纯函数展开
-          // （显式参数优先、隐式依赖用默认值、去重、拓扑排序）
+          // 一次批量查询全部定义快照（含依赖链目标）；先校验镜像兼容，再由纯函数展开
+          // （显式参数优先、隐式依赖用默认值、去重、拓扑排序；container 节点跳过且不计配额）
           const definitions = await cloudWorkloadService.list();
-          const containerIds = new Set(
-            definitions.filter((d) => d.workloadKind === 'CONTAINER').map((d) => d.id),
-          );
-          const rawPlan = resolveWorkloadPlan(
+          const snapshots = toDefinitionSnapshots(definitions);
+          assertWorkloadsCompatibleWithContainer(selectedIds, snapshots, targetContainerKey);
+          const plan = resolveWorkloadPlan(
             workloads.map((selection) => ({
               workloadId: String(selection.workloadId),
               params:
@@ -215,13 +245,8 @@ export const cloudContainerResolvers = {
               // required 唯一语义（裁决 1）：仅显式 `=== true` 生效，非布尔/缺省按 false。
               required: selection.required === true,
             })),
-            definitions.map((definition) => ({
-              id: definition.id,
-              paramSchema: definition.paramSchema,
-              dependsOnWorkloadIds: definition.dependsOnWorkloadIds,
-            })),
+            snapshots,
           );
-          const plan = rawPlan.filter((item) => !containerIds.has(item.workloadId));
           const derivedIds = plan.map((item) => item.workloadId);
           return await cloudControllerClient.start(
             args.purpose,
@@ -233,11 +258,43 @@ export const cloudContainerResolvers = {
         }
 
         // 兼容旧调用：仅传 workloadIds，不携带 workloadPlan，由 cloud-controller 兜底展开；
-        // 缺省/空数组行为与现状完全一致（裁决 20）
+        // 原始输入校验顺序与错误表面保持既有口径（D3），缺省/空数组零查询直接转发。
+        if (
+          rawWorkloadIds !== undefined &&
+          rawWorkloadIds !== null &&
+          (!Array.isArray(rawWorkloadIds) ||
+            rawWorkloadIds.some((value) => typeof value !== 'string' || value.length === 0) ||
+            rawWorkloadIds.length > 10)
+        ) {
+          throw new GraphQLError(
+            'INVALID_WORKLOAD: workloadIds 非法（须为已存在、去重且不超过 10 个的工作负载 ID）',
+          );
+        }
+        const rawIds = (rawWorkloadIds ?? []) as string[];
+        if (rawIds.length === 0) {
+          return await cloudControllerClient.start(
+            args.purpose,
+            undefined,
+            [],
+            billingAccountId,
+            containerOptions,
+          );
+        }
+        const dedupedIds: string[] = [];
+        for (const id of rawIds) {
+          if (!dedupedIds.includes(id)) dedupedIds.push(id);
+        }
+        const definitions = await cloudWorkloadService.list();
+        const snapshots = toDefinitionSnapshots(definitions);
+        const snapshotIds = new Set(snapshots.map((snapshot) => snapshot.id));
+        for (const id of dedupedIds) {
+          if (!snapshotIds.has(id)) throw new Error('workload not found');
+        }
+        assertWorkloadsCompatibleWithContainer(dedupedIds, snapshots, targetContainerKey);
         return await cloudControllerClient.start(
           args.purpose,
           undefined,
-          workloadIds,
+          dedupedIds,
           billingAccountId,
           containerOptions,
         );
