@@ -75,7 +75,7 @@ flowchart TB
         CFG["im-platform-config<br/>CREDENTIAL_KEYS / requiredCredentialKeys"]
         SECRET["QQ 密钥解析<br/>resolveQqSecret(credentials)"]
         VER["qq-verifier<br/>seed 派生 / 公钥派生 / 验签"]
-        CB["im-callbacks<br/>POST /im/:connectionId/qq/events"]
+        CB["im-callbacks<br/>POST /api/im/:connectionId/qq/events"]
         OP13["buildQqOpCode13Response"]
         CLIENT["qq-platform-client / qq-ws-gateway<br/>仅用 appId + appSecret"]
     end
@@ -121,7 +121,7 @@ flowchart TB
 | `qq-verifier` | agent-api | Ed25519 seed 派生、公钥派生、事件验签、OpCode 13 响应签名 | 统一 `seed = UTF-8(appSecret) 循环重复至 ≥32 字节后截取前 32 字节`；提供「有效公钥 = 配置公钥优先，否则由有效密钥派生」；`crypto.verify` / `crypto.sign` |
 | `im-callbacks` QQ 路由 | agent-api | 回调接入定位、验签、OpCode 13 响应、事件入箱 | 使用有效公钥验签；OpCode 13 使用有效密钥签名；验签/时间窗失败仍 401 且不写事件 |
 | `qq-platform-client` / `qq-ws-gateway` | agent-api | REST 发消息与 WebSocket 连接 | 不改协议；密钥读取统一走解析函数（`appSecret` 优先、历史回退 `botSecret`），保持既有 `appSecret` 行为 |
-| `agent-web` IM 表单 | agent-web | QQ 表单字段、必填校验、已配置凭据展示 | 删除 `botSecret` 字段；`publicKey` 保持可选并更新辅助说明；提交仅携带展示字段中的非空凭据 |
+| `agent-web` IM 表单 | agent-web | QQ 表单字段、必填校验、已配置凭据展示 | 删除 `botSecret` 字段；`publicKey` 保持可选并更新辅助说明；提交仅携带展示字段中的非空凭据；编辑弹窗按平台字段定义决定必填项，列表卡片继续按服务端 `configuredCredentials` 展示已存键徽标（历史记录可保留 `botSecret` 徽标，仅作历史已存提示、不要求重填） |
 | 契约与领域文档 | contracts / docs | 口径同步 | `contracts/im-integration.graphql` 注释、后端手写 schema 注释、`docs/knowledges/domain/F0-常驻Bot/**` |
 
 ## 3. API 契约设计
@@ -144,6 +144,7 @@ input ImCredentialInput {
 - **创建 QQ 接入**：`platform=QQ`、`mode=WEBHOOK|WEBSOCKET`，`publicConfig` 必填 `appId`，`credentials` 必填 `appSecret`；`publicConfig.publicKey` 可选（空白视为未配置，自动从 App Secret 派生）；`publicConfig.interactiveButtons` 保持可选布尔。
 - **更新 QQ 接入**：`UpdateImAppConnectionInput.credentials` 可选，传入即按既有语义与已存凭据合并；只更新名称/模式/启用状态/公开配置时不要求重填 `appSecret`；提交 `key='botSecret'` 属于非法凭据键。
 - **响应**：`ImAppConnection` 字段不变；`configuredCredentials` 仅返回已存凭据键名（历史记录可能仍包含 `botSecret`，不返回明文，不因历史键改变响应结构）。
+- **已配置凭据展示分工**：列表卡片 `ImIntegrationSection` 沿用服务端 `configuredCredentials` 渲染已存键徽标，历史 QQ 接入可能显示 `botSecret` 徽标（仅表示历史已存，不删除历史键、不显示明文）；新建/编辑弹窗（`ImAppConnectionDialog`）的字段渲染与必填校验以 `imCredentialFieldsFor` 为准，QQ 仅展示并必填 `appSecret`，不将历史 `botSecret` 徽标作为必填依据，也不允许通过表单重新提交 `botSecret`。
 - **契约一致性**：`contracts/im-integration.graphql` 与 `servers/agent-api/src/graphql/schemas/im-integration.ts` 的 `ImCredentialInput` 注释逐字同步，避免代码生成与契约漂移。
 
 ### 3.2 错误码与回调响应契约
@@ -152,28 +153,35 @@ input ImCredentialInput {
 
 | 场景 | GraphQL 错误（逐字） | 触发点 |
 |---|---|---|
-| QQ 缺少 `appSecret`（新建或更新后有效映射缺失） | `im credentials required` | `assertRequiredCredentials('QQ', ...)` |
+| QQ 缺少 `appSecret`（新建或更新后合并映射缺失，且输入不含非法凭据键） | `im credentials required` | `assertRequiredCredentials('QQ', ...)` |
 | QQ 缺少 `publicConfig.appId` | `IM_INVALID_CONFIGURATION` | `validatePublicConfig('QQ', ...)` |
-| 提交 `botSecret` 或其他未知凭据键 | `im credential key invalid` | `validateCredentialKeys('QQ', ...)` |
+| 提交 `botSecret` 或其他未知凭据键（无论是否同时提交 `appSecret`） | `im credential key invalid` | `validateCredentialKeys('QQ', ...)` |
 | 非租户管理员调用 | `IM_ADMIN_REQUIRED` | 既有 `assertTenantAdminForIm` |
 
-**QQ Webhook 回调契约（`POST /im/:connectionId/qq/events`，HTTP 状态与响应体保持现状）**：
+**凭据校验先后顺序（权威口径，不可调换）**：同一凭据输入处理中，先执行 `validateCredentialKeys`（键白名单：输入含 `botSecret` 或任何未知键即抛 `im credential key invalid`），再执行 `assertRequiredCredentials`（必填键：仅在凭据输入合法但合并后缺少 `appSecret` 或为空白时抛 `im credentials required`）。因此：
+
+- 仅提交 `botSecret`（或 `appSecret + botSecret`）→ 命中键白名单，返回 `im credential key invalid`，不会返回 `im credentials required`，不创建/不合并写入 `botSecret`。
+- 凭据列表为空、未传凭据，或仅传空白 `appSecret`（不含非法键）→ 通过键白名单后命中必填校验，返回 `im credentials required`。
+- 更新场景先合并历史映射（`existingMap ∪ incoming`）再做必填校验：历史 `botSecret` 键不参与新输入白名单校验，但在历史接入仅含 `botSecret` 时仍会因合并后缺 `appSecret` 触发 `im credentials required`。
+
+**QQ Webhook 回调契约（`POST /api/im/:connectionId/qq/events`，HTTP 状态与响应体保持现状）**：
 
 | 场景 | 响应 | 说明 |
 |---|---|---|
-| 接入不存在、禁用、缺失凭据、验签失败或时间戳超窗 | `401 {"ok":false}` | 不写 `ImInboundEvent`；日志记脱敏原因 `IM_SIGNATURE_INVALID` / `IM_TIMESTAMP_OUT_OF_WINDOW` |
-| `op=13` 且验签通过、载荷含 `d.plain_token` 与 `d.event_ts` | `200 {"plain_token":"...","signature":"<hex>"}` | 签名文本为 `event_ts + plain_token`；私钥由有效密钥按 QQ v2 seed 派生 |
+| 接入不存在、禁用、验签失败或时间戳超窗 | `401 {"ok":false}` | 不写 `ImInboundEvent`；日志记脱敏原因 `IM_SIGNATURE_INVALID` / `IM_TIMESTAMP_OUT_OF_WINDOW` |
+| 验签通过但 `op=13` 且有效密钥为空（仅配置 `publicConfig.publicKey`，无 `appSecret` 与历史 `botSecret`） | `401 {"ok":false}` | 缺失签名所需有效密钥，不得退化为 `200 {}`，不得用空字节派生 seed；不写 `ImInboundEvent` |
+| `op=13` 且验签通过、有效密钥非空、载荷含 `d.plain_token` 与 `d.event_ts` | `200 {"plain_token":"...","signature":"<hex>"}` | 签名文本为 `event_ts + plain_token`；私钥由有效密钥按 QQ v2 seed 派生 |
 | 其他事件验签通过 | `200 {"ok":true}` 或动作回调结果 | 入站归一化与处理链路不变 |
 | 请求 JSON 解析失败 | `200 {"ok":true}` | 保持既有幂等/容忍行为，不产生事件 |
 
-> 说明：OpCode 13 请求同样先过事件验签（平台使用由其 App Secret 派生的公钥签名），因此回调链路的「有效公钥」与「有效密钥」必须来自同一套解析与派生规则，避免两边密钥来源不一致。
+> 说明：OpCode 13 请求同样先过事件验签（平台使用由其 App Secret 派生的公钥签名），因此回调链路的「有效公钥」与「有效密钥」必须来自同一套解析与派生规则，避免两边密钥来源不一致；显式 `publicConfig.publicKey` 仅用于验签，不能替代 OpCode 13 响应签名所需的有效密钥（`appSecret` 优先、历史 `botSecret` 回退）。
 
 ### 3.3 鉴权与多租户边界
 
 | 入口 | 鉴权 | 作用域与凭据边界 | 错误边界 |
 |---|---|---|---|
 | `createImAppConnection` / `updateImAppConnection` | 登录用户 + 租户管理员（既有 `assertTenantAdminForIm`） | 仅操作本租户 `deletedAt=null` 接入；凭据 AES-256-GCM 加密存储；`configuredCredentials` 仅返回键名 | 不泄露跨租户接入存在性；错误文本不含凭据值或解密内容 |
-| `POST /im/:connectionId/qq/events` | 无 JWT；以 `connectionId + platform=QQ + mode=WEBHOOK + enabled` 定位接入 + Ed25519 签名与时间戳验签 | 只读取该接入自己的 `publicConfig` 与解密凭据；不跨接入/跨租户回退；平台事件外部用户身份后续经 `ImUserBinding` 解析（既有链路） | 接入不可用/验签失败统一 401；不暴露密钥、公钥、签名或连接是否存在细节 |
+| `POST /api/im/:connectionId/qq/events` | 无 JWT；以 `connectionId + platform=QQ + mode=WEBHOOK + enabled` 定位接入 + Ed25519 签名与时间戳验签 | 只读取该接入自己的 `publicConfig` 与解密凭据；不跨接入/跨租户回退；平台事件外部用户身份后续经 `ImUserBinding` 解析（既有链路） | 接入不可用、验签失败或 OpCode 13 缺有效密钥统一 401；不暴露密钥、公钥、签名或连接是否存在细节 |
 | QQ 密钥解析 | 仅服务端回调与 IM 发送/网关内部使用 | `appSecret` 优先，历史 `botSecret` 只读回退；解析结果不进入 GraphQL 响应、不写日志 | 解析失败等价于缺少凭据，按调用方既有失败分支处理 |
 | WebSocket Gateway / REST Client | 既有租户级接入与网关租约 | 仍按 `publicConfig.appId` + 有效密钥取访问令牌；不扩大连接租约与配额权限 | 保持既有错误码与重试策略 |
 
@@ -211,6 +219,8 @@ input ImCredentialInput {
 3. Ed25519 私钥由 seed 按 PKCS#8 前缀封装（既有 `302e020100300506032b657004220420` + 32 字节 seed）；公钥由该私钥导出 SPKI DER 末 32 字节，以 base64 作为 `publicKey` 表示（沿用 `deriveQqPublicKeyFromSecret` 输出格式）。
 
 **有效公钥选择顺序**：`publicConfig.publicKey` 去空白非空 → 使用该值（支持 PEM、base64 raw、hex、DER 等既有 `loadPublicKey` 输入形态）；否则 → 用有效密钥按上述 seed 规则派生公钥。显式配置的公钥验签失败时不回退派生公钥。
+
+**有效密钥为空边界**：`appSecret` 与历史 `botSecret` 去空白后均为空时，不存在可用有效密钥。此时即使显式 `publicConfig.publicKey` 使事件验签通过，`op=13` 也因无法派生签名私钥而按未授权拒绝（`401 {"ok":false}`），不得调用空字符串 seed 派生（避免空字节循环除零）或返回 `200 {}`；其他事件仍可凭显式公钥验签进入归一化链路。
 
 ## 5. 技术决策与依赖约束
 
@@ -290,7 +300,8 @@ input ImCredentialInput {
 | 编号 | 验收标准 | 对应目标 |
 |---|---|---|
 | A1 | QQ 新建/编辑表单仅要求 App ID（publicConfig）与 App Secret（credentials），不展示 Bot Secret；仅填这两项可成功保存（WEBHOOK / WEBSOCKET） | G1 |
-| A2 | 后端 `CREDENTIAL_KEYS.QQ` 与 `requiredCredentialKeys('QQ', mode)` 仅接受/要求 `appSecret`；提交 `botSecret` 返回 `im credential key invalid`，缺 `appSecret` 返回 `im credentials required` | G1 |
+| A2 | 后端 `CREDENTIAL_KEYS.QQ` 与 `requiredCredentialKeys('QQ', mode)` 仅接受/要求 `appSecret`；先键白名单后必填校验：任何包含 `botSecret` 的提交（无论是否同时传 `appSecret`）返回 `im credential key invalid`；无非法键但缺 `appSecret`/空白返回 `im credentials required` | G1 |
+| A2b | 显式配置 `publicConfig.publicKey` 且无任何有效密钥时，`op=13` 回调返回 `401 {"ok":false}`（不返回 `200 {}`、不发生空 seed 异常） | G3 |
 | A3 | 未配置 `publicConfig.publicKey` 时，OpCode 13 响应签名与事件回调验签均由 App Secret 按 QQ v2 seed 规则自动派生完成并通过 | G3、G4 |
 | A4 | 配置了 `publicConfig.publicKey` 时验签优先使用该公钥；错误公钥或错误签名/超窗返回 401 且不回退派生公钥 | G3 |
 | A5 | seed 派生符合「UTF-8 字节循环重复至 ≥32 字节截取前 32 字节」，非 ASCII App Secret 按 UTF-8 字节处理且派生结果稳定可复现 | G4 |

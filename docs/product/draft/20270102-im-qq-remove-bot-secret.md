@@ -97,13 +97,14 @@ type: Permanent
   - 新建或编辑 QQ 官方机器人接入时，凭据区域只展示 **App Secret** 一个必填凭据输入项，不再出现 Bot Secret 输入项或「Bot Secret 必填」校验提示。
   - 公开配置区域保持 **App ID** 必填、「回调公钥（Ed25519）」可选（并明确留空将自动从 App Secret 派生）、「启用交互按钮」可选。
   - 用户仅填写 App ID 与 App Secret 即可通过表单校验并提交保存。
-  - 系统服务端仍作为校验权威：仅提交 App ID 与 App Secret 即可创建/更新成功；提交 Bot Secret 不再被识别为有效凭据。
+  - 系统服务端仍作为校验权威：仅提交 App ID 与 App Secret 即可创建/更新成功；任何包含 Bot Secret 凭据键的提交均按「非法凭据键」拒绝，不创建或写入 Bot Secret。
 - **用户价值**: 表单字段与 QQ 开放平台实际提供的凭据完全一致，用户可按官方文档一次完成配置。
 - **验收标准**:
   - [ ] 新建 QQ 接入时，凭据输入区不出现 Bot Secret 字段，且不填写 Bot Secret 也能提交。
-  - [ ] 只填写 App ID 与 App Secret 创建 QQ（`WEBHOOK` 与 `WEBSOCKET` 两种模式均覆盖）接入成功，已配置凭据列表只包含 App Secret。
+  - [ ] 只填写 App ID 与 App Secret 创建 QQ（Webhook 与 WebSocket 两种接入模式均覆盖）接入成功，已配置凭据列表只包含 App Secret。
   - [ ] 缺少 App ID 时表单提示必填 App ID；缺少 App Secret 时表单提示必填 App Secret；文案不出现 Bot Secret。
-  - [ ] 通过接口仅提交 Bot Secret 而不提交 App Secret 时被拒绝，错误语义与缺少必填凭据一致；提交 Bot Secret 作为凭据键时被拒绝为非法凭据键。
+  - [ ] 未提交 App Secret（且凭据输入中不含非法凭据键，如凭据列表为空或未提供凭据）或 App Secret 为空白时，表单与服务端均拒绝保存并返回「缺少必填凭据」语义。
+  - [ ] 任何包含 Bot Secret 凭据键的接口提交（仅提交 Bot Secret，或同时提交 App Secret 与 Bot Secret）均按「非法凭据键」拒绝（不返回「缺少必填凭据」语义），不创建或写入 Bot Secret。
   - [ ] 编辑既有 QQ 接入时，修改名称、模式或启用状态不要求重新填写 App Secret；轮换 App Secret 后即时生效。
 
 #### 功能点 2：Webhook 回调校验与事件验签统一使用 App Secret
@@ -123,7 +124,8 @@ type: Permanent
   - [ ] 已配置回调公钥时，验签优先使用配置的公钥；配置的公钥与签名不匹配时拒绝。
   - [ ] 签名缺失、签名非法或时间戳超出允许窗口时，回调仍返回未授权，不进入事件处理。
   - [ ] 按 QQ Bot API v2 官方规范派生的密钥对与系统派生的签名/验签结果一致；非 ASCII 字符 App Secret 同样正确处理。
-  - [ ] 仅配置历史 Bot Secret（缺少 App Secret）的存量接入，在自定义回调校验与验签路径上仍可回退使用历史 Bot Secret 工作。
+  - [ ] 仅配置历史 Bot Secret（缺少 App Secret）的存量接入，在回调地址校验与事件验签路径上仍可回退使用历史 Bot Secret 工作。
+  - [ ] 接入显式配置了回调公钥使事件验签通过、但 App Secret 与历史 Bot Secret 均为空/空白时，收到 OpCode 13 回调校验请求按未授权拒绝，不返回成功响应，也不发生内部异常。
   - [ ] 同时存在 App Secret 与历史 Bot Secret 时，统一优先使用 App Secret。
   - [ ] 轮换 App Secret 后，后续回调校验与验签立即使用新 App Secret，不继续命中旧值。
 
@@ -136,11 +138,11 @@ type: Permanent
   - 连接测试与启用状态在历史接入上保持原有行为，不因移除 Bot Secret 必填而回归。
 - **用户价值**: 存量接入升级零操作、不断服；管理员可以按自己的节奏轮换到规范的 App ID + App Secret 配置。
 - **验收标准**:
-  - [ ] 升级前已保存的含 `appSecret + botSecret` 的 QQ 接入，升级后编辑名称或开关并保存成功，无需重新填写凭据。
+  - [ ] 升级前已保存的同时含 App Secret 与历史 Bot Secret 的 QQ 接入，升级后编辑名称或开关并保存成功，无需重新填写凭据。
   - [ ] 升级前的 QQ Webhook 接入（未配置回调公钥、依赖历史 Bot Secret）升级后 OpCode 13 校验与事件验签继续通过。
   - [ ] 历史记录只含 Bot Secret 时，取访问令牌、发消息、回调校验与验签按回退规则使用 Bot Secret。
   - [ ] 历史接入更新并写入 App Secret 后，后续链路统一使用 App Secret；不再依赖 Bot Secret。
-  - [ ] 页面「已配置凭据」展示不出现 Bot Secret 作为 QQ 必填项；历史 Bot Secret 不暴露明文。
+  - [ ] 编辑弹窗不将 Bot Secret 作为 QQ 必填项；列表卡片「已配置凭据」可如实展示历史已存键名徽标（历史 QQ 接入可能包含 Bot Secret 徽标），但不得暴露明文或将历史键作为新接入必填要求。
   - [ ] 其他 IM 平台（Slack、飞书、企业微信、个人微信）的接入配置与凭据校验无回归。
 
 #### 功能点 4：契约、领域模型与验证口径同步
@@ -217,7 +219,7 @@ flowchart TD
 | 页面 | 描述 | 关键元素 |
 |---|---|---|
 | IM 应用接入 → 新建/编辑 QQ 接入弹窗 | 选择 QQ 后，凭据区只显示 App Secret 必填项；公开配置区显示 App ID 必填、回调公钥可选（说明可留空自动派生）、启用交互按钮；不出现 Bot Secret 字段与必填提示 | 接入名称、接入模式（Webhook / WebSocket）、App ID、App Secret、回调公钥（可选，带自动派生说明）、启用交互按钮、保存/取消 |
-| IM 应用接入 → 已配置凭据展示 | QQ 接入的已配置凭据仅标识 App Secret；历史记录即使存有 Bot Secret 也不作为必填项展示，不显示任何明文 | 已配置凭据标签、轮换凭据提示、轮换确认弹窗 |
+| IM 应用接入 → 已配置凭据展示 | 列表卡片如实展示已存凭据键名徽标：新接入 QQ 仅显示 App Secret；历史 QQ 接入可能仍显示历史 Bot Secret 已配置徽标（仅表示历史已存，不作为编辑弹窗必填项或新接入要求，不显示任何明文）。新建/编辑弹窗只按当前平台有效凭据要求展示 App Secret 必填项 | 已配置凭据徽标、轮换凭据提示、轮换确认弹窗 |
 | QQ Webhook 回调（系统对平台） | 无需用户操作页面；回调地址校验与事件验签失败时对平台返回未授权，不向用户界面暴露密钥、公钥或签名细节 | 回调地址展示、连接测试结果、可读错误提示 |
 | 校验失败提示 | 保存时缺必填凭据提示「请填写必填凭据：App Secret」或 App ID 缺失提示；非法凭据键/配置错误沿用现有可读错误提示，不泄露密钥值与内部细节 | 字段级/顶部错误提示 |
 
@@ -226,10 +228,13 @@ flowchart TD
 | 情况 | 预期行为 |
 |---|---|
 | 只填写 App ID，未填写 App Secret | 表单与服务端均拒绝保存，提示需填写 App Secret；已填写内容保留 |
-| 只提交 Bot Secret，不提交 App Secret | 拒绝保存，语义为缺少必填凭据；不得创建无 App Secret 的新接入 |
-| 用户在旧版缓存页面提交 Bot Secret | 服务端不把 Bot Secret 识别为有效凭据键并拒绝该凭据键；页面刷新后表单不再展示 Bot Secret |
+| 只提交 Bot Secret，不提交 App Secret | 按「非法凭据键」拒绝保存（非「缺少必填凭据」语义）；不得创建无 App Secret 的新接入 |
+| 同时提交 App Secret 与 Bot Secret | 仍按「非法凭据键」拒绝保存，不写入 Bot Secret |
+| 未提交凭据或 App Secret 为空白（不含 Bot Secret 等非法键） | 按「缺少必填凭据」拒绝保存，提示需填写 App Secret |
+| 用户在旧版缓存页面提交 Bot Secret | 服务端不把 Bot Secret 识别为有效凭据键并按非法凭据键拒绝；页面刷新后表单不再展示 Bot Secret |
 | 未填写回调公钥 | 系统使用 App Secret 按官方规范自动派生公钥，完成 OpCode 13 响应与事件验签，不要求用户补填 |
 | 填写了错误的回调公钥 | 使用用户配置的公钥验签；验签失败返回未授权，不静默回退到 App Secret 派生公钥 |
+| 仅配置回调公钥，但 App Secret 与历史 Bot Secret 均为空/空白 | 事件验签可依赖已配置公钥，但 OpCode 13 回调地址校验因缺少可用密钥按未授权拒绝；提示补充 App Secret，不返回成功响应或内部错误 |
 | App Secret 含非 ASCII 字符或长度不足 32 字节 | 按 QQ Bot API v2 官方规范派生；结果确定且可复现 |
 | App Secret 为空或仅空白 | 视为缺少必填凭据，表单与服务端拒绝；验签/回调响应视为无效配置并拒绝，不抛出内部异常 |
 | 签名缺失、签名非法、时间戳超窗 | 回调返回未授权，不进入事件处理，不产生入站事件 |
@@ -281,7 +286,7 @@ flowchart TD
 
 本需求涉及 IM 接入聚合 `ImAppConnection` 的凭据口径变化与 QQ 平台验签规则修正，需同步更新 `docs/knowledges/domain`：
 
-- `F0-常驻Bot/01-聚合与实体.md`：QQ 凭据白名单由 `appSecret` / `botSecret` 收敛为 `appSecret`；补充 App ID 属公开配置、App Secret 同时用于访问令牌与 Webhook Ed25519 验签/OpCode 13 响应；记录 `publicConfig.publicKey` 可选及留空由 App Secret 按 QQ v2 规范派生的口径；记录历史 `botSecret` 只读兼容回退（不迁移）。
+- `F0-常驻Bot/01-聚合与实体.md`：QQ 凭据键由 App Secret / Bot Secret 收敛为仅 App Secret；补充 App ID 属公开配置、App Secret 同时用于访问令牌与 Webhook Ed25519 验签/OpCode 13 响应；记录回调公钥可选及留空由 App Secret 按 QQ v2 规范派生的口径；记录历史 Bot Secret 只读兼容回退（不迁移）。
 - `F0-常驻Bot/00-上下文概览.md`：更新 QQ 平台接入与验签说明，补充「QQ 官方机器人仅 App ID + App Secret」核心不变量与历史兼容口径。
 
 不改动其他上下文边界、状态机与权限模型，无需更新 `02-上下文地图.md` 与 `00-领域模型库-索引.md` 的结构清单。
