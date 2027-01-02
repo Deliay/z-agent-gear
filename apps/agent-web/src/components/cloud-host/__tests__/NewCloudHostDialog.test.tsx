@@ -249,6 +249,8 @@ interface QueryOverrides {
   hostQuoteError?: boolean;
   /** 观察工作负载目录查询变量 */
   onCatalogQuery?: (variables?: Record<string, unknown>) => void;
+  /** 指定工作负载目录查询是否处于加载态（data=undefined） */
+  workloadCatalogLoading?: boolean | ((variables?: Record<string, unknown>) => boolean);
 }
 
 /** 按查询文档分派 Apollo mock，覆盖对话框全部 useQuery */
@@ -318,6 +320,18 @@ function installQueryMocks(overrides: QueryOverrides = {}) {
       }
       if (query === CLOUD_HOST_WORKLOAD_CATALOG) {
         overrides.onCatalogQuery?.(options?.variables);
+        const catalogLoading =
+          typeof overrides.workloadCatalogLoading === 'function'
+            ? overrides.workloadCatalogLoading(options?.variables)
+            : overrides.workloadCatalogLoading === true;
+        if (catalogLoading) {
+          return {
+            data: undefined,
+            loading: true,
+            error: null,
+            refetch: mockRefetchQuote,
+          };
+        }
         return {
           data: { cloudHostWorkloadCatalog: catalog },
           loading: false,
@@ -1305,6 +1319,45 @@ describe('NewCloudHostDialog 基础镜像选择与 Harness 联动（T-WEB-CS）'
       });
     });
     expect(mockCreateCloudHost.mock.calls[0][0].variables.input).not.toHaveProperty('containerKey');
+  });
+
+  it('T-WEB-CS7: 切换基础镜像时目录加载中不清空已选通用工作负载，目录返回后仅清理不兼容项', async () => {
+    const catalogVariables: Array<Record<string, unknown> | undefined> = [];
+    let nixosCatalogLoading = true;
+    installQueryMocks({
+      workloadCatalog: containerCatalog,
+      onCatalogQuery: (variables) => catalogVariables.push(variables),
+      workloadCatalogLoading: (variables) =>
+        nixosCatalogLoading && variables?.containerKey === 'nixos-container',
+    });
+    const { rerender } = render(
+      <NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />,
+    );
+
+    fireEvent.click(screen.getByLabelText('Ubuntu Tools'));
+    fireEvent.click(screen.getByLabelText('Common Tools'));
+    expect(screen.getByLabelText('Ubuntu Tools')).toBeChecked();
+    expect(screen.getByLabelText('Common Tools')).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText('NixOS'));
+
+    await waitFor(() => {
+      expect(catalogVariables.at(-1)).toMatchObject({ containerKey: 'nixos-container' });
+    });
+    expect(screen.getByText('正在加载工作负载...')).toBeInTheDocument();
+    expect(
+      screen.queryByText('已移除与当前基础镜像不兼容的预装工作负载'),
+    ).not.toBeInTheDocument();
+
+    nixosCatalogLoading = false;
+    rerender(<NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('已移除与当前基础镜像不兼容的预装工作负载')).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Common Tools')).toBeChecked();
+    expect(screen.getByLabelText('NixOS Tools')).not.toBeChecked();
+    expect(screen.queryByLabelText('Ubuntu Tools')).not.toBeInTheDocument();
   });
 
   it.each([
