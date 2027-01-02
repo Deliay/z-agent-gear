@@ -661,7 +661,7 @@ describe('Admin Cloud Workload API', () => {
   // 工作负载一期：预制项存在性与幂等（T-MIG1/T-MIG2）
   // -------------------------------------------------------------------------
 
-  it('T-IA: exposes the ten preset workloads with stable ids (idempotent)', async () => {
+  it('T-IA: exposes preset workloads with stable ids (idempotent)', async () => {
     const first = await adminGql<{ adminCloudWorkloads: WorkloadNode[] }>(LIST, undefined, token);
     expect(first.errors).toBeUndefined();
     const all = first.data!.adminCloudWorkloads;
@@ -709,7 +709,8 @@ describe('Admin Cloud Workload API', () => {
     const presetIds = (list: WorkloadNode[]) =>
       list.filter((workload) => workload.isPreset).map((workload) => workload.id).sort();
     expect(presetIds(second.data!.adminCloudWorkloads)).toEqual(presetIds(all));
-    expect(presetIds(all)).toHaveLength(10);
+    // 028/029 已补种 NixOS 容器与标准预设：不固定全局预置数量，仅校验既有预置仍在且重复查询稳定
+    expect(presetIds(all).length).toBeGreaterThanOrEqual(10);
 
     // T-ADM-WL-API1：分类透出（standard → STANDARD/null，harness → HARNESS/<slug>）
     expect(docker.workloadKind).toBe('STANDARD');
@@ -743,13 +744,13 @@ describe('Admin Cloud Workload API', () => {
     expect(deepseek.initScript).not.toContain('0.1.2-alpha.2');
     expect(deepseek.dependsOnWorkloadIds).toEqual([]);
 
-    // MongoDB：标准预制负载、零参数零依赖、内网 apt 安装 8.0、版本硬校验且不拉起实例
+    // MongoDB：标准预制负载、零参数（028 起自动附加 ubuntu-container 依赖）、内网 apt 安装 8.0、版本硬校验且不拉起实例
     const mongodb = byName.get('MongoDB')!;
     expect(mongodb.workloadKind).toBe('STANDARD');
     expect(mongodb.harnessType).toBeNull();
     expect(mongodb.isPreset).toBe(true);
     expect(mongodb.paramSchema).toEqual([]);
-    expect(mongodb.dependsOnWorkloadIds).toEqual([]);
+    expect(mongodb.dependsOnWorkloadIds).toHaveLength(1);
     const mongoScript = mongodb.initScript ?? '';
     expect(mongoScript).toContain('command -v mongod');
     expect(mongoScript).toContain(
@@ -789,7 +790,7 @@ describe('Admin Cloud Workload API', () => {
     expect(playwrightScript.match(/playwright-proxy/g) ?? []).toHaveLength(1);
 
     for (const workload of all) {
-      expect(['STANDARD', 'HARNESS']).toContain(workload.workloadKind);
+      expect(['STANDARD', 'HARNESS', 'CONTAINER']).toContain(workload.workloadKind);
     }
 
     // T-IA：工作负载全局安装统一 pnpm（迁移 017 引入，018 升级到 12.16.1）——

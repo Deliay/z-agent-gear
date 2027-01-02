@@ -78,6 +78,7 @@ import * as migration025PresetCloudHostSpecs from './migrations/025-preset-cloud
 import * as migration026CloudWorkloadHarnessRegistry from './migrations/026-cloud-workload-harness-registry.js';
 import * as migration027HarnessRuntimeConfig from './migrations/027-harness-runtime-config.js';
 import * as migration028ContainerWorkloadsAndNixos from './migrations/028-container-workloads-and-nixos.js';
+import * as migration029NixosRuntimeRefresh from './migrations/029-nixos-runtime-refresh.js';
 import { CloudHost } from './models/cloud-host.js';
 import { CloudBillingCursor } from './models/cloud-billing-cursor.js';
 import { StorageBillingCursor } from './models/storage-billing-cursor.js';
@@ -219,6 +220,9 @@ async function start() {
       migration026CloudWorkloadHarnessRegistry,
       migration027HarnessRuntimeConfig,
       migration028ContainerWorkloadsAndNixos,
+      // 029：NixOS 预制工作负载脚本与 Playwright 默认下载源刷新（公开国内镜像；字节/值精确匹配，
+      //   管理员定制跳过、已删除不恢复；必须在 028 播种之后执行）
+      migration029NixosRuntimeRefresh,
     ]);
   } catch (err) {
     logger.error({ err }, 'runMigrations failed (non-fatal)');
