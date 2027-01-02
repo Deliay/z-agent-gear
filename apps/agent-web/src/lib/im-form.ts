@@ -38,6 +38,7 @@ export interface ImPublicConfigFieldDef {
   required: boolean;
   type: 'text' | 'boolean';
   placeholder?: string;
+  hint?: string;
 }
 
 export interface ImAppConnectionFormValues {
@@ -82,10 +83,7 @@ export function imCredentialFieldsFor(
         { key: 'encryptKey', label: 'Encrypt Key', required: false },
       ];
     case 'QQ':
-      return [
-        { key: 'appSecret', label: 'App Secret', required: true },
-        { key: 'botSecret', label: 'Bot Secret', required: true },
-      ];
+      return [{ key: 'appSecret', label: 'App Secret', required: true }];
     case 'WECOM':
       return [
         { key: 'corpSecret', label: 'Corp Secret', required: true },
@@ -111,7 +109,14 @@ export function imPublicConfigFieldsFor(platform: ImPlatform): ImPublicConfigFie
     case 'QQ':
       return [
         { key: 'appId', label: 'App ID', required: true, type: 'text' },
-        { key: 'publicKey', label: '回调公钥（Ed25519，可选）', required: false, type: 'text' },
+        {
+          key: 'publicKey',
+          label: '回调公钥（Ed25519，可选）',
+          required: false,
+          type: 'text',
+          placeholder: '留空自动派生',
+          hint: '留空时自动使用 App Secret 按 QQ 官方规范派生 Ed25519 公钥',
+        },
         {
           key: 'interactiveButtons',
           label: '启用交互按钮（需平台支持）',
