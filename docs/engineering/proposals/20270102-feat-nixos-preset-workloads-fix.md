@@ -12,7 +12,7 @@ type: Permanent
 **创建日期**: 2027-01-02
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20270102-nixos-preset-workloads-fix`
-**领域模型影响**: 更新 `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`docs/knowledges/domain/40-云资源与Harness/01-聚合与实体.md`、`docs/knowledges/domain/A0-GitHub集成/00-上下文概览.md`（随本方案同一分支、同一 PR 提交）
+**领域模型影响**: 更新 `docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`docs/knowledges/domain/40-云资源与Harness/01-聚合与实体.md`、`docs/knowledges/domain/A0-GitHub集成/00-上下文概览.md`、`docs/knowledges/domain/A0-GitHub集成/01-聚合与实体.md`（随本方案同一分支、同一 PR 提交）
 
 > **节点边界**：本提案只写技术设计（架构 / 契约 / 数据模型 / 核心机制 / 决策 / 非功能），不写实现步骤、任务拆解、测试矩阵、上线单与文件级改动；这些由下游「实现方案」节点负责。
 
@@ -54,7 +54,7 @@ type: Permanent
 - `contracts/cloud-host.graphql`：`CloudHostWorkloadItem` 增量可选字段 `presetKey: String`（仅追加，不破坏既有客户端）。
 - `apps/agent-web`：`useGithubProjectForm` / `GithubProjectSetupDialog` 统一识别并锁定当前镜像对应的 Github 预制项（优先 `presetKey`，兼容旧服务端按名称回退）；不兼容工作负载不展示/不可提交。
 - `deploy/images/worker-nixos/`：`Dockerfile`、`entrypoint.sh` 三端 PATH 顺序调整（与 #971 PATH 契约同序）。
-- `docs/knowledges/domain/40-云资源与Harness/` 与 `docs/knowledges/domain/A0-GitHub集成/00-上下文概览.md` 领域模型同步。
+- `docs/knowledges/domain/40-云资源与Harness/`（`00-上下文概览.md`、`01-聚合与实体.md`）与 `docs/knowledges/domain/A0-GitHub集成/`（`00-上下文概览.md`、`01-聚合与实体.md`）领域模型同步。
 
 **不在范围内**：
 
@@ -172,12 +172,12 @@ type CloudHostWorkloadItem {
 
 | 契约点 | 现有行为 | 修复后契约 |
 |---|---|---|
-| `POST /internal/containers/:id/workloads` 安装 `github-nixos` | 请求参数 `{ repoFullName, targetPath }` 因 `paramSchema=[]` 被 `normalizeProvidedParams` 拒绝（`400 INVALID_WORKLOAD: unknown parameter: repoFullName`） | `github-nixos` 的 `paramSchema` 含 `repoFullName`（TEXT，默认 `''`）与 `targetPath`（TEXT，默认 `/root/workspaces/{repo}`，与 007 `GITHUB_PARAM_SCHEMA` 逐字段一致）；上述参数通过校验并注入脚本 env（`WORKLOAD_PARAM_REPOFULLNAME` / `WORKLOAD_PARAM_TARGETPATH`） |
+| `POST /internal/containers/:id/workloads` 安装 `github-nixos` | 请求参数 `{ repoFullName, targetPath }` 因 `paramSchema=[]` 被 `normalizeProvidedParams` 拒绝（`400 INVALID_WORKLOAD: unknown parameter: repoFullName`） | `github-nixos` 的 `paramSchema` 与现网 Ubuntu `github` 最终口径一致：`repoFullName`（label `仓库`，TEXT，options `[]`，默认 `''`）与 `targetPath`（label `Clone 前缀地址`，TEXT，options `[]`，默认 `/home/worker/workspace`；采用 007→008→012 收敛后的最终定义，**不采用** 007 初版 `/root/workspaces/{repo}` 与 `Clone 目标路径`）；上述参数通过校验并注入脚本 env（`WORKLOAD_PARAM_REPOFULLNAME` / `WORKLOAD_PARAM_TARGETPATH`） |
 | `cloud-controller` 依赖展开 | `github-nixos` 依赖 `nixos-container`（container 类不进入 `workloadPlan` 配额） | 不变；参数校验逻辑不变，修复在数据定义侧 |
 | `workload:run` 脚本执行结果 | 失败以 `workload:result failed` 与日志记录 | 不变；新增硬校验失败走既有非零退出与失败日志口径，不新增结构化错误码 |
 | `githubSetup` 设置操作 | 步骤 `workload` → `gitSetup` → `session` | 不变；步骤失败语义、重试语义、会话步骤失败不使操作失败的口径不变 |
 | `cloudHostWorkloads(controllerId)` | 按 host `containerKey` 过滤兼容可见负载 | 返回值增量 `presetKey`；兼容过滤规则不变 |
-| `setupCloudHostGithubProject` | 创建 `githubSetup` 操作并异步推进 | 创建前校验 `workloadIds` 中额外工作负载与 host `containerKey` 兼容，不兼容直接拒绝且不创建操作；执行期再次校验（防御存量操作/重试/目录变更） |
+| `setupCloudHostGithubProject` | 创建 `githubSetup` 操作并异步推进 | `createOperation` 对 `workloadIds` 的合法性（ObjectId）、可见性、`workloadKind === 'standard'` 与 host `containerKey` 兼容校验必须**全部位于进入互斥区及锁定 `CloudHost.githubAccountId` 之前**，拒绝请求零副作用（不锁定账号、不创建操作、不安装负载）；非法 ObjectId 统一返回 `工作负载不存在或不支持安装`；执行期 `runWorkloadStep` 再次校验（防御存量操作/重试/目录变更） |
 
 ### 3.3 工作负载脚本行为契约
 
@@ -185,10 +185,10 @@ type CloudHostWorkloadItem {
 
 | 工作负载 | 契约要求 |
 |---|---|
-| `github-nixos` | 1) 解析真实原生 `gh`：优先 Nix 默认 profile 路径 `/nix/var/nix/profiles/default/bin/gh`，否则从 PATH 中排除 `/usr/local/bin/gh` 后查找；缺失即失败。2) 写入 `/usr/local/bin/gh` wrapper，内容复用 024 `GH_WRAPPER_SCRIPT` 行为（第 2 行 `# zag-gh-wrapper:v1` marker；`ZAG_GH_WRAPPER_SKIP_TOKEN` 直通；经 `$ZAG_AGENT_GEAR_BIN` → `command -v agent-gear` → 固定候选路径解析 `agent-gear`；`github-token` 失败仅 stderr 一行并降级原生 `gh`；token 仅注入单次子进程 env）。3) 若既有 `/usr/local/bin/gh` 存在且非本平台 wrapper，先移为 `/usr/local/bin/gh.zag-real` 让位；已是本平台 wrapper 则无条件收敛覆盖。4) 结尾硬校验：`head -n 2 /usr/local/bin/gh` 含 marker；`command -v gh | grep -qxF /usr/local/bin/gh`（PATH 命中 wrapper）；`ZAG_GH_WRAPPER_SKIP_TOKEN=1 gh --version` 成功。5) 安装期不触发项目识别/凭据申请/网络。 |
-| `playwright-nixos` | 1) 校验 Node.js/pnpm 就绪；`PLAYWRIGHT_DOWNLOAD_HOST` 取值优先级：环境变量 > `WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST` > 参数默认值（默认值口径与 #971 统一为公开国内镜像）；为空时快速失败并指引。2) 持久化 `PLAYWRIGHT_DOWNLOAD_HOST` 与 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 到 `/etc/profile.d/playwright.sh` 并导出当前进程（可幂等重写）。3) 通过 pnpm 全局安装 Playwright（已存在则跳过）；通过受控 Nix 路径安装 `nixpkgs#chromium`（与 #971 受控 profile 口径合并），**禁止** `\|\| true` 吞错。4) 解析 Chromium 可执行文件绝对路径（`command -v chromium` 或受控 profile bin 路径），不存在/不可执行即失败；导出 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`。5) 硬校验：`playwright --version` 成功；`"$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" --version` 成功；通过全局 Playwright 模块以该可执行路径 headless 启动 Chromium 并关闭成功（验证动态库与浏览器可运行）。6) 已就绪环境幂等校验后成功退出。 |
+| `github-nixos` | 1) 解析真实原生 `gh`：优先 Nix 默认 profile 路径 `/nix/var/nix/profiles/default/bin/gh`，否则从 PATH 中排除 `/usr/local/bin/gh` 后查找；缺失即失败。2) 写入 `/usr/local/bin/gh` wrapper，内容复用 024 `GH_WRAPPER_SCRIPT` 行为（第 2 行 `# zag-gh-wrapper:v1` marker；`ZAG_GH_WRAPPER_SKIP_TOKEN` 直通；经 `$ZAG_AGENT_GEAR_BIN` → `command -v agent-gear` → 固定候选路径解析 `agent-gear`；`github-token` 失败仅 stderr 一行并降级原生 `gh`；token 仅注入单次子进程 env）。3) 若既有 `/usr/local/bin/gh` 存在且非本平台 wrapper，先移为 `/usr/local/bin/gh.zag-real` 让位；已是本平台 wrapper 则无条件收敛覆盖。4) 幂等早退分支（已是目标 wrapper）不得跳过 PATH 与直通硬校验，必须同样执行下列校验。5) 结尾硬校验：`head -n 2 /usr/local/bin/gh` 含 marker；`command -v gh | grep -qxF /usr/local/bin/gh`（PATH 命中 wrapper）；`ZAG_GH_WRAPPER_SKIP_TOKEN=1 gh --version` 成功。6) 安装期不触发项目识别/凭据申请/网络。 |
+| `playwright-nixos` | 1) 校验 Node.js/pnpm 就绪；`PLAYWRIGHT_DOWNLOAD_HOST` 取值优先级：`PLAYWRIGHT_DOWNLOAD_HOST` 环境变量 > `WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST` > 空；为空时 `exit 2` 并给出参数指引（脚本内**不内置**来源默认值，参数默认值由 `paramSchema` 单源管理并与 #971 协调）。2) 先将 `PLAYWRIGHT_DOWNLOAD_HOST` 持久化到 `/etc/profile.d/playwright.sh` 并导出当前进程（可幂等重写）。3) 通过 pnpm 全局安装 Playwright（已存在则跳过）；通过受控 Nix 路径安装 `nixpkgs#chromium`（与 #971 受控 profile 口径合并），**禁止** `\|\| true` 吞错。4) 在 Chromium 安装完成后解析 Chromium 可执行文件绝对路径（`command -v chromium` 或受控 profile bin 路径），不存在/不可执行即失败。5) 在解析路径之后将 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 写入 `/etc/profile.d/playwright.sh` 并导出当前进程，确保 profile 文件中最终同时包含两项导出（顺序：下载地址先写、浏览器路径解析后再写）。6) 硬校验：`playwright --version` 成功；`"$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" --version` 成功；通过全局 Playwright 模块以该可执行路径 headless 启动 Chromium 并关闭成功（验证动态库与浏览器可运行；全局模块经 `pnpm root -g`/`NODE_PATH` 解析，容器内按需带 `--no-sandbox`）。7) 已就绪环境的幂等分支须解析/校验 Chromium 绝对路径并确保两项导出齐全后成功退出。 |
 | `docker-nixos` | 1) 地址解析与 Ubuntu V6 同口径：按逗号拆分、trim、去尾 `/`、忽略空项；必须以 `http://` 或 `https://` 开头，且不得包含 `"`、`\`、空白字符（非法即非零退出，不写配置）。2) 托管配置判定：`/etc/docker/daemon.json` 去空白后匹配 `^\{"registry-mirrors":\[[^]]*\]\}$` 视为平台托管。3) 非空地址：与目标 JSON 一致则不写/不重启；托管且不同则覆盖；非托管已存在则备份为 `daemon.json.pre-zag-<timestamp>-<pid>` 后写入并告警；不存在则 `mkdir -p /etc/docker` 写入。4) 空地址：托管配置则删除并标记 `DAEMON_CHANGED=1` / `DAEMON_MANAGED_REMOVED=1`；非托管配置保留并告警；无配置则不操作。5) 配置变更且 `dockerd` 已运行则先 TERM 等待（≤10s，超时 KILL）再重启；未运行则启动并等待 ≤30s 就绪，失败输出 `/var/log/dockerd.log` 尾部。6) 硬校验：`docker version`、`docker buildx version`；有配置时 `docker info --format '{{json .RegistryConfig.Mirrors}}'` 包含全部配置地址；空地址且托管配置被移除时文件不得仍存在；未满足非零退出。 |
-| `aspire-nixos` | 1) 前置校验（先于下载与幂等安装分支）：`command -v dotnet` 不存在 → stderr `.NET 未就绪，Aspire 无法初始化`、exit 1；`command -v docker` 不存在或 `docker info` 失败 → stderr `Docker 未就绪，Aspire 无法初始化`、exit 1。2) 幂等分支：`command -v aspire` 或 `$HOME/.local/bin/aspire` 可执行时，补建 `/usr/local/bin/aspire` 软链与 `/etc/profile.d/aspire.sh`，`aspire --version` 成功后退 0。3) `ASPIRE_CLI_URL` 优先级：环境变量 > `WORKLOAD_PARAM_ASPIRE_CLI_URL` > 空；为空时 exit 2 并给出参数指引。4) 下载解压至 `$HOME/.local/bin/aspire`，校验可执行；经 sudo 创建 `/usr/local/bin/aspire` 软链并写 `/etc/profile.d/aspire.sh`（导出 `$HOME/.local/bin` 到 PATH）；当前进程导出 PATH。5) 结尾硬校验 `aspire --version` 成功，否则非零退出。 |
+| `aspire-nixos` | 1) 前置校验（先于下载与幂等安装分支）：`command -v dotnet` 不存在 → stderr `.NET 未就绪，Aspire 无法初始化`、exit 1；`command -v docker` 不存在或 `docker info` 失败 → stderr `Docker 未就绪，Aspire 无法初始化`、exit 1。2) 幂等分支：`command -v aspire` 或 `$HOME/.local/bin/aspire` 可执行时，仅当 `[ -x "$HOME/.local/bin/aspire" ]` 才补建 `/usr/local/bin/aspire` 软链（避免 `aspire` 位于其他目录时创建悬空软链），并补写 `/etc/profile.d/aspire.sh`，`aspire --version` 成功后退 0。3) `ASPIRE_CLI_URL` 优先级：环境变量 > `WORKLOAD_PARAM_ASPIRE_CLI_URL` > 空；为空时 exit 2 并给出参数指引。4) 下载解压至 `$HOME/.local/bin/aspire`，校验可执行；经 sudo 创建 `/usr/local/bin/aspire` 软链并写 `/etc/profile.d/aspire.sh`（使用单引号 `'export PATH="$HOME/.local/bin:$PATH"'` 令登录 shell 延时展开 `$HOME`，不写死路径）；当前进程导出 PATH。5) 结尾硬校验 `aspire --version` 成功，否则非零退出。 |
 | 所有脚本通用 | `set -euo pipefail`；不因可恢复错误静默成功；错误信息输出 stderr 且包含可定位原因；不打印凭据/token；重复执行幂等。 |
 
 ### 3.4 错误语义与错误文案
@@ -197,9 +197,10 @@ type CloudHostWorkloadItem {
 
 | 场景 | 识别层 | 错误语义 / 文案 | 副作用 |
 |---|---|---|---|
-| 额外工作负载与云容器镜像不兼容（手动设置） | agent-api `createOperation` | `workload is incompatible with selected container: <workload.name>` | 不创建 `CloudHostSetupOperation`，不安装任何工作负载 |
+| 额外工作负载与云容器镜像不兼容（手动设置） | agent-api `createOperation`（早于互斥区与账号锁定） | `workload is incompatible with selected container: <workload.name>` | 不锁定 `CloudHost.githubAccountId`、不创建 `CloudHostSetupOperation`、不安装任何工作负载 |
 | 额外工作负载与云容器镜像不兼容（存量操作/重试执行期） | agent-api `runWorkloadStep` | 同上 | `workload` 步骤 FAILED → 操作 FAILED，可重试 |
-| 额外工作负载不存在/不可见/非 standard | agent-api | 沿用 `工作负载不存在或不支持安装` / `Github 工作负载未配置` | 不安装，不产生部分成功步骤 |
+| 额外工作负载 ID 非法 ObjectId / 不存在/不可见/非 standard | agent-api `createOperation`（早于互斥区与账号锁定）/ `runWorkloadStep` | 统一 `工作负载不存在或不支持安装`（`workloadIds` 先做 `isValidObjectId` 校验，避免 Mongoose `CastError`） | 创建前拒绝零副作用（不锁定账号/不建操作/不安装）；执行期拒绝不安装，不产生部分成功步骤 |
+| 当前镜像的 Github 预制项未配置 | agent-api `createOperation` / `runWorkloadStep` | `Github 工作负载未配置` | 不安装、不产生部分安装 |
 | `github-nixos` 参数缺失/非法 | cloud-controller `workload-plan` | 沿用 `400 INVALID_WORKLOAD: unknown parameter: <key>` / `invalid value for parameter <key>` | 安装失败（修复后正常参数不再触发） |
 | `github-nixos` 原生 `gh` 缺失 / PATH 未命中 wrapper / 直通校验失败 | 工作负载脚本 | 非零退出，stderr 指明原因（含 PATH 顺序未满足时提示更新/重建 NixOS 镜像） | `workload:result failed` 记录日志；不写错误包装或已写包装但硬校验失败 |
 | Docker 镜像地址非法 | 工作负载脚本 | 非零退出（协议前缀非法 exit 2；含非法字符 exit 2），stderr 指明地址与原因 | 不写 `/etc/docker/daemon.json` |
@@ -224,7 +225,7 @@ type CloudHostWorkloadItem {
 
 | 集合 | 写方 | 变更 |
 |---|---|---|
-| `cloudworkloads` | admin-api（迁移 030，暂定） | 刷新 4 条 NixOS 预制项（`github-nixos` / `playwright-nixos` / `docker-nixos` / `aspire-nixos`）的 `initScript` 为修复版本；为 `github-nixos` 补齐 `paramSchema` 中缺失的 `repoFullName` / `targetPath`（与 007 `GITHUB_PARAM_SCHEMA` 同 key/label/type/options/defaultValue）；其余 `playwright-nixos` / `docker-nixos` / `aspire-nixos` 已有参数 key 保持，仅当缺失时补齐定义（不覆盖管理员修改的默认值）；`name` / `presetKey` / `dependsOnWorkloadIds` / `workloadKind` / `isPreset` / `visibility` / `visibleTenantIds` 不变 |
+| `cloudworkloads` | admin-api（迁移 030，暂定） | 刷新 4 条 NixOS 预制项（`github-nixos` / `playwright-nixos` / `docker-nixos` / `aspire-nixos`）的 `initScript` 为修复版本；为 `github-nixos` 补齐 `paramSchema` 中缺失的 `repoFullName`（label `仓库`，TEXT，默认 `''`）与 `targetPath`（label `Clone 前缀地址`，TEXT，默认 `/home/worker/workspace`，与现网 Ubuntu `github` 经 007→008→012 收敛后的最终定义一致，不采用 007 初版 `/root/workspaces/{repo}` / `Clone 目标路径`）；其余 `playwright-nixos` / `docker-nixos` / `aspire-nixos` 已有参数 key 保持，仅当缺失时补齐定义（不覆盖管理员修改的默认值）；`name` / `presetKey` / `dependsOnWorkloadIds` / `workloadKind` / `isPreset` / `visibility` / `visibleTenantIds` 不变 |
 | `admin_migrations` | admin-api runner | 记录新迁移执行（名称暂定 `030-nixos-preset-fixes`；与 #971 协调最终编号） |
 | `cloudhosts` / `cloudcontainers` | 各自唯一写方 | 无变更；`containerKey` 快照、`installedWorkloads`、`workloadPlan` 语义不变 |
 | `cloudworkloadlogs` | cloud-controller | 无变更；历史执行记录不回溯修改 |
@@ -267,7 +268,7 @@ flowchart TD
 
 **参数合并策略**：
 
-- `github-nixos`：按 key 合并 `GITHUB_PARAM_SCHEMA`（`repoFullName` / `targetPath`），缺失 key 追加，已存在 key 不覆盖（保护管理员改过的默认值）。
+- `github-nixos`：按 key 合并现网最终 `GITHUB_PARAM_SCHEMA`（`repoFullName`：label `仓库`、TEXT、options `[]`、默认 `''`；`targetPath`：label `Clone 前缀地址`、TEXT、options `[]`、默认 `/home/worker/workspace`），缺失 key 追加，已存在 key 不覆盖（保护管理员改过的默认值）。
 - `playwright-nixos` / `docker-nixos` / `aspire-nixos`：确保各自既有参数 key（`playwright_download_host` / `docker_registry_mirrors` / `aspire_cli_url`）存在，缺失时按定义补齐，不修改已有默认值（`playwright_download_host` 默认值变更归 #971）。
 - 仅当脚本未定制或已是目标版本时处理参数；脚本已定制则整条跳过并告警。
 
@@ -313,7 +314,7 @@ sequenceDiagram
 
 - 真实 `gh` 解析：优先 `/nix/var/nix/profiles/default/bin/gh`（Nix 默认 profile）；若不存在，再从 `PATH` 查找并排除 `/usr/local/bin/gh` 自身；两者均不可用则失败。
 - 写入 wrapper 时使用不展开变量的 heredoc，防止 `${ZAG_GH_REAL}` 等被安装脚本提前展开；写系统文件经 `${SUDO}`。
-- 硬校验必须包含：marker 存在、`command -v gh` 等于 `/usr/local/bin/gh`、`ZAG_GH_WRAPPER_SKIP_TOKEN=1 gh --version` 成功。PATH 顺序不满足时（旧镜像）失败并在 stderr 给出「请更新/重建 NixOS 工作容器镜像」的可定位提示。
+- 硬校验必须包含：marker 存在、`command -v gh` 等于 `/usr/local/bin/gh`、`ZAG_GH_WRAPPER_SKIP_TOKEN=1 gh --version` 成功。**幂等早退分支不得仅凭 marker 提前成功**（参考 024 早退分支未校验 PATH 的缺口），必须同样执行上述 PATH 与 SKIP 硬校验；PATH 顺序不满足时（旧镜像）失败并在 stderr 给出「请更新/重建 NixOS 工作容器镜像」的可定位提示。
 
 #### 5.2.3 worker-nixos 三端 PATH 顺序
 
@@ -335,12 +336,12 @@ sequenceDiagram
 #### 5.3.1 服务端镜像兼容校验
 
 - **校验位置**：
-  1. `CloudHostGithubService.createOperation`：在创建 `CloudHostSetupOperation` 之前校验 `workloadIds`（`setupWorkloadIds`）中的额外工作负载；不兼容直接抛错，避免创建注定失败的操作。
+  1. `CloudHostGithubService.createOperation`：对 `workloadIds`（`setupWorkloadIds`）中额外工作负载的 ID 合法性、可见性、`workloadKind === 'standard'` 与镜像兼容校验必须**全部位于进入 `mutex.runExclusive` 及锁定 `CloudHost.githubAccountId` 之前**（早于现有账号锁定 `CloudHost.updateOne` 与 `CloudHostSetupOperation.create`）；任一校验失败直接抛错，**拒绝请求零副作用**（不锁定账号、不创建操作、不安装任何负载）。非法 ObjectId 先以 `isValidObjectId` 拦截并统一抛 `工作负载不存在或不支持安装`，不进入目录查询，避免 Mongoose `CastError`。
   2. `runWorkloadStep`：安装每个额外工作负载前再次校验（防御存量操作、重试、操作创建后目录定义变更），不兼容使 `workload` 步骤 FAILED。
 - **校验口径**（与 `CloudHostWorkloadService.createInstallOperation` 现有镜像兼容校验同源）：
   - 解析 host `containerKey`：`CloudHost.containerKey` 非空则使用，否则回退 `ubuntu-container`（历史行口径）。
   - 通过 `cloudWorkloadCatalog.listAllUnfiltered()` + `resolveWorkloadContainerKeyMap` 计算每个工作负载直接或传递依赖的容器镜像 slug；`null` 表示不限镜像的通用负载（兼容任意镜像）。
-  - 额外工作负载需满足：存在且对当前租户可见（沿用 `findById(id, tenantId)`）；`workloadKind === 'standard'`（容器类与 harness 不可作为额外 standard 安装，沿用既有拒绝语义）；派生镜像为 `null` 或等于 host `containerKey`；否则抛 `workload is incompatible with selected container: <name>`。
+  - 额外工作负载需满足：先校验合法 ObjectId；存在且对当前租户可见（沿用 `findById(id, tenantId)`）；`workloadKind === 'standard'`（容器类与 harness 不可作为额外 standard 安装，沿用既有拒绝语义 `工作负载不存在或不支持安装`）；派生镜像为 `null` 或等于 host `containerKey`；否则抛 `workload is incompatible with selected container: <name>`。
   - 与固定 Github 预制项相同的 ID 跳过（固定项由 `findGithubPreset(containerKey)` 单独安装）；`workloadIds` 去重保序。
 - **抽取共享判定**：建议将「工作负载与 host 镜像兼容」判定收敛为共享函数/服务方法，供 `CloudHostWorkloadService` 与 `CloudHostGithubService` 复用，避免两处规则漂移。
 
@@ -351,6 +352,7 @@ sequenceDiagram
   - 优先：`workload.isPreset === true` 且 `workload.presetKey ∈ { 'github', 'github-nixos' }`；
   - 回退（旧服务端未返回 `presetKey`）：`workload.isPreset === true` 且 `workload.name ∈ { 'Github', 'Github (NixOS)' }`；
   - 其他情况 `false`。
+- **列表过滤**：`cloudHostWorkloads` 返回 `STANDARD` 与 `HARNESS` 全量可安装项，但 `setupCloudHostGithubProject` 仅接受 `standard` 额外负载；`GithubProjectSetupDialog` 的工作负载勾选列表仅展示 `workloadKind === 'STANDARD'` 的项（Harness 不在此列表展示/勾选），避免用户勾选 Harness 后被服务端拒绝；服务端仍为类型与兼容性最终边界。
 - **锁定行为**：`useGithubProjectForm` 通过 `workloads.find(isGithubPresetWorkload)` 取当前镜像对应的预制项 ID（`cloudHostWorkloads` 已按 host `containerKey` 过滤，NixOS 容器只包含 `Github (NixOS)`）；该 ID 固定置于 `selectedWorkloadIds` 首位且不可取消；`GithubProjectSetupDialog` 对应项复选框禁用勾选并展示「预制」徽标。
 - **提交边界**：前端仅提交服务端返回列表中的项；服务端 `createOperation` / `runWorkloadStep` 的镜像兼容校验为最终边界，不依赖前端过滤。
 
@@ -360,9 +362,9 @@ sequenceDiagram
 
 **Playwright (NixOS)**
 
-- 安装链：Node.js/pnpm 就绪校验 → 下载代理地址解析与 `/etc/profile.d/playwright.sh` 持久化（同时导出 `PLAYWRIGHT_DOWNLOAD_HOST` 与 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`）→ pnpm 全局安装 Playwright → 受控 Nix 安装 Chromium（失败即中止）→ 定位 Chromium 可执行绝对路径 → 硬校验。
-- 浏览器可运行校验采用两层：`"$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" --version` 验证可执行与动态库可加载；再通过全局 Playwright 模块以 `executablePath` headless 启动 Chromium 并关闭，验证 Playwright 实际可驱动该浏览器。启动校验设置超时（避免挂起）且失败非零退出。
-- 幂等锚点：Playwright 可用且 Chromium 可执行路径存在、可执行且版本校验通过时，确保持久化环境变量后成功退出；不重复安装/下载。
+- 安装链：Node.js/pnpm 就绪校验 → `PLAYWRIGHT_DOWNLOAD_HOST` 取值（环境变量 > `WORKLOAD_PARAM_PLAYWRIGHT_DOWNLOAD_HOST` > 空，空则 `exit 2` 并给出参数指引；脚本不内置默认值，参数默认值由 `paramSchema` 单源管理并与 #971 协调）→ 持久化 `PLAYWRIGHT_DOWNLOAD_HOST` 到 `/etc/profile.d/playwright.sh` 并导出当前进程 → pnpm 全局安装 Playwright → 受控 Nix 安装 Chromium（失败即中止）→ 定位并校验 Chromium 可执行绝对路径 → 将 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 写入 `/etc/profile.d/playwright.sh` 并导出当前进程（确保 profile 文件最终同时包含两项导出，且路径写入发生在 Chromium 解析之后）→ 硬校验。
+- 浏览器可运行校验采用两层：`"$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" --version` 验证可执行与动态库可加载；再通过全局 Playwright 模块以 `executablePath` headless 启动 Chromium 并关闭，验证 Playwright 实际可驱动该浏览器。全局模块经 `pnpm root -g` / `NODE_PATH` 解析（不假设 node 自动解析全局包）；容器 headless 启动按需传 `--no-sandbox`；启动校验设置超时（避免挂起）且失败非零退出。
+- 幂等锚点：Playwright 可用且 Chromium 可执行路径存在、可执行、版本校验通过时，确认两项导出完整（缺 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 时重新解析并写入）后成功退出；不重复安装/下载。
 - 与 #971 合并：受控 Nix profile 安装命令、默认下载源与脚本常量以合并后的单一最终脚本为准，本提案不引入与 #971 冲突的默认值口径。
 
 **Docker (NixOS)**
@@ -452,16 +454,16 @@ sequenceDiagram
 
 ## 8. 验收标准（技术）
 
-- [ ] 技术方案评审通过，PRD 与本提案一致；领域模型文档（40-云资源与Harness 上下文概览与聚合实体、A0-GitHub集成上下文概览）已同步且与最终契约/实现一致。
+- [ ] 技术方案评审通过，PRD 与本提案一致；领域模型文档（40-云资源与Harness 上下文概览与聚合实体、A0-GitHub集成上下文概览与聚合实体）已同步且与最终契约/实现一致。
 - [ ] `contracts/cloud-host.graphql` 仅增量 `CloudHostWorkloadItem.presetKey: String`；前端 Codegen、`graphql:check` 与 TypeScript strict 构建通过；其余契约零变更。
-- [ ] `github-nixos` 具备与 007 `GITHUB_PARAM_SCHEMA` 一致的 `repoFullName` / `targetPath` 定义；NixOS 云容器「配置 GitHub 项目」与 GitHub Issue 联动准备项目工作目录可传入参数并通过 `normalizeProvidedParams` 校验，不再出现 `unknown parameter: repoFullName`。
-- [ ] `github-nixos` 脚本复用同源 `GH_WRAPPER_SCRIPT` 行为（marker v1、SKIP 旁路、项目级 token 申请与失败降级、token 仅进子进程 env），`REAL_GH` 默认 `/nix/var/nix/profiles/default/bin/gh`，结尾包含 marker、PATH 命中 wrapper、SKIP 版本三项硬校验；Ubuntu `GH_WRAPPER_SCRIPT` 输出字节不变。
+- [ ] `github-nixos` 具备与现网 Ubuntu `github` 最终口径一致的 `repoFullName`（label `仓库`，默认 `''`）/ `targetPath`（label `Clone 前缀地址`，默认 `/home/worker/workspace`）定义（非 007 初版 `/root/workspaces/{repo}` / `Clone 目标路径`）；NixOS 云容器「配置 GitHub 项目」与 GitHub Issue 联动准备项目工作目录可传入参数并通过 `normalizeProvidedParams` 校验，不再出现 `unknown parameter: repoFullName`。
+- [ ] `github-nixos` 脚本复用同源 `GH_WRAPPER_SCRIPT` 行为（marker v1、SKIP 旁路、项目级 token 申请与失败降级、token 仅进子进程 env），`REAL_GH` 默认 `/nix/var/nix/profiles/default/bin/gh`，结尾与幂等早退分支均包含 marker、PATH 命中 wrapper、SKIP 版本三项硬校验；Ubuntu `GH_WRAPPER_SCRIPT` 输出字节不变。
 - [ ] `worker-nixos` 镜像 `ENV PATH`、`/etc/profile`、`entrypoint.sh` 三端 PATH 均满足 `/usr/local/bin` 先于 `/nix/var/nix/profiles/default/bin`，与 #971 PATH 契约同序；`command -v gh` 在安装后命中 `/usr/local/bin/gh`；既有 Node.js/pnpm/Docker 解析不回归。
-- [ ] `CloudHostGithubService` 在操作创建前与执行期均校验 `setupWorkloadIds` 与 host `containerKey` 兼容，不兼容返回 `workload is incompatible with selected container: <name>` 且不产生部分安装；与 `CloudHostWorkloadService` 兼容判定同源。
+- [ ] `CloudHostGithubService.createOperation` 的 `workloadIds` 合法性（含非法 ObjectId 归口 `工作负载不存在或不支持安装`）、可见性、standard 类型与镜像兼容校验全部位于进入互斥区及锁定 `CloudHost.githubAccountId` 之前，拒绝请求零副作用；执行期再次校验；不兼容返回 `workload is incompatible with selected container: <name>` 且不产生部分安装；与 `CloudHostWorkloadService` 兼容判定同源。
 - [ ] 前端 `isGithubPresetWorkload` 优先按 `presetKey`（`github` / `github-nixos`）识别并兼容旧服务端名称回退；NixOS 云容器弹窗锁定 `Github (NixOS)`，Ubuntu 云容器锁定 `Github`；对话框不再硬编码单一名称。
-- [ ] `PLAYWRIGHT_NIXOS_SCRIPT` 无 `|| true` 吞错；持久化 `PLAYWRIGHT_DOWNLOAD_HOST` 与 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`；硬校验 Chromium 可执行与 Playwright 可启动 Chromium；`playwright --version` 校验通过；幂等。
+- [ ] `PLAYWRIGHT_NIXOS_SCRIPT` 无 `|| true` 吞错；`PLAYWRIGHT_DOWNLOAD_HOST` 取值为环境变量 > 参数 > 空（空则 `exit 2`，不内置默认值）；先持久化下载地址、Chromium 安装并解析路径后再持久化 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`；硬校验 Chromium 可执行与 Playwright 可启动 Chromium（全局模块解析 + headless/`--no-sandbox` 兼容）；`playwright --version` 校验通过；幂等。
 - [ ] `DOCKER_NIXOS_SCRIPT` 对齐 Ubuntu V6：协议前缀与非法字符校验、托管配置判定与清理、非托管备份/保留、配置变更重启、`docker info` 镜像加速生效硬校验、空地址清理硬校验、buildx 校验。
-- [ ] `ASPIRE_NIXOS_SCRIPT` 前置校验 .NET 与 Docker 就绪（中文错误 + 非零退出）、幂等分支补全入口/路径、安装后创建 `/usr/local/bin/aspire` 软链与 `/etc/profile.d/aspire.sh`、`aspire --version` 硬校验、下载地址未配置快速失败。
+- [ ] `ASPIRE_NIXOS_SCRIPT` 前置校验 .NET 与 Docker 就绪（中文错误 + 非零退出）、幂等分支仅在 `$HOME/.local/bin/aspire` 可执行时补建 `/usr/local/bin/aspire` 软链并补写 `/etc/profile.d/aspire.sh`（单引号延时展开 `$HOME`）、安装后创建软链与 profile、`aspire --version` 硬校验、下载地址未配置快速失败。
 - [ ] 新增迁移（暂定 `030-nixos-preset-fixes`）未修改 028；按 `presetKey` 刷新未定制脚本与缺失参数、管理员定制跳过告警、已删除不重建、无关工作负载不变、重复执行幂等；新部署与存量升级最终一致；与 #971 的迁移编号与 `playwright-nixos` 最终脚本按 §6.2 协调无冲突。
 - [ ] 迁移使用结构化 logger、无 `console.*`；不输出脚本全文/凭据；PR 描述列出受影响领域模型文档。
 
@@ -473,6 +475,7 @@ sequenceDiagram
   - [[../../knowledges/domain/40-云资源与Harness/00-上下文概览.md]]
   - [[../../knowledges/domain/40-云资源与Harness/01-聚合与实体.md]]
   - [[../../knowledges/domain/A0-GitHub集成/00-上下文概览.md]]
+  - [[../../knowledges/domain/A0-GitHub集成/01-聚合与实体.md]]
 - 既有方案参考：
   - [[20261230-feat-worker-image-selection.md]]（容器基础镜像工作负载与 NixOS 预制项播种）
   - [[20261118-feat-github-project-token.md]]（项目级 GitHub token 与 gh wrapper）
