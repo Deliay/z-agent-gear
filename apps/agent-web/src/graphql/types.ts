@@ -122,6 +122,8 @@ export interface CloudHostHarnessOptionData {
   displayName: string
   source: HarnessConfigSource
   available: boolean
+  /** 派生：绑定容器基础镜像 slug；null/缺省表示不限镜像的通用 Harness */
+  containerKey?: string | null
 }
 
 /** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness */

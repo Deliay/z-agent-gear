@@ -4,6 +4,7 @@ import NewCloudHostDialog from '../NewCloudHostDialog';
 import {
   CLOUD_HOST_SPECS,
   CLOUD_HOST_SPEC_BILLING_QUOTE,
+  CLOUD_HOST_WORKLOAD_CATALOG,
   CLOUD_STORAGE_BILLING_QUOTE,
   CLOUD_STORAGE_CAPABILITIES,
   CLOUD_STORAGES,
@@ -246,6 +247,8 @@ interface QueryOverrides {
   availableBalance?: number | null;
   /** 一次性创建费报价查询失败 */
   hostQuoteError?: boolean;
+  /** 观察工作负载目录查询变量 */
+  onCatalogQuery?: (variables?: Record<string, unknown>) => void;
 }
 
 /** 按查询文档分派 Apollo mock，覆盖对话框全部 useQuery */
@@ -312,6 +315,15 @@ function installQueryMocks(overrides: QueryOverrides = {}) {
           return { data: { githubAccounts: [] }, loading: false, error: null };
         }
         return { data: { githubAccounts: accounts }, loading: false, error: null };
+      }
+      if (query === CLOUD_HOST_WORKLOAD_CATALOG) {
+        overrides.onCatalogQuery?.(options?.variables);
+        return {
+          data: { cloudHostWorkloadCatalog: catalog },
+          loading: false,
+          error: null,
+          refetch: mockRefetchQuote,
+        };
       }
       if (overrides.hostQuoteError) {
         return {
@@ -1007,6 +1019,311 @@ describe('NewCloudHostDialog Github 项目编排', () => {
 
     expect(screen.getByLabelText('DeepSeek Harness')).toBeChecked();
     expect(screen.getByLabelText('OpenCode')).toBeChecked();
+  });
+});
+
+describe('NewCloudHostDialog 基础镜像选择与 Harness 联动（T-WEB-CS）', () => {
+  const containerCapabilities: CloudHostCapabilitiesData = {
+    enabled: true,
+    supportedHarnesses: ['opencode', 'ubuntu_agent', 'nixos_agent'],
+    harnessOptions: [
+      {
+        harnessKey: 'opencode',
+        displayName: 'OpenCode',
+        source: 'BUILTIN',
+        available: true,
+        containerKey: null,
+      },
+      {
+        harnessKey: 'ubuntu_agent',
+        displayName: 'Ubuntu Agent',
+        source: 'CUSTOM',
+        available: true,
+        containerKey: 'ubuntu-container',
+      },
+      {
+        harnessKey: 'nixos_agent',
+        displayName: 'NixOS Agent',
+        source: 'CUSTOM',
+        available: true,
+        containerKey: 'nixos-container',
+      },
+    ],
+    containerOptions: [
+      {
+        workloadId: 'wl-ubuntu',
+        containerKey: 'ubuntu-container',
+        displayName: 'Ubuntu',
+        isPreset: true,
+        isDefault: true,
+      },
+      {
+        workloadId: 'wl-nixos',
+        containerKey: 'nixos-container',
+        displayName: 'NixOS',
+        isPreset: true,
+        isDefault: false,
+      },
+    ],
+  };
+
+  const containerCatalog = [
+    {
+      workloadId: 'wl-ubuntu-tools',
+      name: 'Ubuntu Tools',
+      workloadKind: 'STANDARD',
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+      isPreset: false,
+      installed: false,
+      containerKey: 'ubuntu-container',
+    },
+    {
+      workloadId: 'wl-nixos-tools',
+      name: 'NixOS Tools',
+      workloadKind: 'STANDARD',
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+      isPreset: false,
+      installed: false,
+      containerKey: 'nixos-container',
+    },
+    {
+      workloadId: 'wl-common-tools',
+      name: 'Common Tools',
+      workloadKind: 'STANDARD',
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+      isPreset: false,
+      installed: false,
+      containerKey: null,
+    },
+  ];
+
+  const nixosOnlyCapabilities: CloudHostCapabilitiesData = {
+    enabled: true,
+    supportedHarnesses: ['opencode', 'nixos_agent'],
+    harnessOptions: containerCapabilities.harnessOptions?.filter(
+      (harness) => harness.harnessKey !== 'ubuntu_agent',
+    ),
+    containerOptions: [
+      {
+        workloadId: 'wl-nixos',
+        containerKey: 'nixos-container',
+        displayName: 'NixOS',
+        isPreset: true,
+        isDefault: false,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCreatedHost();
+  });
+
+  it('T-WEB-CS1: Harness 与工作负载按所选基础镜像过滤，通用项恒展示', () => {
+    const catalogVariables: Array<Record<string, unknown> | undefined> = [];
+    installQueryMocks({
+      workloadCatalog: containerCatalog,
+      onCatalogQuery: (variables) => catalogVariables.push(variables),
+    });
+    render(<NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />);
+
+    expect(screen.getByLabelText('Ubuntu')).toBeChecked();
+    expect(screen.getByLabelText('OpenCode')).toBeInTheDocument();
+    expect(screen.getByLabelText('Ubuntu Agent')).toBeInTheDocument();
+    expect(screen.queryByLabelText('NixOS Agent')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Ubuntu Tools')).toBeInTheDocument();
+    expect(screen.getByLabelText('Common Tools')).toBeInTheDocument();
+    expect(screen.queryByLabelText('NixOS Tools')).not.toBeInTheDocument();
+    expect(catalogVariables.at(-1)).toMatchObject({ containerKey: 'ubuntu-container' });
+
+    fireEvent.click(screen.getByLabelText('NixOS'));
+
+    expect(screen.getByLabelText('NixOS')).toBeChecked();
+    expect(screen.getByLabelText('OpenCode')).toBeInTheDocument();
+    expect(screen.getByLabelText('NixOS Agent')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Ubuntu Agent')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('NixOS Tools')).toBeInTheDocument();
+    expect(screen.getByLabelText('Common Tools')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Ubuntu Tools')).not.toBeInTheDocument();
+    expect(catalogVariables.at(-1)).toMatchObject({ containerKey: 'nixos-container' });
+  });
+
+  it('T-WEB-CS2: 切换基础镜像自动清理不兼容 Harness/工作负载、展示提示并保留其他表单输入', async () => {
+    installQueryMocks({
+      workloadCatalog: containerCatalog,
+      storageEnabled: true,
+      storages: [makeStorage()],
+    });
+    render(<NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />);
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '保留输入' } });
+    fireEvent.click(screen.getByLabelText('2C 4G 10G'));
+    fireEvent.click(screen.getByLabelText('Ubuntu Agent'));
+    fireEvent.click(screen.getByLabelText('Ubuntu Tools'));
+    fireEvent.click(screen.getByLabelText('挂载云存储'));
+    fireEvent.change(screen.getByLabelText('云存储'), { target: { value: 'st-idle' } });
+
+    fireEvent.click(screen.getByLabelText('NixOS'));
+
+    await waitFor(() => {
+      expect(screen.getByText('已移除与当前基础镜像不兼容的 Harness 工具')).toBeInTheDocument();
+      expect(screen.getByText('已移除与当前基础镜像不兼容的预装工作负载')).toBeInTheDocument();
+    });
+    expect(screen.getByText('已移除与当前基础镜像不兼容的 Harness 工具')).toHaveAttribute(
+      'role',
+      'status',
+    );
+    expect(screen.getByText('已移除与当前基础镜像不兼容的预装工作负载')).toHaveAttribute(
+      'role',
+      'status',
+    );
+    expect(screen.getByLabelText('名称')).toHaveValue('保留输入');
+    expect(screen.getByLabelText('2C 4G 10G')).toBeChecked();
+    expect(screen.getByLabelText('挂载云存储')).toBeChecked();
+    expect(screen.getByLabelText('云存储')).toHaveValue('st-idle');
+
+    fireEvent.click(screen.getByLabelText('Ubuntu'));
+    expect(screen.getByLabelText('Ubuntu Agent')).not.toBeChecked();
+    expect(screen.getByLabelText('Ubuntu Tools')).not.toBeChecked();
+
+    fireEvent.click(screen.getByLabelText('NixOS'));
+    fireEvent.click(submitButton());
+
+    await waitFor(() => {
+      expect(mockCreateCloudHost).toHaveBeenCalledWith({
+        variables: {
+          input: {
+            name: '保留输入',
+            harnessKeys: [],
+            specId: 'spec-2c',
+            containerKey: 'nixos-container',
+            storageId: 'st-idle',
+          },
+        },
+      });
+    });
+    const input = mockCreateCloudHost.mock.calls[0][0].variables.input;
+    expect(input).not.toHaveProperty('workloadIds');
+    expect(input.harnessKeys).not.toContain('ubuntu_agent');
+    expect(input.harnessKeys).not.toContain('nixos_agent');
+  });
+
+  it('T-WEB-CS3: 能力异步到达且仅剩 NixOS 可见时默认选中自动回落并提交 NixOS', async () => {
+    const catalogVariables: Array<Record<string, unknown> | undefined> = [];
+    installQueryMocks({
+      workloadCatalog: containerCatalog,
+      onCatalogQuery: (variables) => catalogVariables.push(variables),
+    });
+    const { rerender } = render(
+      <NewCloudHostDialog
+        {...defaultProps}
+        capabilities={{ enabled: true, supportedHarnesses: [], harnessOptions: [] }}
+      />,
+    );
+
+    expect(screen.queryByLabelText('NixOS')).not.toBeInTheDocument();
+    rerender(<NewCloudHostDialog {...defaultProps} capabilities={nixosOnlyCapabilities} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('NixOS')).toBeChecked();
+      expect(catalogVariables.at(-1)).toMatchObject({ containerKey: 'nixos-container' });
+    });
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '异步能力容器' } });
+    fireEvent.click(submitButton());
+
+    await waitFor(() => {
+      expect(mockCreateCloudHost).toHaveBeenCalledWith({
+        variables: {
+          input: {
+            name: '异步能力容器',
+            harnessKeys: [],
+            specId: 'spec-8c',
+            containerKey: 'nixos-container',
+          },
+        },
+      });
+    });
+  });
+
+  it('T-WEB-CS3: 已选 Ubuntu 被隐藏后自动回落到可见 NixOS', async () => {
+    const catalogVariables: Array<Record<string, unknown> | undefined> = [];
+    installQueryMocks({
+      workloadCatalog: containerCatalog,
+      onCatalogQuery: (variables) => catalogVariables.push(variables),
+    });
+    const { rerender } = render(
+      <NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />,
+    );
+    expect(screen.getByLabelText('Ubuntu')).toBeChecked();
+
+    rerender(<NewCloudHostDialog {...defaultProps} capabilities={nixosOnlyCapabilities} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('NixOS')).toBeChecked();
+      expect(catalogVariables.at(-1)).toMatchObject({ containerKey: 'nixos-container' });
+    });
+    expect(screen.queryByLabelText('Ubuntu')).not.toBeInTheDocument();
+  });
+
+  it('T-WEB-CS4: containerOptions 为空时 Harness/工作负载短路展示且提交不携带 containerKey', async () => {
+    installQueryMocks({ workloadCatalog: containerCatalog });
+    render(
+      <NewCloudHostDialog
+        {...defaultProps}
+        capabilities={{
+          enabled: true,
+          supportedHarnesses: ['opencode', 'ubuntu_agent', 'nixos_agent'],
+          harnessOptions: containerCapabilities.harnessOptions,
+          containerOptions: [],
+        }}
+      />,
+    );
+
+    expect(screen.getByLabelText('OpenCode')).toBeInTheDocument();
+    expect(screen.getByLabelText('Ubuntu Agent')).toBeInTheDocument();
+    expect(screen.getByLabelText('NixOS Agent')).toBeInTheDocument();
+    expect(screen.getByLabelText('Ubuntu Tools')).toBeInTheDocument();
+    expect(screen.getByLabelText('NixOS Tools')).toBeInTheDocument();
+    expect(screen.getByLabelText('Common Tools')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '空目录兼容' } });
+    fireEvent.click(screen.getByLabelText('NixOS Agent'));
+    fireEvent.click(submitButton());
+
+    await waitFor(() => {
+      expect(mockCreateCloudHost).toHaveBeenCalledWith({
+        variables: {
+          input: {
+            name: '空目录兼容',
+            harnessKeys: ['nixos_agent'],
+            specId: 'spec-8c',
+          },
+        },
+      });
+    });
+    expect(mockCreateCloudHost.mock.calls[0][0].variables.input).not.toHaveProperty('containerKey');
+  });
+
+  it.each([
+    [
+      'container image is not available: ubuntu-container',
+      '所选基础镜像不可用（可能未对当前租户开放），请刷新后重试',
+    ],
+    [
+      'workload is incompatible with selected container: Ubuntu Agent',
+      '所选工作负载或 Harness 与当前基础镜像不兼容，请重新选择',
+    ],
+  ])('T-WEB-CS5: 服务端错误「%s」映射为可理解中文文案', async (message, expected) => {
+    mockCreateCloudHost.mockRejectedValueOnce(new Error(message));
+    render(<NewCloudHostDialog {...defaultProps} />);
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '错误文案容器' } });
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected);
   });
 });
 
