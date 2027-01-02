@@ -132,9 +132,15 @@ export default function NewCloudHostDialog({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [setupError, setSetupError] = useState<string | null>(null)
-  const [harnessCleanupNotice, setHarnessCleanupNotice] = useState(false)
-  const [workloadCleanupNotice, setWorkloadCleanupNotice] = useState(false)
-  const previousContainerKeyRef = useRef<string | null>(null)
+  const [removedHarnessNames, setRemovedHarnessNames] = useState<string[]>([])
+  const [removedWorkloadNames, setRemovedWorkloadNames] = useState<string[]>([])
+  const [removedNoticeContainerName, setRemovedNoticeContainerName] = useState('')
+  const workloadMetaRef = useRef<
+    Map<string, { name: string; displayName?: string; containerKey?: string | null }>
+  >(new Map())
+  const harnessMetaRef = useRef<Map<string, { displayName: string; containerKey?: string | null }>>(
+    new Map(),
+  )
   const [createCloudHost] = useMutation<CreateCloudHostMutation>(CREATE_CLOUD_HOST)
 
   const provisioning = useCloudHostProvisioning()
@@ -276,9 +282,11 @@ export default function NewCloudHostDialog({
       setSubmitting(false)
       setError(null)
       setSetupError(null)
-      setHarnessCleanupNotice(false)
-      setWorkloadCleanupNotice(false)
-      previousContainerKeyRef.current = effectiveContainerKey
+      setRemovedHarnessNames([])
+      setRemovedWorkloadNames([])
+      setRemovedNoticeContainerName('')
+      workloadMetaRef.current = new Map()
+      harnessMetaRef.current = new Map()
       setupStartedRef.current = false
       runningHostRef.current = null
       provisioning.reset()
@@ -329,44 +337,97 @@ export default function NewCloudHostDialog({
     })
   }, [harnessOptions, containerOptions.length, effectiveContainerKey])
 
-  // 切换基础镜像时自动清理与新镜像不兼容的已选 Harness 并提示
+  // 累积已见目录元数据，保证快速切换/目录刷新窗口仍能识别通用项并输出完整展示名
   useEffect(() => {
-    if (!open || containerOptions.length === 0) return
-    const validKeys = new Set(supportedHarnesses.map((harness) => harness.harnessKey))
-    const removed = selectedHarnesses.some((key) => !validKeys.has(key))
-    setSelectedHarnesses((prev) => {
-      const next = prev.filter((key) => validKeys.has(key))
-      return next.length === prev.length ? prev : next
-    })
-    if (removed && previousContainerKeyRef.current !== null) {
-      setHarnessCleanupNotice(true)
+    if (!open) return
+    const catalog = catalogData?.cloudHostWorkloadCatalog ?? []
+    for (const item of catalog) {
+      workloadMetaRef.current.set(item.workloadId, {
+        name: item.name,
+        displayName: item.displayName,
+        containerKey: item.containerKey ?? null,
+      })
     }
-  }, [open, containerOptions.length, effectiveContainerKey, supportedHarnesses, selectedHarnesses])
+  }, [open, catalogData])
 
-  // 切换基础镜像时自动清理与新镜像不兼容的已选工作负载并提示
-  // 目录数据未就绪（加载中/失败且无数据）时不可按空列表清理，避免误清通用兼容项
   useEffect(() => {
-    if (!open || containerOptions.length === 0 || !catalogData) return
-    const validIds = new Set(workloads.map((w) => w.workloadId))
-    const removed = selectedWorkloadIds.some((id) => !validIds.has(id))
-    setSelectedWorkloadIds((prev) => {
-      const next = prev.filter((id) => validIds.has(id))
-      return next.length === prev.length ? prev : next
-    })
-    if (removed && previousContainerKeyRef.current !== null) {
-      setWorkloadCleanupNotice(true)
+    if (!open) return
+    for (const harness of harnessOptions) {
+      harnessMetaRef.current.set(harness.harnessKey, {
+        displayName: harness.displayName || harness.harnessKey,
+        containerKey: harness.containerKey ?? null,
+      })
     }
-  }, [open, containerOptions.length, effectiveContainerKey, workloads, selectedWorkloadIds, catalogData])
+  }, [open, harnessOptions])
 
-  useEffect(() => {
-    if (!open || containerOptions.length === 0) return
-    previousContainerKeyRef.current = effectiveContainerKey
-  }, [open, containerOptions.length, effectiveContainerKey])
+  // 用户在弹窗内显式切换基础镜像：一次性清理不兼容已选 Harness / 工作负载并展示被移除项名称
+  const handleContainerSelect = (nextKey: string) => {
+    if (containerOptions.length === 0 || nextKey === effectiveContainerKey) return
+    const nextOption = containerOptions.find((option) => option.containerKey === nextKey)
+    const nextDisplayName = nextOption?.displayName?.trim() || nextKey
+    const currentCatalog = catalogData?.cloudHostWorkloadCatalog ?? []
 
-  const workloadNames = useMemo(
-    () => new Map(workloads.map((workload) => [workload.workloadId, workload.name])),
-    [workloads],
-  )
+    const removedHarnesses: string[] = []
+    const nextHarnesses = selectedHarnesses.filter((key) => {
+      const current = harnessOptions.find((option) => option.harnessKey === key)
+      const meta = current
+        ? {
+            displayName: current.displayName || key,
+            containerKey: current.containerKey ?? null,
+          }
+        : harnessMetaRef.current.get(key)
+      // 元数据缺失的已选项不误删，保留至目录到达
+      if (!meta) return true
+      const boundContainerKey = meta.containerKey
+      const compatible =
+        boundContainerKey == null ||
+        boundContainerKey === '' ||
+        boundContainerKey === nextKey
+      if (compatible) return true
+      removedHarnesses.push(meta.displayName || key)
+      return false
+    })
+
+    const removedWorkloads: string[] = []
+    const nextWorkloadIds = selectedWorkloadIds.filter((id) => {
+      const current = currentCatalog.find((item) => item.workloadId === id)
+      const meta = current
+        ? {
+            name: current.name,
+            displayName: current.displayName,
+            containerKey: current.containerKey ?? null,
+          }
+        : workloadMetaRef.current.get(id)
+      if (!meta) return true
+      const boundContainerKey = meta.containerKey
+      const compatible =
+        boundContainerKey == null ||
+        boundContainerKey === '' ||
+        boundContainerKey === nextKey
+      if (compatible) return true
+      removedWorkloads.push(meta.displayName || meta.name || id)
+      return false
+    })
+
+    setSelectedContainerKey(nextKey)
+    if (removedHarnesses.length > 0) {
+      setSelectedHarnesses(nextHarnesses)
+      setRemovedHarnessNames(removedHarnesses)
+    } else {
+      setRemovedHarnessNames([])
+    }
+    if (removedWorkloads.length > 0) {
+      setSelectedWorkloadIds(nextWorkloadIds)
+      setRemovedWorkloadNames(removedWorkloads)
+    } else {
+      setRemovedWorkloadNames([])
+    }
+    if (removedHarnesses.length > 0 || removedWorkloads.length > 0) {
+      setRemovedNoticeContainerName(nextDisplayName)
+    } else {
+      setRemovedNoticeContainerName('')
+    }
+  }
 
   const trimmedName = name.trim()
   const nameError = trimmedName.length === 0
@@ -417,8 +478,9 @@ export default function NewCloudHostDialog({
     })
   }
 
+  // 展示严格消费服务端派生的可读依赖，禁止回退 dependsOnWorkloadIds 原始 ID
   const dependencyNames = (workload: CloudHostWorkloadItemData): string[] =>
-    (workload.dependsOnWorkloadIds ?? []).map((id) => workloadNames.get(id) ?? id)
+    (workload.dependsOnWorkloads ?? []).map((dependency) => dependency.displayName || dependency.name)
 
   const handleStorageCreated = async (storage: CloudStorageData) => {
     setCreatedStorage(storage)
@@ -599,7 +661,7 @@ export default function NewCloudHostDialog({
                         name="cloud-host-container"
                         aria-label={option.displayName}
                         checked={checked}
-                        onChange={() => setSelectedContainerKey(option.containerKey)}
+                        onChange={() => handleContainerSelect(option.containerKey)}
                         className="h-4 w-4 shrink-0"
                       />
                       <span className="truncate text-foreground">{option.displayName}</span>
@@ -725,9 +787,12 @@ export default function NewCloudHostDialog({
                 可不选，之后在设置-工作负载中补装
               </p>
             )}
-            {harnessCleanupNotice && (
-              <p role="status" className="mt-1 break-words text-xs text-muted-foreground">
-                已移除与当前基础镜像不兼容的 Harness 工具
+            {removedHarnessNames.length > 0 && (
+              <p
+                role="status"
+                className="mt-1 min-w-0 break-words rounded-md border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning-text"
+              >
+                {`已自动移除与 ${removedNoticeContainerName} 不兼容的 Harness 工具：${removedHarnessNames.join('、')}`}
               </p>
             )}
             {/* 默认工作目录只在「Git 项目设置」初始化时创建：普通创建就绪后不会自动进会话 */}
@@ -782,9 +847,12 @@ export default function NewCloudHostDialog({
                 })}
               </div>
             )}
-            {workloadCleanupNotice && (
-              <p role="status" className="mt-1 break-words text-xs text-muted-foreground">
-                已移除与当前基础镜像不兼容的预装工作负载
+            {removedWorkloadNames.length > 0 && (
+              <p
+                role="status"
+                className="mt-1 min-w-0 break-words rounded-md border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning-text"
+              >
+                {`已自动移除与 ${removedNoticeContainerName} 不兼容的预装工作负载：${removedWorkloadNames.join('、')}`}
               </p>
             )}
             {selectedWorkloadIds.length > 0 && (

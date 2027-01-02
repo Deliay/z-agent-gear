@@ -3,7 +3,10 @@ import { print } from 'graphql';
 import { HOME_OVERVIEW } from '../home';
 import {
   CLOUD_HOST_CAPABILITIES,
+  CLOUD_HOST_FIELDS,
   CLOUD_HOST_STOP_IMPACT,
+  CLOUD_HOST_WORKLOAD_CATALOG,
+  CLOUD_HOST_WORKLOADS,
   GET_CONTROLLERS,
   MY_CLOUD_HOSTS,
 } from '../queries';
@@ -81,6 +84,22 @@ describe('云容器 GraphQL 文档（T-AW15）', () => {
       'stopCloudHost(id: $id, force: $force, archiveStorage: $archiveStorage)',
     );
     expect(print(DELETE_CLOUD_HOST)).toContain('deleteCloudHost(id: $id)');
+  });
+
+  it('T-WEB-DEP2 工作负载查询选择可读依赖且创建变更返回基础镜像字段', () => {
+    for (const document of [CLOUD_HOST_WORKLOADS, CLOUD_HOST_WORKLOAD_CATALOG]) {
+      const printed = print(document);
+      expect(printed).toMatch(
+        /dependsOnWorkloads\s*\{\s*workloadId\s+name\s+displayName\s+workloadKind\s*\}/,
+      );
+      expect(printed).toContain('dependsOnWorkloadIds');
+    }
+    const createDocument = print(CREATE_CLOUD_HOST);
+    expect(createDocument).toContain('containerKey');
+    expect(createDocument).toContain('containerDisplayName');
+    const fieldsDocument = print(CLOUD_HOST_FIELDS);
+    expect(fieldsDocument).toContain('containerKey');
+    expect(fieldsDocument).toContain('containerDisplayName');
   });
 
   it('HOME_OVERVIEW.configuredWorkflows 包含 preferredIsolationMode', () => {

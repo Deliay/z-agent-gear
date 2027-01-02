@@ -699,6 +699,12 @@ export const CLOUD_HOST_WORKLOADS = gql`
       containerKey
       paramSchema
       dependsOnWorkloadIds
+      dependsOnWorkloads {
+        workloadId
+        name
+        displayName
+        workloadKind
+      }
       isPreset
       installed
       installedAt
@@ -720,6 +726,12 @@ export const CLOUD_HOST_WORKLOAD_CATALOG = gql`
       containerKey
       paramSchema
       dependsOnWorkloadIds
+      dependsOnWorkloads {
+        workloadId
+        name
+        displayName
+        workloadKind
+      }
       isPreset
       installed
       installedAt
