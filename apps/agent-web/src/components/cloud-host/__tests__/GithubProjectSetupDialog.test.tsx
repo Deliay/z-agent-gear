@@ -101,6 +101,8 @@ const workloads: CloudHostWorkloadItemData[] = [
   {
     workloadId: 'wl-github',
     name: 'Github',
+    workloadKind: 'STANDARD',
+    presetKey: 'github',
     paramSchema: [],
     dependsOnWorkloadIds: [],
     isPreset: true,
@@ -109,6 +111,8 @@ const workloads: CloudHostWorkloadItemData[] = [
   {
     workloadId: 'wl-node',
     name: 'Node.js',
+    workloadKind: 'STANDARD',
+    presetKey: null,
     paramSchema: [],
     dependsOnWorkloadIds: [],
     isPreset: false,
@@ -341,5 +345,154 @@ describe('GithubProjectSetupDialog', () => {
     const dialog = screen.getByRole('dialog')
     expect(Math.max(0, dialog.scrollWidth - dialog.clientWidth)).toBeLessThanOrEqual(1)
     expect(dialog.querySelector('.min-w-0')).not.toBeNull()
+  })
+
+  it('T-WEB-NPF-D1: NixOS 场景锁定 Github (NixOS) 预制项并首位提交', async () => {
+    mockQueries({
+      workloads: [
+        {
+          workloadId: 'wl-github-nixos',
+          name: 'Github (NixOS)',
+          workloadKind: 'STANDARD',
+          presetKey: 'github-nixos',
+          paramSchema: [],
+          dependsOnWorkloadIds: [],
+          isPreset: true,
+          installed: false,
+        },
+        {
+          workloadId: 'wl-node-nixos',
+          name: 'Node.js (NixOS)',
+          workloadKind: 'STANDARD',
+          presetKey: 'nodejs-nixos',
+          paramSchema: [],
+          dependsOnWorkloadIds: [],
+          isPreset: true,
+          installed: false,
+        },
+      ],
+    })
+    renderDialog()
+
+    const github = await screen.findByLabelText('Github (NixOS)')
+    expect(github).toBeChecked()
+    expect(github).toBeDisabled()
+    expect(github.closest('label')).toHaveTextContent('预制')
+    expect(screen.getByLabelText('Node.js (NixOS)')).not.toBeChecked()
+
+    await selectRepo()
+    fireEvent.click(submitButton())
+
+    await waitFor(() => {
+      expect(mockSetupGithubProject).toHaveBeenCalledWith({
+        variables: {
+          input: {
+            controllerId: 'ctrl-1',
+            accountId: 'acc-1',
+            repoFullName: 'alice/repo-a',
+            targetPath: '/home/worker/workspace',
+            workloadIds: ['wl-github-nixos'],
+          },
+        },
+      })
+    })
+  })
+
+  it('T-WEB-NPF-D1: Ubuntu 场景按 presetKey 锁定 Github 预制项', async () => {
+    mockQueries({
+      workloads: [
+        {
+          workloadId: 'wl-github',
+          name: 'Github',
+          workloadKind: 'STANDARD',
+          presetKey: 'github',
+          paramSchema: [],
+          dependsOnWorkloadIds: [],
+          isPreset: true,
+          installed: false,
+        },
+      ],
+    })
+    renderDialog()
+
+    const github = await screen.findByLabelText('Github')
+    expect(github).toBeChecked()
+    expect(github).toBeDisabled()
+    expect(github.closest('label')).toHaveTextContent('预制')
+  })
+
+  it('T-WEB-NPF-D2: HARNESS 工作负载不渲染也不参与提交', async () => {
+    mockQueries({
+      workloads: [
+        ...workloads,
+        {
+          workloadId: 'wl-harness',
+          name: 'DeepSeek Harness',
+          workloadKind: 'HARNESS',
+          harnessKey: 'deepseek',
+          paramSchema: [],
+          dependsOnWorkloadIds: [],
+          isPreset: false,
+          installed: false,
+        },
+      ],
+    })
+    renderDialog()
+
+    await screen.findByLabelText('Github')
+    expect(screen.queryByLabelText('DeepSeek Harness')).not.toBeInTheDocument()
+    expect(screen.queryByText('DeepSeek Harness')).not.toBeInTheDocument()
+
+    await selectRepo()
+    fireEvent.click(submitButton())
+
+    await waitFor(() => {
+      expect(mockSetupGithubProject).toHaveBeenCalledWith({
+        variables: expect.objectContaining({
+          input: expect.objectContaining({ workloadIds: ['wl-github'] }),
+        }),
+      })
+    })
+  })
+
+  it('T-WEB-NPF-D3: 旧服务端无 presetKey 时按名称锁定 Github (NixOS)', async () => {
+    mockQueries({
+      workloads: [
+        {
+          workloadId: 'wl-github-nixos',
+          name: 'Github (NixOS)',
+          workloadKind: 'STANDARD',
+          paramSchema: [],
+          dependsOnWorkloadIds: [],
+          isPreset: true,
+          installed: false,
+        },
+      ],
+    })
+    renderDialog()
+
+    const github = await screen.findByLabelText('Github (NixOS)')
+    expect(github).toBeChecked()
+    expect(github).toBeDisabled()
+    expect(github.closest('label')).toHaveTextContent('预制')
+  })
+
+  it('T-WEB-NPF-D4: 不兼容错误原样展示，弹窗不关闭且保留输入', async () => {
+    mockSetupGithubProject.mockRejectedValueOnce(
+      new Error('workload is incompatible with selected container: Github'),
+    )
+    renderDialog()
+    await selectRepo()
+    fireEvent.change(screen.getByLabelText('前缀地址'), {
+      target: { value: '/home/worker/custom-prefix' },
+    })
+    fireEvent.click(submitButton())
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('workload is incompatible with selected container: Github')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByLabelText('Github 账号')).toHaveValue('acc-1')
+    expect(screen.getByLabelText('仓库')).toHaveValue('alice/repo-a')
+    expect(screen.getByLabelText('前缀地址')).toHaveValue('/home/worker/custom-prefix')
   })
 })

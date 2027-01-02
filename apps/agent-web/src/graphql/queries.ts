@@ -703,6 +703,7 @@ export const CLOUD_HOST_WORKLOADS = gql`
       installed
       installedAt
       source
+      presetKey
     }
   }
 `
@@ -723,6 +724,7 @@ export const CLOUD_HOST_WORKLOAD_CATALOG = gql`
       installed
       installedAt
       source
+      presetKey
     }
   }
 `
