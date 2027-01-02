@@ -95,3 +95,70 @@ describe('HostsPanel Issues & PRs 全局入口', () => {
     expect(screen.getByTestId('hosts-open-github')).toBeInTheDocument()
   })
 })
+
+function makeCloudController(
+  cloudHostOverrides: Partial<NonNullable<HomeOverviewControllerData['cloudHost']>> = {},
+): HomeOverviewControllerData {
+  return makeController({
+    id: 'cloud-ctrl-1',
+    name: '云容器卡片',
+    type: 'cloud',
+    cloudHost: {
+      id: 'cloud-host-1',
+      name: '云容器卡片',
+      status: 'RUNNING',
+      harnessTypes: ['OPENCODE'],
+      defaultSessionId: null,
+      activeSessionCount: 0,
+      failureReason: null,
+      deletedAt: null,
+      containerKey: 'ubuntu-container',
+      containerDisplayName: 'Ubuntu',
+      ...cloudHostOverrides,
+    },
+  })
+}
+
+describe('HostsPanel 云容器基础镜像徽标（T-WEB-BADGE2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('云容器卡片展示 Ubuntu/NixOS 基础镜像徽标并带溢出防御类', () => {
+    const { unmount } = renderHosts([makeCloudController({ containerDisplayName: 'Ubuntu' })])
+    let badge = screen.getByTestId('cloud-host-container-badge')
+    expect(badge).toHaveTextContent('Ubuntu')
+    expect(badge.className).toContain('shrink-0')
+    expect(badge.className).toContain('max-w-28')
+    expect(badge.className).toContain('truncate')
+    expect(badge.className).toContain('text-xs')
+    expect(badge).toHaveAttribute('title', 'Ubuntu')
+    const row = badge.parentElement
+    expect(row?.className).toContain('min-w-0')
+    expect(row?.className).toContain('items-center')
+    const status = screen.getByTestId('cloud-host-status')
+    expect(status.className).toContain('min-w-0')
+    expect(status.className).toContain('truncate')
+    unmount()
+
+    renderHosts([
+      makeCloudController({
+        containerKey: 'nixos-container',
+        containerDisplayName: 'NixOS',
+      }),
+    ])
+    badge = screen.getByTestId('cloud-host-container-badge')
+    expect(badge).toHaveTextContent('NixOS')
+  })
+
+  it('缺失基础镜像展示名时回退 Ubuntu，本地控制器不展示徽标', () => {
+    const { unmount } = renderHosts([
+      makeCloudController({ containerKey: undefined, containerDisplayName: undefined }),
+    ])
+    expect(screen.getByTestId('cloud-host-container-badge')).toHaveTextContent('Ubuntu')
+    unmount()
+
+    renderHosts([makeController({ type: 'local' })])
+    expect(screen.queryByTestId('cloud-host-container-badge')).not.toBeInTheDocument()
+  })
+})

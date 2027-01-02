@@ -173,6 +173,10 @@ const defaultCatalog = [
     workloadKind: 'STANDARD',
     paramSchema: [],
     dependsOnWorkloadIds: ['wl-docker', 'wl-dotnet'],
+    dependsOnWorkloads: [
+      { workloadId: 'wl-docker', name: 'Docker', displayName: 'Docker', workloadKind: 'STANDARD' },
+      { workloadId: 'wl-dotnet', name: '.NET', displayName: '.NET', workloadKind: 'STANDARD' },
+    ],
     isPreset: false,
     installed: false,
   },
@@ -603,6 +607,42 @@ describe('NewCloudHostDialog', () => {
     expect(screen.getByLabelText('.NET')).toBeInTheDocument();
     expect(screen.getByLabelText('Aspire')).toBeInTheDocument();
     expect(screen.getByText('依赖：Docker、.NET')).toBeInTheDocument();
+  });
+
+  it('T-WEB-DEP1/T-WEB-DEP2: 依赖仅展示 dependsOnWorkloads 可读名称，不回退原始 ID', () => {
+    const rawId = '6954a8b1c2d3e4f5a6b7c8d9';
+    installQueryMocks({
+      workloadCatalog: [
+        {
+          workloadId: 'wl-id-only',
+          name: 'Id Only',
+          workloadKind: 'STANDARD',
+          paramSchema: [],
+          dependsOnWorkloadIds: [rawId, 'wl-container'],
+          isPreset: false,
+          installed: false,
+        },
+        {
+          workloadId: 'wl-aspire-dep',
+          name: 'Aspire Dep',
+          workloadKind: 'STANDARD',
+          paramSchema: [],
+          dependsOnWorkloadIds: ['wl-docker', 'wl-container'],
+          dependsOnWorkloads: [
+            { workloadId: 'wl-docker', name: 'Docker', displayName: 'Docker', workloadKind: 'STANDARD' },
+          ],
+          isPreset: false,
+          installed: false,
+        },
+      ],
+    });
+    render(<NewCloudHostDialog {...defaultProps} />);
+
+    expect(screen.getByText('依赖：Docker')).toBeInTheDocument();
+    expect(screen.getAllByText(/^依赖：/)).toHaveLength(1);
+    const text = document.body.textContent ?? '';
+    expect(text).not.toContain(rawId);
+    expect(text).not.toContain('wl-container');
   });
 
   it('T-WEB-N2: 勾选 Docker 后提交携带 workloadIds 并提示耗时', async () => {
@@ -1182,18 +1222,21 @@ describe('NewCloudHostDialog 基础镜像选择与 Harness 联动（T-WEB-CS）'
 
     fireEvent.click(screen.getByLabelText('NixOS'));
 
-    await waitFor(() => {
-      expect(screen.getByText('已移除与当前基础镜像不兼容的 Harness 工具')).toBeInTheDocument();
-      expect(screen.getByText('已移除与当前基础镜像不兼容的预装工作负载')).toBeInTheDocument();
-    });
-    expect(screen.getByText('已移除与当前基础镜像不兼容的 Harness 工具')).toHaveAttribute(
-      'role',
-      'status',
+    const harnessNotice = await screen.findByText(
+      /已自动移除与 NixOS 不兼容的 Harness 工具：Ubuntu Agent/,
     );
-    expect(screen.getByText('已移除与当前基础镜像不兼容的预装工作负载')).toHaveAttribute(
-      'role',
-      'status',
+    const workloadNotice = screen.getByText(
+      /已自动移除与 NixOS 不兼容的预装工作负载：Ubuntu Tools/,
     );
+    expect(harnessNotice).toHaveAttribute('role', 'status');
+    expect(workloadNotice).toHaveAttribute('role', 'status');
+    for (const notice of [harnessNotice, workloadNotice]) {
+      expect(notice.className).toContain('text-xs');
+      expect(notice.className).toContain('border-warning/30');
+      expect(notice.className).toContain('bg-warning/10');
+      expect(notice.className).toContain('text-warning-text');
+      expect(notice.className).toContain('break-words');
+    }
     expect(screen.getByLabelText('名称')).toHaveValue('保留输入');
     expect(screen.getByLabelText('2C 4G 10G')).toBeChecked();
     expect(screen.getByLabelText('挂载云存储')).toBeChecked();
@@ -1321,7 +1364,7 @@ describe('NewCloudHostDialog 基础镜像选择与 Harness 联动（T-WEB-CS）'
     expect(mockCreateCloudHost.mock.calls[0][0].variables.input).not.toHaveProperty('containerKey');
   });
 
-  it('T-WEB-CS7: 切换基础镜像时目录加载中不清空已选通用工作负载，目录返回后仅清理不兼容项', async () => {
+  it('T-WEB-CS7: 快速切换目录加载中使用已见元数据立即清理并提示完整名称，不误删通用项', async () => {
     const catalogVariables: Array<Record<string, unknown> | undefined> = [];
     let nixosCatalogLoading = true;
     installQueryMocks({
@@ -1345,19 +1388,116 @@ describe('NewCloudHostDialog 基础镜像选择与 Harness 联动（T-WEB-CS）'
       expect(catalogVariables.at(-1)).toMatchObject({ containerKey: 'nixos-container' });
     });
     expect(screen.getByText('正在加载工作负载...')).toBeInTheDocument();
-    expect(
-      screen.queryByText('已移除与当前基础镜像不兼容的预装工作负载'),
-    ).not.toBeInTheDocument();
+    const noticeWhileLoading = screen.getByText(
+      /已自动移除与 NixOS 不兼容的预装工作负载：Ubuntu Tools/,
+    );
+    expect(noticeWhileLoading).toHaveAttribute('role', 'status');
+    expect(noticeWhileLoading.className).toContain('text-warning-text');
 
     nixosCatalogLoading = false;
     rerender(<NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />);
 
     await waitFor(() => {
-      expect(screen.getByText('已移除与当前基础镜像不兼容的预装工作负载')).toBeInTheDocument();
+      expect(screen.getByLabelText('Common Tools')).toBeChecked();
+      expect(screen.getByLabelText('NixOS Tools')).not.toBeChecked();
     });
-    expect(screen.getByLabelText('Common Tools')).toBeChecked();
-    expect(screen.getByLabelText('NixOS Tools')).not.toBeChecked();
     expect(screen.queryByLabelText('Ubuntu Tools')).not.toBeInTheDocument();
+    expect(
+      screen.getAllByText(/已自动移除与 NixOS 不兼容的预装工作负载：Ubuntu Tools/),
+    ).toHaveLength(1);
+  });
+
+  it('T-WEB-CS8: 连续切换更新提示、无冲突切换清空、关闭重开清空，后台刷新不清理兼容项', async () => {
+    installQueryMocks({ workloadCatalog: containerCatalog });
+    const { rerender } = render(
+      <NewCloudHostDialog {...defaultProps} capabilities={containerCapabilities} />,
+    );
+
+    fireEvent.click(screen.getByLabelText('OpenCode'));
+    fireEvent.click(screen.getByLabelText('Ubuntu Agent'));
+    fireEvent.click(screen.getByLabelText('Ubuntu Tools'));
+
+    const refreshedCapabilities: CloudHostCapabilitiesData = {
+      ...containerCapabilities,
+      harnessOptions: containerCapabilities.harnessOptions?.map((harness) => ({ ...harness })),
+    };
+    rerender(<NewCloudHostDialog {...defaultProps} capabilities={refreshedCapabilities} />);
+    expect(screen.getByLabelText('OpenCode')).toBeChecked();
+    expect(screen.getByLabelText('Ubuntu Agent')).toBeChecked();
+    expect(screen.getByLabelText('Ubuntu Tools')).toBeChecked();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('NixOS'));
+    expect(
+      screen.getByText(/已自动移除与 NixOS 不兼容的 Harness 工具：Ubuntu Agent/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/已自动移除与 NixOS 不兼容的预装工作负载：Ubuntu Tools/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('OpenCode')).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText('NixOS Agent'));
+    fireEvent.click(screen.getByLabelText('NixOS Tools'));
+    fireEvent.click(screen.getByLabelText('Ubuntu'));
+    expect(
+      screen.getByText(/已自动移除与 Ubuntu 不兼容的 Harness 工具：NixOS Agent/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/已自动移除与 Ubuntu 不兼容的预装工作负载：NixOS Tools/),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('NixOS'));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('OpenCode')).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText('NixOS Agent'));
+    fireEvent.click(screen.getByLabelText('Ubuntu'));
+    expect(
+      screen.getByText(/已自动移除与 Ubuntu 不兼容的 Harness 工具：NixOS Agent/),
+    ).toBeInTheDocument();
+
+    rerender(<NewCloudHostDialog {...defaultProps} open={false} capabilities={containerCapabilities} />);
+    rerender(<NewCloudHostDialog {...defaultProps} open capabilities={containerCapabilities} />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('OpenCode')).not.toBeChecked();
+  });
+
+  it('T-WEB-CS9: 移除的长展示名在提示中完整出现且使用 warning 语义与可断行样式', () => {
+    const longHarnessName = `Ubuntu Agent ${'u'.repeat(96)}`;
+    const longWorkloadDisplayName = `Ubuntu Tools ${'w'.repeat(96)}`;
+    const longCapabilities: CloudHostCapabilitiesData = {
+      ...containerCapabilities,
+      harnessOptions: containerCapabilities.harnessOptions?.map((harness) =>
+        harness.harnessKey === 'ubuntu_agent'
+          ? { ...harness, displayName: longHarnessName }
+          : harness,
+      ),
+    };
+    installQueryMocks({
+      workloadCatalog: containerCatalog.map((workload) =>
+        workload.workloadId === 'wl-ubuntu-tools'
+          ? { ...workload, displayName: longWorkloadDisplayName }
+          : workload,
+      ),
+    });
+    render(<NewCloudHostDialog {...defaultProps} capabilities={longCapabilities} />);
+
+    fireEvent.click(screen.getByLabelText(longHarnessName));
+    fireEvent.click(screen.getByLabelText('Ubuntu Tools'));
+    fireEvent.click(screen.getByLabelText('NixOS'));
+
+    const notices = screen.getAllByRole('status');
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toHaveTextContent(longHarnessName);
+    expect(notices[1]).toHaveTextContent(longWorkloadDisplayName);
+    for (const notice of notices) {
+      expect(notice.className).toContain('text-xs');
+      expect(notice.className).toContain('border-warning/30');
+      expect(notice.className).toContain('bg-warning/10');
+      expect(notice.className).toContain('text-warning-text');
+      expect(notice.className).toContain('break-words');
+      expect(notice.className).toContain('min-w-0');
+    }
   });
 
   it.each([

@@ -28,6 +28,13 @@ import { logger as rootLogger, type ObservationLogger } from '../observability/l
 
 type Doc = Record<string, unknown>;
 
+export interface CloudHostWorkloadDependency {
+  workloadId: string;
+  name: string;
+  displayName: string;
+  workloadKind: string;
+}
+
 export interface CloudHostWorkloadItem {
   workloadId: string;
   name: string;
@@ -35,6 +42,7 @@ export interface CloudHostWorkloadItem {
   workloadKind: string;
   paramSchema: unknown[];
   dependsOnWorkloadIds: string[];
+  dependsOnWorkloads: CloudHostWorkloadDependency[];
   isPreset: boolean;
   installed: boolean;
   installedAt: string | null;
@@ -109,6 +117,40 @@ function toWorkloadKind(kind: unknown): 'STANDARD' | 'HARNESS' {
 
 /** 运行期可安装的负载类别：standard + harness（harness 可选、幂等、不提供卸载）。 */
 const INSTALLABLE_WORKLOAD_KINDS = new Set(['standard', 'harness']);
+
+/** 构建依赖名称映射：仅纳入可见目录请求结果，显式剔除容器基础镜像节点。 */
+function buildDependencyLookup(
+  items: readonly CloudWorkloadCatalogItem[],
+): Map<string, CloudWorkloadCatalogItem> {
+  const lookup = new Map<string, CloudWorkloadCatalogItem>();
+  for (const item of items) {
+    if (String(item.workloadKind ?? 'standard').toLowerCase() === 'container') continue;
+    lookup.set(item.id, item);
+  }
+  return lookup;
+}
+
+/** 按 dependsOnWorkloadIds 原顺序派生可读依赖；未命中（隐藏/已删除/缺失）与容器节点直接省略。 */
+function deriveDependencies(
+  dependsOnWorkloadIds: readonly string[] | undefined,
+  lookup: ReadonlyMap<string, CloudWorkloadCatalogItem>,
+): CloudHostWorkloadDependency[] {
+  const dependencies: CloudHostWorkloadDependency[] = [];
+  for (const depId of Array.isArray(dependsOnWorkloadIds) ? dependsOnWorkloadIds : []) {
+    const dep = lookup.get(String(depId));
+    if (!dep) continue;
+    if (String(dep.workloadKind ?? 'standard').toLowerCase() === 'container') continue;
+    const displayName =
+      typeof dep.displayName === 'string' && dep.displayName.trim() ? dep.displayName : dep.name;
+    dependencies.push({
+      workloadId: dep.id,
+      name: dep.name,
+      displayName,
+      workloadKind: toWorkloadKind(dep.workloadKind),
+    });
+  }
+  return dependencies;
+}
 
 /** 错误文案脱敏：过滤 token/Authorization/常见 token 前缀，截断 512。 */
 export function sanitizeOperationError(err: unknown): string {
@@ -199,16 +241,20 @@ export class CloudHostWorkloadService {
       const depContainer = containerKeyMap.get(item.id) ?? null;
       return depContainer === null || depContainer === hostContainerKey || installed.has(item.id);
     });
-    const items = compatibleVisible.map((item) =>
-      this.toItem(item, installed, containerKeyMap.get(item.id) ?? null),
-    );
     const visibleIds = new Set(compatibleVisible.map((item) => item.id));
     const missingInstalledIds = [...installed.keys()].filter((id) => !visibleIds.has(id));
     const installedOnly = missingInstalledIds.length > 0
       ? await this.catalog.findByIds(missingInstalledIds)
       : [];
+    // 依赖名称映射仅使用请求内已取结果（visible ∪ installedOnly），显式剔除 container，不新增查询。
+    const dependencyLookup = buildDependencyLookup([...visible, ...installedOnly]);
+    const items = compatibleVisible.map((item) =>
+      this.toItem(item, installed, containerKeyMap.get(item.id) ?? null, dependencyLookup),
+    );
     for (const item of installedOnly) {
-      items.push(this.toItem(item, installed, containerKeyMap.get(item.id) ?? null));
+      items.push(
+        this.toItem(item, installed, containerKeyMap.get(item.id) ?? null, dependencyLookup),
+      );
     }
 
     // 定义已被删除但 installedWorkloads 仍留有记录的项：合成最小展示项（installed=true）。
@@ -222,6 +268,7 @@ export class CloudHostWorkloadService {
         workloadKind: 'HARNESS',
         paramSchema: [],
         dependsOnWorkloadIds: [],
+        dependsOnWorkloads: [],
         isPreset: false,
         installed: true,
         installedAt: record.installedAt,
@@ -238,6 +285,7 @@ export class CloudHostWorkloadService {
     item: CloudWorkloadCatalogItem,
     installed: Map<string, { installedAt: string | null; source: string | null }>,
     containerKey: string | null,
+    dependencyLookup: ReadonlyMap<string, CloudWorkloadCatalogItem>,
   ): CloudHostWorkloadItem {
     const record = installed.get(item.id);
     return {
@@ -247,6 +295,7 @@ export class CloudHostWorkloadService {
       workloadKind: toWorkloadKind(item.workloadKind),
       paramSchema: item.paramSchema,
       dependsOnWorkloadIds: item.dependsOnWorkloadIds,
+      dependsOnWorkloads: deriveDependencies(item.dependsOnWorkloadIds, dependencyLookup),
       isPreset: item.isPreset,
       installed: record !== undefined,
       installedAt: record?.installedAt ?? null,
@@ -270,18 +319,24 @@ export class CloudHostWorkloadService {
       logVisibilityDenied('cloud_host_workload_catalog', tenantId, 'no_tenant');
       return [];
     }
-    const [items, allUnfiltered] = await Promise.all([
-      this.catalog.listStandard(tenantId),
+    // 一次性读取可见全集（standard + harness，均非 container），既供输出 standard 过滤，
+    // 也作为依赖名称映射来源（须先于 containerKey 过滤，确保跨镜像/通用项的可见依赖可解析）。
+    const [visibleItems, allUnfiltered] = await Promise.all([
+      this.catalog.listAll(tenantId),
       this.catalog.listAllUnfiltered(),
     ]);
     const containerKeyMap = resolveWorkloadContainerKeyMap(allUnfiltered);
+    const dependencyLookup = buildDependencyLookup(visibleItems);
+    const standardItems = visibleItems.filter(
+      (item) => String(item.workloadKind ?? 'standard').toLowerCase() === 'standard',
+    );
     const filterKey = containerKey && containerKey.trim() ? containerKey.trim() : null;
     const filtered = filterKey
-      ? items.filter((item) => {
+      ? standardItems.filter((item) => {
           const depContainer = containerKeyMap.get(item.id) ?? null;
           return depContainer === null || depContainer === filterKey;
         })
-      : items;
+      : standardItems;
     return filtered.map((item) => ({
       workloadId: item.id,
       name: item.name,
@@ -289,6 +344,7 @@ export class CloudHostWorkloadService {
       workloadKind: 'STANDARD',
       paramSchema: item.paramSchema,
       dependsOnWorkloadIds: item.dependsOnWorkloadIds,
+      dependsOnWorkloads: deriveDependencies(item.dependsOnWorkloadIds, dependencyLookup),
       isPreset: item.isPreset,
       installed: false,
       installedAt: null,

@@ -158,6 +158,13 @@ export const cloudHostTypeDefs = `#graphql
     SKIPPED
   }
 
+  type CloudHostWorkloadDependency {
+    workloadId: ID!
+    name: String!
+    displayName: String!
+    workloadKind: CloudWorkloadKind!
+  }
+
   type CloudHostWorkloadItem {
     workloadId: ID!
     name: String!
@@ -165,6 +172,7 @@ export const cloudHostTypeDefs = `#graphql
     workloadKind: CloudWorkloadKind!
     paramSchema: JSON!
     dependsOnWorkloadIds: [ID!]!
+    dependsOnWorkloads: [CloudHostWorkloadDependency!]!
     isPreset: Boolean!
     installed: Boolean!
     installedAt: String

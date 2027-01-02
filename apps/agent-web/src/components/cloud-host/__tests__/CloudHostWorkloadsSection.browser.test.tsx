@@ -27,12 +27,15 @@ const workloads: CloudHostWorkloadItemData[] = [
     displayName: LONG_NAME,
     workloadKind: 'HARNESS',
     harnessKey: LONG_KEY,
+    containerKey: null,
     paramSchema: [],
     dependsOnWorkloadIds: [],
+    dependsOnWorkloads: [],
     isPreset: false,
     installed: true,
     installedAt: '2026-12-01T00:00:00.000Z',
     source: 'runtime',
+    presetKey: null,
   },
 ]
 
@@ -59,6 +62,58 @@ describe('CloudHostWorkloadsSection（browser）', () => {
     await expect.element(page.getByText('已安装')).toBeVisible()
     const install = page.getByRole('button', { name: `安装 ${LONG_NAME}` }).element() as HTMLButtonElement
     expect(install.disabled).toBe(true)
+    expectNoHorizontalOverflow()
+  })
+
+  it('T-WEB-DEP3 可读依赖长名称在窄视口展示且无横向溢出', async () => {
+    const longDependency = `Long Dependency ${'d'.repeat(64)}`
+    await setViewport('MOBILE_NARROW')
+    await renderWithProviders(
+      <CloudHostWorkloadsSection controllerId="ctrl-1" cloudHost={cloudHost} />,
+      {
+        mocks: [
+          {
+            request: {
+              query: CLOUD_HOST_WORKLOADS,
+              variables: { controllerId: 'ctrl-1' },
+            },
+            result: {
+              data: {
+                cloudHostWorkloads: [
+                  {
+                    workloadId: 'wl-dep',
+                    name: 'Dep Host',
+                    displayName: 'Dep Host',
+                    workloadKind: 'STANDARD',
+                    harnessKey: null,
+                    containerKey: null,
+                    paramSchema: [],
+                    dependsOnWorkloadIds: ['wl-long'],
+                    dependsOnWorkloads: [
+                      {
+                        workloadId: 'wl-long',
+                        name: longDependency,
+                        displayName: longDependency,
+                        workloadKind: 'STANDARD',
+                      },
+                    ],
+                    isPreset: false,
+                    installed: false,
+                    installedAt: null,
+                    source: null,
+                    presetKey: null,
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    )
+
+    const dependency = page.getByText(`依赖：${longDependency}`)
+    await expect.element(dependency).toBeVisible()
+    expect(parseFloat(getComputedStyle(dependency.element()).fontSize)).toBeGreaterThanOrEqual(12)
     expectNoHorizontalOverflow()
   })
 })

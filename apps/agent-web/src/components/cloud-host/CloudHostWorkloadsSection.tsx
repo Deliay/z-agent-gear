@@ -198,10 +198,6 @@ export default function CloudHostWorkloadsSection({
   const hostRunning = cloudHost.status === 'RUNNING' && !cloudHost.deletedAt
   const installingName = cloudHost.workloadInstalling ?? null
 
-  const workloadNames = useMemo(
-    () => new Map(workloads.map((workload) => [workload.workloadId, workload.name])),
-    [workloads],
-  )
   // 按 workloadKind 分组：standard = 运行环境/工具，harness = 云容器（Harness，可选工作负载）
   const groups = useMemo(() => {
     const standard = workloads.filter((workload) => (workload.workloadKind ?? 'STANDARD') === 'STANDARD')
@@ -212,8 +208,9 @@ export default function CloudHostWorkloadsSection({
     ].filter((group) => group.items.length > 0)
   }, [workloads])
 
+  // 展示严格消费服务端派生的可读依赖，禁止回退 dependsOnWorkloadIds 原始 ID
   const dependencyNames = (workload: CloudHostWorkloadItemData): string[] =>
-    (workload.dependsOnWorkloadIds ?? []).map((id) => workloadNames.get(id) ?? id)
+    (workload.dependsOnWorkloads ?? []).map((dependency) => dependency.displayName || dependency.name)
 
   const targetSchema = useMemo(() => installTarget?.paramSchema ?? [], [installTarget])
 

@@ -19,6 +19,7 @@ const COMPARED_DEFINITIONS = [
   'CloudHost',
   'CloudHostCapabilities',
   'CloudHostHarnessOption',
+  'CloudHostWorkloadDependency',
   'CloudHostWorkloadItem',
   'HarnessConfigSource',
   'CreateCloudHostInput',
@@ -68,6 +69,32 @@ describe('CloudHostHarnessOption containerKey 双写守卫（T-AG-SC1）', () =>
     // CreateCloudHostInput.containerKey 既有可空定义保持不变
     expect(cloudHostTypeDefs).toMatch(/input CreateCloudHostInput \{[^}]*\bcontainerKey: String\b[^}]*\}/);
     expect(contract).toMatch(/input CreateCloudHostInput \{[^}]*\bcontainerKey: String\b[^}]*\}/);
+  });
+});
+
+describe('CloudHostWorkloadDependency 与 dependsOnWorkloads 双写守卫（T-AG-SC2）', () => {
+  it('契约与运行时 schema 均声明四字段非空依赖类型与 dependsOnWorkloads 非空列表，并保留 dependsOnWorkloadIds', () => {
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    for (const [label, source] of [
+      ['schema', cloudHostTypeDefs],
+      ['contract', contract],
+    ] as const) {
+      expect(source, label).toMatch(
+        /type CloudHostWorkloadDependency \{\s*workloadId: ID!\s*name: String!\s*displayName: String!\s*workloadKind: CloudWorkloadKind!\s*\}/,
+      );
+      const itemType = source.match(/type CloudHostWorkloadItem \{([^}]*)\}/)?.[1] ?? '';
+      expect(itemType, label).toMatch(/\bworkloadId: ID!/);
+      expect(itemType, label).toMatch(/\bname: String!/);
+      expect(itemType, label).toMatch(/\bdisplayName: String!/);
+      expect(itemType, label).toMatch(/\bworkloadKind: CloudWorkloadKind!/);
+      expect(itemType, label).toMatch(/\bparamSchema: JSON!/);
+      expect(itemType, label).toMatch(/\bdependsOnWorkloadIds: \[ID!\]!/);
+      expect(itemType, label).toMatch(/\bdependsOnWorkloads: \[CloudHostWorkloadDependency!\]!/);
+      expect(itemType, label).toContain('dependsOnWorkloadIds: [ID!]!');
+      expect(source, label).toMatch(
+        /type CloudHostWorkloadItem \{[^}]*\bdependsOnWorkloadIds: \[ID!\]![^}]*\}/,
+      );
+    }
   });
 });
 

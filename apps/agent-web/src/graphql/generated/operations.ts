@@ -2570,7 +2570,7 @@ export type CreateCloudHostMutationVariables = Exact<{
 }>;
 
 
-export type CreateCloudHostMutation = { createCloudHost: { id: string, name: string, controllerId: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null, hasDefaultWorkingDirectory: boolean } };
+export type CreateCloudHostMutation = { createCloudHost: { id: string, name: string, controllerId: string, status: CloudHostStatus, containerKey: string, containerDisplayName: string, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null, hasDefaultWorkingDirectory: boolean } };
 
 export type StopCloudHostMutationVariables = Exact<{
   id: string | number;
@@ -3246,14 +3246,14 @@ export type CloudHostWorkloadsQueryVariables = Exact<{
 }>;
 
 
-export type CloudHostWorkloadsQuery = { cloudHostWorkloads: Array<{ workloadId: string, name: string, displayName: string, workloadKind: CloudWorkloadKind, harnessKey: string | null, containerKey: string | null, paramSchema: unknown, dependsOnWorkloadIds: Array<string>, isPreset: boolean, installed: boolean, installedAt: string | null, source: string | null, presetKey: string | null }> };
+export type CloudHostWorkloadsQuery = { cloudHostWorkloads: Array<{ workloadId: string, name: string, displayName: string, workloadKind: CloudWorkloadKind, harnessKey: string | null, containerKey: string | null, paramSchema: unknown, dependsOnWorkloadIds: Array<string>, isPreset: boolean, installed: boolean, installedAt: string | null, source: string | null, presetKey: string | null, dependsOnWorkloads: Array<{ workloadId: string, name: string, displayName: string, workloadKind: CloudWorkloadKind }> }> };
 
 export type CloudHostWorkloadCatalogQueryVariables = Exact<{
   containerKey?: string | null | undefined;
 }>;
 
 
-export type CloudHostWorkloadCatalogQuery = { cloudHostWorkloadCatalog: Array<{ workloadId: string, name: string, displayName: string, workloadKind: CloudWorkloadKind, harnessKey: string | null, containerKey: string | null, paramSchema: unknown, dependsOnWorkloadIds: Array<string>, isPreset: boolean, installed: boolean, installedAt: string | null, source: string | null, presetKey: string | null }> };
+export type CloudHostWorkloadCatalogQuery = { cloudHostWorkloadCatalog: Array<{ workloadId: string, name: string, displayName: string, workloadKind: CloudWorkloadKind, harnessKey: string | null, containerKey: string | null, paramSchema: unknown, dependsOnWorkloadIds: Array<string>, isPreset: boolean, installed: boolean, installedAt: string | null, source: string | null, presetKey: string | null, dependsOnWorkloads: Array<{ workloadId: string, name: string, displayName: string, workloadKind: CloudWorkloadKind }> }> };
 
 export type CloudStorageFieldsFragment = { id: string, name: string, sizeGi: number, status: CloudStorageStatus, usageBytes: number | null, usageUpdatedAt: string | null, hourlyCredits: number, hourlyCreditsFull: number, hourlyCreditsArchived: number, createdAt: string, attachedCloudHostId: string | null, attachedCloudHostName: string | null, attachedAt: string | null, forkedFromStorageId: string | null, failureReason: string | null, destroyedAt: string | null, createdBy: { id: string, name: string }, currentArchive: { id: string, fileName: string, status: CloudStorageArchiveStatus, cloudHostId: string | null, cloudHostName: string | null, usageBytes: number | null, startedAt: string | null, finishedAt: string | null, failureReason: string | null, sourcePvcReleased: boolean | null } | null, currentRestore: { id: string, status: CloudStorageRestoreStatus, startedAt: string | null, finishedAt: string | null, failureReason: string | null } | null, archiveSpace: { capacityGi: number, usedGi: number | null } };
 
