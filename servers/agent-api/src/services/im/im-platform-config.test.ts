@@ -53,6 +53,11 @@ describe('im-platform-config', () => {
       appId: 'a',
       interactiveButtons: false,
     });
+    expect(validatePublicConfig('QQ', { appId: 'a', publicKey: 'x', interactiveButtons: false })).toEqual({
+      appId: 'a',
+      publicKey: 'x',
+      interactiveButtons: false,
+    });
   });
 
   it('OAuth 可用性按实际配置判定（Slack clientId+clientSecret / 飞书 appId+appSecret）', () => {
@@ -63,7 +68,42 @@ describe('im-platform-config', () => {
     expect(isOAuthConfigured('SLACK', { clientId: 'cid' }, { clientSecret: 'cs' })).toBe(true);
     expect(isOAuthConfigured('FEISHU', { appId: 'cli_1' }, ['verificationToken'])).toBe(false);
     expect(isOAuthConfigured('FEISHU', { appId: 'cli_1' }, ['appSecret'])).toBe(true);
+    expect(isOAuthConfigured('QQ', { appId: 'a' }, ['appSecret'])).toBe(false);
     expect(isOAuthConfigured('QQ', { appId: 'a' }, ['appSecret', 'botSecret'])).toBe(false);
+  });
+
+  it('QQ 凭据白名单与必填键收敛为仅 appSecret；两轮遍历先校验全部键再校验 secret 非空', () => {
+    expect(() => validateCredentialKeys('QQ', [{ key: 'appSecret', secret: 'x' }])).not.toThrow();
+    expect(() => validateCredentialKeys('QQ', [{ key: 'botSecret', secret: 'legacy' }])).toThrow(
+      'im credential key invalid',
+    );
+    expect(() =>
+      validateCredentialKeys('QQ', [
+        { key: 'appSecret', secret: 'A' },
+        { key: 'botSecret', secret: 'B' },
+      ]),
+    ).toThrow('im credential key invalid');
+    expect(() =>
+      validateCredentialKeys('QQ', [
+        { key: 'appSecret', secret: '   ' },
+        { key: 'botSecret', secret: 'B' },
+      ]),
+    ).toThrow('im credential key invalid');
+    expect(() => validateCredentialKeys('QQ', [{ key: 'appSecret', secret: '   ' }])).toThrow(
+      'im credentials required',
+    );
+    expect(() => validateCredentialKeys('QQ', [{ key: 'appSecret', secret: 'A' }, { key: 'appSecret', secret: 'B' }])).toThrow(
+      'im credential key invalid',
+    );
+    expect(() => assertRequiredCredentials('QQ', 'WEBHOOK', { appSecret: 'x' })).not.toThrow();
+    expect(() => assertRequiredCredentials('QQ', 'WEBSOCKET', { appSecret: 'x' })).not.toThrow();
+    expect(() => assertRequiredCredentials('QQ', 'WEBHOOK', {})).toThrow('im credentials required');
+    expect(() => assertRequiredCredentials('QQ', 'WEBHOOK', { appSecret: '  ' })).toThrow(
+      'im credentials required',
+    );
+    expect(() => assertRequiredCredentials('QQ', 'WEBHOOK', { botSecret: 'x' })).toThrow(
+      'im credentials required',
+    );
   });
 
   it('builds callback endpoints only for callback modes', () => {

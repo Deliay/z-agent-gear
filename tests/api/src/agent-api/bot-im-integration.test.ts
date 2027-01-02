@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AGENT_API_BASE,
@@ -8,6 +10,7 @@ import {
   IM_MOCK_URLS,
   IM_MUTATIONS,
   IM_QUERIES,
+  NEED_DB_CREDENTIAL_KEY,
   addTeamMember,
   assertImEnv,
   buildFeishuEncryptedBody,
@@ -24,6 +27,7 @@ import {
   createWorkspace,
   createTracker,
   createWechatConnection,
+  decryptImCredentialsForDb,
   deriveQqPublicKey,
   encryptWecomMessage,
   feishuCredentials,
@@ -39,13 +43,16 @@ import {
   postImCallback,
   qqCredentials,
   qqQuotaDateKey,
+  qqSeedFromSecret,
   registerFakeController,
   seedOutbox,
+  setLegacyQqConnectionCredentials,
   simpleWorkflowNodes,
   slackCredentials,
   signQqRequest,
   signSlackRequest,
   startImPlatformMockServer,
+  verifyQqResponseSignature,
   waitFor,
   waitForImBinding,
   waitForOutboxDelivery,
@@ -70,6 +77,22 @@ const T = 60_000;
 async function dbOrNull(collection: string, filter: Record<string, unknown>): Promise<Record<string, any> | null> {
   const db = await getDb();
   return (await db.collection(collection).findOne(filter)) as Record<string, any> | null;
+}
+
+const QQ_INBOUND_LIFECYCLE = ['PENDING', 'PROCESSING', 'DONE', 'FAILED', 'SKIPPED', 'DEAD_LETTER']; // 不断言瞬态 PENDING
+
+async function waitForImInboundEvent(
+  externalEventId: string,
+  timeoutMs = 15_000,
+): Promise<Record<string, any>> {
+  return waitFor(
+    async () => {
+      const db = await getDb();
+      return (await db.collection('iminboundevents').findOne({ externalEventId })) as Record<string, any> | null;
+    },
+    timeoutMs,
+    250,
+  );
 }
 
 let tracker: ImCleanupTracker = createTracker();
@@ -131,10 +154,10 @@ async function createSlackWithSecret(
 async function createQqWithSecret(
   token: string,
   headers?: Record<string, string>,
-): Promise<{ connection: any; botSecret: string; appId: string; publicKey: string }> {
-  const botSecret = crypto.randomBytes(32).toString('hex');
+): Promise<{ connection: any; appSecret: string; appId: string; publicKey: string }> {
+  const appSecret = crypto.randomBytes(32).toString('hex');
   const appId = `qq-app-${Date.now().toString(36)}`;
-  const publicKey = deriveQqPublicKey(botSecret);
+  const publicKey = deriveQqPublicKey(appSecret);
   const connection = await createImConnection(
     token,
     {
@@ -142,15 +165,98 @@ async function createQqWithSecret(
       name: `qq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       mode: 'WEBHOOK',
       publicConfig: { appId, publicKey, interactiveButtons: false },
-      credentials: [
-        { key: 'appSecret', secret: `qq-secret-${crypto.randomBytes(4).toString('hex')}` },
-        { key: 'botSecret', secret: botSecret },
-      ],
+      credentials: [{ key: 'appSecret', secret: appSecret }],
     },
     headers,
   );
   tracker.connectionIds.push(connection.id);
-  return { connection, botSecret, appId, publicKey };
+  return { connection, appSecret, appId, publicKey };
+}
+
+async function createQqAutoConnection(
+  token: string,
+  options: {
+    headers?: Record<string, string>;
+    mode?: 'WEBHOOK' | 'WEBSOCKET';
+    appSecret?: string;
+    appId?: string;
+    publicConfig?: Record<string, unknown>;
+    name?: string;
+  } = {},
+): Promise<{ connection: any; appSecret: string; appId: string }> {
+  const appSecret = options.appSecret ?? `qq-app-${crypto.randomBytes(12).toString('hex')}`;
+  const appId = options.appId ?? `qq-app-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const connection = await createImConnection(
+    token,
+    {
+      platform: 'QQ',
+      name: options.name ?? `qq-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      mode: options.mode ?? 'WEBHOOK',
+      publicConfig: { appId, ...(options.publicConfig ?? {}) },
+      credentials: [{ key: 'appSecret', secret: appSecret }],
+    },
+    options.headers,
+  );
+  tracker.connectionIds.push(connection.id);
+  return { connection, appSecret, appId };
+}
+
+function signQqRawBody(
+  secret: string,
+  rawBody: Buffer,
+  options: { timestamp?: string; badSignature?: boolean } = {},
+): { headers: Record<string, string> } {
+  const timestamp = options.timestamp ?? String(Math.floor(Date.now() / 1000));
+  const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const privateKey = crypto.createPrivateKey({
+    key: Buffer.concat([prefix, qqSeedFromSecret(secret)]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  const signature = options.badSignature
+    ? '0'.repeat(128)
+    : crypto
+        .sign(null, Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]), privateKey)
+        .toString('hex');
+  return {
+    headers: {
+      'content-type': 'application/json',
+      'x-signature-ed25519': signature,
+      'x-signature-timestamp': timestamp,
+    },
+  };
+}
+
+function legacyQqPrivateKey(secret: string) {
+  let seed: Buffer | null = null;
+  const trimmed = secret.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) seed = Buffer.from(trimmed, 'hex');
+  else {
+    const b64 = Buffer.from(trimmed, 'base64');
+    if (b64.length === 32) seed = b64;
+  }
+  if (!seed) seed = crypto.createHash('sha256').update(trimmed).digest();
+  const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  return crypto.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
+}
+
+function signQqWithLegacyDerivation(
+  secret: string,
+  payload: Record<string, unknown>,
+): { rawBody: Buffer; headers: Record<string, string> } {
+  const rawBody = Buffer.from(JSON.stringify(payload), 'utf8');
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = crypto
+    .sign(null, Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]), legacyQqPrivateKey(secret))
+    .toString('hex');
+  return {
+    rawBody,
+    headers: {
+      'content-type': 'application/json',
+      'x-signature-ed25519': signature,
+      'x-signature-timestamp': timestamp,
+    },
+  };
 }
 
 async function createWecomWithSecret(
@@ -259,7 +365,7 @@ async function bindViaQqLink(params: {
   token: string;
   headers?: Record<string, string>;
   connectionId: string;
-  botSecret: string;
+  appSecret: string;
   externalUserId: string;
   tag?: string;
 }): Promise<Record<string, any>> {
@@ -269,7 +375,7 @@ async function bindViaQqLink(params: {
     params.token,
     params.headers,
   );
-  const signed = signQqRequest(params.botSecret, {
+  const signed = signQqRequest(params.appSecret, {
     op: 0,
     id: `qq-link-${params.tag ?? crypto.randomBytes(4).toString('hex')}`,
     t: 'C2C_MESSAGE_CREATE',
@@ -1115,13 +1221,13 @@ describe('API-IM 契约集成', () => {
     expect(topicEvent?.lastErrorCode).toBe('IM_CHANNEL_NOT_BOUND');
 
     // QQ OpCode 13 + 合法消息 + 篡改
-    const op13 = signQqRequest(qq.botSecret, { op: 13, d: { plain_token: 'pt-8', event_ts: '1700000000' } });
+    const op13 = signQqRequest(qq.appSecret, { op: 13, d: { plain_token: 'pt-8', event_ts: '1700000000' } });
     const opRes = await postImCallback(qq.connection.id, '/qq/events', op13.rawBody, op13.headers);
     expect(opRes.status).toBe(200);
     const opJson = await opRes.json();
     expect(opJson.plain_token).toBe('pt-8');
     expect(opJson.signature).toMatch(/^[0-9a-f]+$/);
-    const qqMsg = signQqRequest(qq.botSecret, {
+    const qqMsg = signQqRequest(qq.appSecret, {
       op: 0, id: 'qq-ev-8', t: 'MESSAGE_CREATE',
       d: { id: 'qq-msg-8', content: 'hello qq', author: { id: 'qq-u-8' }, channel_id: 'qq-c-8' },
     });
@@ -1129,14 +1235,14 @@ describe('API-IM 契约集成', () => {
     await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'qq-ev-8' }), 10_000, 200);
     expect((await postImCallback(qq.connection.id, '/qq/events', qqMsg.rawBody, { ...qqMsg.headers, 'x-signature-ed25519': '0'.repeat(128) })).status).toBe(401);
     // QQ 官方 v2 私聊/群/频道事件夹具归一化（DM 不把 externalUserId 当 channelId）
-    const qqC2c = signQqRequest(qq.botSecret, {
+    const qqC2c = signQqRequest(qq.appSecret, {
       op: 0, id: 'qq-ev-8-c2c', t: 'C2C_MESSAGE_CREATE',
       d: { id: 'qq-c2c-msg-8', content: 'c2c hi', author: { user_openid: 'qq-c2c-user' } },
     });
     expect((await postImCallback(qq.connection.id, '/qq/events', qqC2c.rawBody, qqC2c.headers)).status).toBe(200);
     const storedC2c = await waitFor(async () => db.collection('iminboundevents').findOne({ externalEventId: 'qq-ev-8-c2c' }), 10_000, 200);
     expect(storedC2c?.payload).toMatchObject({ routeTypeHint: 'DM', channelId: null, externalUserId: 'qq-c2c-user' });
-    const qqGroup = signQqRequest(qq.botSecret, {
+    const qqGroup = signQqRequest(qq.appSecret, {
       op: 0, id: 'qq-ev-8-group', t: 'GROUP_AT_MESSAGE_CREATE',
       d: { id: 'qq-group-msg-8', content: '<@!bot> group hi', group_openid: 'qq-group-openid-8', author: { member_openid: 'qq-group-member' } },
     });
@@ -1560,13 +1666,13 @@ describe('API-IM 契约集成', () => {
     tracker.connectionIds.push(qq.connection.id);
     const qqBot = await createImBot(user.token, headers, workspaceId);
     tracker.botIds.push(qqBot.id);
-    await bindViaQqLink({ token: user.token, headers, connectionId: qq.connection.id, botSecret: qq.botSecret, externalUserId: 'qquser-13' });
+    await bindViaQqLink({ token: user.token, headers, connectionId: qq.connection.id, appSecret: qq.appSecret, externalUserId: 'qquser-13' });
     const qqDm = await gql<any>(IM_MUTATIONS.createBotImChannelBinding, {
       botId: qqBot.id,
       input: { appConnectionId: qq.connection.id, routeType: 'DM', channelId: 'qquser-13' },
     }, user.token, headers);
     tracker.channelBindingIds.push(qqDm.createBotImChannelBinding.id);
-    const qqEvent = signQqRequest(qq.botSecret, {
+    const qqEvent = signQqRequest(qq.appSecret, {
       op: 0, id: 'qq-ev-13-msg', t: 'C2C_MESSAGE_CREATE',
       d: { id: 'qq-msg-13', content: '开始QQ任务', author: { user_openid: 'qquser-13', username: 'QQ13' } },
     });
@@ -1707,7 +1813,7 @@ describe('API-IM 契约集成', () => {
     const slackBinding = await bindViaSlackLink({ token: user.token, headers: undefined, connectionId: slack.connection.id, connectionSecret: slack.secret, externalUserId: 'U-15' });
     tracker.bindingIds.push(String(slackBinding._id));
     const qq = await createQqWithSecret(user.token);
-    const qqBinding = await bindViaQqLink({ token: user.token, headers: undefined, connectionId: qq.connection.id, botSecret: qq.botSecret, externalUserId: 'qquser-15' });
+    const qqBinding = await bindViaQqLink({ token: user.token, headers: undefined, connectionId: qq.connection.id, appSecret: qq.appSecret, externalUserId: 'qquser-15' });
     tracker.bindingIds.push(String(qqBinding._id));
     // 入站白名单载荷保留 displayName（非敏感可恢复字段），/zag link 绑定后昵称不丢失
     expect(qqBinding.displayName).toBe('QQUser');
@@ -2181,7 +2287,7 @@ describe('API-IM 契约集成', () => {
     const workspace = await db.collection('workspaces').findOne({ tenantId: oid(user.userId), type: 'global' });
     const workspaceId = String(workspace!._id);
     const qq = await createQqWithSecret(user.token);
-    const qqBinding = await bindViaQqLink({ token: user.token, headers: undefined, connectionId: qq.connection.id, botSecret: qq.botSecret, externalUserId: 'qquser-19' });
+    const qqBinding = await bindViaQqLink({ token: user.token, headers: undefined, connectionId: qq.connection.id, appSecret: qq.appSecret, externalUserId: 'qquser-19' });
     tracker.bindingIds.push(String(qqBinding._id));
     const envelope = (eventId: string) => ({
       eventId, eventType: 'session.status', category: 'SESSION_COMPLETED', occurredAt: new Date().toISOString(),
@@ -2403,5 +2509,892 @@ describe('API-IM 契约集成', () => {
     expect(data.imBindableApps).toEqual([]);
     expect(data.imUserBindings).toEqual([]);
     expect((await gqlError('query { getTodoList { id } }')).message).toBe('Not authenticated');
+  });
+});
+
+describe('API-QQ Issue #952 QQ 凭据与验签', () => {
+  it.skipIf(NEED_DB)('API-QQ1 仅 App ID + App Secret 创建 QQ（Webhook / WebSocket），无任何 Bot Secret 要求', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const appSecret = `qq-app-secret-${crypto.randomBytes(12).toString('hex')}`;
+    const appId = `qq-app-${Date.now().toString(36)}`;
+    const webhookName = `qq1-hook-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+    const webhook = await createImConnection(user.token, {
+      platform: 'QQ',
+      name: webhookName,
+      mode: 'WEBHOOK',
+      publicConfig: { appId, interactiveButtons: false },
+      credentials: [{ key: 'appSecret', secret: appSecret }],
+    });
+    tracker.connectionIds.push(webhook.id);
+    const ws = await createImConnection(user.token, {
+      platform: 'QQ',
+      name: `qq1-ws-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+      mode: 'WEBSOCKET',
+      publicConfig: { appId: `${appId}-ws` },
+      credentials: [{ key: 'appSecret', secret: `qq-app-secret-${crypto.randomBytes(12).toString('hex')}` }],
+    });
+    tracker.connectionIds.push(ws.id);
+
+    expect(webhook.configuredCredentials).toEqual(['appSecret']);
+    expect(ws.configuredCredentials).toEqual(['appSecret']);
+    expect(JSON.stringify(webhook)).not.toContain('credentialsEncrypted');
+    expect(JSON.stringify(webhook)).not.toContain(appSecret);
+    expect(webhook.callbackEndpoints.map((e: any) => e.purpose)).toEqual(['EVENTS']);
+    const endpoint = String(webhook.callbackEndpoints[0].url);
+    expect(endpoint).toMatch(/^https?:\/\//);
+    expect(endpoint).toContain('/api/im/');
+    expect(endpoint.endsWith(`/api/im/${webhook.id}/qq/events`)).toBe(true);
+    expect(ws.callbackEndpoints).toEqual([]);
+
+    const list = await gql<any>(IM_QUERIES.imAppConnections, undefined, user.token);
+    expect(list.imAppConnections.map((c: any) => c.id)).toEqual(expect.arrayContaining([webhook.id, ws.id]));
+    const fetched = await gql<any>(IM_QUERIES.imAppConnection, { id: webhook.id }, user.token);
+    expect(fetched.imAppConnection.configuredCredentials).toEqual(['appSecret']);
+
+    const doc = await db.collection('imappconnections').findOne({ _id: oid(webhook.id) });
+    expect(doc?.platform).toBe('QQ');
+    expect(doc?.credentialsEncrypted).toMatchObject({ iv: expect.any(String), ciphertext: expect.any(String), tag: expect.any(String) });
+    expect(doc?.credentialsEncrypted.ciphertext).not.toContain(appSecret);
+    expect(doc?.credentialKeys).toEqual(['appSecret']);
+    expect(doc?.credentialsUpdatedAt).toBeTruthy();
+    expect(doc?.publicConfig).not.toHaveProperty('publicKey');
+
+    const missingAppIdName = `qq1-missing-appid-${Date.now().toString(36)}`;
+    const err = await gqlError(IM_MUTATIONS.createImAppConnection, {
+      input: {
+        platform: 'QQ',
+        name: missingAppIdName,
+        mode: 'WEBHOOK',
+        publicConfig: {},
+        credentials: [{ key: 'appSecret', secret: appSecret }],
+      },
+    }, user.token);
+    expect(err.message).toBe('IM_INVALID_CONFIGURATION');
+    expect(await db.collection('imappconnections').countDocuments({ name: missingAppIdName })).toBe(0);
+    expect(JSON.stringify(err)).not.toContain(appSecret);
+    expect(JSON.stringify(webhook)).not.toContain(deriveQqPublicKey(appSecret));
+  });
+
+  it.skipIf(NEED_DB)('API-QQ2 两轮校验先后顺序：含 botSecret 按非法键拒绝；无非法键缺/空白 appSecret 按必填拒绝', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const appId = `qq2-app-${Date.now().toString(36)}`;
+    const cases: Array<{ label: string; credentials: Array<{ key: string; secret: string }>; expected: string }> = [
+      { label: 'bot-only', credentials: [{ key: 'botSecret', secret: 'legacy-bot-secret' }], expected: 'im credential key invalid' },
+      { label: 'app-and-bot', credentials: [{ key: 'appSecret', secret: 'A' }, { key: 'botSecret', secret: 'B' }], expected: 'im credential key invalid' },
+      { label: 'blank-app-and-bot', credentials: [{ key: 'appSecret', secret: '   ' }, { key: 'botSecret', secret: 'B' }], expected: 'im credential key invalid' },
+      { label: 'empty', credentials: [], expected: 'im credentials required' },
+      { label: 'blank-app', credentials: [{ key: 'appSecret', secret: '   ' }], expected: 'im credentials required' },
+      { label: 'unknown-key', credentials: [{ key: 'appSecret', secret: 'A' }, { key: 'unknownKey', secret: 'X' }], expected: 'im credential key invalid' },
+    ];
+    let firstFailedName = '';
+    for (const mode of ['WEBHOOK', 'WEBSOCKET'] as const) {
+      for (const testCase of cases) {
+        const name = `qq2-${mode}-${testCase.label}-${crypto.randomBytes(3).toString('hex')}`;
+        if (!firstFailedName) firstFailedName = name;
+        const err = await gqlError(IM_MUTATIONS.createImAppConnection, {
+          input: {
+            platform: 'QQ',
+            name,
+            mode,
+            publicConfig: { appId },
+            credentials: testCase.credentials,
+          },
+        }, user.token);
+        expect(err.message).toBe(testCase.expected);
+        expect(await db.collection('imappconnections').countDocuments({ name })).toBe(0);
+      }
+    }
+    // 失败零副作用：同一名称可成功创建（未占用唯一索引）
+    const success = await createImConnection(user.token, {
+      platform: 'QQ',
+      name: firstFailedName,
+      mode: 'WEBHOOK',
+      publicConfig: { appId },
+      credentials: [{ key: 'appSecret', secret: 'A' }],
+    });
+    tracker.connectionIds.push(success.id);
+    expect(success.configuredCredentials).toEqual(['appSecret']);
+  });
+
+  it.skipIf(NEED_DB_CREDENTIAL_KEY)('API-QQ3 编辑/更新语义、轮换即时生效、历史含 Bot Secret 不失败、仅历史 Bot Secret 需补 App Secret', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const c1 = await createQqAutoConnection(user.token);
+    const c2 = await createQqAutoConnection(user.token);
+    const c3 = await createQqAutoConnection(user.token);
+    const oldSecret = crypto.randomBytes(20).toString('hex');
+    const legacySecret = crypto.randomBytes(20).toString('hex');
+    const onlyLegacy = crypto.randomBytes(20).toString('hex');
+    await setLegacyQqConnectionCredentials(c2.connection.id, {
+      appSecret: oldSecret,
+      botSecret: legacySecret,
+    }, { publicConfig: { appId: c2.appId, publicKey: deriveQqPublicKey(oldSecret) } });
+    await setLegacyQqConnectionCredentials(c3.connection.id, {
+      botSecret: onlyLegacy,
+    }, { publicConfig: { appId: c3.appId } });
+
+    // 步骤1：C1 仅改名称/启停/公开配置，不传 credentials
+    const c1DocBefore = await db.collection('imappconnections').findOne({ _id: oid(c1.connection.id) });
+    const c1Updated = await gql<any>(IM_MUTATIONS.updateImAppConnection, {
+      id: c1.connection.id,
+      input: { name: `${c1.connection.name}-renamed`, enabled: false, publicConfig: { appId: `${c1.appId}-2` } },
+    }, user.token);
+    expect(c1Updated.updateImAppConnection.configuredCredentials).toEqual(['appSecret']);
+    const c1DocAfter = await db.collection('imappconnections').findOne({ _id: oid(c1.connection.id) });
+    expect(c1DocAfter?.credentialsEncrypted.ciphertext).toBe(c1DocBefore?.credentialsEncrypted.ciphertext);
+
+    // 步骤2：C2 历史双键，仅改名称与 enabled 不失败
+    const c2First = await gql<any>(IM_MUTATIONS.updateImAppConnection, {
+      id: c2.connection.id,
+      input: { name: `${c2.connection.name}-renamed`, enabled: false },
+    }, user.token);
+    expect(c2First.updateImAppConnection.configuredCredentials).toEqual(expect.arrayContaining(['appSecret', 'botSecret']));
+    expect(JSON.stringify(c2First)).not.toContain(oldSecret);
+    expect(JSON.stringify(c2First)).not.toContain(legacySecret);
+    const c2DocAfterFirst = await db.collection('imappconnections').findOne({ _id: oid(c2.connection.id) });
+    expect(decryptImCredentialsForDb(c2DocAfterFirst!.credentialsEncrypted)).toEqual({
+      appSecret: oldSecret,
+      botSecret: legacySecret,
+    });
+    expect(c2DocAfterFirst?.credentialKeys).toEqual(expect.arrayContaining(['appSecret', 'botSecret']));
+
+    const c2CipherBeforeReject = c2DocAfterFirst?.credentialsEncrypted.ciphertext;
+    const rejectBot = await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: c2.connection.id,
+      input: { credentials: [{ key: 'botSecret', secret: 'newBot' }] },
+    }, user.token);
+    expect(rejectBot.message).toBe('im credential key invalid');
+    const c2DocAfterReject = await db.collection('imappconnections').findOne({ _id: oid(c2.connection.id) });
+    expect(c2DocAfterReject?.credentialsEncrypted.ciphertext).toBe(c2CipherBeforeReject);
+    expect(JSON.stringify(decryptImCredentialsForDb(c2DocAfterReject!.credentialsEncrypted))).not.toContain('newBot');
+
+    // 步骤3：C2 轮换 appSecret
+    await db.collection('imappconnections').updateOne(
+      { _id: oid(c2.connection.id) },
+      { $set: { credentialsUpdatedAt: new Date('2026-01-01T00:00:00.000Z') } },
+    );
+    const c2Rotated = await gql<any>(IM_MUTATIONS.updateImAppConnection, {
+      id: c2.connection.id,
+      input: { credentials: [{ key: 'appSecret', secret: 'rotated' }] },
+    }, user.token);
+    expect(JSON.stringify(c2Rotated)).not.toContain('rotated');
+    const c2DocAfterRotate = await db.collection('imappconnections').findOne({ _id: oid(c2.connection.id) });
+    expect(c2DocAfterRotate?.credentialsEncrypted.ciphertext).not.toBe(c2CipherBeforeReject);
+    expect(new Date(c2DocAfterRotate?.credentialsUpdatedAt).getTime()).toBeGreaterThan(new Date('2026-01-01T00:00:00.000Z').getTime());
+    expect(decryptImCredentialsForDb(c2DocAfterRotate!.credentialsEncrypted)).toEqual({
+      appSecret: 'rotated',
+      botSecret: legacySecret,
+    });
+
+    // 步骤4：C3 仅历史 botSecret，仅改名称需补 appSecret
+    const c3DocBefore = await db.collection('imappconnections').findOne({ _id: oid(c3.connection.id) });
+    const missingApp = await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: c3.connection.id,
+      input: { name: `${c3.connection.name}-renamed` },
+    }, user.token);
+    expect(missingApp.message).toBe('im credentials required');
+    const c3DocAfterReject = await db.collection('imappconnections').findOne({ _id: oid(c3.connection.id) });
+    expect(c3DocAfterReject?.credentialsEncrypted.ciphertext).toBe(c3DocBefore?.credentialsEncrypted.ciphertext);
+    expect(c3DocAfterReject?.credentialKeys).toEqual(['botSecret']);
+
+    const c3Updated = await gql<any>(IM_MUTATIONS.updateImAppConnection, {
+      id: c3.connection.id,
+      input: { credentials: [{ key: 'appSecret', secret: 'newApp' }] },
+    }, user.token);
+    expect(c3Updated.updateImAppConnection.configuredCredentials).toEqual(expect.arrayContaining(['appSecret']));
+    expect(JSON.stringify(c3Updated)).not.toContain('newApp');
+    const c3DocAfterFix = await db.collection('imappconnections').findOne({ _id: oid(c3.connection.id) });
+    const c3Map = decryptImCredentialsForDb(c3DocAfterFix!.credentialsEncrypted);
+    expect(c3Map.appSecret).toBe('newApp');
+    expect(c3Map.botSecret).toBe(onlyLegacy);
+  });
+
+  it.skipIf(NEED_DB || NEED_REDIS)('API-QQ4 未配置回调公钥时 OpCode 13 响应与事件验签均由 App Secret 按 QQ v2 规范自动派生', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const appSecret = crypto.randomBytes(24).toString('hex');
+    const appId = `qq4-app-${Date.now().toString(36)}`;
+    const { connection } = await createQqAutoConnection(user.token, { appSecret, appId, publicConfig: { interactiveButtons: false } });
+    const publicKey = deriveQqPublicKey(appSecret);
+
+    const op13Payload = { op: 13, d: { plain_token: 'pt-qq4', event_ts: '1700000000' } };
+    const signedOp13 = signQqRequest(appSecret, op13Payload);
+    const opRes = await postImCallback(connection.id, '/qq/events', signedOp13.rawBody, signedOp13.headers);
+    expect(opRes.status).toBe(200);
+    const opJson = await opRes.json();
+    expect(opJson.plain_token).toBe('pt-qq4');
+    expect(opJson.signature).toMatch(/^[0-9a-f]+$/);
+    expect(verifyQqResponseSignature(publicKey, '1700000000', 'pt-qq4', opJson.signature)).toBe(true);
+    expect(JSON.stringify(opJson)).not.toContain(appSecret);
+    expect(JSON.stringify(opJson)).not.toContain(publicKey);
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connection.id) })).toBe(0);
+
+    const eventId = `qq-op13-ev-${crypto.randomBytes(4).toString('hex')}`;
+    const eventPayload = {
+      op: 0, id: eventId, t: 'MESSAGE_CREATE',
+      d: { id: `qq-msg-${crypto.randomBytes(4).toString('hex')}`, content: 'hello qq4', author: { id: 'qq-u-4' }, channel_id: 'qq-c-4' },
+    };
+    const signedEvent = signQqRequest(appSecret, eventPayload);
+    const eventRes = await postImCallback(connection.id, '/qq/events', signedEvent.rawBody, signedEvent.headers);
+    expect(eventRes.status).toBe(200);
+    await expect(eventRes.json()).resolves.toEqual({ ok: true });
+    const stored = await waitForImInboundEvent(eventId);
+    expect(await db.collection('iminboundevents').countDocuments({ externalEventId: eventId })).toBe(1);
+    expect(stored.platform).toBe('QQ');
+    expect(stored.eventKind).toBe('MESSAGE');
+    expect(String(stored.appConnectionId)).toBe(oid(connection.id).toString());
+    expect(QQ_INBOUND_LIFECYCLE).toContain(stored.status);
+    expect(JSON.stringify(stored.payload ?? {})).not.toContain(appSecret);
+    expect(JSON.stringify(stored.payload ?? {})).not.toContain(signedEvent.headers['x-signature-ed25519']);
+    const healthRaw = await waitForRedisKey(`im:connection:health:${connection.id}`);
+    expect(JSON.parse(healthRaw).lastEventAt).toBeTruthy();
+  });
+
+  it.skipIf(NEED_DB || NEED_REDIS)('API-QQ5 非 ASCII 与短/长 App Secret 的 v2 派生一致性；旧算法签名不再通过', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const cases: Array<{ label: string; secret: string }> = [
+      { label: 'short', secret: 'abc' },
+      { label: 'unicode', secret: '密钥-🚀-secret' },
+      { label: 'long', secret: 'a'.repeat(48) },
+    ];
+    for (const testCase of cases) {
+      const appId = `qq5-${testCase.label}-${Date.now().toString(36)}`;
+      const { connection } = await createQqAutoConnection(user.token, {
+        appSecret: testCase.secret,
+        appId,
+      });
+      const publicKey = deriveQqPublicKey(testCase.secret);
+      const eventTs = `17000000${cases.indexOf(testCase)}`;
+      const plainToken = `pt-${testCase.label}`;
+      const opSigned = signQqRequest(testCase.secret, { op: 13, d: { plain_token: plainToken, event_ts: eventTs } });
+      const opRes = await postImCallback(connection.id, '/qq/events', opSigned.rawBody, opSigned.headers);
+      expect(opRes.status).toBe(200);
+      const opJson = await opRes.json();
+      expect(verifyQqResponseSignature(publicKey, eventTs, plainToken, opJson.signature)).toBe(true);
+      expect(JSON.stringify(opJson)).not.toContain(testCase.secret);
+
+      const eventId = `qq5-${testCase.label}-ev-${crypto.randomBytes(3).toString('hex')}`;
+      const eventPayload = {
+        op: 0, id: eventId, t: 'MESSAGE_CREATE',
+        d: { id: `qq5-msg-${crypto.randomBytes(3).toString('hex')}`, content: 'hi', author: { id: 'u5' }, channel_id: 'c5' },
+      };
+      const eventSigned = signQqRequest(testCase.secret, eventPayload);
+      const eventRes = await postImCallback(connection.id, '/qq/events', eventSigned.rawBody, eventSigned.headers);
+      expect(eventRes.status).toBe(200);
+      const stored = await waitForImInboundEvent(eventId);
+      expect(stored.platform).toBe('QQ');
+      expect(JSON.stringify(stored.payload ?? {})).not.toContain(testCase.secret);
+
+      // 旧 SHA-256/hex/base64 派生签名不再被接受
+      const legacySigned = signQqWithLegacyDerivation(testCase.secret, {
+        op: 0, id: `${eventId}-legacy`, t: 'MESSAGE_CREATE',
+        d: { id: 'legacy-msg', content: 'legacy', author: { id: 'u5' }, channel_id: 'c5' },
+      });
+      const legacyRes = await postImCallback(connection.id, '/qq/events', legacySigned.rawBody, legacySigned.headers);
+      expect(legacyRes.status).toBe(401);
+      await expect(legacyRes.json()).resolves.toEqual({ ok: false });
+      expect(await db.collection('iminboundevents').countDocuments({ externalEventId: `${eventId}-legacy` })).toBe(0);
+    }
+  });
+
+  it.skipIf(NEED_DB || NEED_REDIS)('API-QQ6 显式 publicKey 优先且失败不回退；OpCode 13 响应用有效密钥签名；失败关闭', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const secretExplicit = crypto.randomBytes(24).toString('hex');
+    const secretEffective = crypto.randomBytes(24).toString('hex');
+    const explicitPublicKey = deriveQqPublicKey(secretExplicit);
+    const effectivePublicKey = deriveQqPublicKey(secretEffective);
+    const { connection } = await createQqAutoConnection(user.token, {
+      appSecret: secretEffective,
+      publicConfig: { publicKey: explicitPublicKey },
+    });
+
+    const eventAId = `qq6-explicit-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const eventPayload = {
+      op: 0, id: eventAId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq6-m-a', content: 'a', author: { id: 'u6' }, channel_id: 'c6' },
+    };
+    const explicitEvent = signQqRequest(secretExplicit, eventPayload);
+    const explicitEventRes = await postImCallback(connection.id, '/qq/events', explicitEvent.rawBody, explicitEvent.headers);
+    expect(explicitEventRes.status).toBe(200);
+    await waitForImInboundEvent(eventAId);
+
+    const explicitOp13 = signQqRequest(secretExplicit, {
+      op: 13, d: { plain_token: 'pt-qq6', event_ts: '1700000060' },
+    });
+    const explicitOpRes = await postImCallback(connection.id, '/qq/events', explicitOp13.rawBody, explicitOp13.headers);
+    expect(explicitOpRes.status).toBe(200);
+    const explicitOpJson = await explicitOpRes.json();
+    expect(verifyQqResponseSignature(effectivePublicKey, '1700000060', 'pt-qq6', explicitOpJson.signature)).toBe(true);
+    expect(verifyQqResponseSignature(explicitPublicKey, '1700000060', 'pt-qq6', explicitOpJson.signature)).toBe(false);
+    const countAfterStep1 = await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connection.id) });
+
+    // 用有效密钥签名（显式公钥不匹配）不得回退到派生公钥
+    const wrongEvent = signQqRequest(secretEffective, {
+      op: 0, id: `qq6-wrong-ev-${crypto.randomBytes(3).toString('hex')}`, t: 'MESSAGE_CREATE',
+      d: { id: 'qq6-m-b', content: 'b', author: { id: 'u6' }, channel_id: 'c6' },
+    });
+    const wrongEventRes = await postImCallback(connection.id, '/qq/events', wrongEvent.rawBody, wrongEvent.headers);
+    expect(wrongEventRes.status).toBe(401);
+    const wrongEventBody = await wrongEventRes.json();
+    expect(wrongEventBody).toEqual({ ok: false });
+    expect(JSON.stringify(wrongEventBody)).not.toContain(secretEffective);
+    const wrongOp = signQqRequest(secretEffective, {
+      op: 13, d: { plain_token: 'pt-wrong', event_ts: '1700000061' },
+    });
+    const wrongOpRes = await postImCallback(connection.id, '/qq/events', wrongOp.rawBody, wrongOp.headers);
+    expect(wrongOpRes.status).toBe(401);
+    await expect(wrongOpRes.json()).resolves.toEqual({ ok: false });
+
+    // 错误签名、缺签名、缺/超窗时间戳均 401，无新入箱事件
+    const failEventId = `qq6-fail-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const failPayload = {
+      op: 0, id: failEventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq6-m-c', content: 'c', author: { id: 'u6' }, channel_id: 'c6' },
+    };
+    const badSigned = signQqRequest(secretExplicit, failPayload, { badSignature: true });
+    const badRes = await postImCallback(connection.id, '/qq/events', badSigned.rawBody, badSigned.headers);
+    expect(badRes.status).toBe(401);
+    const badBody = await badRes.json();
+    expect(badBody).toEqual({ ok: false });
+    expect(JSON.stringify(badBody)).not.toContain(explicitPublicKey);
+
+    const goodSigned = signQqRequest(secretExplicit, failPayload);
+    const noSigHeaders = { ...goodSigned.headers };
+    delete noSigHeaders['x-signature-ed25519'];
+    const noSigRes = await postImCallback(connection.id, '/qq/events', goodSigned.rawBody, noSigHeaders);
+    expect(noSigRes.status).toBe(401);
+    const noTsHeaders = { ...goodSigned.headers };
+    delete noTsHeaders['x-signature-timestamp'];
+    const noTsRes = await postImCallback(connection.id, '/qq/events', goodSigned.rawBody, noTsHeaders);
+    expect(noTsRes.status).toBe(401);
+    const oldTimestamp = String(Math.floor(Date.now() / 1000) - 600);
+    const oldSigned = signQqRequest(secretExplicit, failPayload, { timestamp: oldTimestamp });
+    const oldRes = await postImCallback(connection.id, '/qq/events', oldSigned.rawBody, oldSigned.headers);
+    expect(oldRes.status).toBe(401);
+    await expect(oldRes.json()).resolves.toEqual({ ok: false });
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connection.id) })).toBe(countAfterStep1);
+  });
+
+  it.skipIf(NEED_DB_CREDENTIAL_KEY || NEED_REDIS)('API-QQ7 显式 publicKey 且无有效密钥：op=13 返回 401，普通事件仍可凭显式公钥验签', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const secretK = crypto.randomBytes(24).toString('hex');
+    const { connection, appId } = await createQqAutoConnection(user.token, {
+      appSecret: crypto.randomBytes(16).toString('hex'),
+    });
+    await setLegacyQqConnectionCredentials(connection.id, {}, {
+      publicConfig: { appId, publicKey: deriveQqPublicKey(secretK) },
+      credentialKeys: [],
+    });
+
+    const op13 = signQqRequest(secretK, { op: 13, d: { plain_token: 'pt-empty', event_ts: '1700000001' } });
+    const opRes = await postImCallback(connection.id, '/qq/events', op13.rawBody, op13.headers);
+    expect(opRes.status).toBe(401);
+    await expect(opRes.json()).resolves.toEqual({ ok: false });
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connection.id) })).toBe(0);
+
+    const eventId = `qq7-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const event = signQqRequest(secretK, {
+      op: 0, id: eventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq7-msg', content: 'hi', author: { id: 'u7' }, channel_id: 'c7' },
+    });
+    const eventRes = await postImCallback(connection.id, '/qq/events', event.rawBody, event.headers);
+    expect(eventRes.status).toBe(200);
+    await expect(eventRes.json()).resolves.toEqual({ ok: true });
+    const stored = await waitForImInboundEvent(eventId);
+    expect(String(stored.appConnectionId)).toBe(oid(connection.id).toString());
+    expect(JSON.stringify(stored.payload ?? {})).not.toContain(secretK);
+
+    const badOp = signQqRequest(secretK, { op: 13, d: { plain_token: 'pt-bad', event_ts: '1700000001' } }, { badSignature: true });
+    const badOpRes = await postImCallback(connection.id, '/qq/events', badOp.rawBody, badOp.headers);
+    expect(badOpRes.status).toBe(401);
+    await expect(badOpRes.json()).resolves.toEqual({ ok: false });
+  });
+
+  it.skipIf(NEED_DB_CREDENTIAL_KEY || NEED_REDIS)('API-QQ8 历史同时含 appSecret + botSecret：统一优先 App Secret（回调验签与 REST 取令牌）', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const legacyApp = crypto.randomBytes(24).toString('hex');
+    const legacyBot = crypto.randomBytes(24).toString('hex');
+    const webhook = await createQqAutoConnection(user.token);
+    const ws = await createQqAutoConnection(user.token, { mode: 'WEBSOCKET' });
+    for (const conn of [webhook, ws]) {
+      await setLegacyQqConnectionCredentials(conn.connection.id, { appSecret: legacyApp, botSecret: legacyBot }, {
+        publicConfig: { appId: conn.appId },
+        credentialKeys: ['appSecret', 'botSecret'],
+      });
+    }
+    const op13 = signQqRequest(legacyApp, { op: 13, d: { plain_token: 'pt-qq8', event_ts: '1700000008' } });
+    const opRes = await postImCallback(webhook.connection.id, '/qq/events', op13.rawBody, op13.headers);
+    expect(opRes.status).toBe(200);
+    const opJson = await opRes.json();
+    expect(verifyQqResponseSignature(deriveQqPublicKey(legacyApp), '1700000008', 'pt-qq8', opJson.signature)).toBe(true);
+
+    const eventId = `qq8-app-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const appEvent = signQqRequest(legacyApp, {
+      op: 0, id: eventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq8-m', content: 'app', author: { id: 'u8' }, channel_id: 'c8' },
+    });
+    const appEventRes = await postImCallback(webhook.connection.id, '/qq/events', appEvent.rawBody, appEvent.headers);
+    expect(appEventRes.status).toBe(200);
+    await waitForImInboundEvent(eventId);
+
+    const botOp13 = signQqRequest(legacyBot, { op: 13, d: { plain_token: 'pt-bot', event_ts: '1700000008' } });
+    const botOpRes = await postImCallback(webhook.connection.id, '/qq/events', botOp13.rawBody, botOp13.headers);
+    expect(botOpRes.status).toBe(401);
+    await expect(botOpRes.json()).resolves.toEqual({ ok: false });
+    const botEventId = `qq8-bot-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const botEvent = signQqRequest(legacyBot, {
+      op: 0, id: botEventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq8-mb', content: 'bot', author: { id: 'u8' }, channel_id: 'c8' },
+    });
+    const botEventRes = await postImCallback(webhook.connection.id, '/qq/events', botEvent.rawBody, botEvent.headers);
+    expect(botEventRes.status).toBe(401);
+    await expect(botEventRes.json()).resolves.toEqual({ ok: false });
+    expect(await dbOrNull('iminboundevents', { externalEventId: botEventId })).toBeNull();
+
+    // 取令牌 clientSecret 断言需本地 fake 平台 env（IM_*_API_BASE_URL）；未注入时由单元测试 T-QQ-CL1 覆盖
+    if (HAS_IM_PLATFORM_MOCK) {
+      mock = await startImPlatformMockServer();
+      const testRes = await gql<any>(IM_MUTATIONS.testImAppConnection, { id: webhook.connection.id }, user.token);
+      expect(testRes.testImAppConnection.success).toBe(true);
+      const tokenReq = mock.requests.find((r) => r.path.endsWith('/app/getAppAccessToken') && r.json?.appId === webhook.appId);
+      expect(tokenReq?.json?.clientSecret).toBe(legacyApp);
+      expect(tokenReq?.json?.clientSecret).not.toBe(legacyBot);
+    }
+  });
+
+  it.skipIf(NEED_DB_CREDENTIAL_KEY || NEED_REDIS)('API-QQ9 历史仅含 Bot Secret：回退可用，补充 App Secret 后切换到 App Secret', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const legacyOnly = crypto.randomBytes(24).toString('hex');
+    const newAppSecret = `new-app-${crypto.randomBytes(16).toString('hex')}`;
+    const { connection, appId } = await createQqAutoConnection(user.token);
+    await setLegacyQqConnectionCredentials(connection.id, { botSecret: legacyOnly }, {
+      publicConfig: { appId },
+      credentialKeys: ['botSecret'],
+    });
+
+    const op13 = signQqRequest(legacyOnly, { op: 13, d: { plain_token: 'pt-qq9', event_ts: '1700000009' } });
+    const opRes = await postImCallback(connection.id, '/qq/events', op13.rawBody, op13.headers);
+    expect(opRes.status).toBe(200);
+    const opJson = await opRes.json();
+    expect(verifyQqResponseSignature(deriveQqPublicKey(legacyOnly), '1700000009', 'pt-qq9', opJson.signature)).toBe(true);
+    const eventId = `qq9-legacy-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const legacyEvent = signQqRequest(legacyOnly, {
+      op: 0, id: eventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq9-m', content: 'legacy', author: { id: 'u9' }, channel_id: 'c9' },
+    });
+    const legacyEventRes = await postImCallback(connection.id, '/qq/events', legacyEvent.rawBody, legacyEvent.headers);
+    expect(legacyEventRes.status).toBe(200);
+    await waitForImInboundEvent(eventId);
+
+    // 取令牌 clientSecret 断言需本地 fake 平台 env（IM_*_API_BASE_URL）；未注入时由单元测试 T-QQ-CL1 覆盖
+    if (HAS_IM_PLATFORM_MOCK) {
+      mock = await startImPlatformMockServer();
+      const testRes = await gql<any>(IM_MUTATIONS.testImAppConnection, { id: connection.id }, user.token);
+      expect(testRes.testImAppConnection.success).toBe(true);
+      const tokenReq = mock.requests.find((r) => r.path.endsWith('/app/getAppAccessToken') && r.json?.appId === appId);
+      expect(tokenReq?.json?.clientSecret).toBe(legacyOnly);
+    }
+
+    const docBeforeUpdate = await db.collection('imappconnections').findOne({ _id: oid(connection.id) });
+    const missing = await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: connection.id,
+      input: { name: `${connection.name}-renamed` },
+    }, user.token);
+    expect(missing.message).toBe('im credentials required');
+    const docAfterReject = await db.collection('imappconnections').findOne({ _id: oid(connection.id) });
+    expect(docAfterReject?.credentialsEncrypted.ciphertext).toBe(docBeforeUpdate?.credentialsEncrypted.ciphertext);
+    expect(docAfterReject?.credentialKeys).toEqual(['botSecret']);
+
+    const updated = await gql<any>(IM_MUTATIONS.updateImAppConnection, {
+      id: connection.id,
+      input: { credentials: [{ key: 'appSecret', secret: newAppSecret }] },
+    }, user.token);
+    expect(updated.updateImAppConnection.configuredCredentials).toContain('appSecret');
+    expect(JSON.stringify(updated)).not.toContain(newAppSecret);
+    const docAfterUpdate = await db.collection('imappconnections').findOne({ _id: oid(connection.id) });
+    const map = decryptImCredentialsForDb(docAfterUpdate!.credentialsEncrypted);
+    expect(map.appSecret).toBe(newAppSecret);
+    expect(map.botSecret).toBe(legacyOnly);
+
+    const oldOp13 = signQqRequest(legacyOnly, { op: 13, d: { plain_token: 'pt-old', event_ts: '1700000009' } });
+    const oldOpRes = await postImCallback(connection.id, '/qq/events', oldOp13.rawBody, oldOp13.headers);
+    expect(oldOpRes.status).toBe(401);
+    const oldEventId = `qq9-old-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const oldEvent = signQqRequest(legacyOnly, {
+      op: 0, id: oldEventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq9-old', content: 'old', author: { id: 'u9' }, channel_id: 'c9' },
+    });
+    const oldEventRes = await postImCallback(connection.id, '/qq/events', oldEvent.rawBody, oldEvent.headers);
+    expect(oldEventRes.status).toBe(401);
+    await expect(oldEventRes.json()).resolves.toEqual({ ok: false });
+    expect(await db.collection('iminboundevents').countDocuments({ externalEventId: oldEventId })).toBe(0);
+
+    const newEventId = `qq9-new-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const newEvent = signQqRequest(newAppSecret, {
+      op: 0, id: newEventId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq9-new', content: 'new', author: { id: 'u9' }, channel_id: 'c9' },
+    });
+    const newEventRes = await postImCallback(connection.id, '/qq/events', newEvent.rawBody, newEvent.headers);
+    expect(newEventRes.status).toBe(200);
+    const storedNew = await waitForImInboundEvent(newEventId);
+    expect(String(storedNew.appConnectionId)).toBe(oid(connection.id).toString());
+    const healthRaw = await waitForRedisKey(`im:connection:health:${connection.id}`);
+    expect(JSON.parse(healthRaw).lastEventAt).toBeTruthy();
+
+    // 轮换后取令牌断言需本地 fake 平台 env；未注入时由单元测试 T-QQ-CL1 覆盖
+    if (HAS_IM_PLATFORM_MOCK) {
+      const beforeCount = mock!.requests.length;
+      const testRes = await gql<any>(IM_MUTATIONS.testImAppConnection, { id: connection.id }, user.token);
+      expect(testRes.testImAppConnection.success).toBe(true);
+      const tokenReq = mock!.requests.slice(beforeCount).find((r) => r.path.endsWith('/app/getAppAccessToken') && r.json?.appId === appId);
+      expect(tokenReq?.json?.clientSecret).toBe(newAppSecret);
+    }
+  });
+
+  it.skipIf(NEED_DB_CREDENTIAL_KEY || NEED_REDIS)('API-QQ10 轮换 App Secret 后新密钥立即生效，旧密钥不再命中', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const secretOld = crypto.randomBytes(24).toString('hex');
+    const secretNew = crypto.randomBytes(24).toString('hex');
+    const { connection, appId } = await createQqAutoConnection(user.token, { appSecret: secretOld });
+
+    const oldOp13 = signQqRequest(secretOld, { op: 13, d: { plain_token: 'pt-qq10-old', event_ts: '1700000100' } });
+    const oldOpRes = await postImCallback(connection.id, '/qq/events', oldOp13.rawBody, oldOp13.headers);
+    expect(oldOpRes.status).toBe(200);
+    const oldOpJson = await oldOpRes.json();
+    expect(verifyQqResponseSignature(deriveQqPublicKey(secretOld), '1700000100', 'pt-qq10-old', oldOpJson.signature)).toBe(true);
+    const eventAId = `qq10-a-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const eventA = signQqRequest(secretOld, {
+      op: 0, id: eventAId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq10-a', content: 'a', author: { id: 'u10' }, channel_id: 'c10' },
+    });
+    expect((await postImCallback(connection.id, '/qq/events', eventA.rawBody, eventA.headers)).status).toBe(200);
+    await waitForImInboundEvent(eventAId);
+
+    await db.collection('imappconnections').updateOne(
+      { _id: oid(connection.id) },
+      { $set: { credentialsUpdatedAt: new Date('2026-01-01T00:00:00.000Z') } },
+    );
+    const beforeDoc = await db.collection('imappconnections').findOne({ _id: oid(connection.id) });
+    const rotated = await gql<any>(IM_MUTATIONS.updateImAppConnection, {
+      id: connection.id,
+      input: { credentials: [{ key: 'appSecret', secret: secretNew }] },
+    }, user.token);
+    expect(rotated.updateImAppConnection.configuredCredentials).toEqual(['appSecret']);
+    expect(JSON.stringify(rotated)).not.toContain(secretNew);
+    expect(JSON.stringify(rotated)).not.toContain(secretOld);
+    const afterDoc = await db.collection('imappconnections').findOne({ _id: oid(connection.id) });
+    expect(afterDoc?.credentialsEncrypted.ciphertext).not.toBe(beforeDoc?.credentialsEncrypted.ciphertext);
+    expect(new Date(afterDoc?.credentialsUpdatedAt).getTime()).toBeGreaterThan(new Date('2026-01-01T00:00:00.000Z').getTime());
+    expect(decryptImCredentialsForDb(afterDoc!.credentialsEncrypted).appSecret).toBe(secretNew);
+
+    const oldRotationOp = signQqRequest(secretOld, { op: 13, d: { plain_token: 'pt-old', event_ts: '1700000101' } });
+    const oldRotationOpRes = await postImCallback(connection.id, '/qq/events', oldRotationOp.rawBody, oldRotationOp.headers);
+    expect(oldRotationOpRes.status).toBe(401);
+    await expect(oldRotationOpRes.json()).resolves.toEqual({ ok: false });
+    const eventBId = `qq10-b-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const eventB = signQqRequest(secretOld, {
+      op: 0, id: eventBId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq10-b', content: 'b', author: { id: 'u10' }, channel_id: 'c10' },
+    });
+    const eventBRes = await postImCallback(connection.id, '/qq/events', eventB.rawBody, eventB.headers);
+    expect(eventBRes.status).toBe(401);
+    await expect(eventBRes.json()).resolves.toEqual({ ok: false });
+    expect(await db.collection('iminboundevents').countDocuments({ externalEventId: eventBId })).toBe(0);
+
+    const newOp = signQqRequest(secretNew, { op: 13, d: { plain_token: 'pt-new', event_ts: '1700000102' } });
+    const newOpRes = await postImCallback(connection.id, '/qq/events', newOp.rawBody, newOp.headers);
+    expect(newOpRes.status).toBe(200);
+    const newOpJson = await newOpRes.json();
+    expect(verifyQqResponseSignature(deriveQqPublicKey(secretNew), '1700000102', 'pt-new', newOpJson.signature)).toBe(true);
+    expect(verifyQqResponseSignature(deriveQqPublicKey(secretOld), '1700000102', 'pt-new', newOpJson.signature)).toBe(false);
+    const eventCId = `qq10-c-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const eventC = signQqRequest(secretNew, {
+      op: 0, id: eventCId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq10-c', content: 'c', author: { id: 'u10' }, channel_id: 'c10' },
+    });
+    expect((await postImCallback(connection.id, '/qq/events', eventC.rawBody, eventC.headers)).status).toBe(200);
+    await waitForImInboundEvent(eventCId);
+
+    // 取令牌 clientSecret 断言需本地 fake 平台 env（IM_*_API_BASE_URL）；未注入时由单元测试 T-QQ-CL1 覆盖
+    if (HAS_IM_PLATFORM_MOCK) {
+      mock = await startImPlatformMockServer();
+      const beforeCount = mock.requests.length;
+      const testRes = await gql<any>(IM_MUTATIONS.testImAppConnection, { id: connection.id }, user.token);
+      expect(testRes.testImAppConnection.success).toBe(true);
+      const tokenReq = mock.requests.slice(beforeCount).find((r) => r.path.endsWith('/app/getAppAccessToken') && r.json?.appId === appId);
+      expect(tokenReq?.json?.clientSecret).toBe(secretNew);
+      expect(tokenReq?.json?.clientSecret).not.toBe(secretOld);
+    }
+  });
+
+  it.skipIf(NEED_DB || NEED_REDIS)('API-QQ11 失败关闭与连接状态边界：缺签名/非法签名/超窗/停用/软删/不存在均 401 无副作用', async () => {
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const db = await getDb();
+    const { connection, appSecret } = await createQqAutoConnection(user.token);
+    const other = await createQqAutoConnection(user.token);
+    const eventPayload = (eventId: string) => ({
+      op: 0, id: eventId, t: 'MESSAGE_CREATE',
+      d: { id: `qq11-m-${crypto.randomBytes(3).toString('hex')}`, content: 'hi', author: { id: 'u11' }, channel_id: 'c11' },
+    });
+    const base = eventPayload('qq11-base');
+    const good = signQqRequest(appSecret, base);
+
+    const tampered = signQqRequest(appSecret, eventPayload('qq11-tampered'), { badSignature: true });
+    expect((await postImCallback(connection.id, '/qq/events', tampered.rawBody, tampered.headers)).status).toBe(401);
+    const noSigHeaders = { ...good.headers };
+    delete noSigHeaders['x-signature-ed25519'];
+    const noSigRes = await postImCallback(connection.id, '/qq/events', good.rawBody, noSigHeaders);
+    expect(noSigRes.status).toBe(401);
+    const noTsHeaders = { ...good.headers };
+    delete noTsHeaders['x-signature-timestamp'];
+    const noTsRes = await postImCallback(connection.id, '/qq/events', good.rawBody, noTsHeaders);
+    expect(noTsRes.status).toBe(401);
+    const tamperedTsHeaders = { ...good.headers, 'x-signature-timestamp': String(Math.floor(Date.now() / 1000) + 600) };
+    const tamperedTsRes = await postImCallback(connection.id, '/qq/events', good.rawBody, tamperedTsHeaders);
+    expect(tamperedTsRes.status).toBe(401);
+    for (const res of [noSigRes, noTsRes, tamperedTsRes]) {
+      await expect(res.json()).resolves.toEqual({ ok: false });
+    }
+    const pastTs = String(Math.floor(Date.now() / 1000) - 600);
+    const past = signQqRequest(appSecret, eventPayload('qq11-past'), { timestamp: pastTs });
+    const pastRes = await postImCallback(connection.id, '/qq/events', past.rawBody, past.headers);
+    expect(pastRes.status).toBe(401);
+    const futureTs = String(Math.floor(Date.now() / 1000) + 600);
+    const future = signQqRequest(appSecret, eventPayload('qq11-future'), { timestamp: futureTs });
+    const futureRes = await postImCallback(connection.id, '/qq/events', future.rawBody, future.headers);
+    expect(futureRes.status).toBe(401);
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connection.id) })).toBe(0);
+
+    // 停用拒绝
+    await gql(IM_MUTATIONS.updateImAppConnection, { id: connection.id, input: { enabled: false } }, user.token);
+    const disabledRes = await postImCallback(connection.id, '/qq/events', good.rawBody, good.headers);
+    expect(disabledRes.status).toBe(401);
+    await expect(disabledRes.json()).resolves.toEqual({ ok: false });
+    // 软删拒绝
+    await gql(IM_MUTATIONS.deleteImAppConnection, { id: connection.id }, user.token);
+    const deletedRes = await postImCallback(connection.id, '/qq/events', good.rawBody, good.headers);
+    expect(deletedRes.status).toBe(401);
+    await expect(deletedRes.json()).resolves.toEqual({ ok: false });
+    // 不存在/非法 id
+    const missingId = oid().toString();
+    const missingRes = await postImCallback(missingId, '/qq/events', good.rawBody, good.headers);
+    expect(missingRes.status).toBe(401);
+    const invalidIdRes = await postImCallback('not-an-objectid', '/qq/events', good.rawBody, good.headers);
+    expect(invalidIdRes.status).toBe(401);
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connection.id) })).toBe(0);
+
+    // 同用户其他连接不受影响 + 畸形 JSON 容忍 200 且不入箱
+    const otherEventId = `qq11-other-ev-${crypto.randomBytes(3).toString('hex')}`;
+    const otherSigned = signQqRequest(other.appSecret, eventPayload(otherEventId));
+    const otherRes = await postImCallback(other.connection.id, '/qq/events', otherSigned.rawBody, otherSigned.headers);
+    expect(otherRes.status).toBe(200);
+    await waitForImInboundEvent(otherEventId);
+
+    const malformed = Buffer.from('{not-json', 'utf8');
+    const malformedSigned = signQqRawBody(other.appSecret, malformed);
+    const malformedRes = await postImCallback(other.connection.id, '/qq/events', malformed, malformedSigned.headers);
+    expect(malformedRes.status).toBe(200);
+    await expect(malformedRes.json()).resolves.toEqual({ ok: true });
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(other.connection.id) })).toBe(1);
+  });
+
+  it.skipIf(NEED_DB)('API-QQ12 非 QQ 平台回归 + 契约/手写 schema 注释静态守卫', async () => {
+    const contract = readFileSync(resolvePath(process.cwd(), '../../contracts/im-integration.graphql'), 'utf8');
+    const schema = readFileSync(resolvePath(process.cwd(), '../../servers/agent-api/src/graphql/schemas/im-integration.ts'), 'utf8');
+    const extract = (source: string) => {
+      const match = /input ImCredentialInput \{([\s\S]*?)key: String!/.exec(source);
+      if (!match) throw new Error('ImCredentialInput comment not found');
+      return match[1];
+    };
+    const contractComment = extract(contract);
+    const schemaComment = extract(schema);
+    expect(schemaComment).toBe(contractComment);
+    expect(contractComment).toContain('QQ: appSecret（AppId 在 publicConfig.appId；QQ 官方无独立 botSecret）');
+    expect(contractComment).not.toContain('QQ: appSecret / botSecret');
+    expect(schemaComment).not.toContain('QQ: appSecret / botSecret');
+
+    // 非 QQ 平台接入抽样回归：凭据矩阵/键名投影不变
+    const user = await createFrontUser();
+    tracker.userIds.push(user.userId);
+    const slack = await createSlackConnection(user.token);
+    tracker.connectionIds.push(slack.id);
+    expect(slack.configuredCredentials.sort()).toEqual(['botToken', 'signingSecret']);
+    const feishu = await createImConnection(user.token, {
+      platform: 'FEISHU',
+      name: `qq12-feishu-${Date.now().toString(36)}`,
+      mode: 'WEBHOOK',
+      publicConfig: { appId: `cli_${crypto.randomBytes(3).toString('hex')}` },
+      credentials: feishuCredentials(),
+    });
+    tracker.connectionIds.push(feishu.id);
+    expect(feishu.configuredCredentials.sort()).toEqual(['appSecret', 'encryptKey', 'verificationToken']);
+  });
+
+  it.skipIf(NEED_DB || NEED_REDIS)('API-QQ13 QQ 管理接口鉴权（未登录/非管理员）与多租户、跨连接隔离', async () => {
+    const adminUser = await createFrontUser();
+    tracker.userIds.push(adminUser.userId);
+    const team = await createTeamWorkspaceFixture(adminUser.token, adminUser.username, 'admin');
+    const dev = await createTeamUser('developer', team.tenantId, team.globalWorkspaceId);
+    tracker.userIds.push(dev.user.userId);
+    const userA = await createFrontUser();
+    tracker.userIds.push(userA.userId);
+    const userB = await createFrontUser();
+    tracker.userIds.push(userB.userId);
+    const db = await getDb();
+
+    const connA = await createQqAutoConnection(userA.token, {
+      appSecret: `qq13-a-secret-${crypto.randomBytes(12).toString('hex')}`,
+      publicConfig: {},
+    });
+    const connB = await createQqAutoConnection(userB.token, {
+      appSecret: `qq13-b-secret-${crypto.randomBytes(12).toString('hex')}`,
+      publicConfig: {},
+    });
+
+    // 步骤1：未登录 Not authenticated
+    const devCreateName = `qq13-dev-forbidden-${Date.now().toString(36)}`;
+    expect((await gqlError(IM_QUERIES.imAppConnections)).message).toBe('Not authenticated');
+    expect((await gqlError(IM_MUTATIONS.createImAppConnection, {
+      input: {
+        platform: 'QQ', name: devCreateName, mode: 'WEBHOOK',
+        publicConfig: { appId: 'qq13-dev-app' },
+        credentials: [{ key: 'appSecret', secret: 'dev-secret' }],
+      },
+    })).message).toBe('Not authenticated');
+    expect((await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: connA.connection.id,
+      input: { name: 'unauth-rename' },
+    })).message).toBe('Not authenticated');
+
+    // 团队 developer：所有 QQ 管理 Query/Mutation 一律 IM_ADMIN_REQUIRED（含 dev.headers 团队上下文）
+    const connADocBefore = await db.collection('imappconnections').findOne({ _id: oid(connA.connection.id) });
+    expect((await gqlError(IM_MUTATIONS.createImAppConnection, {
+      input: {
+        platform: 'QQ', name: devCreateName, mode: 'WEBHOOK',
+        publicConfig: { appId: 'qq13-dev-app' },
+        credentials: [{ key: 'appSecret', secret: 'dev-secret' }],
+      },
+    }, dev.user.token, dev.headers)).message).toBe('IM_ADMIN_REQUIRED');
+    expect((await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: connA.connection.id,
+      input: { name: 'dev-cross-rename' },
+    }, dev.user.token, dev.headers)).message).toBe('IM_ADMIN_REQUIRED');
+    expect((await gqlError(IM_QUERIES.imAppConnections, undefined, dev.user.token, dev.headers)).message).toBe('IM_ADMIN_REQUIRED');
+    expect((await gqlError(IM_QUERIES.imAppConnection, { id: connA.connection.id }, dev.user.token, dev.headers)).message).toBe('IM_ADMIN_REQUIRED');
+    expect((await gqlError(IM_MUTATIONS.deleteImAppConnection, { id: connA.connection.id }, dev.user.token, dev.headers)).message).toBe('IM_ADMIN_REQUIRED');
+    expect(await db.collection('imappconnections').countDocuments({ name: devCreateName })).toBe(0);
+    const connADocAfterDev = await db.collection('imappconnections').findOne({ _id: oid(connA.connection.id) });
+    expect(connADocAfterDev?.name).toBe(connADocBefore?.name);
+    expect(connADocAfterDev?.credentialsEncrypted.ciphertext).toBe(connADocBefore?.credentialsEncrypted.ciphertext);
+    expect(connADocAfterDev?.publicConfig).toEqual(connADocBefore?.publicConfig);
+
+    // 步骤2：跨租户读写隔离
+    const readCross = await gql<any>(IM_QUERIES.imAppConnection, { id: connA.connection.id }, userB.token);
+    expect(readCross.imAppConnection).toBeNull();
+    const updateCrossErr = await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: connA.connection.id,
+      input: { name: 'cross-tenant' },
+    }, userB.token);
+    expect(updateCrossErr.message).toBe('Im connection not found');
+    const docAUnchanged = await db.collection('imappconnections').findOne({ _id: oid(connA.connection.id) });
+    expect(docAUnchanged?.name).toBe(connADocBefore?.name);
+    expect(docAUnchanged?.credentialsEncrypted.ciphertext).toBe(connADocBefore?.credentialsEncrypted.ciphertext);
+    expect(docAUnchanged?.publicConfig).toEqual(connADocBefore?.publicConfig);
+    expect(docAUnchanged?.updatedAt).toEqual(connADocBefore?.updatedAt);
+
+    const listB = await gql<any>(IM_QUERIES.imAppConnections, undefined, userB.token);
+    const listBIds = listB.imAppConnections.map((c: any) => c.id);
+    expect(listBIds).toContain(connB.connection.id);
+    expect(listBIds).not.toContain(connA.connection.id);
+    const listA = await gql<any>(IM_QUERIES.imAppConnections, undefined, userA.token);
+    const listAIds = listA.imAppConnections.map((c: any) => c.id);
+    expect(listAIds).toContain(connA.connection.id);
+    expect(listAIds).not.toContain(connB.connection.id);
+    expect((await gql<any>(IM_QUERIES.imAppConnection, { id: connB.connection.id }, userA.token)).imAppConnection).toBeNull();
+    expect((await gqlError(IM_MUTATIONS.updateImAppConnection, {
+      id: connB.connection.id,
+      input: { name: 'cross-tenant-a' },
+    }, userA.token)).message).toBe('Im connection not found');
+
+    // 步骤3：跨租户/跨连接自动派生回调验签隔离
+    const crossEventBtoA = `qq13-cross-b-to-a-${crypto.randomBytes(3).toString('hex')}`;
+    const bToAOp13 = signQqRequest(connB.appSecret, { op: 13, d: { plain_token: 'pt-cross', event_ts: '1700000013' } });
+    const bToAOpRes = await postImCallback(connA.connection.id, '/qq/events', bToAOp13.rawBody, bToAOp13.headers);
+    expect(bToAOpRes.status).toBe(401);
+    await expect(bToAOpRes.json()).resolves.toEqual({ ok: false });
+    const bToAEvent = signQqRequest(connB.appSecret, {
+      op: 0, id: crossEventBtoA, t: 'MESSAGE_CREATE',
+      d: { id: 'qq13-m-ba', content: 'cross', author: { id: 'u-b' }, channel_id: 'c-ba' },
+    });
+    const bToAEventRes = await postImCallback(connA.connection.id, '/qq/events', bToAEvent.rawBody, bToAEvent.headers);
+    expect(bToAEventRes.status).toBe(401);
+    await expect(bToAEventRes.json()).resolves.toEqual({ ok: false });
+    expect(await dbOrNull('iminboundevents', { externalEventId: crossEventBtoA })).toBeNull();
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connA.connection.id) })).toBe(0);
+
+    const crossEventAtoB = `qq13-cross-a-to-b-${crypto.randomBytes(3).toString('hex')}`;
+    const aToBOp13 = signQqRequest(connA.appSecret, { op: 13, d: { plain_token: 'pt-cross-2', event_ts: '1700000014' } });
+    const aToBOpRes = await postImCallback(connB.connection.id, '/qq/events', aToBOp13.rawBody, aToBOp13.headers);
+    expect(aToBOpRes.status).toBe(401);
+    const aToBEvent = signQqRequest(connA.appSecret, {
+      op: 0, id: crossEventAtoB, t: 'MESSAGE_CREATE',
+      d: { id: 'qq13-m-ab', content: 'cross', author: { id: 'u-a' }, channel_id: 'c-ab' },
+    });
+    const aToBEventRes = await postImCallback(connB.connection.id, '/qq/events', aToBEvent.rawBody, aToBEvent.headers);
+    expect(aToBEventRes.status).toBe(401);
+    await expect(aToBEventRes.json()).resolves.toEqual({ ok: false });
+    expect(await dbOrNull('iminboundevents', { externalEventId: crossEventAtoB })).toBeNull();
+    expect(await db.collection('iminboundevents').countDocuments({ appConnectionId: oid(connB.connection.id) })).toBe(0);
+
+    // 步骤4：隔离后的正向对照
+    const ownOpA = signQqRequest(connA.appSecret, { op: 13, d: { plain_token: 'pt-a', event_ts: '1700000015' } });
+    const ownOpARes = await postImCallback(connA.connection.id, '/qq/events', ownOpA.rawBody, ownOpA.headers);
+    expect(ownOpARes.status).toBe(200);
+    const ownOpAJson = await ownOpARes.json();
+    expect(verifyQqResponseSignature(deriveQqPublicKey(connA.appSecret), '1700000015', 'pt-a', ownOpAJson.signature)).toBe(true);
+    const ownEventAId = `qq13-own-a-${crypto.randomBytes(3).toString('hex')}`;
+    const ownEventA = signQqRequest(connA.appSecret, {
+      op: 0, id: ownEventAId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq13-own-ma', content: 'own', author: { id: 'u-a' }, channel_id: 'c-own-a' },
+    });
+    const ownEventARes = await postImCallback(connA.connection.id, '/qq/events', ownEventA.rawBody, ownEventA.headers);
+    expect(ownEventARes.status).toBe(200);
+    const storedA = await waitForImInboundEvent(ownEventAId);
+    expect(String(storedA.appConnectionId)).toBe(oid(connA.connection.id).toString());
+
+    const ownOpB = signQqRequest(connB.appSecret, { op: 13, d: { plain_token: 'pt-b', event_ts: '1700000016' } });
+    const ownOpBRes = await postImCallback(connB.connection.id, '/qq/events', ownOpB.rawBody, ownOpB.headers);
+    expect(ownOpBRes.status).toBe(200);
+    const ownOpBJson = await ownOpBRes.json();
+    expect(verifyQqResponseSignature(deriveQqPublicKey(connB.appSecret), '1700000016', 'pt-b', ownOpBJson.signature)).toBe(true);
+    const ownEventBId = `qq13-own-b-${crypto.randomBytes(3).toString('hex')}`;
+    const ownEventB = signQqRequest(connB.appSecret, {
+      op: 0, id: ownEventBId, t: 'MESSAGE_CREATE',
+      d: { id: 'qq13-own-mb', content: 'own', author: { id: 'u-b' }, channel_id: 'c-own-b' },
+    });
+    const ownEventBRes = await postImCallback(connB.connection.id, '/qq/events', ownEventB.rawBody, ownEventB.headers);
+    expect(ownEventBRes.status).toBe(200);
+    const storedB = await waitForImInboundEvent(ownEventBId);
+    expect(String(storedB.appConnectionId)).toBe(oid(connB.connection.id).toString());
+    expect(JSON.stringify(ownOpAJson)).not.toContain(connA.appSecret);
+    expect(JSON.stringify(ownOpBJson)).not.toContain(connB.appSecret);
   });
 });

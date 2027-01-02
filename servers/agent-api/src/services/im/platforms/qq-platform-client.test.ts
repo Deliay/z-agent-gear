@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { qqPlatformClient } from './qq-platform-client.js';
 
 const connection = { _id: 'c1', platform: 'QQ' as const, mode: 'WEBHOOK' as const, publicConfig: { appId: 'app-1' } };
-const creds = { appSecret: 'secret-1', botSecret: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' };
+const creds = { appSecret: 'secret-1' };
 
 function mockFetch(handler: (url: string, init: RequestInit) => Record<string, unknown>) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -23,6 +23,11 @@ describe('QqPlatformClient 官方协议与 DM/频道路径', () => {
       return { ok: false };
     });
     expect((await qqPlatformClient.testConnectivity(connection, creds)).ok).toBe(true);
+    const tokenCalls = spy.mock.calls.filter(([u]) => String(u).endsWith('/app/getAppAccessToken'));
+    expect(tokenCalls.length).toBeGreaterThan(0);
+    for (const [, init] of tokenCalls) {
+      expect(JSON.parse(String((init as RequestInit).body)).clientSecret).toBe('secret-1');
+    }
     await qqPlatformClient.sendMessage(connection, creds, { externalUserId: 'openid-1', text: 'hi' });
     const dm = spy.mock.calls.find(([u]) => String(u).includes('/v2/users/'))!;
     expect(String(dm[0])).toContain('/v2/users/openid-1/messages');
@@ -57,5 +62,34 @@ describe('QqPlatformClient 官方协议与 DM/频道路径', () => {
       : { status: 429, body: { code: 22009 } });
     const limited = await qqPlatformClient.sendMessage(connection, creds, { externalUserId: 'u', text: 'x' });
     expect(limited).toMatchObject({ ok: false, errorKind: 'quota_exhausted', retryable: false });
+  });
+
+  it('clientSecret 取 appSecret 去空白优先；仅历史 botSecret 时回退', async () => {
+    const spy = mockFetch((url) =>
+      url.endsWith('/app/getAppAccessToken') ? { access_token: 'qq-token' } : { id: 'msg-1' },
+    );
+    await qqPlatformClient.testConnectivity(connection, {
+      appSecret: '  app-priority  ',
+      botSecret: 'legacy-bot',
+    });
+    await qqPlatformClient.sendMessage(
+      connection,
+      { appSecret: '  app-priority  ', botSecret: 'legacy-bot' },
+      { externalUserId: 'u1', text: 'x' },
+    );
+    const tokenBodies = spy.mock.calls
+      .filter(([u]) => String(u).endsWith('/app/getAppAccessToken'))
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+    expect(tokenBodies.length).toBe(2);
+    for (const body of tokenBodies) expect(body.clientSecret).toBe('app-priority');
+
+    spy.mockClear();
+    await qqPlatformClient.testConnectivity(connection, { botSecret: ' legacy-only ' });
+    await qqPlatformClient.sendMessage(connection, { botSecret: ' legacy-only ' }, { externalUserId: 'u2', text: 'y' });
+    const fallbackBodies = spy.mock.calls
+      .filter(([u]) => String(u).endsWith('/app/getAppAccessToken'))
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+    expect(fallbackBodies.length).toBe(2);
+    for (const body of fallbackBodies) expect(body.clientSecret).toBe('legacy-only');
   });
 });

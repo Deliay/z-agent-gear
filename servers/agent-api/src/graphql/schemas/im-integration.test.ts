@@ -133,6 +133,20 @@ describe('im-integration schema 契约对齐', () => {
     }
   });
 
+  it('ImCredentialInput 注释 QQ 仅 appSecret 且与契约逐字同步', () => {
+    const extract = (source: string) => {
+      const match = /input ImCredentialInput \{([\s\S]*?)key: String!/.exec(source);
+      if (!match) throw new Error('ImCredentialInput comment not found');
+      return match[1];
+    };
+    const contractComment = extract(contract);
+    const schemaComment = extract(imIntegrationTypeDefs);
+    expect(schemaComment).toBe(contractComment);
+    expect(contractComment).toContain('QQ: appSecret（AppId 在 publicConfig.appId；QQ 官方无独立 botSecret）');
+    expect(contractComment).not.toContain('QQ: appSecret / botSecret');
+    expect(schemaComment).not.toContain('QQ: appSecret / botSecret');
+  });
+
   it('ImPlatform 枚举值 5 个且与契约一致', () => {
     const enumDefinition = parse(imIntegrationTypeDefs).definitions.find(
       (entry) => entry.kind === Kind.ENUM_TYPE_DEFINITION && (entry as { name?: { value: string } }).name?.value === 'ImPlatform',
