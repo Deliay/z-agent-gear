@@ -61,7 +61,7 @@ describe('SessionHeader · 应用预览入口（T-APV-HDR1~4）', () => {
 
   it('窄屏溢出菜单同步收纳「应用预览」与角标', async () => {
     const onOpenAppPreview = vi.fn();
-    renderHeader({ activeGatewayCount: 4, onOpenAppPreview });
+    renderHeader({ activeGatewayCount: 4, onOpenAppPreview, layout: 'narrow' });
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     const menu = await screen.findByTestId('session-header-overflow-menu');
     const item = within(menu).getByTestId('overflow-app-preview');

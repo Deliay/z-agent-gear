@@ -136,7 +136,7 @@ export interface SessionCommandPayload {
   toRef?: string | null;
   remote?: string;
   setUpstream?: boolean;
-  action?: 'create' | 'view' | 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log';
+  action?: 'create' | 'view' | 'issue_list' | 'issue_detail' | 'pr_list' | 'pr_detail' | 'check_log' | 'label_list';
   body?: string;
   draft?: boolean;
   /** github:tracker 只读命令族白名单字段（Issue #892 / #515） */

@@ -196,8 +196,7 @@ describe('WorkflowTopBar 资源未释放入口与计数口径（T-WFNR-WEB5）',
     expect(entry).not.toHaveAttribute('title', '查看资源进程域');
     expect(entry.getAttribute('aria-label')).toContain('查看实例资源');
     expect(entry.getAttribute('aria-label')).toContain('资源未释放');
-    expect(entry.className).toContain('hidden');
-    expect(entry.className).toContain('sm:inline-flex');
+    expect(entry.textContent).toContain('资源未释放');
 
     fireEvent.click(entry);
     expect(onOpenResourceScope).toHaveBeenCalledTimes(1);

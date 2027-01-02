@@ -1,24 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import {
   ExternalLink,
   ListChecks,
   Loader2,
-  Plus,
   RefreshCw,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import GitHubIssueDetail from './GitHubIssueDetail'
+import GitHubLabelSelector from './GitHubLabelSelector'
 import GitHubPullRequestDetail from './GitHubPullRequestDetail'
 import PrFeedbackSelector from './PrFeedbackSelector'
+import { useIsMobile } from '@/hooks/useIsMobile'
 import {
   DISPATCH_PR_FEEDBACK_TO_SESSION,
   PR_FEEDBACK_TARGET_SESSIONS,
   REPO_ISSUES,
   REPO_ISSUE_DETAIL,
+  REPO_LABELS,
   REPO_PULL_REQUESTS,
   REPO_PULL_REQUEST_DETAIL,
 } from '@/graphql/github-tracker'
@@ -30,6 +31,8 @@ import type {
   RepoIssueDetailQueryVariables,
   RepoIssuesQuery,
   RepoIssuesQueryVariables,
+  RepoLabelsQuery,
+  RepoLabelsQueryVariables,
   RepoPullRequestDetailQuery,
   RepoPullRequestDetailQueryVariables,
   RepoPullRequestsQuery,
@@ -46,17 +49,23 @@ import {
 } from '@/lib/github-tracker-errors'
 import {
   EMPTY_PR_FEEDBACK_SELECTION,
+  applyFilterLabelToggle,
+  buildLabelLookup,
+  buildLabelLookupFromIssues,
   filterPrTargetSessions,
   formatFetchedAt,
   issueStateVisual,
   prFeedbackDraftKey,
   pullRequestStateVisual,
+  resolveFilterLabelColor,
   resolvePrFeedbackReadOnlyReason,
   selectDefaultTargetSession,
   sourceLabel,
   toggleFeedbackSelection,
+  validateLabelDraft,
   type PrFeedbackSelection,
   type RepoIssueDetailData,
+  type RepoIssueLabelData,
   type RepoIssueSummaryData,
   type TrackerBadgeVariant,
 } from '@/lib/github-tracker'
@@ -79,6 +88,8 @@ export interface GitHubTrackerPanelProps {
   managementUrlFallback?: string | null
   creatingIssueNumber?: number | null
   onCreateSession?: (detail: RepoIssueDetailData) => void
+  creatingWorkflowIssueNumber?: number | null
+  onCreateWorkflow?: (detail: RepoIssueDetailData) => void
 }
 
 type IssueListItem = RepoIssueSummaryData
@@ -160,6 +171,23 @@ function listConnectionSignature(
     .join(',')}`
 }
 
+function sameRepoLabelItems(
+  prev: ReadonlyArray<RepoIssueLabelData>,
+  next: ReadonlyArray<RepoIssueLabelData>,
+): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  return prev.every((item, index) => {
+    const other = next[index]
+    if (!other) return false
+    return (
+      item.name === other.name &&
+      (item.color ?? null) === (other.color ?? null) &&
+      (item.description ?? null) === (other.description ?? null)
+    )
+  })
+}
+
 function contextVariables(
   source: GitHubTrackerSource,
   context: { controllerId: string; workingDirectoryId: string } | null,
@@ -186,6 +214,8 @@ export default function GitHubTrackerPanel({
   managementUrlFallback = null,
   creatingIssueNumber = null,
   onCreateSession,
+  creatingWorkflowIssueNumber = null,
+  onCreateWorkflow,
 }: GitHubTrackerPanelProps) {
   const [page, setPage] = useState(1)
   const [items, setItems] = useState<Array<IssueListItem | PullRequestListItem>>([])
@@ -199,8 +229,12 @@ export default function GitHubTrackerPanel({
   const [loadMoreManagementUrl, setLoadMoreManagementUrl] = useState<string | null>(null)
   const [detailRefreshError, setDetailRefreshError] = useState<string | null>(null)
   const [detailRefreshManagementUrl, setDetailRefreshManagementUrl] = useState<string | null>(null)
-  const [labelDraft, setLabelDraft] = useState('')
+  const [labelSelectorOpen, setLabelSelectorOpen] = useState(false)
   const [labelError, setLabelError] = useState<string | null>(null)
+  const [repoLabelSnapshot, setRepoLabelSnapshot] = useState<{
+    scopeKey: string
+    items: RepoIssueLabelData[]
+  } | null>(null)
   const [detailRefreshing, setDetailRefreshing] = useState(false)
   const [prSelection, setPrSelection] = useState<PrFeedbackSelection>(EMPTY_PR_FEEDBACK_SELECTION)
   const [targetSessionId, setTargetSessionId] = useState<string | null>(null)
@@ -211,10 +245,48 @@ export default function GitHubTrackerPanel({
   const lastListFailureKindRef = useRef<'refresh' | 'loadMore' | null>(null)
   const [dismissedListErrorSig, setDismissedListErrorSig] = useState<string | null>(null)
   const [dismissedDetailErrorSig, setDismissedDetailErrorSig] = useState<string | null>(null)
+  const isMobile = useIsMobile()
+  const listPaneRef = useRef<HTMLDivElement | null>(null)
+  const detailPaneRef = useRef<HTMLDivElement | null>(null)
+  const savedListScrollTopRef = useRef<number | null>(null)
 
   const ctxVars = useMemo(() => contextVariables(source, context), [source, context])
+  const labelScopeKey = useMemo(
+    () => `${repo.toLowerCase()}|${source}|${context?.controllerId ?? ''}|${context?.workingDirectoryId ?? ''}`,
+    [repo, source, context],
+  )
   const labelsKey = labels.join(',')
   const currentListKey = `${repo}|${tab}|${state}|${labelsKey}`
+
+  // 列表上下文变化（仓库/页签/状态/标签）：丢弃移动端列表位置记录并回到顶部
+  useLayoutEffect(() => {
+    savedListScrollTopRef.current = null
+    if (listPaneRef.current) listPaneRef.current.scrollTop = 0
+  }, [currentListKey])
+
+  // 详情切换（条目/仓库/页签）：滚动位置复位到顶部；详情刷新/数据更新不触发
+  useLayoutEffect(() => {
+    if (detailPaneRef.current) detailPaneRef.current.scrollTop = 0
+  }, [repo, tab, selectedNumber])
+
+  // 移动端返回列表重新可见后恢复进入前列表位置；桌面/跨断点清空记录防止误用
+  useLayoutEffect(() => {
+    if (!isMobile) {
+      savedListScrollTopRef.current = null
+      return
+    }
+    if (selectedNumber != null) return
+    const saved = savedListScrollTopRef.current
+    if (saved == null) return
+    savedListScrollTopRef.current = null
+    const pane = listPaneRef.current
+    if (pane) pane.scrollTop = saved
+  }, [isMobile, selectedNumber])
+
+  // 切换仓库/来源/工作目录上下文时关闭标签选择器（下次打开按新作用域重建查询与快照）
+  useEffect(() => {
+    setLabelSelectorOpen(false)
+  }, [repo, source, context?.controllerId, context?.workingDirectoryId])
 
   // repo/页签/筛选变化：重置分页、列表与已选详情（保留 URL 由父级驱动）
   useEffect(() => {
@@ -265,6 +337,51 @@ export default function GitHubTrackerPanel({
     fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
   })
+
+  const labelsQuery = useQuery<RepoLabelsQuery, RepoLabelsQueryVariables>(REPO_LABELS, {
+    variables: {
+      repoFullName: repo,
+      refresh: false,
+      ...ctxVars,
+    },
+    skip: tab !== 'issues' || !labelSelectorOpen,
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  })
+
+  // 最近一次成功 repoLabels 的权威快照：关闭浮层后 skip=true 导致 data 回落 undefined 时仍保留胶囊颜色
+  const labelsConnection = labelsQuery.data?.repoLabels
+  useEffect(() => {
+    if (!labelsConnection) return
+    setRepoLabelSnapshot((prev) => {
+      if (
+        prev &&
+        prev.scopeKey === labelScopeKey &&
+        sameRepoLabelItems(prev.items, labelsConnection.items)
+      ) {
+        return prev
+      }
+      return { scopeKey: labelScopeKey, items: labelsConnection.items }
+    })
+  }, [labelsConnection, labelScopeKey])
+
+  const repoLabelsForValidation = useMemo<RepoIssueLabelData[]>(() => {
+    if (labelsQuery.data?.repoLabels.items) return labelsQuery.data.repoLabels.items
+    if (repoLabelSnapshot?.scopeKey === labelScopeKey) return repoLabelSnapshot.items
+    return []
+  }, [labelScopeKey, labelsQuery.data?.repoLabels.items, repoLabelSnapshot])
+
+  // 胶囊颜色优先级：当前作用域权威快照（关闭浮层后保留）→ 已加载 Issue 标签 fallback → 中性色
+  const repoLabelLookup = useMemo(() => {
+    const issueFallbackLookup = buildLabelLookupFromIssues(items)
+    if (!repoLabelSnapshot || repoLabelSnapshot.scopeKey !== labelScopeKey) {
+      return issueFallbackLookup
+    }
+    const authoritative = buildLabelLookup(repoLabelSnapshot.items)
+    const merged = new Map(issueFallbackLookup)
+    for (const [key, value] of authoritative) merged.set(key, value)
+    return merged
+  }, [items, labelScopeKey, repoLabelSnapshot])
 
   const activeConnection =
     tab === 'issues' ? issuesQuery.data?.repoIssues : pullRequestsQuery.data?.repoPullRequests
@@ -659,6 +776,9 @@ export default function GitHubTrackerPanel({
 
   const handleTabChange = (next: 'issues' | 'pulls') => {
     if (next === tab) return
+    savedListScrollTopRef.current = null
+    setLabelSelectorOpen(false)
+    setLabelError(null)
     setPage(1)
     setItems([])
     setHasMore(false)
@@ -676,6 +796,7 @@ export default function GitHubTrackerPanel({
 
   const handleStateChange = (next: RepoListState) => {
     if (next === state) return
+    savedListScrollTopRef.current = null
     setPage(1)
     setItems([])
     setHasMore(false)
@@ -691,35 +812,8 @@ export default function GitHubTrackerPanel({
     onStateChange(next)
   }
 
-  const addLabel = () => {
-    const value = labelDraft.trim()
-    if (!value) return
-    if (value.length > 50) {
-      setLabelError('标签长度不能超过 50 个字符')
-      return
-    }
-    if (labels.length >= 10) {
-      setLabelError('最多筛选 10 个标签')
-      return
-    }
-    if (!labels.includes(value)) {
-      setPage(1)
-      setItems([])
-      setHasMore(false)
-      setSelectedNumber(null)
-      setListRefreshError(null)
-      setListRefreshManagementUrl(null)
-      setLoadMoreError(null)
-      setLoadMoreManagementUrl(null)
-      setDetailRefreshError(null)
-      setDetailRefreshManagementUrl(null)
-      onLabelsChange([...labels, value])
-    }
-    setLabelDraft('')
-    setLabelError(null)
-  }
-
-  const removeLabel = (label: string) => {
+  const resetListAfterFilterChange = () => {
+    savedListScrollTopRef.current = null
     setPage(1)
     setItems([])
     setHasMore(false)
@@ -732,7 +826,47 @@ export default function GitHubTrackerPanel({
     setDetailRefreshManagementUrl(null)
     setDismissedListErrorSig(null)
     setDismissedDetailErrorSig(null)
-    onLabelsChange(labels.filter((entry) => entry !== label))
+  }
+
+  const handleLabelSelectorOpenChange = (next: boolean) => {
+    setLabelSelectorOpen(next)
+    setLabelError(null)
+  }
+
+  const handleToggleLabel = (name: string): boolean => {
+    const result = applyFilterLabelToggle(labels, name, repoLabelsForValidation)
+    if (result.error) {
+      setLabelError(result.error)
+      return false
+    }
+    setLabelError(null)
+    if (result.action !== 'unchanged') {
+      resetListAfterFilterChange()
+      onLabelsChange(result.labels)
+    }
+    return true
+  }
+
+  const handleAddCustomLabel = (raw: string): boolean => {
+    const result = validateLabelDraft(raw, labels, repoLabelsForValidation)
+    if (result.error) {
+      setLabelError(result.error)
+      return false
+    }
+    setLabelError(null)
+    if (result.action !== 'unchanged') {
+      resetListAfterFilterChange()
+      onLabelsChange(result.labels)
+    }
+    return true
+  }
+
+  const removeLabel = (label: string) => {
+    const result = applyFilterLabelToggle(labels, label, repoLabelsForValidation)
+    if (result.action !== 'removed') return
+    setLabelError(null)
+    resetListAfterFilterChange()
+    onLabelsChange(result.labels)
   }
 
   const handleToggleCheckRun = useCallback((id: string, checked: boolean) => {
@@ -823,15 +957,31 @@ export default function GitHubTrackerPanel({
     : readOnly
       ? '当前工作区只读，无法创建会话'
       : null
+  const creatingWorkflowDisallowedReason = workspaceReadOnly
+    ? '当前工作区只读，无法创建工作流'
+    : readOnly
+      ? '当前工作区只读，无法创建工作流'
+      : null
   // PR 反馈链路使用独立只读文案（工作区只读应提示无法回传反馈而非无法创建会话）
   const feedbackReadOnlyReason = resolvePrFeedbackReadOnlyReason({
     workspaceReadOnly: workspaceReadOnly || readOnly,
   })
 
+  const handleSelectItem = (number: number) => {
+    if (!isMobile) {
+      savedListScrollTopRef.current = null
+    } else if (selectedNumber == null) {
+      savedListScrollTopRef.current = listPaneRef.current?.scrollTop ?? null
+    }
+    setSelectedNumber(number)
+    setDetailRefreshError(null)
+    setDetailRefreshManagementUrl(null)
+  }
+
   const renderDetail = () => {
     if (selectedNumber == null) {
       return (
-        <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="github-detail-placeholder">
+        <div className="flex min-h-full flex-col items-center justify-center gap-2 p-6 text-center" data-testid="github-detail-placeholder">
           <ListChecks className="size-8 text-muted-foreground/50" aria-hidden />
           <p className="text-sm font-medium text-foreground">选择左侧条目查看详情</p>
           <p className="text-xs text-muted-foreground">Issue 与 Pull Request 的正文、评论、CI Checks 与 Review Threads 将在这里展示。</p>
@@ -884,6 +1034,9 @@ export default function GitHubTrackerPanel({
           createDisabledReason={creatingDisallowedReason}
           creating={creatingIssueNumber === issueDetail.issue.number}
           onCreateSession={onCreateSession}
+          creatingWorkflow={creatingWorkflowIssueNumber === issueDetail.issue.number}
+          onCreateWorkflow={onCreateWorkflow}
+          createWorkflowDisabledReason={creatingWorkflowDisallowedReason}
           onRefresh={() => void refreshIssueDetail()}
           refreshing={detailRefreshing}
           refreshError={inlineDetailRefreshError}
@@ -941,7 +1094,7 @@ export default function GitHubTrackerPanel({
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="github-tracker-panel">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-testid="github-tracker-panel">
       <div className="shrink-0 space-y-2 border-b border-border bg-card/40 p-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <SegmentedControl
@@ -991,54 +1144,66 @@ export default function GitHubTrackerPanel({
         {tab === 'issues' && (
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <Input
-                aria-label="添加标签筛选"
-                placeholder="输入标签后回车添加（多标签为同时包含）"
-                value={labelDraft}
-                onChange={(event) => setLabelDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    addLabel()
-                  }
+              <GitHubLabelSelector
+                repo={repo}
+                open={labelSelectorOpen}
+                onOpenChange={handleLabelSelectorOpenChange}
+                selectedLabels={labels}
+                onToggleLabel={handleToggleLabel}
+                onAddCustomLabel={handleAddCustomLabel}
+                validationError={labelError}
+                labelQuery={{
+                  data: labelsQuery.data,
+                  loading: labelsQuery.loading,
+                  error: labelsQuery.error,
+                  refetch: (variables) =>
+                    labelsQuery.refetch({
+                      repoFullName: repo,
+                      refresh: true,
+                      ...ctxVars,
+                      ...variables,
+                    }),
                 }}
-                data-testid="github-label-input"
-                className="h-7 max-w-xs text-xs"
+                managementUrlFallback={managementUrlFallback}
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={addLabel}
-                disabled={!labelDraft.trim()}
-                data-testid="github-label-add"
-              >
-                <Plus className="size-3.5" aria-hidden />
-                添加标签
-              </Button>
-              {labels.map((label) => (
-                <span
-                  key={label}
-                  className="inline-flex min-w-0 items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-xs text-foreground"
-                  data-testid="github-label-chip"
-                >
-                  <span className="max-w-40 truncate">{label}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除标签 ${label}`}
-                    className="text-muted-foreground hover:text-destructive-text"
-                    onClick={() => removeLabel(label)}
+              {labels.map((label) => {
+                const dotColor = resolveFilterLabelColor(label, repoLabelLookup)
+                return (
+                  <span
+                    key={label}
+                    title={label}
+                    className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-xs text-foreground"
+                    data-testid="github-label-chip"
                   >
-                    ×
-                  </button>
-                </span>
-              ))}
+                    {dotColor ? (
+                      <span
+                        className="size-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: dotColor }}
+                        aria-hidden
+                        data-testid="github-label-chip-color"
+                        data-color={dotColor}
+                      />
+                    ) : (
+                      <span
+                        className="size-2 shrink-0 rounded-full bg-muted-foreground/40"
+                        aria-hidden
+                        data-testid="github-label-chip-color"
+                        data-color="neutral"
+                      />
+                    )}
+                    <span className="min-w-0 max-w-40 truncate">{label}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除标签 ${label}`}
+                      className="shrink-0 text-muted-foreground hover:text-destructive-text"
+                      onClick={() => removeLabel(label)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )
+              })}
             </div>
-            {labelError && (
-              <p className="text-xs text-destructive-text" data-testid="github-label-error">
-                {labelError}
-              </p>
-            )}
           </div>
         )}
 
@@ -1074,9 +1239,10 @@ export default function GitHubTrackerPanel({
         )}
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
         {/* 列表栏：移动端选中详情后隐藏，桌面端常驻 */}
         <div
+          ref={listPaneRef}
           className={`min-h-0 min-w-0 overflow-y-auto border-b border-border md:border-b-0 md:border-r ${
             selectedNumber != null ? 'hidden md:block' : ''
           }`}
@@ -1136,11 +1302,7 @@ export default function GitHubTrackerPanel({
                       className={`flex min-w-0 w-full flex-col gap-1 px-3 py-2 text-left transition-colors ${
                         selected ? 'bg-muted/70' : 'hover:bg-muted/40'
                       }`}
-                      onClick={() => {
-                        setSelectedNumber(item.number)
-                        setDetailRefreshError(null)
-                        setDetailRefreshManagementUrl(null)
-                      }}
+                      onClick={() => handleSelectItem(item.number)}
                       aria-current={selected ? 'true' : undefined}
                       data-testid={`github-list-item-${item.number}`}
                     >
@@ -1238,11 +1400,15 @@ export default function GitHubTrackerPanel({
 
         {/* 详情栏：移动端选中详情时全宽显示，桌面端常驻 */}
         <div
+          ref={detailPaneRef}
           className={`min-h-0 min-w-0 overflow-y-auto ${selectedNumber != null ? 'block' : 'hidden md:block'}`}
           data-testid="github-detail-pane"
         >
           {selectedNumber != null && (
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2 md:hidden">
+            <div
+              className="sticky top-0 z-20 flex shrink-0 items-center gap-2 border-b border-border bg-card px-3 py-2 md:hidden"
+              data-testid="github-mobile-detail-bar"
+            >
               <Button
                 type="button"
                 variant="ghost"

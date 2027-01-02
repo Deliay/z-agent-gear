@@ -658,7 +658,9 @@ export type CloudHost = {
   __typename?: 'CloudHost';
   activeSessionCount: Scalars['Int']['output'];
   agentGearVersion: CloudHostAgentGearVersion;
+  containerDisplayName: Scalars['String']['output'];
   containerId?: Maybe<Scalars['String']['output']>;
+  containerKey: Scalars['String']['output'];
   controllerId: Scalars['ID']['output'];
   createdAt: Scalars['String']['output'];
   defaultSessionId?: Maybe<Scalars['ID']['output']>;
@@ -710,10 +712,20 @@ export type CloudHostBillingQuote = {
 
 export type CloudHostCapabilities = {
   __typename?: 'CloudHostCapabilities';
+  containerOptions: Array<CloudHostContainerOption>;
   enabled: Scalars['Boolean']['output'];
   harnessOptions: Array<CloudHostHarnessOption>;
   /** @deprecated use harnessOptions */
   supportedHarnesses: Array<Scalars['String']['output']>;
+};
+
+export type CloudHostContainerOption = {
+  __typename?: 'CloudHostContainerOption';
+  containerKey: Scalars['String']['output'];
+  displayName: Scalars['String']['output'];
+  isDefault: Scalars['Boolean']['output'];
+  isPreset: Scalars['Boolean']['output'];
+  workloadId: Scalars['ID']['output'];
 };
 
 export type CloudHostHarnessOption = {
@@ -840,6 +852,7 @@ export type CloudHostStopImpact = {
 
 export type CloudHostWorkloadItem = {
   __typename?: 'CloudHostWorkloadItem';
+  containerKey?: Maybe<Scalars['String']['output']>;
   dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
   displayName: Scalars['String']['output'];
   harnessKey?: Maybe<Scalars['String']['output']>;
@@ -972,6 +985,7 @@ export type CloudStorageSummary = {
 };
 
 export type CloudWorkloadKind =
+  | 'CONTAINER'
   | 'HARNESS'
   | 'STANDARD';
 
@@ -1257,6 +1271,7 @@ export type CreateBotInput = {
 };
 
 export type CreateCloudHostInput = {
+  containerKey?: InputMaybe<Scalars['String']['input']>;
   createDefaultSession?: InputMaybe<Scalars['Boolean']['input']>;
   githubAccountId?: InputMaybe<Scalars['ID']['input']>;
   harnessKeys?: InputMaybe<Array<Scalars['String']['input']>>;
@@ -1385,6 +1400,20 @@ export type CreateWebhookEndpointInput = {
   scope: WebhookScope;
   secret: Scalars['String']['input'];
   url: Scalars['String']['input'];
+};
+
+export type CreateWorkflowFromIssueInput = {
+  configuredWorkflowId?: InputMaybe<Scalars['ID']['input']>;
+  controllerId: Scalars['ID']['input'];
+  createWorkflowWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  isolationMode?: InputMaybe<ResourceScopeIsolationMode>;
+  issueNumber: Scalars['Int']['input'];
+  name?: InputMaybe<Scalars['String']['input']>;
+  nodes: Array<ConfiguredWorkflowNodeInput>;
+  repoFullName: Scalars['String']['input'];
+  source: InstantiateSource;
+  templateId?: InputMaybe<Scalars['ID']['input']>;
+  workingDirectoryId: Scalars['ID']['input'];
 };
 
 export type CreateWorkgroupInput = {
@@ -2349,6 +2378,7 @@ export type Mutation = {
   createValutEntry: ValutEntry;
   /** 创建 Webhook（用户级或工作区级；工作区级需当前工作区写权限） */
   createWebhookEndpoint: WebhookEndpoint;
+  createWorkflowFromIssue: WorkflowInstance;
   createWorkflowTemplate: WorkflowTemplate;
   createWorkgroup: Workgroup;
   createWorkingDirectory: WorkingDirectory;
@@ -2836,6 +2866,11 @@ export type MutationCreateValutEntryArgs = {
 
 export type MutationCreateWebhookEndpointArgs = {
   input: CreateWebhookEndpointInput;
+};
+
+
+export type MutationCreateWorkflowFromIssueArgs = {
+  input: CreateWorkflowFromIssueInput;
 };
 
 
@@ -4193,6 +4228,15 @@ export type Query = {
   repoKnowledgeBaseDocumentChildren: Array<RepoKnowledgeBaseNode>;
   repoKnowledgeBaseHosts: Array<RepoKnowledgeBaseHost>;
   repoKnowledgeBases: Array<RepoKnowledgeBase>;
+  /**
+   * 仓库已有标签列表只读查询（Issue #949 方案）。
+   * 鉴权、来源解析、缓存隔离与错误码口径与 repoIssues 完全一致：
+   * - App 授权命中优先（只读权限档案 token 调用 REST GET /repos/{owner}/{repo}/labels）；
+   * - 未命中且提供 controllerId + workingDirectoryId 成对上下文时经只读 gh `label_list` 回退；
+   * - 未授权/不存在/跨工作区统一 GITHUB_REPO_NOT_AUTHORIZED（不泄露仓库存在性）；
+   * - controllerId 与 workingDirectoryId 必须成对提供，否则 GITHUB_VALIDATION_ERROR。
+   */
+  repoLabels: RepoLabelList;
   repoPullRequestDetail: RepoPullRequestDetail;
   repoPullRequests: RepoPullRequestConnection;
   repoWorkflowTemplates: Array<RepoWorkflowTemplate>;
@@ -4314,6 +4358,11 @@ export type QueryCloudHostSpecBillingQuoteArgs = {
 
 export type QueryCloudHostStopImpactArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudHostWorkloadCatalogArgs = {
+  containerKey?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -4557,6 +4606,14 @@ export type QueryRepoKnowledgeBasesArgs = {
   refresh?: InputMaybe<Scalars['Boolean']['input']>;
   workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryRepoLabelsArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  workingDirectoryId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -5007,6 +5064,19 @@ export type RepoKnowledgeBaseSource =
   | 'DOCS_ROOT'
   | 'ZAG'
   | 'ZAG_BOTS';
+
+/** 仓库标签列表只读派生结果（不落库；与 Tracker 读模型同权限/缓存/来源口径） */
+export type RepoLabelList = {
+  __typename?: 'RepoLabelList';
+  /** 数据获取时间（ISO 8601）；命中缓存时保留写入时时间 */
+  fetchedAt: Scalars['String']['output'];
+  /** 当前仓库标签，按名称升序（大小写不敏感）去重排序；最多返回 500 项 */
+  items: Array<RepoIssueLabel>;
+  /** 数据来源（平台 GitHub App 只读 token 或本地 gh 只读回退） */
+  source: GitHubTrackerSource;
+  /** 仓库标签总数超过单次上限（500）时为 true；前端提示可手动输入其他标签 */
+  truncated: Scalars['Boolean']['output'];
+};
 
 export type RepoListState =
   | 'ALL'
@@ -5946,6 +6016,7 @@ export type WorkflowNode = {
   name: Scalars['String']['output'];
   nextRetryAt?: Maybe<Scalars['String']['output']>;
   nodeKey: Scalars['String']['output'];
+  prefilledInput?: Maybe<Scalars['String']['output']>;
   prompts?: Maybe<Array<Scalars['String']['output']>>;
   queuePosition?: Maybe<Scalars['Int']['output']>;
   queuedAt?: Maybe<Scalars['String']['output']>;

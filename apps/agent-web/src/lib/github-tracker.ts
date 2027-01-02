@@ -1,6 +1,7 @@
 import type {
   RepoIssueDetailQuery,
   RepoIssuesQuery,
+  RepoLabelsQuery,
   RepoPullRequestsQuery,
 } from '../graphql/generated/operations'
 import type {
@@ -25,6 +26,174 @@ export type RepoPullRequestDetailData = NonNullable<
 export type RepoCheckRunData = RepoPullRequestDetailData['checkRuns'][number]
 export type RepoReviewThreadData = RepoPullRequestDetailData['reviewThreads'][number]
 export type RepoReviewCommentData = RepoReviewThreadData['comments'][number]
+export type RepoLabelListData = RepoLabelsQuery['repoLabels']
+export type RepoIssueLabelData = RepoLabelListData['items'][number]
+
+export const TRACKER_LABEL_MAX_COUNT = 10
+export const TRACKER_LABEL_MAX_CHARS = 50
+export const FILTER_LABEL_LENGTH_ERROR = '标签长度不能超过 50 个字符'
+export const FILTER_LABEL_MAX_ERROR = '最多筛选 10 个标签'
+
+export type FilterLabelAction = 'added' | 'removed' | 'unchanged'
+
+export interface FilterLabelResult {
+  labels: string[]
+  error: string | null
+  action: FilterLabelAction
+}
+
+export interface RepoLabelLookupEntry {
+  name: string
+  color: string | null
+  description: string | null
+}
+
+interface LabelLike {
+  name: string
+  color?: string | null
+  description?: string | null
+}
+
+/** 标签名长度按 Unicode code point 计数（与后端校验口径一致，避免 Emoji 代理对被算作 2）。 */
+export function labelCharLength(value: string): number {
+  return Array.from(value.trim()).length
+}
+
+/** 标签名大小写不敏感归一键（trim + lower-case）。 */
+export function labelNameKey(value: string): string {
+  return value.trim().toLowerCase()
+}
+
+export function isSameLabel(a: string, b: string): boolean {
+  return labelNameKey(a) === labelNameKey(b)
+}
+
+export function isLabelSelected(selectedLabels: ReadonlyArray<string>, name: string): boolean {
+  const key = labelNameKey(name)
+  return selectedLabels.some((label) => labelNameKey(label) === key)
+}
+
+/** 按名称或描述做大小写不敏感包含过滤；空关键字返回全部已加载项并保留响应顺序。 */
+export function filterRepoLabels<T extends { name: string; description?: string | null }>(
+  labels: ReadonlyArray<T>,
+  query: string,
+): T[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return [...labels]
+  return labels.filter((label) => {
+    if (label.name.toLowerCase().includes(needle)) return true
+    return (label.description ?? '').toLowerCase().includes(needle)
+  })
+}
+
+/** 构建标签名（小写）→ 标签元数据映射；重复保留首次出现。 */
+export function buildLabelLookup(
+  labels: ReadonlyArray<LabelLike>,
+): Map<string, RepoLabelLookupEntry> {
+  const lookup = new Map<string, RepoLabelLookupEntry>()
+  for (const label of labels) {
+    const key = labelNameKey(label.name)
+    if (!key || lookup.has(key)) continue
+    lookup.set(key, {
+      name: label.name.trim(),
+      color: label.color ?? null,
+      description: label.description ?? null,
+    })
+  }
+  return lookup
+}
+
+/** 从已加载 Issue 列表标签回退构建颜色映射（零额外请求，不改变权威快照优先级）。 */
+export function buildLabelLookupFromIssues(
+  items: ReadonlyArray<object>,
+): Map<string, RepoLabelLookupEntry> {
+  const labels: LabelLike[] = []
+  for (const item of items) {
+    const itemLabels = (item as { labels?: ReadonlyArray<LabelLike> | null }).labels
+    for (const label of itemLabels ?? []) labels.push(label)
+  }
+  return buildLabelLookup(labels)
+}
+
+/** 归一 6 位十六进制颜色为 #rrggbb；缺失/非法回退 null（中性色标记）。 */
+export function resolveLabelDotColor(color: string | null | undefined): string | null {
+  if (typeof color !== 'string') return null
+  const normalized = color.trim().replace(/^#/, '')
+  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) return null
+  return `#${normalized.toLowerCase()}`
+}
+
+export function resolveFilterLabelColor(
+  label: string,
+  lookup: ReadonlyMap<string, RepoLabelLookupEntry>,
+): string | null {
+  const entry = lookup.get(labelNameKey(label))
+  return resolveLabelDotColor(entry?.color)
+}
+
+function removeLabelCaseInsensitive(selected: ReadonlyArray<string>, key: string): string[] {
+  return selected.filter((label) => labelNameKey(label) !== key)
+}
+
+function addValidatedLabel(
+  selected: ReadonlyArray<string>,
+  candidate: string,
+  key: string,
+  repoLabels: ReadonlyArray<LabelLike>,
+): FilterLabelResult {
+  if (labelCharLength(candidate) > TRACKER_LABEL_MAX_CHARS) {
+    return { labels: [...selected], error: FILTER_LABEL_LENGTH_ERROR, action: 'unchanged' }
+  }
+  if (selected.length >= TRACKER_LABEL_MAX_COUNT) {
+    return { labels: [...selected], error: FILTER_LABEL_MAX_ERROR, action: 'unchanged' }
+  }
+  const repoMatch = repoLabels.find((label) => labelNameKey(label.name) === key)
+  const name = repoMatch ? repoMatch.name.trim() : candidate
+  return { labels: [...selected, name], error: null, action: 'added' }
+}
+
+/** 切换已选状态（点击列表项 / 精确匹配回车）：已选→移除（不受上限限制），未选→校验后添加。 */
+export function applyFilterLabelToggle(
+  selected: ReadonlyArray<string>,
+  candidate: string,
+  repoLabels: ReadonlyArray<LabelLike> = [],
+): FilterLabelResult {
+  const trimmed = candidate.trim()
+  if (!trimmed) return { labels: [...selected], error: null, action: 'unchanged' }
+  const key = labelNameKey(trimmed)
+  if (selected.some((label) => labelNameKey(label) === key)) {
+    return {
+      labels: removeLabelCaseInsensitive(selected, key),
+      error: null,
+      action: 'removed',
+    }
+  }
+  return addValidatedLabel(selected, trimmed, key, repoLabels)
+}
+
+/**
+ * 校验收件框自由输入：
+ * - 与仓库已有标签同名（忽略大小写）→ 按该标签切换（已选移除、未选添加）；
+ * - 自定义新标签 → 空白忽略、50 Unicode 字符/10 上限校验、大小写不敏感去重保持已有筛选。
+ */
+export function validateLabelDraft(
+  value: string,
+  selected: ReadonlyArray<string>,
+  repoLabels: ReadonlyArray<LabelLike> = [],
+): FilterLabelResult {
+  const trimmed = value.trim()
+  if (!trimmed) return { labels: [...selected], error: null, action: 'unchanged' }
+  const key = labelNameKey(trimmed)
+  const repoMatch = repoLabels.find((label) => labelNameKey(label.name) === key)
+  if (repoMatch) {
+    const result = applyFilterLabelToggle(selected, repoMatch.name, repoLabels)
+    return result
+  }
+  if (selected.some((label) => labelNameKey(label) === key)) {
+    return { labels: [...selected], error: null, action: 'unchanged' }
+  }
+  return addValidatedLabel(selected, trimmed, key, repoLabels)
+}
 
 export type TrackerBadgeVariant = 'success' | 'warning' | 'info' | 'destructive' | 'neutral'
 
@@ -282,8 +451,16 @@ export function parseGitHubTrackerSearchParams(
   const labelEntries = [...params.getAll('labels'), ...params.getAll('label')]
     .flatMap((entry) => entry.split(','))
     .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0 && entry.length <= 50)
-  const labels = [...new Set(labelEntries)].slice(0, 10)
+    .filter((entry) => entry.length > 0 && labelCharLength(entry) <= TRACKER_LABEL_MAX_CHARS)
+  const labels: string[] = []
+  const seenLabelKeys = new Set<string>()
+  for (const entry of labelEntries) {
+    const key = labelNameKey(entry)
+    if (!key || seenLabelKeys.has(key)) continue
+    seenLabelKeys.add(key)
+    labels.push(entry)
+    if (labels.length >= TRACKER_LABEL_MAX_COUNT) break
+  }
 
   return {
     controllerId: hasContextPair ? rawControllerId : null,

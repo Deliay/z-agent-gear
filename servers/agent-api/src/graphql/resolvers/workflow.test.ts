@@ -77,6 +77,12 @@ vi.mock('../../services/workflow/continuation.js', () => ({
   continueWorkflowInstance: vi.fn(),
 }));
 
+vi.mock('../../services/workflow/workflow-from-issue.js', () => ({
+  workflowFromIssueService: {
+    createWorkflowFromIssue: vi.fn(),
+  },
+}));
+
 import { workflowResolvers } from './workflow.js';
 import { workflowTemplateService } from '../../services/workflow/template.js';
 import { configuredWorkflowService } from '../../services/workflow/configured.js';
@@ -85,6 +91,9 @@ import { workflowInstanceService } from '../../services/workflow/instance.js';
 import { listWorkflowInstancePage } from '../../services/workflow/instance-page.js';
 import { controllerService } from '../../services/controller.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
+import { workflowFromIssueService } from '../../services/workflow/workflow-from-issue.js';
+import { GitHubTrackerError } from '../../services/github-tracker-errors.js';
+import { GraphQLError } from 'graphql';
 import { createWorkflowInstanceLoaders } from '../loaders/workflow-instance-loaders.js';
 import { encodeBlackboardKey } from '../../services/workflow/blackboard.js';
 import { mapConfigured, mapInstance } from './workflow.js';
@@ -1262,5 +1271,156 @@ describe('WorkflowNode 排队字段与排位解析（T-WCQ-WF-RESOLVER）', () =
         { currentUser: { id: 'user-1' }, loaders: { queuePositionByInstance: { load } } } as never,
       ),
     ).resolves.toBe(1);
+  });
+});
+
+describe('Mutation.createWorkflowFromIssue 与 prefilledInput 投影（T-CWF-RES）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const workflowInput = {
+    repoFullName: 'owner/repo',
+    issueNumber: 123,
+    source: 'CONFIGURED',
+    configuredWorkflowId: 'cfg-1',
+    controllerId: 'ctrl-1',
+    workingDirectoryId: 'ws-1',
+    nodes: [],
+  };
+
+  function fakeCreatedInstance() {
+    return {
+      _id: oid('inst-cwf'),
+      configuredWorkflowId: oid('cfg-1'),
+      controllerId: oid('ctrl-1'),
+      workingDirectoryId: oid('ws-1'),
+      workspaceId: oid('ws-1'),
+      name: 'Fix issue panel',
+      nodes: [
+        {
+          nodeId: 'n1',
+          nodeKey: 'input',
+          type: 'HUMAN',
+          name: '需求输入',
+          status: 'READY',
+          stage: '默认阶段',
+          prefilledInput: '来源：GitHub Issue owner/repo#123',
+          dependsOn: [],
+          reworkCount: 0,
+        },
+        {
+          nodeId: 'n2',
+          nodeKey: 'exec',
+          type: 'AI',
+          name: '执行',
+          status: 'INITIALIZING',
+          stage: '默认阶段',
+          prefilledInput: '不应投影',
+          dependsOn: ['n1'],
+          reworkCount: 0,
+        },
+      ],
+      createdAt: new Date('2027-01-01'),
+      updatedAt: new Date('2027-01-01'),
+    };
+  }
+
+  it('未登录 → Not authenticated，不调用服务', async () => {
+    await expect(
+      (workflowResolvers.Mutation as any).createWorkflowFromIssue(
+        null,
+        { input: workflowInput },
+        emptyCtx,
+      ),
+    ).rejects.toThrow('Not authenticated');
+    expect(workflowFromIssueService.createWorkflowFromIssue).not.toHaveBeenCalled();
+  });
+
+  it('成功委托服务并映射 WorkflowInstance（含首 HUMAN prefilledInput）', async () => {
+    vi.mocked(workflowFromIssueService.createWorkflowFromIssue).mockResolvedValue(
+      fakeCreatedInstance() as never,
+    );
+    const result = await (workflowResolvers.Mutation as any).createWorkflowFromIssue(
+      null,
+      { input: workflowInput },
+      ctx,
+    );
+    expect(workflowFromIssueService.createWorkflowFromIssue).toHaveBeenCalledWith('user-1', workflowInput);
+    expect(result.id).toBe('inst-cwf');
+    expect(result.name).toBe('Fix issue panel');
+    expect(result.nodes[0].prefilledInput).toBe('来源：GitHub Issue owner/repo#123');
+    expect(result.nodes[1].prefilledInput).toBeNull();
+  });
+
+  it('GitHubTrackerError 保留 extensions.code / managementUrl / retryAfterSeconds', async () => {
+    vi.mocked(workflowFromIssueService.createWorkflowFromIssue).mockRejectedValue(
+      new GitHubTrackerError('GITHUB_SCOPE_INSUFFICIENT', 'github scope insufficient', {
+        managementUrl: 'https://github.com/settings/installations',
+        retryAfterSeconds: 30,
+      }),
+    );
+    const promise = (workflowResolvers.Mutation as any).createWorkflowFromIssue(
+      null,
+      { input: workflowInput },
+      ctx,
+    );
+    await expect(promise).rejects.toMatchObject({
+      message: 'github scope insufficient',
+      extensions: {
+        code: 'GITHUB_SCOPE_INSUFFICIENT',
+        managementUrl: 'https://github.com/settings/installations',
+        retryAfterSeconds: 30,
+      },
+    });
+  });
+
+  it('GraphQLError 原样透传；普通 Error 只保留安全 message', async () => {
+    vi.mocked(workflowFromIssueService.createWorkflowFromIssue).mockRejectedValueOnce(
+      new GraphQLError('invalid input', { extensions: { code: 'BAD_USER_INPUT' } }),
+    );
+    await expect(
+      (workflowResolvers.Mutation as any).createWorkflowFromIssue(null, { input: workflowInput }, ctx),
+    ).rejects.toMatchObject({ message: 'invalid input', extensions: { code: 'BAD_USER_INPUT' } });
+
+    vi.mocked(workflowFromIssueService.createWorkflowFromIssue).mockRejectedValueOnce(
+      new Error('invalid workflow name'),
+    );
+    await expect(
+      (workflowResolvers.Mutation as any).createWorkflowFromIssue(null, { input: workflowInput }, ctx),
+    ).rejects.toMatchObject({ message: 'invalid workflow name' });
+  });
+
+  it('mapInstanceNode prefilledInput 归一：仅 HUMAN 待处理态返回非空字符串', () => {
+    const baseNode = {
+      nodeId: 'n1',
+      nodeKey: 'input',
+      name: '需求输入',
+      stage: '默认阶段',
+      dependsOn: [],
+      reworkCount: 0,
+      createdAt: new Date('2027-01-01'),
+    };
+    const cases: Array<[Record<string, unknown>, string | null]> = [
+      [{ ...baseNode, type: 'HUMAN', status: 'READY', prefilledInput: '预填内容' }, '预填内容'],
+      [{ ...baseNode, type: 'HUMAN', status: 'RUNNING', prefilledInput: '预填内容' }, '预填内容'],
+      [{ ...baseNode, type: 'HUMAN', status: 'REWORK', prefilledInput: '预填内容' }, '预填内容'],
+      [{ ...baseNode, type: 'HUMAN', status: 'DONE', prefilledInput: '预填内容' }, null],
+      [{ ...baseNode, type: 'HUMAN', status: 'REJECT', prefilledInput: '预填内容' }, null],
+      [{ ...baseNode, type: 'HUMAN', status: 'FAILED', prefilledInput: '预填内容' }, null],
+      [{ ...baseNode, type: 'AI', status: 'READY', prefilledInput: '预填内容' }, null],
+      [{ ...baseNode, type: 'HUMAN', status: 'READY' }, null],
+      [{ ...baseNode, type: 'HUMAN', status: 'READY', prefilledInput: '' }, null],
+    ];
+    for (const [node, expected] of cases) {
+      const mapped = mapInstance({
+        _id: oid('inst-map'),
+        name: 'demo',
+        nodes: [node],
+        createdAt: new Date('2027-01-01'),
+        updatedAt: new Date('2027-01-02'),
+      });
+      expect(mapped.nodes[0].prefilledInput, `${String(node.type)}/${String(node.status)}`).toBe(expected);
+    }
   });
 });

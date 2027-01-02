@@ -124,4 +124,61 @@ describe('GitHubIssueDetail', () => {
     expect(onRefresh).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('github-issue-refresh-error')).toHaveTextContent('GitHub 请求过于频繁')
   })
+
+  it('存在 onCreateWorkflow 时展示「创建工作流」按钮并回传 detail', () => {
+    const detail = makeDetail()
+    const onCreateWorkflow = vi.fn()
+    render(
+      <GitHubIssueDetail detail={detail} onCreateSession={vi.fn()} onCreateWorkflow={onCreateWorkflow} />,
+    )
+    const button = screen.getByTestId('github-issue-create-workflow')
+    expect(button).toHaveTextContent('创建工作流')
+    expect(button).toBeEnabled()
+    fireEvent.click(button)
+    expect(onCreateWorkflow).toHaveBeenCalledWith(detail)
+  })
+
+  it('只读/禁用原因时创建工作流按钮禁用并展示区分文案，忙碌态互不阻塞', () => {
+    const { rerender } = render(
+      <GitHubIssueDetail
+        detail={makeDetail()}
+        readOnly
+        createDisabledReason="当前工作区只读，无法创建会话"
+        createWorkflowDisabledReason="当前工作区只读，无法创建工作流"
+        onCreateSession={vi.fn()}
+        onCreateWorkflow={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('github-issue-create-session')).toBeDisabled()
+    expect(screen.getByTestId('github-issue-create-workflow')).toBeDisabled()
+    expect(screen.getByTestId('github-issue-create-disabled-reason')).toHaveTextContent(
+      '当前工作区只读，无法创建会话',
+    )
+    expect(screen.getByTestId('github-issue-create-workflow-disabled-reason')).toHaveTextContent(
+      '当前工作区只读，无法创建工作流',
+    )
+
+    rerender(
+      <GitHubIssueDetail
+        detail={makeDetail()}
+        creatingWorkflow
+        onCreateSession={vi.fn()}
+        onCreateWorkflow={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('github-issue-create-workflow')).toBeDisabled()
+    expect(screen.getByTestId('github-issue-create-workflow')).toHaveTextContent('创建中')
+    expect(screen.getByTestId('github-issue-create-session')).toBeEnabled()
+
+    rerender(
+      <GitHubIssueDetail
+        detail={makeDetail()}
+        creating
+        onCreateSession={vi.fn()}
+        onCreateWorkflow={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('github-issue-create-session')).toBeDisabled()
+    expect(screen.getByTestId('github-issue-create-workflow')).toBeEnabled()
+  })
 })

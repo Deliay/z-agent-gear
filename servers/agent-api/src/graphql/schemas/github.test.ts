@@ -74,6 +74,7 @@ describe('contracts/github.graphql ↔ agent-api schema 双写守卫（GitHub Tr
   it('全部 Repo* / WorkingDirectoryGitHubRepo 字段名、类型与可空性逐项一致', () => {
     const typeNames = [
       'RepoIssueLabel',
+      'RepoLabelList',
       'RepoIssueSummary',
       'RepoIssueComment',
       'RepoIssueDetail',
@@ -100,13 +101,14 @@ describe('contracts/github.graphql ↔ agent-api schema 双写守卫（GitHub Tr
     expect(objectFields(schemaDoc, 'RepoIssueDetail').has('commentsTruncated')).toBe(true);
   });
 
-  it('workingDirectoryGitHubRepo 与四个 Tracker Query 签名（含默认值）一致', () => {
+  it('workingDirectoryGitHubRepo 与五个 Tracker Query 签名（含默认值）一致', () => {
     for (const name of [
       'workingDirectoryGitHubRepo',
       'repoIssues',
       'repoIssueDetail',
       'repoPullRequests',
       'repoPullRequestDetail',
+      'repoLabels',
     ]) {
       const contract = queryField(contractDoc, name);
       const schema = queryField(schemaDoc, name);

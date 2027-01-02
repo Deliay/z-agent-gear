@@ -266,6 +266,30 @@ export const REPO_ISSUES = gql`
   ${REPO_ISSUE_LABEL_FIELDS}
 `
 
+export const REPO_LABELS = gql`
+  query RepoLabels(
+    $repoFullName: String!
+    $refresh: Boolean = false
+    $controllerId: ID
+    $workingDirectoryId: ID
+  ) {
+    repoLabels(
+      repoFullName: $repoFullName
+      refresh: $refresh
+      controllerId: $controllerId
+      workingDirectoryId: $workingDirectoryId
+    ) {
+      items {
+        ...RepoIssueLabelFields
+      }
+      source
+      fetchedAt
+      truncated
+    }
+  }
+  ${REPO_ISSUE_LABEL_FIELDS}
+`
+
 export const REPO_ISSUE_DETAIL = gql`
   query RepoIssueDetail(
     $repoFullName: String!

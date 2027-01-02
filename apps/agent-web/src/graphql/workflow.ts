@@ -218,6 +218,8 @@ export interface WorkflowNodeData extends WorkflowNodeSessionBehaviorFields {
   status: WorkflowNodeStatus
   stage: string
   sessionId: string | null
+  /** 首个人类节点 Issue 上下文预填（仅待处理 HUMAN 节点返回，其余/旧实例为 null） */
+  prefilledInput?: string | null
   // 实例快照字段（实例化时从最终节点图复制；旧实例可能缺失）
   prompts: string[] | null
   artifactTitles: string[] | null
@@ -418,6 +420,15 @@ export interface InstantiateWorkflowInput {
   createWorkflowWorktree?: boolean | null
   /** 执行模式；缺省由服务端按控制器环境解析（云容器默认 SUB_WORKER，非云容器默认 SHARED） */
   isolationMode?: ResourceScopeIsolationMode | null
+}
+
+/** 从当前站内浏览的 Issue 创建工作流入参（contracts/workflow.graphql CreateWorkflowFromIssueInput） */
+export interface CreateWorkflowFromIssueInput
+  extends Omit<InstantiateWorkflowInput, 'name'> {
+  repoFullName: string
+  issueNumber: number
+  /** 省略/null = 服务端按 Issue 标题派生；显式字符串按 1..64 校验 */
+  name?: string | null
 }
 
 export interface NodeHarnessMappingInput {
@@ -716,6 +727,7 @@ export const GET_WORKFLOW_INSTANCE = gql`
         status
         stage
         sessionId
+        prefilledInput
         prompts
         artifactTitles
         agentConfig {
@@ -905,6 +917,17 @@ export const CONTINUE_WORKFLOW_INSTANCE = gql`
 export const INSTANTIATE_WORKFLOW = gql`
   mutation InstantiateWorkflow($input: InstantiateWorkflowInput!) {
     instantiateWorkflow(input: $input) {
+      id
+      name
+      workingDirectoryId
+      currentNodeNames
+    }
+  }
+`
+
+export const CREATE_WORKFLOW_FROM_ISSUE = gql`
+  mutation CreateWorkflowFromIssue($input: CreateWorkflowFromIssueInput!) {
+    createWorkflowFromIssue(input: $input) {
       id
       name
       workingDirectoryId

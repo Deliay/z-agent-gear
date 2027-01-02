@@ -75,6 +75,8 @@ export interface WorkflowNodeDoc {
   /** 返工入队上下文 */
   queueReworkReason?: string | null;
   queueReworkFromNodeId?: string | null;
+  /** 首个人类节点 Issue 上下文预填（complete/completeRework 同次转移清空） */
+  prefilledInput?: string | null;
 }
 
 /** 引擎可操作的最小实例结构 */
@@ -281,6 +283,7 @@ const NODE_FENCE_FIELDS = [
   'queueReworkReason',
   'queueReworkFromNodeId',
   'agentConfig',
+  'prefilledInput',
 ] as const;
 
 const TOP_LEVEL_SIMPLE_FIELDS = [
@@ -1643,6 +1646,7 @@ class WorkflowEngine {
       case 'complete': {
         this.resetRetryState(node);
         this.writeArtifacts(instance, node, payload.artifacts);
+        node.prefilledInput = null;
         node.status = 'DONE';
         this.markLastNode(instance, node);
         // 先推进下游再结束本会话：REJECT 且全部上游就绪 → resume；未激活 → start。
@@ -1761,6 +1765,7 @@ class WorkflowEngine {
           await removeKey(instance, key, { save: false });
         }
         this.writeArtifacts(instance, node, payload.artifacts);
+        node.prefilledInput = null;
         node.status = 'DONE';
         this.markLastNode(instance, node);
         // 下游 REJECT 且全部上游就绪 → 复工；扇入场景下仍有其他上游在返工时保持 REJECT，

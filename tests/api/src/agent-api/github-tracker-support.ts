@@ -155,6 +155,37 @@ export const REPO_ISSUES = `
   }
 `;
 
+export const REPO_LABELS = `
+  query RepoLabels(
+    $repoFullName: String!, $refresh: Boolean = false,
+    $controllerId: ID, $workingDirectoryId: ID
+  ) {
+    repoLabels(
+      repoFullName: $repoFullName, refresh: $refresh,
+      controllerId: $controllerId, workingDirectoryId: $workingDirectoryId
+    ) {
+      items { name color description }
+      source fetchedAt truncated
+    }
+  }
+`;
+
+export interface RepoLabelsQueryInput {
+  repoFullName: string;
+  refresh?: boolean;
+  controllerId?: string;
+  workingDirectoryId?: string;
+}
+
+export async function queryRepoLabels(
+  input: RepoLabelsQueryInput,
+  userOrToken: FrontUser | string,
+  headers?: Record<string, string>,
+): Promise<{ data?: { repoLabels?: any }; errors?: Array<{ message: string; extensions?: Record<string, any> }> }> {
+  const token = typeof userOrToken === 'string' ? userOrToken : userOrToken.token;
+  return gqlRaw(REPO_LABELS, { ...input }, token, headers);
+}
+
 export const REPO_ISSUE_DETAIL = `
   query RepoIssueDetail(
     $repoFullName: String!, $number: Int!, $refresh: Boolean,
@@ -374,6 +405,7 @@ export async function seedGithubAccountFixture(input: {
 }): Promise<{
   accountId: string;
   accountObjectId: mongoose.Types.ObjectId;
+  workspaceId: string;
   installationObjectIds: mongoose.Types.ObjectId[];
   installationIds: number[];
 }> {
@@ -424,6 +456,7 @@ export async function seedGithubAccountFixture(input: {
   return {
     accountId: accountObjectId.toString(),
     accountObjectId,
+    workspaceId,
     installationObjectIds,
     installationIds,
   };
@@ -640,6 +673,68 @@ export async function setupTrackerHarness(
     harness.workspaceId = harness.workspaceIds[0];
   }
   return harness;
+}
+
+export interface LabelTrackingResponderOptions {
+  /** label_list 成功结果（完整 `{success,data}` 形态）；null 表示静默不回执 */
+  result?: Record<string, any> | null;
+  code?: string;
+  error?: string;
+  retryAfterSeconds?: number;
+  delayMs?: number;
+  silent?: boolean;
+  /** 仅拦截该 action，其他 action 走默认 fixture；缺省 label_list */
+  action?: string;
+  /** 可选完整自定义 responder（覆盖 result/code 配置） */
+  responder?: TrackerResponder | null;
+}
+
+/** 薄封装：为 github:tracker `label_list` 配置回执（复用 harness.setResponder/setDelay/setSilent）。 */
+export function setLabelTrackingResponder(
+  harness: TrackerHarness,
+  options: LabelTrackingResponderOptions,
+): void {
+  const action = options.action ?? 'label_list';
+  if (options.delayMs !== undefined) harness.setDelay(options.delayMs);
+  if (options.silent !== undefined) harness.setSilent(options.silent);
+  if (options.responder !== undefined) {
+    harness.setResponder(options.responder);
+    return;
+  }
+  if (options.result !== undefined && options.code === undefined) {
+    const result = options.result;
+    harness.setResponder((command) => {
+      if (String(command.action) !== action) return defaultTrackerResult(String(command.action));
+      return result === null ? null : clone(result);
+    });
+    return;
+  }
+  if (options.code !== undefined) {
+    harness.setResponder((command) => {
+      if (String(command.action) !== action) return defaultTrackerResult(String(command.action));
+      return {
+        success: false,
+        code: options.code,
+        ...(options.error !== undefined
+          ? { error: options.error }
+          : { error: 'github tracker error' }),
+        ...(options.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: options.retryAfterSeconds }
+          : {}),
+      };
+    });
+    return;
+  }
+  harness.setResponder(null);
+}
+
+export async function readTrackerRedisKeys(pattern = 'github:tracker:*'): Promise<string[]> {
+  if (!HAS_REDIS) return [];
+  return getRedis().keys(pattern);
+}
+
+export async function cleanupLabelFixtures(resources: TrackerCleanupResources): Promise<void> {
+  await cleanupTrackerResources(resources);
 }
 
 export async function createTrackerSession(

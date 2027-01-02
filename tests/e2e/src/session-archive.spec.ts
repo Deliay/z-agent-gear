@@ -73,6 +73,7 @@ const sidebarArchivedList = () => '[data-testid="sidebar-archived-session-list"]
 
 test.describe('会话归档与工作区连带归档 E2E', () => {
   test('E2E-SARCH1 归档 → 活跃列表消失、「已归档」无数量、展开加载可打开、取消归档恢复', { tag: '@smoke' }, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
@@ -122,6 +123,7 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
   });
 
   test('E2E-SARCH2 删除工作区确认文案含会话数量 → 确认后会话进入「已归档」分组', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);

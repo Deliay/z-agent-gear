@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+### 新增能力（2.38.0）
+
+- 站内浏览 GitHub Issue 直接创建工作流（Issue #948，方案 PR #981，实现 PR #982 #984）：GitHub Issue 详情页新增「创建工作流」入口，复用既有实例化流程（已配置工作流 / 模板 / 空白、控制器、工作目录、Harness 与执行模式），默认以 Issue 标题作为实例名称；创建后将结构化 Issue 上下文预填到首个人类节点输入框（`WorkflowNode.prefilledInput`，仅待处理状态返回，完成后清理）；新增 GraphQL `Mutation.createWorkflowFromIssue` 与 `CreateWorkflowFromIssueInput`（契约追加式变更，既有接口无破坏性变更），新增 API 集成套件 API-CWF1~11
+- 站内浏览 GitHub Issue 标签筛选支持浏览仓库已有标签（Issue #949，方案与实现 PR #985 #986 #987 #988）：新增 GraphQL `repoLabels` 只读查询与 `RepoLabelList`（App 授权优先、未授权时经控制器只读 `gh` 回退，标签缓存 60s、去重升序、最多 500 项，鉴权/错误码口径与既有 tracker 一致）；前端新增标签选择器支持浏览、搜索、颜色/描述展示、自定义标签输入与键盘导航，Popover 关闭回焦收敛为显式 opt-in 能力；新增 API 集成套件 API-LBL1~10
+- 会话标题栏与工作流顶部栏按容器可用宽度响应式适配（Issue #945，方案 PR #977，实现 PR #990 #991，后端零改动 QA PR #983）：按容器实际宽度分为 wide / compact / narrow 三档，核心操作优先、次要操作与元信息收入分组「更多操作」菜单；修复 1680px 满环境胶囊溢出与 Emoji/宽字形关注摘要溢出，工作流顶部栏与会话抽屉同口径适配；仅前端呈现层变更，无后端、契约、数据库或权限变更
+
+### 修复（2.38.0）
+
+- 修复站内浏览 GitHub Issue/PR 详情无法滚动（Issue #950，方案 PR #989，实现 PR #993，后端零改动 PR #992）：恢复页面高度约束链与分栏网格有限行高，Issue/PR 详情与列表在视口内独立滚动；条目/仓库/页签切换时复位详情滚动位置，移动端保留列表位置并支持返回吸附栏；加载、空态与错误态在矮窗口可滚动查看；仅 `apps/agent-web` 前端修复，无后端/契约/数据库变更
+- 修复 GitHub Issue 标签联动触发工作流实例名称冗余前缀（Issue #947，方案 PR #978，实现 PR #979，前端零改动 PR #980）：实例名称直接使用 Issue 标题（trim 后超过 64 字符截断，空白标题兜底 `repoFullName#issueNumber`），不再拼接仓库名与 Issue 序号前缀；新增 API 集成套件 API-ITN1~8，前端确认零改动
+
+### 变更（2.38.0）
+
+- agent-gear 包版本提升至 `2.38.0`（版本事实源 `packages/agent-controller/package.json`；基线为 `release` 分支 `2.37.0`，本次包含新增能力且无破坏性变更，按语义化版本递增 minor）；保留既有发版条目与 CHANGELOG 历史
+- 开发工作流模板 `.zag/workflow/templates/zag-dev-workflow.json` 支持实现节点按需跳过并由 Review 复核（PR #994）：需求不涉及对应开发任务时实现节点直接跳过并写明依据，前后端 Review 必须复核跳过是否成立，QA/交付节点同步跳过并记录产物，整体 Review 再次复核跳过决策
+- 契约追加/语义澄清：`contracts/workflow.graphql`（新增 `createWorkflowFromIssue` / `CreateWorkflowFromIssueInput` / `WorkflowNode.prefilledInput`）、`contracts/github.graphql`（新增 `repoLabels` / `RepoLabelList`）、`contracts/agent-session-websocket.md` 与 `contracts/fixtures/github-tracker-protocol.json`（标签白名单载荷等），均为追加式兼容变更
+
+### 文档（2.38.0）
+
+- 新增产品方案：`docs/product/draft/20270101-github-issue-create-workflow.md`、`docs/product/draft/20270101-github-issue-detail-scroll.md`、`docs/product/draft/20270101-github-issue-label-filter.md`、`docs/product/draft/20270101-github-issue-workflow-title.md`、`docs/product/draft/20270101-session-header-container-responsive.md`
+- 新增技术提案：`docs/engineering/proposals/20270101-feat-github-issue-create-workflow.md`、`docs/engineering/proposals/20270101-feat-github-issue-label-filter.md`、`docs/engineering/proposals/20270101-feat-github-issue-workflow-title.md`、`docs/engineering/proposals/20270101-feat-session-header-container-responsive.md`、`docs/engineering/proposals/20270101-fix-github-issue-detail-scroll.md`
+- 新增实现计划与 API Spec：`docs/engineering/plan/20270101-feat-github-issue-create-workflow.md`、`docs/engineering/plan/20270101-feat-github-issue-create-workflow-api-spec.md`、`docs/engineering/plan/20270101-feat-github-issue-label-filter.md`、`docs/engineering/plan/20270101-feat-github-issue-label-filter-api-spec.md`、`docs/engineering/plan/20270101-feat-github-issue-workflow-title.md`、`docs/engineering/plan/20270101-feat-github-issue-workflow-title-api-spec.md`、`docs/engineering/plan/20270101-feat-session-header-container-responsive.md`、`docs/engineering/plan/20270101-feat-session-header-container-responsive-api-spec.md`、`docs/engineering/plan/20270101-fix-github-issue-detail-scroll.md`、`docs/engineering/plan/20270101-fix-github-issue-detail-scroll-api-spec.md`
+- 同步领域模型：`docs/knowledges/domain/60-工作流/*`、`docs/knowledges/domain/A0-GitHub集成/*`、`docs/knowledges/domain/00-领域模型库-索引.md`、`docs/knowledges/domain/01-通用语言-术语表.md`、`docs/knowledges/domain/02-上下文地图.md`
+
+### 测试与验收（2.38.0）
+
+- 新增/更新 API 集成套件：Issue 触发实例命名 API-ITN1~8、站内 Issue 创建工作流 API-CWF1~11、仓库标签 API-LBL1~10；Issue #945 / #950 后端零改动静态与回归守卫通过
+- 各实现 PR 分项验证：agent-api 单测与接口测试、agent-web 单测 / 构建 / lint / 定向 browser 测试按 PR 说明通过（PR #979 #982 #983 #984 #986 #987 #988 #990 #991 #993）
+- 本次为快速发版流程，集成测试未在发版前运行，上线前验证项见后续上线单
+
 ### 新增能力（2.37.0）
 
 - 托管 Bot 模型列表与默认模型选型对齐模型网关可调用口径（Issue #942，PR #943 #967 #969）：新增 Bot 专用候选查询 `botModelCandidates`，统一 Bot 默认模型候选、自动选型与保存校验口径（模型启用 + 供应商启用 + 全局定价完整 + 当前工作区可见，同名解析 global 优先且不回退）；模型网关 `cloud_host` / `session` 凭证用户模型补齐租户/工作区作用域（fail-closed），消除跨工作区同名模型可见与命中风险；托管 Bot 对话失败透传可读错误分类 `MODEL_NOT_FOUND` / `MODEL_NOT_PRICED` / `INSUFFICIENT_BALANCE` / `MODEL_UNAVAILABLE`，前端展示可读中文原因；无新增集合/字段/索引/迁移/环境变量/缓存

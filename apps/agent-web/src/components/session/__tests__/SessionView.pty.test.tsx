@@ -226,17 +226,23 @@ describe('SessionView 交互式终端（T-PTYW3 入口与多标签）', () => {
 
   it('移动端：溢出菜单不提供终端入口，不产生终端 Tab 与令牌（T-PTYW3 返工）', async () => {
     ptyMocks.mobile = true;
-    installQueryMock('sess-a', true);
-    render(
-      <MemoryRouter>
-        <SessionView sessionId="sess-a" />
-      </MemoryRouter>,
-    );
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    try {
+      installQueryMock('sess-a', true);
+      render(
+        <MemoryRouter>
+          <SessionView sessionId="sess-a" />
+        </MemoryRouter>,
+      );
 
-    fireEvent.click(screen.getByTestId('session-header-overflow'));
-    const menu = await screen.findByTestId('session-header-overflow-menu');
-    expect(within(menu).queryByText('终端')).toBeNull();
-    expect(screen.queryByTestId('preview-terminal-tab')).toBeNull();
-    expect(ptyMocks.createToken).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('session-header-overflow'));
+      const menu = await screen.findByTestId('session-header-overflow-menu');
+      expect(within(menu).queryByText('终端')).toBeNull();
+      expect(screen.queryByTestId('preview-terminal-tab')).toBeNull();
+      expect(ptyMocks.createToken).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    }
   });
 });

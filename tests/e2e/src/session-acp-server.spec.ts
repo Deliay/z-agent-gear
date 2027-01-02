@@ -244,6 +244,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should create session with github_copilot and show badge', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerControllerWithMultiAcp(rawKey);
@@ -279,6 +280,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should create session with opencode and show OpenCode badge', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerControllerWithMultiAcp(rawKey);
@@ -309,6 +311,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should create session with deepseek_harness and show DeepSeek Harness badge', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerControllerWithMultiAcp(rawKey);
@@ -341,6 +344,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should create session with claude_code and show Claude Code badge', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerControllerWithMultiAcp(rawKey);
@@ -376,6 +380,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should create session with gemini_cli and show Gemini CLI badge', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerControllerWithMultiAcp(rawKey);
@@ -411,6 +416,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should create session with codex and show Codex badge', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerControllerWithMultiAcp(rawKey);
@@ -507,6 +513,7 @@ test.describe('Session ACP Server Type', () => {
   });
 
   test('should delete imported history session and sync to agent', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, waitForDelete } = await registerControllerWithDelete(rawKey);

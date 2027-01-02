@@ -1,6 +1,6 @@
 {
   "name": "zag-dev-workflow",
-  "description": "ZAG 项目开发工作流：需求明确（产品方案 + 技术方案 + 领域变更 → AI 审核 → 实现方案 → AI 审核）→ 后端开发（实现 → Review → API 集成 QA 并交付）→ 前端开发（实现 → Review → 交付）→ 交付（AI 整体 Review → 合并 → 完成）。主分支统一承载需求，前后端从主分支切出独立分支并以 PR 合并回主分支。",
+  "description": "ZAG 项目开发工作流：需求明确（产品方案 + 技术方案 + 领域变更 → AI 审核 → 实现方案 → AI 审核）→ 后端开发（实现 → Review → API 集成 QA 并交付）→ 前端开发（实现 → Review → 交付）→ 交付（AI 整体 Review → 合并 → 完成）。主分支统一承载需求，前后端从主分支切出独立分支并以 PR 合并回主分支。若需求不涉及后端或前端相关开发任务，对应开发节点直接跳过（不切分支、不改代码），并由对应代码 Review 节点复核跳过是否真的成立、AI 整体 Review 再次复核。",
   "nodes": [
     {
       "nodeKey": "requirement",
@@ -122,13 +122,14 @@
       "nodeKey": "backend-impl",
       "type": "AI",
       "name": "后端实现",
-      "description": "基于主分支切出后端分支，按 TDD 与 DDD 完成后端实现、契约、迁移与可运行测试套件。",
+      "description": "基于主分支切出后端分支，按 TDD 与 DDD 完成后端实现、契约、迁移与可运行测试套件；若需求不涉及任何后端开发任务则直接跳过（不切分支、不改代码）并说明依据。",
       "stage": "后端开发",
       "prompts": [
-        "阅读上游产物（产品方案、技术方案、实现方案与 API 集成测试 spec）与主分支，从主分支 feature/{YYYYMMDD}-{slug} 切出后端分支 feature/{YYYYMMDD}-{slug}-backend。",
+        "先判定本需求是否涉及后端开发任务：对照产品方案、技术方案、实现方案与 API 集成测试 spec，若没有任何 agent-api、admin-api、controller-api、cloud-controller、agent-controller、API 契约（GraphQL schema / OpenAPI）、数据库迁移或 tests/api 后端集成测试的改动要求，则判定为「不涉及后端开发任务」，必须直接跳过本节点：不要切后端分支、不要修改任何代码或文档、不要创建 PR；将产物「后端分支」写为“跳过 + 不涉及后端开发任务的依据（引用方案章节与核对范围）”，然后直接调用 completeCurrentNode。该跳过结论将由「后端代码 Review」与「AI 整体 Review」复核，理由不成立会被打回。",
+        "若涉及后端开发任务，阅读上游产物（产品方案、技术方案、实现方案与 API 集成测试 spec）与主分支，从主分支 feature/{YYYYMMDD}-{slug} 切出后端分支 feature/{YYYYMMDD}-{slug}-backend。",
         "按 TDD（红-绿-重构）与 DDD 实现后端，服务范围：agent-api、admin-api、controller-api、cloud-controller、agent-controller。必须遵守 docs/engineering/backend-rules.md、common-rules.md 与项目所有 AGENTS.md；交付契约实现（GraphQL schema / OpenAPI）、数据库迁移、单元测试与架构测试，并保证存在可运行的 API 测试套件（tests/api）。",
-        "完成开发并自测通过后提交到后端分支；本节点不创建 PR（交付动作在 QA 节点完成）。若实现中发现契约或技术方案不可行，调用 rejectCurrentNode 打回 product-design；若实现方案不可行，打回 tech-design，并说明原因。",
-        "使用工作流工具将产物「后端分支」（分支名 + 变更摘要）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+        "完成开发并自测通过后提交到后端分支；本节点不创建 PR（交付动作在 QA 节点完成）。若本节点因跳过依据不成立被 Review 打回，按打回意见切出后端分支并完成后端实现。若实现中发现契约或技术方案不可行，调用 rejectCurrentNode 打回 product-design；若实现方案不可行，打回 tech-design，并说明原因。",
+        "使用工作流工具将产物「后端分支」（未跳过时为分支名 + 变更摘要；跳过时写明“跳过”与依据）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "后端分支"
@@ -146,12 +147,13 @@
       "nodeKey": "backend-review",
       "type": "AI",
       "name": "后端代码 Review",
-      "description": "AI 审查后端实现、测试、API 契约、安全与多租户隔离；发现问题打回后端实现。",
+      "description": "AI 审查后端实现、测试、API 契约、安全与多租户隔离；若上游标记跳过，必须复核跳过是否真的成立，不成立则打回后端实现；发现问题打回后端实现。",
       "stage": "后端开发",
       "prompts": [
-        "检出后端分支，阅读全部变更，结合技术方案、实现方案、API 集成测试 spec 与产品验收标准，审查：实现正确性与完整性、测试覆盖（单元 / 架构 / API）、API 契约一致性、数据库迁移安全性、安全与鉴权、多租户隔离、代码规范。",
+        "读取上游「后端分支」产物：若标记为「跳过」，必须复核跳过是否真的允许：对照需求描述、产品方案、技术方案、实现方案、API 集成测试 spec 以及主分支 / 主 PR 的最新 diff，逐项确认是否确实不存在任何 agent-api、admin-api、controller-api、cloud-controller、agent-controller、API 契约（GraphQL schema / OpenAPI）、数据库迁移或 tests/api 的后端开发任务。只有确认跳过理由成立才允许放行，并在产物「后端Review结论」中明确记录“跳过已复核通过 + 核对范围与依据”。若发现跳过理由不成立（漏掉后端实现、契约、迁移或测试），调用 rejectCurrentNode 打回 backend-impl 并要求补齐后端实现，不得直接完成本节点；若需求本身有遗漏或方案矛盾导致跳过依据不成立，按根因打回 tech-design 或 product-design。",
+        "若未跳过，检出后端分支，阅读全部变更，结合技术方案、实现方案、API 集成测试 spec 与产品验收标准，审查：实现正确性与完整性、测试覆盖（单元 / 架构 / API）、API 契约一致性、数据库迁移安全性、安全与鉴权、多租户隔离、代码规范。",
         "发现任何问题时调用 rejectCurrentNode 打回并给出可执行的 review 意见；若问题根因在实现方案，用 targetNodeId 打回 tech-design；若根因在技术方案、契约或产品方案，打回 product-design。若本节点被下游打回，先消化打回内容再复审。",
-        "审核通过后将产物「后端Review结论」（审查范围、结论与遗留风险）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+        "审核通过或确认跳过成立后，将产物「后端Review结论」（未跳过时为审查范围、结论与遗留风险；跳过时为跳过复核结论、核对范围与依据）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "后端Review结论"
@@ -169,13 +171,14 @@
       "nodeKey": "backend-qa",
       "type": "AI",
       "name": "编写/运行后端 API 集成 QA",
-      "description": "按 QA 文档与 API spec 编写并运行后端 API 集成测试；全部通过后提 PR、合并回主分支、删除分支并切回主分支。",
+      "description": "按 QA 文档与 API spec 编写并运行后端 API 集成测试；全部通过后提 PR、合并回主分支、删除分支并切回主分支；若上游已确认跳过后端开发则直接跳过本节点交付动作。",
       "stage": "后端开发",
       "prompts": [
-        "基于后端分支与上游产物（产品方案、技术方案、实现方案与 API 集成测试 spec），在 tests/api 编写或补齐后端 API 集成测试，覆盖验收标准、鉴权与多租户隔离、错误码与边界情况。",
+        "读取上游「后端分支」与「后端Review结论」：若后端已跳过且 Review 已复核确认跳过成立，则本节点直接跳过：不要编写或运行 API 集成测试、不要拉起 Aspire、不要创建或合并 PR；将产物写入黑板：「后端PR」写“跳过（不涉及后端开发）”、“后端QA结论”写“跳过 + 上游跳过复核依据”、“后端交付结果”写“跳过 + 当前主分支 HEAD”，然后直接调用 completeCurrentNode。若发现跳过未经 Review 复核或依据可疑，调用 rejectCurrentNode 打回 backend-review 复核，不得直接放行。",
+        "若未跳过，基于后端分支与上游产物（产品方案、技术方案、实现方案与 API 集成测试 spec），在 tests/api 编写或补齐后端 API 集成测试，覆盖验收标准、鉴权与多租户隔离、错误码与边界情况。",
         "拉起 Aspire 整体技术栈（aspire start，或项目约定的等价方式），等待依赖就绪后运行后端 API 集成测试与必要的单元 / 架构测试；记录执行命令、环境与结果。测试不通过时调用 rejectCurrentNode 打回 backend-impl（若根因在实现方案则打回 tech-design，技术方案/契约则打回 product-design）并附失败摘要。",
         "全部测试通过后执行交付：将后端分支提交完整，创建 base 为主分支 feature/{YYYYMMDD}-{slug} 的 PR；以 merge commit 合并该 PR 到主分支；删除后端分支（本地与远端）；切回主分支并拉取最新代码。如 gh 不可用或仓库无远端导致无法交付，调用 failCurrentNode 说明原因并等待人类指示。",
-        "使用工作流工具将产物写入黑板：「后端PR」（PR 地址）、「后端QA结论」（测试命令、覆盖范围与通过情况）、「后端交付结果」（合并方式、删除的分支、当前主分支 HEAD）。然后调用 completeCurrentNode 完成本节点。"
+        "使用工作流工具将产物写入黑板：「后端PR」（未跳过时为 PR 地址，跳过时写明“跳过”）、「后端QA结论」（未跳过时为测试命令、覆盖范围与通过情况，跳过时写明跳过与依据）、「后端交付结果」（未跳过时为合并方式、删除的分支、当前主分支 HEAD，跳过时为跳过与当前主分支 HEAD）。然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "后端PR",
@@ -195,13 +198,14 @@
       "nodeKey": "frontend-impl",
       "type": "AI",
       "name": "前端实现",
-      "description": "在 API 契约冻结且后端集成测试通过后，基于主分支切出前端分支完成前端实现与组件级单元测试。",
+      "description": "在 API 契约冻结且后端集成测试通过后，基于主分支切出前端分支完成前端实现与组件级单元测试；若需求不涉及任何前端开发任务则直接跳过（不切分支、不改代码）并说明依据。",
       "stage": "前端开发",
       "prompts": [
-        "阅读上游产物（产品方案、技术方案、实现方案、UI 设计说明）以及已合并的后端代码，从主分支 feature/{YYYYMMDD}-{slug} 切出前端分支 feature/{YYYYMMDD}-{slug}-frontend。",
+        "先判定本需求是否涉及前端开发任务：对照产品方案、技术方案、实现方案与 UI 设计说明，若没有任何 admin-web、agent-web、页面 / 组件、交互、前端组件级单元测试或 UI/UX 规范的改动要求，则判定为「不涉及前端开发任务」，必须直接跳过本节点：不要切前端分支、不要修改任何代码或文档、不要创建 PR；将产物「前端分支」写为“跳过 + 不涉及前端开发任务的依据（引用方案章节与核对范围）”，然后直接调用 completeCurrentNode。该跳过结论将由「前端代码 Review」与「AI 整体 Review」复核，理由不成立会被打回。",
+        "若涉及前端开发任务，阅读上游产物（产品方案、技术方案、实现方案、UI 设计说明）以及已合并的后端代码（若后端节点已跳过，则说明无后端改动，直接基于主分支最新代码），从主分支 feature/{YYYYMMDD}-{slug} 切出前端分支 feature/{YYYYMMDD}-{slug}-frontend。",
         "使用技术方案中冻结的 API 契约与生成 / 既有客户端实现前端，服务范围：admin-web、agent-web；遵守 docs/engineering/frontend-rules.md、ui-ux-standards.md、common-rules.md 与项目所有 AGENTS.md，完成组件级单元测试。",
-        "完成开发并自测通过后提交到前端分支；本节点不创建 PR（交付动作在「前端交付」节点完成）。若发现契约或 UI 方案问题，调用 rejectCurrentNode 打回 product-design；若实现方案不可行，打回 tech-design，并说明原因。",
-        "使用工作流工具将产物「前端分支」（分支名 + 变更摘要）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+        "完成开发并自测通过后提交到前端分支；本节点不创建 PR（交付动作在「前端交付」节点完成）。若本节点因跳过依据不成立被 Review 打回，按打回意见切出前端分支并完成前端实现。若发现契约或 UI 方案问题，调用 rejectCurrentNode 打回 product-design；若实现方案不可行，打回 tech-design，并说明原因。",
+        "使用工作流工具将产物「前端分支」（未跳过时为分支名 + 变更摘要；跳过时写明“跳过”与依据）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "前端分支"
@@ -219,12 +223,13 @@
       "nodeKey": "frontend-review",
       "type": "AI",
       "name": "前端代码 Review",
-      "description": "AI 审查前端实现、契约使用、可测试性、可访问性与权限处理；发现问题打回前端实现。",
+      "description": "AI 审查前端实现、契约使用、可测试性、可访问性与权限处理；若上游标记跳过，必须复核跳过是否真的成立，不成立则打回前端实现；发现问题打回前端实现。",
       "stage": "前端开发",
       "prompts": [
-        "检出前端分支，阅读全部变更，结合技术方案、实现方案、UI 设计与产品验收标准，审查：实现正确性与完整性、契约使用、组件单测、可访问性、权限处理与多租户边界、UI/UX 规范一致性。",
+        "读取上游「前端分支」产物：若标记为「跳过」，必须复核跳过是否真的允许：对照需求描述、产品方案、技术方案、实现方案、UI 设计说明以及主分支 / 主 PR 的最新 diff，逐项确认是否确实不存在任何 admin-web、agent-web、页面 / 组件、交互、前端组件级单元测试或 UI/UX 的前端开发任务。只有确认跳过理由成立才允许放行，并在产物「前端Review结论」中明确记录“跳过已复核通过 + 核对范围与依据”。若发现跳过理由不成立（漏掉前端实现、组件或测试），调用 rejectCurrentNode 打回 frontend-impl 并要求补齐前端实现，不得直接完成本节点；若需求本身有遗漏或方案矛盾导致跳过依据不成立，按根因打回 tech-design 或 product-design。",
+        "若未跳过，检出前端分支，阅读全部变更，结合技术方案、实现方案、UI 设计与产品验收标准，审查：实现正确性与完整性、契约使用、组件单测、可访问性、权限处理与多租户边界、UI/UX 规范一致性。",
         "发现任何问题时调用 rejectCurrentNode 打回并给出可执行的 review 意见；若问题根因在实现方案，用 targetNodeId 打回 tech-design；若根因在技术方案、契约或产品方案，打回 product-design。若本节点被下游打回，先消化打回内容再复审。",
-        "审核通过后将产物「前端Review结论」（审查范围、结论与遗留风险）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+        "审核通过或确认跳过成立后，将产物「前端Review结论」（未跳过时为审查范围、结论与遗留风险；跳过时为跳过复核结论、核对范围与依据）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "前端Review结论"
@@ -242,12 +247,13 @@
       "nodeKey": "frontend-delivery",
       "type": "AI",
       "name": "前端交付",
-      "description": "确认前端实现、组件级单元测试与类型检查通过后，提 PR、合并回主分支、删除分支并切回主分支。",
+      "description": "确认前端实现、组件级单元测试与类型检查通过后，提 PR、合并回主分支、删除分支并切回主分支；若上游已确认跳过前端开发则直接跳过本节点交付动作。",
       "stage": "前端开发",
       "prompts": [
-        "基于前端分支与上游产物（产品方案、技术方案、实现方案、UI 设计、产品验收标准），确认实现完整且组件级单元测试、类型检查与构建均已通过；发现问题时调用 rejectCurrentNode 打回 frontend-impl（若根因在实现方案则打回 tech-design，技术方案/契约则打回 product-design）并附问题摘要。",
+        "读取上游「前端分支」与「前端Review结论」：若前端已跳过且 Review 已复核确认跳过成立，则本节点直接跳过：不要校验前端分支、不要创建或合并 PR；将产物写入黑板：「前端PR」写“跳过（不涉及前端开发）”、“前端交付结果”写“跳过 + 上游跳过复核依据 + 当前主分支 HEAD”，然后直接调用 completeCurrentNode。若发现跳过未经 Review 复核或依据可疑，调用 rejectCurrentNode 打回 frontend-review 复核，不得直接放行。",
+        "若未跳过，基于前端分支与上游产物（产品方案、技术方案、实现方案、UI 设计、产品验收标准），确认实现完整且组件级单元测试、类型检查与构建均已通过；发现问题时调用 rejectCurrentNode 打回 frontend-impl（若根因在实现方案则打回 tech-design，技术方案/契约则打回 product-design）并附问题摘要。",
         "执行交付：将前端分支提交完整，创建 base 为主分支 feature/{YYYYMMDD}-{slug} 的 PR；以 merge commit 合并该 PR 到主分支；删除前端分支（本地与远端）；切回主分支并拉取最新代码。如 gh 不可用或仓库无远端导致无法交付，调用 failCurrentNode 说明原因并等待人类指示。",
-        "使用工作流工具将产物写入黑板：「前端PR」（PR 地址）、「前端交付结果」（合并方式、删除的分支、当前主分支 HEAD）。然后调用 completeCurrentNode 完成本节点。"
+        "使用工作流工具将产物写入黑板：「前端PR」（未跳过时为 PR 地址，跳过时写明“跳过”）、「前端交付结果」（未跳过时为合并方式、删除的分支、当前主分支 HEAD，跳过时为跳过依据与当前主分支 HEAD）。然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "前端PR",
@@ -266,13 +272,14 @@
       "nodeKey": "overall-review",
       "type": "AI",
       "name": "AI 整体 Review",
-      "description": "AI 对主 PR 做整体验收：核对需求覆盖度、各阶段产物与验收标准、跨端集成与交付风险，审阅主 PR 最新 diff 与验证结果；发现问题打回对应节点，通过后进入合并。",
+      "description": "AI 对主 PR 做整体验收：核对需求覆盖度、各阶段产物与验收标准、前后端跳过决策是否成立、跨端集成与交付风险，审阅主 PR 最新 diff 与验证结果；发现问题打回对应节点，通过后进入合并。",
       "stage": "交付",
       "prompts": [
         "读取上游产物（产品方案、技术方案、实现方案、主分支、主PR、后端交付结果、前端PR、前端交付结果及相关 Review / QA 结论）；检出主分支 feature/{YYYYMMDD}-{slug}，审阅主 PR 的最新 diff 与提交历史。",
+        "复核开发节点跳过决策：检查「后端分支」「前端分支」「后端Review结论」「前端Review结论」「后端交付结果」「前端交付结果」中的跳过标记与复核记录；对照需求描述、产品方案验收标准、技术方案、实现方案与主 PR 最新 diff，确认被跳过的开发方向确实没有任何相关开发任务、未跳过的方向已完整落地。若发现应开发却跳过或跳过依据不成立，调用 rejectCurrentNode 打回对应节点（后端打回 backend-impl，前端打回 frontend-impl；根因在方案则打回 tech-design / product-design），要求补齐实现。",
         "对照产品方案验收标准与需求描述，逐项核对功能是否完整落地、前后端契约与集成是否一致、异常与边界情况、权限与多租户隔离、可观测性以及迁移 / 回滚等交付风险。",
         "核对各阶段遗留问题与「待确认事项」是否已有结论或已在方案 / 实现中妥善处理，不得放行未解决的阻断项。",
-        "发现阻断性问题（需求未覆盖、契约不一致、集成缺陷、验证缺失或回归风险）时调用 rejectCurrentNode 打回对应节点（实现问题打回 backend-impl / frontend-impl，方案问题打回 tech-design / product-design），并在产物「问题清单」中列出具体问题与期望修改；不得直接完成本节点。",
+        "发现阻断性问题（需求未覆盖、后端或前端跳过决策不成立、契约不一致、集成缺陷、验证缺失或回归风险）时调用 rejectCurrentNode 打回对应节点（实现问题打回 backend-impl / frontend-impl，方案问题打回 tech-design / product-design），并在产物「问题清单」中列出具体问题与期望修改；不得直接完成本节点。",
         "若本节点被下游「合并代码」打回，先读取打回理由并转述到产物，复核后决定打回或通过。",
         "审核通过后将产物写入黑板，title 必须与 artifactTitles 完全一致：「整体Review结论」（通过/不通过 + 主要依据）、「问题清单」（阻断问题，无则写“无”）、「验收核对」（验收标准逐项核对结果）。然后按结论调用 rejectCurrentNode 或 completeCurrentNode 完成本节点。"
       ],

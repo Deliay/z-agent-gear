@@ -165,6 +165,40 @@ describe('WorkflowEngine.transition', () => {
     expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[1]);
   });
 
+  it('T-CWF-ENG1: complete 清除节点 prefilledInput，其他事件不误清', async () => {
+    const instance = linearInstance();
+    instance.nodes[0].prefilledInput = 'Issue 预填';
+    instance.nodes[0].status = 'READY';
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'n1', 'start');
+    expect(instance.nodes[0].prefilledInput).toBe('Issue 预填');
+
+    instance.nodes[0].status = 'RUNNING';
+    await workflowEngine.transition('inst-1', 'n1', 'complete', {
+      artifacts: [{ title: '输入', value: '最终输入' }],
+    });
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[0].prefilledInput).toBeNull();
+    expect(instance.blackboard.get('n1-需求-产物-输入')).toBe('最终输入');
+  });
+
+  it('T-CWF-ENG2: completeRework 清除 prefilledInput 且旧产物入垃圾桶逻辑不变', async () => {
+    const instance = linearInstance();
+    instance.nodes[0].prefilledInput = 'Issue 预填';
+    instance.nodes[0].status = 'REWORK';
+    instance.blackboard.set('n1-需求-产物-输入', '旧输入');
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'n1', 'completeRework', {
+      artifacts: [{ title: '输入', value: '新输入' }],
+    });
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[0].prefilledInput).toBeNull();
+    expect(instance.blackboard.get('n1-需求-产物-输入')).toBe('新输入');
+    expect(instance.blackboardTrash.get('n1-需求-产物-输入')).toBe('旧输入');
+  });
+
   it('E6: REWORK→DONE（completeRework）：重置产物入垃圾桶，通知下游 REJECT 节点 resume', async () => {
     const instance = linearInstance();
     instance.nodes[0].status = 'REWORK';

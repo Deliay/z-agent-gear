@@ -83,6 +83,25 @@ describe('GitHubTrackerRelayService.handleTracker', () => {
         runId: '77',
       }),
     );
+
+    socket.emit.mockClear();
+    await service.handleTracker('ght-label-list', 'ctrl-1', requestPayload('label_list'));
+    expect(socket.emit).toHaveBeenCalledWith(
+      'github:tracker',
+      expect.objectContaining({
+        type: 'github:tracker',
+        requestId: 'ght-label-list',
+        controllerId: 'ctrl-1',
+        path: '/home/fake/project',
+        action: 'label_list',
+        repoFullName: 'owner/repo',
+        _meta: {},
+      }),
+    );
+    const emittedLabelPayload = socket.emit.mock.calls[0][1] as Record<string, unknown>;
+    expect(Object.keys(emittedLabelPayload).sort()).toEqual(
+      ['_meta', 'action', 'controllerId', 'path', 'repoFullName', 'requestId', 'type'],
+    );
   });
 
   it('未知字段/非法 action/缺 number/非法 page/labels/check_log 缺 id → 即时写 INVALID_PAYLOAD EX 60，不转发', async () => {
@@ -161,6 +180,19 @@ describe('GitHubTrackerRelayService.handleTrackerResult', () => {
     expect(redisMock.set).toHaveBeenCalledWith(
       'github:tracker:req-ok',
       JSON.stringify(fixtureResult),
+      'EX',
+      60,
+    );
+
+    redisMock.set.mockClear();
+    const fixtureLabelResult = fixture.results.label_list as Record<string, unknown>;
+    await service.handleTrackerResult('req-label-ok', {
+      requestId: 'req-label-ok',
+      ...fixtureLabelResult,
+    } as never);
+    expect(redisMock.set).toHaveBeenCalledWith(
+      'github:tracker:req-label-ok',
+      JSON.stringify(fixtureLabelResult),
       'EX',
       60,
     );

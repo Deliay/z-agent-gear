@@ -77,6 +77,7 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
     eventSources.length = 0;
     localStorage.clear();
     // 默认宽视口（≥1024px）
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({
         matches: true,
@@ -170,7 +171,8 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
   it('T-SVIEW2 窄视口偏好 horizontal 渲染 vertical 且不改写偏好', () => {
     localStorage.setItem('session-split-mode:sess-a', 'horizontal');
     installQueryMock('sess-a');
-    // matchMedia 窄视口
+    // 窄容器（容器宽度回退视口）与窄 matchMedia
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({
         matches: false,
@@ -253,6 +255,7 @@ describe('Review 深链响应式消费（返工 A1）', () => {
   beforeEach(() => {
     cleanup();
     localStorage.clear();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({
         matches: true,
@@ -296,6 +299,7 @@ describe('开启分栏默认开启实况跟随（T-LIVE-DEF）', () => {
     cleanup();
     eventSources.length = 0;
     localStorage.clear();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
     Object.defineProperty(window, 'matchMedia', {
       value: (query: string) => ({
         matches: true,
