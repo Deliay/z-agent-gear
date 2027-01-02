@@ -1,4 +1,5 @@
 import { config } from '../../../config/index.js';
+import { resolveQqSecret } from '../qq-secret.js';
 import {
   normalizeNetworkError,
   platformFetch,
@@ -17,7 +18,7 @@ async function qqAccessToken(connection: ImConnectionLike, credentials: Record<s
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         appId: String(connection.publicConfig?.appId ?? ''),
-        clientSecret: credentials.appSecret ?? '',
+        clientSecret: resolveQqSecret(credentials),
       }),
     });
     const json = await safeJson(response);
@@ -39,7 +40,7 @@ export const qqPlatformClient: ImPlatformClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           appId: String(connection.publicConfig?.appId ?? ''),
-          clientSecret: credentials.appSecret ?? '',
+          clientSecret: resolveQqSecret(credentials),
         }),
       });
       const json = await safeJson(response);

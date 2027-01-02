@@ -65,6 +65,8 @@ export const REDIS_URL = process.env.REDIS_URL;
 
 export const HAS_MONGO = Boolean(MONGODB_URI);
 export const HAS_REDIS = Boolean(process.env.REDIS_URL);
+export const HAS_CREDENTIAL_KEY = Boolean(process.env.CREDENTIAL_ENCRYPTION_KEY);
+export const NEED_DB_CREDENTIAL_KEY = !HAS_MONGO || !HAS_CREDENTIAL_KEY;
 
 const MOCK_ENV_KEYS = [
   'IM_SLACK_API_BASE_URL',
@@ -166,7 +168,6 @@ export function feishuCredentials() {
 export function qqCredentials() {
   return [
     { key: 'appSecret', secret: `qq-app-${crypto.randomBytes(6).toString('hex')}` },
-    { key: 'botSecret', secret: crypto.randomBytes(32).toString('hex') },
   ];
 }
 
@@ -324,16 +325,19 @@ export function buildFeishuEncryptedBody(input: {
   };
 }
 
+/** 测试侧独立 QQ Bot API v2 seed 实现：UTF-8 字节循环重复至 >= 32 字节后截取前 32 字节 */
+export function qqSeedFromSecret(secret: string): Buffer {
+  const trimmed = String(secret ?? '').trim();
+  if (!trimmed) throw new Error('QQ secret is required');
+  const bytes = Buffer.from(trimmed, 'utf8');
+  const seed = Buffer.alloc(32);
+  for (let i = 0; i < 32; i += 1) seed[i] = bytes[i % bytes.length];
+  return seed;
+}
+
 function qqPrivateKey(secret: string) {
-  let seed: Buffer | null = null;
-  if (/^[0-9a-fA-F]{64}$/.test(secret)) seed = Buffer.from(secret, 'hex');
-  else {
-    const b64 = Buffer.from(secret, 'base64');
-    if (b64.length === 32) seed = b64;
-  }
-  if (!seed) seed = crypto.createHash('sha256').update(secret).digest();
   const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
-  return crypto.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
+  return crypto.createPrivateKey({ key: Buffer.concat([prefix, qqSeedFromSecret(secret)]), format: 'der', type: 'pkcs8' });
 }
 
 export function deriveQqPublicKey(secret: string): string {
@@ -344,7 +348,7 @@ export function deriveQqPublicKey(secret: string): string {
 }
 
 export function signQqRequest(
-  botSecret: string,
+  secret: string,
   payload: Record<string, unknown>,
   options: { timestamp?: string; badSignature?: boolean } = {},
 ): { rawBody: Buffer; headers: Record<string, string>; query: string } {
@@ -353,7 +357,7 @@ export function signQqRequest(
   const signature = options.badSignature
     ? '0'.repeat(128)
     : crypto
-        .sign(null, Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]), qqPrivateKey(botSecret))
+        .sign(null, Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]), qqPrivateKey(secret))
         .toString('hex');
   return {
     rawBody,
@@ -364,6 +368,26 @@ export function signQqRequest(
     },
     query: '',
   };
+}
+
+/** 用派生公钥（raw base64 base64 SPKI 末 32 字节）校验 OpCode 13 响应签名（event_ts + plain_token） */
+export function verifyQqResponseSignature(
+  publicKey: string,
+  eventTs: string,
+  plainToken: string,
+  signature: string,
+): boolean {
+  try {
+    const prefix = Buffer.from('302a300506032b6570032100', 'hex');
+    const key = crypto.createPublicKey({
+      key: Buffer.concat([prefix, Buffer.from(publicKey, 'base64')]),
+      format: 'der',
+      type: 'spki',
+    });
+    return crypto.verify(null, Buffer.from(`${eventTs}${plainToken}`, 'utf8'), key, Buffer.from(signature, 'hex'));
+  } catch {
+    return false;
+  }
 }
 
 function wecomKey(encodingAesKey: string): Buffer {
@@ -714,6 +738,65 @@ export function qqQuotaDateKey(now = new Date()): string {
   const parts = formatter.formatToParts(now);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
   return `${get('year')}${get('month')}${get('day')}`;
+}
+
+export interface EncryptedImCredentials {
+  iv: string;
+  ciphertext: string;
+  tag: string;
+}
+
+/** 与 agent-api services/crypto.ts 同构的 AES-256-GCM 加密（输出写入 imappconnections 的对象形态） */
+export function encryptImCredentialsForDb(map: Record<string, string>): EncryptedImCredentials {
+  const keyHex = process.env.CREDENTIAL_ENCRYPTION_KEY;
+  if (!keyHex) throw new Error('CREDENTIAL_ENCRYPTION_KEY is required');
+  const key = Buffer.from(keyHex, 'hex');
+  if (key.length !== 32) throw new Error('CREDENTIAL_ENCRYPTION_KEY must be 32 bytes hex');
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  let ciphertext = cipher.update(JSON.stringify(map), 'utf8', 'hex');
+  ciphertext += cipher.final('hex');
+  return { iv: iv.toString('hex'), ciphertext, tag: cipher.getAuthTag().toString('hex') };
+}
+
+/** 解密 imappconnections.credentialsEncrypted 并解析为映射（仅供断言 DB 内密文映射，不打印明文） */
+export function decryptImCredentialsForDb(encrypted: EncryptedImCredentials): Record<string, string> {
+  const keyHex = process.env.CREDENTIAL_ENCRYPTION_KEY;
+  if (!keyHex) throw new Error('CREDENTIAL_ENCRYPTION_KEY is required');
+  const key = Buffer.from(keyHex, 'hex');
+  if (!encrypted || !encrypted.iv || !encrypted.ciphertext || !encrypted.tag) {
+    throw new Error('invalid encrypted credentials');
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(encrypted.iv, 'hex'));
+  decipher.setAuthTag(Buffer.from(encrypted.tag, 'hex'));
+  let plaintext = decipher.update(encrypted.ciphertext, 'hex', 'utf8');
+  plaintext += decipher.final('utf8');
+  const parsed = JSON.parse(plaintext) as Record<string, unknown>;
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed ?? {})) {
+    if (typeof value !== 'string') throw new Error('invalid credential value');
+    result[key] = value;
+  }
+  return result;
+}
+
+/**
+ * 受控 DB 夹具：仅模拟升级前历史 QQ 连接密文（appSecret+botSecret / 仅 botSecret / 空映射等），
+ * 或构造显式公钥 + 无有效密钥边界；非正常业务写入，正常结果一律经 GraphQL/HTTP 产生。
+ */
+export async function setLegacyQqConnectionCredentials(
+  connectionId: string,
+  credentialsMap: Record<string, string>,
+  options: { publicConfig?: Record<string, unknown>; credentialKeys?: string[] } = {},
+): Promise<void> {
+  const db = await getDb();
+  const $set: Record<string, unknown> = {
+    credentialsEncrypted: encryptImCredentialsForDb(credentialsMap),
+    credentialKeys: options.credentialKeys ?? Object.keys(credentialsMap),
+    credentialsUpdatedAt: new Date(),
+  };
+  if (options.publicConfig !== undefined) $set.publicConfig = options.publicConfig;
+  await db.collection('imappconnections').updateOne({ _id: oid(connectionId) }, { $set });
 }
 
 export function encryptForTest(plaintext: string): string {

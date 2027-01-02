@@ -26,7 +26,7 @@ describe('QqWsGateway 官方 Gateway/Hello/Identify 协议', () => {
     const onEnvelope = vi.fn();
     const gateway = new QqWsGateway(
       { _id: 'c1', platform: 'QQ', mode: 'WEBSOCKET', publicConfig: { appId: 'app-1' } },
-      { appSecret: 'qq-app-secret-value', botSecret: 'bot-secret' },
+      { appSecret: 'qq-app-secret-value' },
       { onEnvelope },
     );
     await gateway.start();
@@ -55,5 +55,24 @@ describe('QqWsGateway 官方 Gateway/Hello/Identify 协议', () => {
     expect(params.shouldStopReconnect({ op: 9, d: false })).toBe(false);
     await params.onMessage(socket, { op: 9, d: false });
     expect(socket.close).toHaveBeenCalled();
+  });
+
+  it('fetchGateway 的 clientSecret 优先 appSecret，仅历史 botSecret 时回退', async () => {
+    const runGateway = async (credentials: Record<string, string>) => {
+      mocks.fetch.mockReset();
+      mocks.connect.mockClear();
+      mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'qq-access-1' }), { status: 200 }));
+      mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ url: 'wss://qq/gateway?ticket=1' }), { status: 200 }));
+      const gateway = new QqWsGateway(
+        { _id: 'c1', platform: 'QQ', mode: 'WEBSOCKET', publicConfig: { appId: 'app-1' } },
+        credentials,
+        { onEnvelope: vi.fn() },
+      );
+      await gateway.start();
+      const [, tokenInit] = mocks.fetch.mock.calls[0];
+      return JSON.parse(String((tokenInit as RequestInit).body)).clientSecret;
+    };
+    expect(await runGateway({ appSecret: ' app-priority ', botSecret: 'legacy-bot' })).toBe('app-priority');
+    expect(await runGateway({ botSecret: ' legacy-only ' })).toBe('legacy-only');
   });
 });

@@ -12,6 +12,7 @@ import { imInboundService } from '../services/im/im-inbound-service.js';
 import { imActionService, type ImActionResult } from '../services/im/im-action-service.js';
 import { imHealthService } from '../services/im/im-health-service.js';
 import { IM_INTERNAL_REASONS } from '../services/im/im-errors.js';
+import { resolveQqSecret, resolveQqVerificationPublicKey } from '../services/im/qq-secret.js';
 import {
   buildQqOpCode13Response,
   buildWecomEncryptedReply,
@@ -322,7 +323,8 @@ imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, safeRoute(a
   }
   const raw = rawBuffer(req);
   const publicConfig = (connection.publicConfig ?? {}) as Record<string, unknown>;
-  const publicKey = typeof publicConfig.publicKey === 'string' ? publicConfig.publicKey : '';
+  const effectiveSecret = resolveQqSecret(credentials);
+  const publicKey = resolveQqVerificationPublicKey(publicConfig, effectiveSecret);
   const verification = verifyQqSignature({
     rawBody: raw,
     signature: req.header('x-signature-ed25519') ?? undefined,
@@ -345,7 +347,21 @@ imCallbacksRouter.post('/im/:connectionId/qq/events', rawBodyParser, safeRoute(a
     return;
   }
   if (payload.op === 13) {
-    const response = buildQqOpCode13Response(payload, credentials.botSecret ?? '');
+    if (!effectiveSecret) {
+      log.warn(
+        {
+          connectionId,
+          platform: 'QQ',
+          reason: 'IM_CREDENTIALS_UNAVAILABLE',
+          statusCode: 401,
+          durationMs: Date.now() - started,
+        },
+        'im qq opcode13 credentials unavailable',
+      );
+      res.status(401).json({ ok: false });
+      return;
+    }
+    const response = buildQqOpCode13Response(payload, effectiveSecret);
     res.status(200).json(response ?? {});
     return;
   }

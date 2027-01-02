@@ -33,7 +33,7 @@ export const PLATFORM_DISPLAY_NAMES: Record<ImPlatform, string> = {
 export const CREDENTIAL_KEYS: Record<ImPlatform, string[]> = {
   SLACK: ['botToken', 'signingSecret', 'appToken', 'clientSecret'],
   FEISHU: ['appSecret', 'verificationToken', 'encryptKey'],
-  QQ: ['appSecret', 'botSecret'],
+  QQ: ['appSecret'],
   WECOM: ['corpSecret', 'token', 'encodingAesKey'],
   WECHAT: [],
 };
@@ -83,7 +83,7 @@ export function requiredCredentialKeys(platform: ImPlatform, mode: ImConnectionM
     case 'FEISHU':
       return ['appSecret', 'verificationToken'];
     case 'QQ':
-      return ['appSecret', 'botSecret'];
+      return ['appSecret'];
     case 'WECOM':
       return ['corpSecret', 'token', 'encodingAesKey'];
     case 'WECHAT':
@@ -105,15 +105,21 @@ export function validateCredentialKeys(
 ): void {
   const allowed = new Set(CREDENTIAL_KEYS[platform]);
   const seen = new Set<string>();
-  for (const entry of credentials ?? []) {
+  const entries = credentials ?? [];
+  // 第一轮：先完成全部 key 校验（非空/白名单/去重），确保含 botSecret/未知键的
+  // 混合提交（即使前项 secret 空白）稳定命中 im credential key invalid。
+  for (const entry of entries) {
     const key = String(entry?.key ?? '');
     if (!key || !allowed.has(key) || seen.has(key)) {
       throw createImError(IM_ERRORS.credentialKeyInvalid);
     }
+    seen.add(key);
+  }
+  // 第二轮：再校验全部 secret 非空白。
+  for (const entry of entries) {
     if (!String(entry?.secret ?? '').trim()) {
       throw createImError(IM_ERRORS.credentialsRequired);
     }
-    seen.add(key);
   }
 }
 
