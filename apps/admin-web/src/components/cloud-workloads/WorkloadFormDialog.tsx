@@ -23,13 +23,20 @@ import type {
 } from '@/graphql/types';
 import ParamSchemaEditor from './ParamSchemaEditor';
 import TenantWhitelistPicker from '@/components/tenant-whitelist/TenantWhitelistPicker';
-import { HARNESS_PROTOCOL_MODE_LABELS, mapHarnessConfigError } from '@/lib/harness-config';
+import { HARNESS_PROTOCOL_MODE_LABELS } from '@/lib/harness-config';
 import { normalizeParamSchema, validateParamSchema } from '@/lib/workload-params';
 import {
   detectDependencyCycle,
   MAX_WORKLOAD_DEPENDENCIES,
-  type WorkloadPlanDefinition,
 } from '@/lib/workload-plan';
+import { mapWorkloadError } from '@/lib/workload-errors';
+import {
+  findAffectedMultiContainerConflicts,
+  validateContainerDisplayName,
+  validateContainerImage,
+  validateContainerKey,
+  type WorkloadContainerDefinition,
+} from '@/lib/workload-container';
 import {
   toHarnessFormValues,
   toWorkloadInput,
@@ -107,41 +114,78 @@ export default function WorkloadFormDialog({
 
   const isHarness = harness.workloadKind === 'HARNESS';
   const isContainer = harness.workloadKind === 'CONTAINER';
-  const containerKeyValid = isEditing || /^[a-z][a-z0-9_-]{0,31}$/.test(harness.containerKey.trim());
-  const containerImageValid =
-    harness.containerImage.trim().length > 0 && !/\s/.test(harness.containerImage.trim());
-  const containerValid = !isContainer || (containerKeyValid && containerImageValid);
+
+  // 容器镜像字段本地预校验（与服务端同口径；编辑时镜像标识只读不校验）
+  const containerKeyError =
+    isContainer && !isEditing ? validateContainerKey(harness.containerKey) : null;
+  const containerImageError = isContainer ? validateContainerImage(harness.containerImage) : null;
+  const containerDisplayNameError = isContainer
+    ? validateContainerDisplayName(harness.displayName)
+    : null;
+  const containerFieldsValid =
+    !containerKeyError && !containerImageError && !containerDisplayNameError;
 
   // 前端预校验（服务端仍强制）：名称 1~64 字符；非 CONTAINER 至少一个脚本非空；
-  // CONTAINER 不允许非空脚本（空白视为空）；单脚本 ≤16 KiB
+  // 单脚本 ≤16 KiB。CONTAINER 隐藏脚本/参数/依赖区块并跳过对应校验，保存时归一清空。
   const trimmedName = name.trim();
   const nameTooLong = trimmedName.length > WORKLOAD_NAME_MAX_LENGTH;
   const hasScript = initScript.trim().length > 0 || postScript.trim().length > 0;
-  const containerScriptInvalid = isContainer && hasScript;
-  const scriptValid = isContainer ? !hasScript : hasScript;
   const initScriptTooLarge = byteLength(initScript) > WORKLOAD_SCRIPT_MAX_BYTES;
   const postScriptTooLarge = byteLength(postScript) > WORKLOAD_SCRIPT_MAX_BYTES;
-  const baseValid =
-    trimmedName.length > 0 &&
-    !nameTooLong &&
-    scriptValid &&
-    !initScriptTooLarge &&
-    !postScriptTooLarge;
+  const hasHistoricalInvalidConfig =
+    isContainer &&
+    (initScript.trim().length > 0 ||
+      postScript.trim().length > 0 ||
+      paramSchema.length > 0 ||
+      dependsOnWorkloadIds.length > 0);
 
-  // 参数预校验：错误定位到具体参数（服务端仍强制）
-  const paramErrors = validateParamSchema(paramSchema);
+  const baseValid = isContainer
+    ? trimmedName.length > 0 && !nameTooLong && containerFieldsValid
+    : trimmedName.length > 0 &&
+      !nameTooLong &&
+      hasScript &&
+      !initScriptTooLarge &&
+      !postScriptTooLarge;
 
-  // 依赖环检测（仅编辑已有工作负载时可能成环）
-  const definitions: WorkloadPlanDefinition[] = dependencyCandidates.map((candidate) => ({
-    id: candidate.id,
-    name: candidate.name,
-    dependsOnWorkloadIds: candidate.dependsOnWorkloadIds ?? [],
-  }));
-  const cycle = detectDependencyCycle(
-    initialData?.id ?? null,
-    isContainer ? [] : dependsOnWorkloadIds,
-    definitions,
+  // 参数预校验：错误定位到具体参数（服务端仍强制）；容器镜像跳过
+  const paramErrors = isContainer ? [] : validateParamSchema(paramSchema);
+
+  const candidateDefinitions: WorkloadContainerDefinition[] = dependencyCandidates.map(
+    (candidate) => ({
+      id: candidate.id,
+      name: candidate.name,
+      workloadKind: candidate.workloadKind,
+      containerKey: candidate.containerKey,
+      dependsOnWorkloadIds: candidate.dependsOnWorkloadIds ?? [],
+    }),
   );
+  const definitions: WorkloadContainerDefinition[] =
+    initialData && !candidateDefinitions.some((def) => def.id === initialData.id)
+      ? [
+          ...candidateDefinitions,
+          {
+            id: initialData.id,
+            name: initialData.name,
+            workloadKind: initialData.workloadKind,
+            containerKey: initialData.containerKey,
+            dependsOnWorkloadIds: initialData.dependsOnWorkloadIds ?? [],
+          },
+        ]
+      : candidateDefinitions;
+
+  // 依赖环检测（仅非容器工作负载；含候选图依赖边）
+  const cycle = isContainer
+    ? null
+    : detectDependencyCycle(initialData?.id ?? null, dependsOnWorkloadIds, definitions);
+
+  // 候选图受影响集合（当前节点 + 反向可达上游）多容器冲突预检
+  const containerConflicts = isContainer
+    ? []
+    : findAffectedMultiContainerConflicts(
+        initialData?.id ?? null,
+        dependsOnWorkloadIds,
+        definitions,
+      );
 
   const harnessErrors: HarnessFieldErrors = isHarness
     ? validateHarnessFields(harness, {
@@ -150,16 +194,38 @@ export default function WorkloadFormDialog({
       })
     : {};
   const harnessValid = Object.keys(harnessErrors).length === 0;
-  const isValid = baseValid && paramErrors.length === 0 && cycle === null && harnessValid && containerValid;
+  const isValid = isContainer
+    ? baseValid
+    : baseValid &&
+      paramErrors.length === 0 &&
+      cycle === null &&
+      containerConflicts.length === 0 &&
+      harnessValid;
 
-  // 依赖候选项：排除自身；勾选顺序即初始化顺序
+  // 依赖候选项：排除自身；容器镜像项进入基础镜像组（单选），其余为其他依赖（多选）
   const dependencyOptions = dependencyCandidates.filter(
     (candidate) => candidate.id !== initialData?.id,
   );
+  const containerIdSet = new Set(
+    dependencyCandidates
+      .filter((candidate) => candidate.workloadKind === 'CONTAINER')
+      .map((candidate) => candidate.id),
+  );
+  const baseImageOptions = dependencyOptions.filter(
+    (candidate) => candidate.workloadKind === 'CONTAINER',
+  );
+  const otherDependencyOptions = dependencyOptions.filter(
+    (candidate) => candidate.workloadKind !== 'CONTAINER',
+  );
+  const selectedContainerIds = dependsOnWorkloadIds.filter((id) => containerIdSet.has(id));
+  const selectedBaseImageId = selectedContainerIds.length === 1 ? selectedContainerIds[0] : null;
+  const selectedOtherIds = dependsOnWorkloadIds.filter((id) => !containerIdSet.has(id));
+  const hasContainerDependency = selectedContainerIds.length > 0;
   const dependencyNameById = new Map(
     dependencyCandidates.map((candidate) => [candidate.id, candidate.name]),
   );
   const atDependencyLimit = dependsOnWorkloadIds.length >= MAX_WORKLOAD_DEPENDENCIES;
+  const baseImageSelectionDisabled = atDependencyLimit && !hasContainerDependency;
 
   const toggleDependency = (id: string, checked: boolean): void => {
     setDependsOnWorkloadIds((prev) => {
@@ -168,6 +234,16 @@ export default function WorkloadFormDialog({
         return [...prev, id];
       }
       return prev.filter((value) => value !== id);
+    });
+  };
+
+  const selectBaseImage = (id: string | null): void => {
+    setDependsOnWorkloadIds((prev) => {
+      // 历史多容器脏数据：一次性移除全部容器 ID，再按选择追加/清空
+      const withoutContainers = prev.filter((value) => !containerIdSet.has(value));
+      if (!id) return withoutContainers;
+      if (withoutContainers.length >= MAX_WORKLOAD_DEPENDENCIES) return prev;
+      return [...withoutContainers, id];
     });
   };
 
@@ -191,7 +267,7 @@ export default function WorkloadFormDialog({
       );
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? mapHarnessConfigError(err.message) : '保存失败，请重试');
+      setError(err instanceof Error ? mapWorkloadError(err.message) : '保存失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -274,10 +350,13 @@ export default function WorkloadFormDialog({
                   onChange={(e) => updateHarness('containerKey', e.target.value)}
                   placeholder="例如: nixos-container"
                   readOnly={isEditing}
+                  aria-invalid={Boolean(containerKeyError)}
                   className={isEditing ? 'bg-muted/40' : undefined}
                 />
-                {!containerKeyValid && (
-                  <p className="text-xs text-destructive-text">
+                {containerKeyError ? (
+                  <p className="break-words text-xs text-destructive-text">{containerKeyError}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
                     小写字母开头，仅含小写字母/数字/下划线/连字符，长度 1~32
                   </p>
                 )}
@@ -289,9 +368,10 @@ export default function WorkloadFormDialog({
                   value={harness.containerImage}
                   onChange={(e) => updateHarness('containerImage', e.target.value)}
                   placeholder="例如: core.harbor.internal.fffdan.com/zero-tools/worker-nixos:latest"
+                  aria-invalid={Boolean(containerImageError)}
                 />
-                {!containerImageValid && (
-                  <p className="text-xs text-destructive-text">请输入合法的容器镜像地址（不含空白）</p>
+                {containerImageError && (
+                  <p className="break-words text-xs text-destructive-text">{containerImageError}</p>
                 )}
               </div>
               <div className="min-w-0 space-y-2">
@@ -301,8 +381,19 @@ export default function WorkloadFormDialog({
                   value={harness.displayName}
                   onChange={(e) => updateHarness('displayName', e.target.value)}
                   placeholder="缺省使用工作负载名称"
+                  aria-invalid={Boolean(containerDisplayNameError)}
                 />
+                {containerDisplayNameError && (
+                  <p className="break-words text-xs text-destructive-text">
+                    {containerDisplayNameError}
+                  </p>
+                )}
               </div>
+              {hasHistoricalInvalidConfig && (
+                <p className="break-words text-xs text-muted-foreground">
+                  容器镜像工作负载不支持脚本、参数与依赖，保存时将清空。
+                </p>
+              )}
             </div>
           )}
 
@@ -579,102 +670,183 @@ export default function WorkloadFormDialog({
             )}
           </div>
 
-          <div className="min-w-0 space-y-2">
-            <Label htmlFor="workload-init-script">初始化脚本</Label>
-            <textarea
-              id="workload-init-script"
-              value={initScript}
-              onChange={(e) => setInitScript(e.target.value)}
-              rows={8}
-              spellCheck={false}
-              placeholder={SCRIPT_PLACEHOLDER}
-              aria-invalid={containerScriptInvalid}
-              className="w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-            />
-          </div>
-          <div className="min-w-0 space-y-2">
-            <Label htmlFor="workload-post-script">清理脚本</Label>
-            <textarea
-              id="workload-post-script"
-              value={postScript}
-              onChange={(e) => setPostScript(e.target.value)}
-              rows={8}
-              spellCheck={false}
-              placeholder={SCRIPT_PLACEHOLDER}
-              aria-invalid={containerScriptInvalid}
-              className="w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-            />
-          </div>
-          {isContainer ? (
-            <p className="text-xs text-muted-foreground">
-              容器镜像工作负载不能配置脚本，请保持为空。
-              {containerScriptInvalid && (
-                <span role="alert" className="text-destructive-text">
-                  {' '}容器镜像工作负载不能配置脚本。
-                </span>
-              )}
-            </p>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              两个脚本至少填写一个；单个脚本不超过 16 KiB。
-              {(initScriptTooLarge || postScriptTooLarge) && (
-                <span className="text-destructive-text"> 脚本超过 16 KiB 上限。</span>
-              )}
-            </p>
+          {!isContainer && (
+            <>
+              <div className="min-w-0 space-y-2">
+                <Label htmlFor="workload-init-script">初始化脚本</Label>
+                <textarea
+                  id="workload-init-script"
+                  value={initScript}
+                  onChange={(e) => setInitScript(e.target.value)}
+                  rows={8}
+                  spellCheck={false}
+                  placeholder={SCRIPT_PLACEHOLDER}
+                  className="w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              </div>
+              <div className="min-w-0 space-y-2">
+                <Label htmlFor="workload-post-script">清理脚本</Label>
+                <textarea
+                  id="workload-post-script"
+                  value={postScript}
+                  onChange={(e) => setPostScript(e.target.value)}
+                  rows={8}
+                  spellCheck={false}
+                  placeholder={SCRIPT_PLACEHOLDER}
+                  className="w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                两个脚本至少填写一个；单个脚本不超过 16 KiB。
+                {(initScriptTooLarge || postScriptTooLarge) && (
+                  <span className="text-destructive-text"> 脚本超过 16 KiB 上限。</span>
+                )}
+              </p>
+
+              <div className="min-w-0 space-y-2 rounded-lg border p-3">
+                <div>
+                  <p className="text-sm font-medium text-foreground">参数</p>
+                  <p className="text-xs text-muted-foreground">
+                    参数表单可以为空；每个参数必须有默认值。
+                  </p>
+                </div>
+                <ParamSchemaEditor value={paramSchema} onChange={setParamSchema} errors={paramErrors} />
+              </div>
+
+              <div className="min-w-0 space-y-2 rounded-lg border p-3">
+                <div>
+                  <p className="text-sm font-medium text-foreground">依赖工作负载</p>
+                  <p className="text-xs text-muted-foreground">
+                    可选 0~{MAX_WORKLOAD_DEPENDENCIES} 个依赖（含基础镜像），按勾选顺序初始化；不能依赖自身。
+                  </p>
+                </div>
+                {dependencyOptions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">暂无可选依赖</p>
+                ) : (
+                  <ScrollArea className="max-h-40 rounded-md border p-2">
+                    <div className="space-y-3">
+                      {baseImageOptions.length > 0 && (
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-xs font-medium text-muted-foreground">
+                            基础镜像（最多选择 1 个）
+                          </p>
+                          <div className="space-y-1">
+                            <label className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="radio"
+                                name="base-image-dependency"
+                                value=""
+                                checked={selectedContainerIds.length === 0}
+                                disabled={!hasContainerDependency}
+                                onChange={() => selectBaseImage(null)}
+                                className="h-4 w-4 shrink-0"
+                              />
+                              <span className="min-w-0 truncate text-sm text-foreground">不指定</span>
+                            </label>
+                            {baseImageOptions.map((candidate) => {
+                              const displayName = candidate.displayName?.trim() || candidate.name;
+                              const key = (candidate.containerKey ?? '').trim();
+                              return (
+                                <label
+                                  key={candidate.id}
+                                  className={`flex min-w-0 items-start gap-2 ${
+                                    baseImageSelectionDisabled && selectedBaseImageId !== candidate.id
+                                      ? 'cursor-not-allowed opacity-60'
+                                      : ''
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name="base-image-dependency"
+                                    value={candidate.id}
+                                    aria-label={`${displayName}（${key}）`}
+                                    checked={selectedBaseImageId === candidate.id}
+                                    disabled={
+                                      baseImageSelectionDisabled &&
+                                      selectedBaseImageId !== candidate.id
+                                    }
+                                    onChange={() => selectBaseImage(candidate.id)}
+                                    className="mt-1 h-4 w-4 shrink-0"
+                                  />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="flex min-w-0 flex-wrap items-center gap-1">
+                                      <span className="min-w-0 truncate text-sm text-foreground">
+                                        {displayName}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                                        {key}
+                                      </span>
+                                    </span>
+                                    {candidate.containerImage && (
+                                      <span
+                                        className="block truncate font-mono text-xs text-muted-foreground"
+                                        title={candidate.containerImage}
+                                      >
+                                        {candidate.containerImage}
+                                      </span>
+                                    )}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                      {otherDependencyOptions.length > 0 && (
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-xs font-medium text-muted-foreground">其他依赖</p>
+                          <ul className="space-y-1">
+                            {otherDependencyOptions.map((candidate) => {
+                              const checked = dependsOnWorkloadIds.includes(candidate.id);
+                              return (
+                                <li key={candidate.id} className="flex min-w-0 items-center gap-2">
+                                  <Checkbox
+                                    aria-label={candidate.name}
+                                    checked={checked}
+                                    disabled={atDependencyLimit && !checked}
+                                    onCheckedChange={(value) =>
+                                      toggleDependency(candidate.id, value)
+                                    }
+                                  />
+                                  <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                                    {candidate.name}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </ScrollArea>
+                )}
+                <p className="break-words text-xs text-muted-foreground">
+                  已选依赖（按初始化顺序）：
+                  {selectedOtherIds.length === 0
+                    ? '无'
+                    : selectedOtherIds
+                        .map((id) => dependencyNameById.get(id) ?? id)
+                        .join(' → ')}
+                </p>
+                {cycle && (
+                  <p role="alert" className="break-words text-xs text-destructive-text">
+                    检测到依赖环：{cycle.join(' → ')} → {cycle[0]}，无法保存。
+                  </p>
+                )}
+                {containerConflicts.length > 0 && (
+                  <p role="alert" className="break-words text-xs text-destructive-text">
+                    工作负载不能同时依赖多个容器镜像：
+                    {containerConflicts
+                      .map(
+                        (conflict) =>
+                          `${conflict.workloadName}（${conflict.containerNames.join('、')}）`,
+                      )
+                      .join('；')}
+                  </p>
+                )}
+              </div>
+            </>
           )}
-
-          <div className="min-w-0 space-y-2 rounded-lg border p-3">
-            <div>
-              <p className="text-sm font-medium text-foreground">参数</p>
-              <p className="text-xs text-muted-foreground">
-                参数表单可以为空；每个参数必须有默认值。
-              </p>
-            </div>
-            <ParamSchemaEditor value={paramSchema} onChange={setParamSchema} errors={paramErrors} />
-          </div>
-
-          <div className="min-w-0 space-y-2 rounded-lg border p-3">
-            <div>
-              <p className="text-sm font-medium text-foreground">依赖工作负载</p>
-              <p className="text-xs text-muted-foreground">
-                可选 0~{MAX_WORKLOAD_DEPENDENCIES} 个依赖，按勾选顺序初始化；不能依赖自身。
-              </p>
-            </div>
-            {dependencyOptions.length === 0 ? (
-              <p className="text-xs text-muted-foreground">暂无可选依赖</p>
-            ) : (
-              <ScrollArea className="max-h-40 rounded-md border p-2">
-                <ul className="space-y-1">
-                  {dependencyOptions.map((candidate) => (
-                    <li key={candidate.id} className="flex min-w-0 items-center gap-2">
-                      <Checkbox
-                        aria-label={candidate.name}
-                        checked={dependsOnWorkloadIds.includes(candidate.id)}
-                        disabled={atDependencyLimit && !dependsOnWorkloadIds.includes(candidate.id)}
-                        onCheckedChange={(checked) => toggleDependency(candidate.id, checked)}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                        {candidate.name}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </ScrollArea>
-            )}
-            <p className="text-xs text-muted-foreground">
-              已选依赖（按初始化顺序）：
-              {dependsOnWorkloadIds.length === 0
-                ? '无'
-                : dependsOnWorkloadIds
-                    .map((id) => dependencyNameById.get(id) ?? id)
-                    .join(' → ')}
-            </p>
-            {cycle && (
-              <p role="alert" className="text-xs text-destructive-text">
-                检测到依赖环：{cycle.join(' → ')} → {cycle[0]}，无法保存。
-              </p>
-            )}
-          </div>
         </div>
         {error && (
           <div role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">

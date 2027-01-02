@@ -29,6 +29,8 @@ function container(overrides: Partial<CloudContainerData> = {}): CloudContainerD
     exitReason: null,
     workloads: [],
     currentWorkloadName: null,
+    containerKey: null,
+    image: null,
     ...overrides,
   };
 }
@@ -47,6 +49,8 @@ function workload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData
     workloadKind: 'STANDARD',
     harnessType: null,
     harnessKey: null,
+    containerKey: null,
+    containerImage: null,
     displayName: 'node-env',
     acpCommand: null,
     acpArgs: [],
@@ -60,6 +64,19 @@ function workload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData
     updatedAt: '2026-10-01T00:00:00Z',
     ...overrides,
   };
+}
+
+function containerWorkload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData {
+  return workload({
+    id: 'img-u',
+    name: 'ubuntu-container',
+    workloadKind: 'CONTAINER',
+    initScript: null,
+    containerKey: 'ubuntu-container',
+    containerImage: 'ubuntu:22.04',
+    displayName: 'Ubuntu 22.04',
+    ...overrides,
+  });
 }
 
 function workloadLog(overrides: Partial<CloudWorkloadLogData> = {}): CloudWorkloadLogData {
@@ -97,7 +114,14 @@ describe('CloudContainersPage（browser）', () => {
         },
         {
           request: { query: ADMIN_CLOUD_WORKLOADS },
-          result: { data: { adminCloudWorkloads: [workload()] } },
+          result: {
+            data: {
+              adminCloudWorkloads: [
+                containerWorkload(),
+                workload({ dependsOnWorkloadIds: ['img-u'] }),
+              ],
+            },
+          },
         },
         {
           request: { query: ADMIN_CLOUD_CONTAINERS },
@@ -115,6 +139,7 @@ describe('CloudContainersPage（browser）', () => {
     await expect.element(screen.getByText('zag-worker-abc123')).toBeVisible();
     await screen.getByRole('button', { name: '启动' }).click();
     await expect.element(screen.getByText('启动容器运行时实例')).toBeVisible();
+    expect(screen.getByLabelText('基础镜像').element().textContent).toContain('Ubuntu 22.04');
     await screen.getByRole('checkbox', { name: 'node-env' }).click();
     const versionInput = screen.getByLabelText('版本');
     await versionInput.fill('20');
@@ -139,6 +164,7 @@ describe('CloudContainersPage（browser）', () => {
     const inputAfterRefresh = screen.getByLabelText('版本').element() as HTMLInputElement;
     expect(inputAfterRefresh.value).toBe('20');
     expect(document.activeElement).toBe(inputAfterRefresh);
+    expect(screen.getByLabelText('基础镜像').element().textContent).toContain('Ubuntu 22.04');
 
     // 等待补拉完成：新数据到达（证明 refetch 确实发生）且输入/焦点仍保持
     await expect.element(screen.getByText('zag-worker-refreshed')).toBeVisible();
@@ -146,6 +172,7 @@ describe('CloudContainersPage（browser）', () => {
     const inputAfterReload = screen.getByLabelText('版本').element() as HTMLInputElement;
     expect(inputAfterReload.value).toBe('20');
     expect(document.activeElement).toBe(inputAfterReload);
+    expect(screen.getByLabelText('基础镜像').element().textContent).toContain('Ubuntu 22.04');
     expect(document.body.textContent).not.toContain('zag-worker-abc123');
 
     delete (document as unknown as { hidden?: boolean }).hidden;
@@ -198,6 +225,64 @@ describe('CloudContainersPage（browser）', () => {
     await expect.element(screen.getByText('工作负载执行日志')).toBeVisible();
     await expect.element(screen.getByText('setup-node')).toBeVisible();
 
+    expectNoHorizontalOverflow();
+    await setViewport('MOBILE_NARROW');
+    expectNoHorizontalOverflow();
+  });
+
+  it('T-AWCI-CCT-B3: 容器列表基础镜像长地址/多容器行在桌面与窄视口无横向溢出', async () => {
+    await setViewport('DESKTOP');
+    const longImage = `registry.example.com/zero-tools/${'a'.repeat(220)}:latest`;
+    const screen = await renderWithProviders(<CloudContainersPage />, {
+      mocks: [
+        {
+          request: { query: ADMIN_CLOUD_CONTAINERS },
+          result: {
+            data: {
+              adminCloudContainers: [
+                container({
+                  id: 'c1',
+                  name: 'zag-worker-nixos',
+                  containerKey: 'nixos-container',
+                  image: longImage,
+                }),
+                container({
+                  id: 'c2',
+                  name: 'zag-worker-legacy',
+                  containerKey: null,
+                  image: null,
+                }),
+              ],
+              adminCloudContainerControlPlane: { online: true, message: null },
+            },
+          },
+        },
+        {
+          request: { query: ADMIN_CLOUD_WORKLOADS },
+          result: {
+            data: {
+              adminCloudWorkloads: [
+                containerWorkload({
+                  id: 'img-u',
+                  displayName: `Ubuntu ${'很长'.repeat(20)}`,
+                  containerImage: `registry.example.com/zero-tools/${'b'.repeat(120)}:ubuntu`,
+                }),
+                containerWorkload({
+                  id: 'img-n',
+                  name: 'nixos-container',
+                  containerKey: 'nixos-container',
+                  displayName: `NixOS ${'很长'.repeat(20)}`,
+                  containerImage: `registry.example.com/zero-tools/${'c'.repeat(120)}:nixos`,
+                }),
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    await expect.element(screen.getByText('zag-worker-nixos')).toBeVisible();
+    await expect.element(screen.getByText('zag-worker-legacy')).toBeVisible();
     expectNoHorizontalOverflow();
     await setViewport('MOBILE_NARROW');
     expectNoHorizontalOverflow();

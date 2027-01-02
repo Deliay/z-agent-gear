@@ -440,3 +440,365 @@ describe('StartContainerDialog (T-FP5/T-FP6/T-FP7)', () => {
   });
 
 });
+
+function containerWorkload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData {
+  return workload({
+    id: 'img-u',
+    name: 'ubuntu-container',
+    workloadKind: 'CONTAINER',
+    initScript: null,
+    displayName: 'Ubuntu 22.04',
+    containerKey: 'ubuntu-container',
+    containerImage: 'ubuntu:22.04',
+    ...overrides,
+  });
+}
+
+const ubuntuContainer = containerWorkload();
+const nixosContainer = containerWorkload({
+  id: 'img-n',
+  name: 'nixos-container',
+  displayName: 'NixOS',
+  containerKey: 'nixos-container',
+  containerImage: 'nixos:latest',
+});
+
+async function chooseBaseImage(name: RegExp) {
+  const trigger = screen.getByLabelText('基础镜像');
+  fireEvent.click(trigger);
+  const option = await screen.findByRole('option', { name });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+}
+
+describe('StartContainerDialog 基础镜像选择与兼容过滤', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-AWCI-DLG1: 默认选中 ubuntu-container，仅显示兼容可执行负载，提交携带 containerKey', async () => {
+    const ubuntuStd = workload({
+      id: 'u1',
+      name: 'Ubuntu Workload',
+      dependsOnWorkloadIds: ['img-u'],
+    });
+    const genericStd = workload({ id: 'g1', name: 'Generic Workload' });
+    const nixosStd = workload({
+      id: 'n1',
+      name: 'NixOS Workload',
+      dependsOnWorkloadIds: ['img-n'],
+    });
+    const multiStd = workload({
+      id: 'm1',
+      name: 'Multi Conflict',
+      dependsOnWorkloadIds: ['img-u', 'img-n'],
+    });
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer, nixosContainer, ubuntuStd, genericStd, nixosStd, multiStd]}
+        onStart={onStart}
+      />,
+    );
+
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('Ubuntu 22.04');
+    expect(screen.getByText('镜像地址：ubuntu:22.04')).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Ubuntu Workload' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Generic Workload' })).toBeDefined();
+    expect(screen.queryByRole('checkbox', { name: 'NixOS Workload' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Multi Conflict' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'ubuntu-container' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'nixos-container' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Generic Workload' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(onStart).toHaveBeenCalledWith(
+        'IDLE',
+        [{ workloadId: 'g1', params: {} }],
+        'ubuntu-container',
+      ),
+    );
+  });
+
+  it('T-AWCI-DLG2: Ubuntu 缺失时默认首个可用镜像；无镜像地址项不进入目录', async () => {
+    const custom = containerWorkload({
+      id: 'img-c',
+      name: 'custom-container',
+      displayName: 'Custom',
+      containerKey: 'custom-container',
+      containerImage: 'custom:v1',
+    });
+    const missingImage = containerWorkload({
+      id: 'img-empty',
+      name: 'missing-image',
+      displayName: 'Missing',
+      containerKey: 'missing-container',
+      containerImage: '   ',
+    });
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[nixosContainer, missingImage, custom]}
+        onStart={onStart}
+      />,
+    );
+
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('NixOS');
+    fireEvent.click(screen.getByLabelText('基础镜像'));
+    const options = await screen.findAllByRole('option');
+    expect(options.map((item) => item.textContent)).toEqual([
+      expect.stringContaining('NixOS'),
+      expect.stringContaining('Custom'),
+    ]);
+    fireEvent.keyDown(screen.getByLabelText('基础镜像'), { key: 'Escape' });
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(onStart).toHaveBeenCalledWith('IDLE', [], 'nixos-container'),
+    );
+  });
+
+  it('T-AWCI-DLG3: 无可用目录时回退旧行为：不展示选择器、展示全部可执行负载、两参调用', async () => {
+    const noImageContainer = containerWorkload({
+      id: 'img-empty',
+      name: 'no-image',
+      containerKey: 'no-image',
+      containerImage: null,
+    });
+    const ubuntuStd = workload({ id: 'u1', name: 'Ubuntu Workload' });
+    const nixosStd = workload({ id: 'n1', name: 'NixOS Workload' });
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[noImageContainer, ubuntuStd, nixosStd]}
+        onStart={onStart}
+      />,
+    );
+
+    expect(screen.queryByLabelText('基础镜像')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Ubuntu Workload' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'NixOS Workload' })).toBeDefined();
+    expect(screen.queryByRole('checkbox', { name: 'no-image' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ubuntu Workload' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(onStart).toHaveBeenCalledWith('IDLE', [
+        { workloadId: 'u1', params: {} },
+      ]),
+    );
+  });
+
+  it('T-AWCI-DLG4: 切换基础镜像清理不兼容已选/参数/必须项并提示，保留兼容项参数', async () => {
+    const ubuntuWorkload = workload({
+      id: 'u1',
+      name: 'Ubuntu Workload',
+      dependsOnWorkloadIds: ['img-u'],
+      paramSchema: [{ key: 'ver', label: '版本', type: 'TEXT', options: [], defaultValue: '22' }],
+    });
+    const genericWorkload = workload({
+      id: 'g1',
+      name: 'Generic Workload',
+      paramSchema: [{ key: 'tag', label: '标签', type: 'TEXT', options: [], defaultValue: 'v1' }],
+    });
+    const nixosWorkload = workload({
+      id: 'n1',
+      name: 'NixOS Workload',
+      dependsOnWorkloadIds: ['img-n'],
+    });
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[
+          ubuntuContainer,
+          nixosContainer,
+          ubuntuWorkload,
+          genericWorkload,
+          nixosWorkload,
+        ]}
+        onStart={onStart}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ubuntu Workload' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Ubuntu Workload 必须' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Generic Workload' }));
+    fireEvent.change(screen.getByLabelText('版本'), { target: { value: '24' } });
+    fireEvent.change(screen.getByLabelText('标签'), { target: { value: 'v2' } });
+
+    await chooseBaseImage(/NixOS/);
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('NixOS');
+    expect(
+      screen.getByRole('status').textContent,
+    ).toContain('已取消与所选基础镜像不兼容的工作负载：Ubuntu Workload');
+    expect(screen.queryByRole('checkbox', { name: 'Ubuntu Workload' })).toBeNull();
+    expect(screen.queryByLabelText('版本')).toBeNull();
+    expect((screen.getByLabelText('标签') as HTMLInputElement).value).toBe('v2');
+    expect(screen.getByRole('checkbox', { name: 'Generic Workload' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'NixOS Workload' })).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(onStart).toHaveBeenCalledWith(
+        'IDLE',
+        [{ workloadId: 'g1', params: { tag: 'v2' } }],
+        'nixos-container',
+      ),
+    );
+  });
+
+  it('T-AWCI-DLG5: 首次初始化与异步数据就绪自动写入默认镜像且不提示、不清理', async () => {
+    const ubuntuStd = workload({
+      id: 'u1',
+      name: 'Ubuntu Workload',
+      dependsOnWorkloadIds: ['img-u'],
+    });
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[]}
+        workloadsLoading
+        onStart={onStart}
+      />,
+    );
+    expect(screen.getByText('加载中...')).toBeDefined();
+    expect(screen.queryByLabelText('基础镜像')).toBeNull();
+
+    rerender(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer, ubuntuStd]}
+        workloadsLoading={false}
+        onStart={onStart}
+      />,
+    );
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('Ubuntu 22.04');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Ubuntu Workload' })).toBeDefined();
+  });
+
+  it('T-AWCI-DLG6: 过滤后无兼容可执行负载时展示空态', () => {
+    const nixosStd = workload({
+      id: 'n1',
+      name: 'NixOS Workload',
+      dependsOnWorkloadIds: ['img-n'],
+    });
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer, nixosContainer, nixosStd]}
+        onStart={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByText('当前基础镜像暂无兼容的工作负载')).toBeDefined();
+  });
+
+  it('T-AWCI-DLG7: 启动失败错误经共享映射为中文并保留动态后缀', async () => {
+    const onStart = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('container image is not available: ghost-container'))
+      .mockRejectedValueOnce(
+        new Error('workload is incompatible with selected container: Ubuntu Workload'),
+      );
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer]}
+        onStart={onStart}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        '容器镜像不可用：ghost-container',
+      ),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        '工作负载与所选基础镜像不兼容：Ubuntu Workload',
+      ),
+    );
+  });
+
+  it('T-AWCI-DLG8: 有基础镜像目录时 10 条兼容可执行负载依赖容器仍可启动且不超限', async () => {
+    const ubuntuStd = Array.from({ length: 10 }, (_, index) =>
+      workload({
+        id: `e${index}`,
+        name: `Exec-${index}`,
+        dependsOnWorkloadIds: ['img-u'],
+      }),
+    );
+    const onStart = vi.fn().mockResolvedValue(undefined);
+    render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer, ...ubuntuStd]}
+        onStart={onStart}
+      />,
+    );
+
+    for (const item of ubuntuStd) {
+      fireEvent.click(screen.getByRole('checkbox', { name: item.name }));
+    }
+    expect(screen.queryByText(/超过单次挂载上限/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '确认启动' }));
+    await waitFor(() =>
+      expect(onStart).toHaveBeenCalledWith(
+        'IDLE',
+        ubuntuStd.map((item) => ({ workloadId: item.id, params: {} })),
+        'ubuntu-container',
+      ),
+    );
+  });
+
+  it('T-AWCI-DLG9: 刷新目录当前所选不存在时回退默认且不误提示', async () => {
+    const custom = containerWorkload({
+      id: 'img-c',
+      name: 'custom-container',
+      displayName: 'Custom',
+      containerKey: 'custom-container',
+      containerImage: 'custom:v1',
+    });
+    const { rerender } = render(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer, nixosContainer]}
+        onStart={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    await chooseBaseImage(/NixOS/);
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('NixOS');
+    expect(screen.queryByRole('status')).toBeNull();
+
+    rerender(
+      <StartContainerDialog
+        open
+        onOpenChange={vi.fn()}
+        workloads={[ubuntuContainer, custom]}
+        onStart={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByLabelText('基础镜像').textContent).toContain('Ubuntu 22.04');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});

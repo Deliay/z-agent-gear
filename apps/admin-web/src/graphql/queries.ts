@@ -150,6 +150,8 @@ export const ADMIN_CLOUD_CONTAINERS = gql`
         name
       }
       currentWorkloadName
+      containerKey
+      image
     }
     adminCloudContainerControlPlane {
       online
