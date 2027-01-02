@@ -8,7 +8,7 @@ tags: [云容器, 工作负载, 容器镜像, 执行计划, 配额, 依赖图, A
 
 **功能名称**：云容器基础镜像依赖校验与执行计划配额修复（Issue #973）
 **关联 PRD**：[[../../product/draft/20270102-workload-container-validation-quota.md]]
-**关联实现计划**：[[20270102-feat-workload-container-validation-quota.md]]
+**关联实现计划**：[[20270102-fix-workload-container-validation-quota.md]]
 **关联技术提案**：[[../proposals/20270102-fix-workload-container-validation-quota.md]]
 **关联 Issue**：[Deliay/z-agent-gear#973](https://github.com/Deliay/z-agent-gear/issues/973)
 **Spec 版本**：v1.0
@@ -17,10 +17,11 @@ tags: [云容器, 工作负载, 容器镜像, 执行计划, 配额, 依赖图, A
 **feat-branch**：`feature/20270102-workload-container-validation-quota`
 **领域模型影响**：无新增领域模型变更；本 spec 验证的 `CloudWorkload` 依赖图/脚本不变量、`CloudContainer.workloadPlan` 仅可执行条目与 `container` 配额口径、`CloudWorkloadLog` 不产生容器节点记录均已由技术提案同步至 `docs/knowledges/domain/01-通用语言-术语表.md`、`docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`docs/knowledges/domain/40-云资源与Harness/01-聚合与实体.md`（上游提交 `3a1e9777`，与 PRD/提案同分支同 PR）。
 
-> 本 spec 是 [[20270102-feat-workload-container-validation-quota.md]] §3.5/§5 引用的**可独立执行交付物**。用例落点：
+> 本 spec 是 [[20270102-fix-workload-container-validation-quota.md]] §3.5/§5 引用的**可独立执行交付物**。用例落点：
 > - `tests/api/src/admin-api/workload-container-validation-quota.test.ts`（新增）：`API-WCVQ-ADM1~ADM8`；
 > - `tests/api/src/cloud-controller/workload-container-validation-quota.test.ts`（新增）：`API-WCVQ-CC1~CC5`；
-> - `tests/api/src/admin-api/cloud-container.test.ts`（既有文件最小更新）：`T-IA8` 错误断言同步为 `workload not found`（实现方案 D3/D13）。
+> - `tests/api/src/admin-api/cloud-container.test.ts`（既有文件最小更新）：`T-IA8` 错误断言同步为 `workload not found`（实现方案 D3/D13）；
+> - `tests/api/src/admin-api/cloud-workload.test.ts`（既有文件最小更新）：L424~429 `T-IA: rejects an unknown workloadId when starting a container` 错误断言同步为 `workload not found`（实现方案 D3/D13）。
 >
 > **被测产品范围**：`admin-api` GraphQL 工作负载 CRUD（依赖图校验、`CONTAINER` 脚本约束）与 `adminStartCloudContainer`（默认/显式基础镜像解析、`workloads`/`workloadIds` 双路径兼容与配额、容器节点跳过）；`cloud-controller` 内部 REST `POST /internal/containers`（显式 `workloadPlan` 容器拒绝、仅 `workloadIds` 兜底展开跳过容器与配额）与 `POST /internal/containers/:containerId/workloads`（运行期目标容器拒绝、依赖容器跳过与配额）。不包含前端页面交互、纯函数/内存仓储单测细节、真实 K8s 容器启动/脚本执行、迁移/缓存/环境变量变化。
 
@@ -40,7 +41,7 @@ tags: [云容器, 工作负载, 容器镜像, 执行计划, 配额, 依赖图, A
 | 显式 `workloadPlan` 含 `container` 条目：`400 INVALID_WORKLOAD`（既有 generic 文案）且不创建容器 | cloud-controller `POST /internal/containers`；MongoDB `cloudcontainers` | API-WCVQ-CC1 |
 | 仅 `workloadIds` 兜底展开跳过 `container` 与配额：10 可执行（均依赖容器）成功、返回/落库 `workloadPlan` 仅可执行条目无容器、`workloadIds` 选择顺序落库；11 可执行（即使依赖含容器）仍 `400 INVALID_WORKLOAD` / `expanded workloads exceed 10`；全显式容器时返回/落库 `workloadPlan=[]`、`workloadIds` 保持选择顺序 | cloud-controller `POST /internal/containers`；MongoDB `cloudworkloads`、`cloudcontainers` | API-WCVQ-CC2、API-WCVQ-CC3 |
 | 运行期安装：目标 `container` 返回 `400 INVALID_WORKLOAD` / 逐字 `container workload cannot be installed at runtime`，不调用执行批次、无执行日志；标准目标依赖含容器时成功，`items`/执行日志不含容器，10 可执行（9 叶 + 根，均依赖/关联容器）成功且无容器条目 | cloud-controller `POST /internal/containers/:containerId/workloads`；MongoDB `cloudworkloads`、`cloudcontainers`、`cloudworkloadlogs` | API-WCVQ-CC4、API-WCVQ-CC5 |
-| 既有 API 回归：`T-IA8` 未知 `workloadId` 断言更新；既有 `tests/api` 工作负载/容器/内部 API 套件全绿；契约/SDL 静态守卫（由单测与 `graphql:check` 覆盖，见实现方案 §5） | `tests/api/src/admin-api/cloud-container.test.ts`、既有 `tests/api` 文件 | `T-IA8` 更新 + 既有全量回归 |
+| 既有 API 回归：`cloud-container.test.ts` `T-IA8` 与 `cloud-workload.test.ts` L424~429 `T-IA: rejects an unknown workloadId` 断言更新为 `workload not found`；既有 `tests/api` 工作负载/容器/内部 API 套件全绿；契约/SDL 静态守卫（由单测与 `graphql:check` 覆盖，见实现方案 §5） | `tests/api/src/admin-api/cloud-container.test.ts`、`tests/api/src/admin-api/cloud-workload.test.ts`、既有 `tests/api` 文件 | 两处既有断言更新 + 既有全量回归 |
 
 ### 1.2 不在本 spec 范围
 
@@ -106,9 +107,9 @@ pnpm --dir tests/api test
 | F5 | 创建/销毁容器追踪 | admin suite 每次 `adminStartCloudContainer` 成功后登记容器 id；`afterEach`/`finally` 用 `adminDestroyCloudContainer(id)` 清理，失败按 `_id` 受控 DB `deleteOne` 兜底并记录；`afterEach` 中任何失败断言不得留下容器或动态工作负载 | 失败用例（校验拒绝）调用前记录 `cloudcontainers` 文档数/相关 id 集合，调用后断言未新增；销毁失败不静默 |
 | F6 | 历史脏 `CONTAINER` 行 | `API-WCVQ-ADM3` 中直写 DB 插入 `workloadKind:'container'`、唯一 `containerKey`/`containerImage`/`name`、`initScript:'echo legacy-script'`、`postScript:null`、`isPreset:false`、`visibility:'public'`、`dependsOnWorkloadIds:[]`、时间戳；记录 `_id` | `finally` 按 `_id` 删除；同时验证通过 GraphQL 编辑需显式清空脚本后成功 |
 | F7 | 多容器冲突历史脏定义 | 直写 DB 插入 `workloadKind:'standard'`、`initScript:'echo dirty'`、`dependsOnWorkloadIds:[ubuntuPresetObjectId, nixosPresetObjectId]`、唯一 `name`；分别用于：① `API-WCVQ-ADM2` 无关脏节点容忍（编辑另一条干净工作负载）；② `API-WCVQ-ADM5`/`ADM6` 被选中负载冲突拒绝；③ cloud-controller suite 另由 F8 自建定义，不共享本夹具 | 按 `_id` 在 `finally` 删除；断言不影响其它用例；不通过 admin CRUD 创建（会被新校验拒绝） |
-| F8 | cloud-controller 工作负载定义夹具（cloud-controller suite） | 直接向共享 Mongo `cloudworkloads` 插入（字段含 `_id: new ObjectId()`、唯一 `name`、`workloadKind:'container'|'standard'`、`initScript`/`postScript`、`paramSchema:[]`、`dependsOnWorkloadIds: ObjectId[]`、`containerKey`/`containerImage`（容器行）、`createdAt`/`updatedAt`）并记录所有 id：<br>• `containerA`：`workloadKind:'container'`，`initScript:null`、`postScript:null`，唯一 `containerKey:'qa-container-<suffix>'`、`containerImage:'registry.example.test/qa-worker:<suffix>'`<br>• `stdDepA`、`stdDepB`：`workloadKind:'standard'`，`initScript:'echo dep'`，依赖 `[containerA]`<br>• `tenExec`：10 条 `STANDARD`，各 `initScript:'echo exec-<i>'`，均依赖 `[containerA]`<br>• `rootTooMany`：`STANDARD`，`initScript:'echo too-many'`，依赖 10 条 `STANDARD` 叶子（`dep-0..dep-9`）+ `containerA`（展开为 11 可执行 + 1 容器 → 超限）<br>• `dep-0..dep-9`：10 条 `STANDARD` 叶子，`initScript:'echo leaf-<i>'`，依赖 `[]`<br>• `rootQuotaRuntime`：`STANDARD`，`initScript:'echo root'`，依赖 `dep-0..dep-9`（9 条）与 `containerA`（展开为 10 可执行 + 1 容器 → 运行期应成功）<br>（可复用同一组夹具；所有 ID 为合法 24 hex ObjectId，供 `workloadIds`/`workloadId`/`workloadPlan` 使用） | 套件 `afterAll`/每用例 `finally` 对 `cloudworkloads` 按 `_id` `deleteMany`；创建容器后在 `finally` 清理 `cloudcontainers`/`cloudworkloadlogs`（见 F9）；不触碰 F2 预置与其它套件定义 |
-| F9 | cloud-controller 容器记录与清理 | 通过真实 `POST /internal/containers` 创建的容器记录 id；正常用例结束时 `DELETE /internal/containers/:id`；`API-WCVQ-CC4`/`CC5` 运行期用例需在线状态与可能进入 `initializing`（无真实 worker 回连），测试前后可用受控 DB 直写 `cloudcontainers` 将测试容器置 `status:'online'`/`connectedAt` 并在 `finally` 删除该测试容器及其 `cloudworkloadlogs`（按 `containerId`）以隔离环境；记录所有清理动作 | 仅清理本用例创建的 `_id`；不得批量删除/修改其它容器记录；清理失败使测试失败；无残留运行中容器/日志 |
-| F10 | 跳过/拒绝用例副作用基线 | 每个拒绝用例记录：`cloudcontainers.countDocuments()`（admin suite 全局计数；cloud-controller suite 可按 `name`/记录 id 集合/集合计数）；对 admin 启动拒绝还可记录 `cloudworkloads` 对应文档（依赖用例）未变化；运行期容器拒绝用例记录该容器 `cloudworkloadlogs.countDocuments({containerId})` 基线（0）与容器状态 | 调用后逐项比对未改变；若出现新容器/新日志/数据变更即失败；测试结束所有 fixtures 清理完毕 |
+| F8 | cloud-controller 工作负载定义夹具（cloud-controller suite） | 直接向共享 Mongo `cloudworkloads` 插入（字段含 `_id: new ObjectId()`、唯一 `name`、`workloadKind:'container'|'standard'`、`initScript`/`postScript`、`paramSchema:[]`、`dependsOnWorkloadIds: ObjectId[]`、`containerKey`/`containerImage`（容器行）、`createdAt`/`updatedAt`）并记录所有 id：<br>• `containerA`：`workloadKind:'container'`，`initScript:null`、`postScript:null`，唯一 `containerKey:'qa-container-<suffix>'`、`containerImage:'registry.example.test/qa-worker:<suffix>'`<br>• `stdDepA`、`stdDepB`：`workloadKind:'standard'`，`initScript:'echo dep'`，依赖 `[containerA]`<br>• `tenExec`：10 条 `STANDARD`，各 `initScript:'echo exec-<i>'`，均依赖 `[containerA]`<br>• `rootTooMany`：`STANDARD`，`initScript:'echo too-many'`，依赖 10 条 `STANDARD` 叶子（`dep-0..dep-9`）+ `containerA`（展开为 11 可执行 + 1 容器 → 超限）<br>• `dep-0..dep-9`：10 条 `STANDARD` 叶子，`initScript:'echo leaf-<i>'`，依赖 `[]`<br>• `rootQuotaRuntime`：`STANDARD`，`initScript:'echo root'`，依赖 `dep-0..dep-8`（共 9 条叶子，不含 `dep-9`）与 `containerA`（展开为 9 叶 + 根 = 10 条可执行 + 1 容器 → 运行期应成功）<br>（可复用同一组夹具；所有 ID 为合法 24 hex ObjectId，供 `workloadIds`/`workloadId`/`workloadPlan` 使用） | 套件 `afterAll`/每用例 `finally` 对 `cloudworkloads` 按 `_id` `deleteMany`；创建容器后在 `finally` 清理 `cloudcontainers`/`cloudworkloadlogs`（见 F9）；不触碰 F2 预置与其它套件定义 |
+| F9 | cloud-controller 容器记录与清理 | 通过真实 `POST /internal/containers` 创建的容器记录 id；正常用例结束时 `DELETE /internal/containers/:id`；`API-WCVQ-CC4`/`CC5` 运行期用例需在线状态与可能进入 `initializing`（无真实 worker 回连），测试前后可用受控 DB 直写 `cloudcontainers` 将测试容器置 `status:'online'`/`connectedAt` 并在 `finally` 删除该测试容器及其 `cloudworkloadlogs`（按 `containerId: new ObjectId(containerId)` 查询/删除）以隔离环境；记录所有清理动作 | 仅清理本用例创建的 `_id`；不得批量删除/修改其它容器记录；清理失败使测试失败；无残留运行中容器/日志 |
+| F10 | 跳过/拒绝用例副作用基线 | 每个拒绝用例记录：`cloudcontainers.countDocuments()`（admin suite 全局计数；cloud-controller suite 可按 `name`/记录 id 集合/集合计数）；对 admin 启动拒绝还可记录 `cloudworkloads` 对应文档（依赖用例）未变化；运行期容器拒绝用例记录该容器 `cloudworkloadlogs.countDocuments({ containerId: new ObjectId(containerId) })` 基线（0）与容器状态（`cloudworkloadlogs.containerId` 为 Mongo `ObjectId`，统一转 ObjectId 查询） | 调用后逐项比对未改变；若出现新容器/新日志/数据变更即失败；测试结束所有 fixtures 清理完毕 |
 
 > 数据准备纪律：不创建新集合/字段/索引/迁移；正常业务结果（工作负载 CRUD、容器启动、运行期安装）只经真实 GraphQL/内部 REST 产生；仅 F2/F4/F6/F7/F8/F9 的受控 DB 夹具、临时字段修改与清理允许直写，必须在代码注释说明原因并 `finally` 恢复/清理；不执行 `syncIndexes`、不连接真实 K8s、不删除内置预置；失败断言不得留下临时容器/工作负载/脏数据/被改镜像。
 
@@ -138,7 +139,7 @@ pnpm --dir tests/api test
   1. `adminUpdateCloudWorkload(CleanA.id, { dependsOnWorkloadIds:[ubuntuPreset.id] })`（无关脏节点存在时编辑干净节点）。
   2. `adminUpdateCloudWorkload(CleanA.id, { dependsOnWorkloadIds:[] })`（清除依赖）。
   3. 创建 `Same2`（已依赖 `Same1` + ubuntu；若前置创建失败则在此创建断言成功）验证多路径同一镜像允许；再 `adminUpdateCloudWorkload(Same2.id, { dependsOnWorkloadIds:[Same1.id] })` 保留同镜像依赖成功。
-  4. 创建通用负载 `Generic`（无依赖）后 `adminUpdateCloudWorkload(Generic.id,{dependsOnWorkloadIds:[ubuntuPreset.id]})` 成功；反向创建/更新超过 5 个依赖（6 个已存在 id）返回 `too many dependencies`；自依赖返回 `workload cannot depend on itself`；不存在的依赖返回 `dependency workload not found`；构造 `X`→`Y` 后更新 `Y` 依赖 `X` 形成环返回 `dependency cycle detected`（含环路径，文案含 `X`/`Y` 且与既有口径一致）。
+  4. 创建通用负载 `Generic`（无依赖）后 `adminUpdateCloudWorkload(Generic.id,{dependsOnWorkloadIds:[ubuntuPreset.id]})` 成功；反向创建/更新超过 5 个依赖（6 个已存在 id）返回 `too many dependencies`；自依赖返回 `workload cannot depend on itself`；不存在的依赖返回 `dependency workload not found`；构造 `X`→`Y` 后更新 `Y` 依赖 `X` 形成环返回 `dependency cycle detected`（环路径使用工作负载 **ID** 而非名称，期望 `dependency cycle detected: <Y.id> -> <X.id> -> <Y.id>` 或等价含 `X.id`/`Y.id` 的环路径，与既有口径一致）。
 - **断言**：
   - 步骤 1/2 成功（无 GraphQL `errors`）；回读 `CleanA.dependsOnWorkloadIds` 分别为 `[ubuntuPreset.id]`、`[]`；`CleanB`/`CleanC` 未变；`dirtyMultiStd` 文档未被修改（仍为 `[ubuntuPreset.id, nixosPreset.id]`）。
   - 步骤 3 `Same2` 创建/更新成功，回读依赖正确；同一容器多路径不误报冲突。
@@ -280,7 +281,7 @@ pnpm --dir tests/api test
 
 ### API-WCVQ-CC4：运行期安装显式拒绝容器镜像目标
 
-- **前置**：F8 `containerA`（有非空 `containerImage`/`containerKey` 且即使历史带脚本也应拒绝）；F9：通过真实内部 REST 创建 `idle` 容器后受控 DB 将其置 `status:'online'`、`connectedAt`（确保若误放行会执行批次而非因离线报错）；记录 `cloudworkloadlogs.countDocuments({containerId})` 基线 0；F10。
+- **前置**：F8 `containerA`（有非空 `containerImage`/`containerKey` 且即使历史带脚本也应拒绝）；F9：通过真实内部 REST 创建 `idle` 容器后受控 DB 将其置 `status:'online'`、`connectedAt`（确保若误放行会执行批次而非因离线报错）；记录 `cloudworkloadlogs.countDocuments({ containerId: new ObjectId(containerId) })` 基线 0；F10。
 - **步骤**：
   1. `POST ${BASE}/internal/containers/${containerId}/workloads`，body `{ workloadId: containerA.id, source:'user' }`。
   2. 直读 `cloudworkloadlogs`（按容器 id）与 `cloudcontainers` 状态。
@@ -293,11 +294,11 @@ pnpm --dir tests/api test
 
 ### API-WCVQ-CC5：运行期安装标准负载跳过容器依赖与配额
 
-- **前置**：F8：`containerA`、`stdDepA`（标准依赖 `containerA`）、`rootQuotaRuntime`（标准依赖 9 条 `dep-0..dep-9` + `containerA`，展开 10 可执行 + 1 容器）；F9：为每个子用例通过内部 REST 创建 `idle` 容器并受控 DB 置 `status:'online'`/`connectedAt`；记录各容器 `cloudworkloadlogs` 基线 0；若容器启动批次进入 `initializing`，清理按 F9 直连 DB 删除该容器及其 logs（无真实 worker 完成初始化，避免影响其他套件）。
+- **前置**：F8：`containerA`、`stdDepA`（标准依赖 `containerA`）、`rootQuotaRuntime`（标准依赖 `dep-0..dep-8` 共 9 条叶子 + `containerA`，展开 9 叶 + 根 = 10 可执行 + 1 容器）；F9：为每个子用例通过内部 REST 创建 `idle` 容器并受控 DB 置 `status:'online'`/`connectedAt`；记录各容器 `cloudworkloadlogs` 基线 0（计数查询用 `containerId: new ObjectId(C1.id)`/`new ObjectId(C2.id)`）；若容器启动批次进入 `initializing`，清理按 F9 直连 DB 删除该容器及其 logs（无真实 worker 完成初始化，避免影响其他套件）。
 - **步骤**：
-  1. 简单依赖：对在线容器 `C1` 调用 `POST /internal/containers/${C1.id}/workloads` body `{ workloadId: stdDepA.id, source:'user' }`；读取响应与 DB `cloudworkloadlogs.find({containerId: C1.id})`。
-  2. 配额边界：对在线容器 `C2` 调用同一端点 body `{ workloadId: rootQuotaRuntime.id, source:'user', params:{} }`；读取响应与 DB logs。
-  3. 分别检查执行日志中 `workloadId` 集合无 `containerA.id`、无容器节点日志（`script`/`workloadName` 不含容器镜像定义）、响应 `items` 数量与集合符合预期；`finally` 清理 C1/C2 的 logs/容器（直读 DB `deleteMany`）与 F8 定义。
+  1. 简单依赖：对在线容器 `C1` 调用 `POST /internal/containers/${C1.id}/workloads` body `{ workloadId: stdDepA.id, source:'user' }`；读取响应与 DB `cloudworkloadlogs.find({ containerId: new ObjectId(C1.id) })`。
+  2. 配额边界：对在线容器 `C2` 调用同一端点 body `{ workloadId: rootQuotaRuntime.id, source:'user', params:{} }`；读取响应与 DB `cloudworkloadlogs.find({ containerId: new ObjectId(C2.id) })`。
+  3. 分别检查执行日志中 `workloadId` 集合无 `containerA.id`、无容器节点日志（`script`/`workloadName` 不含容器镜像定义）、响应 `items` 数量与集合符合预期；`finally` 清理 C1/C2 的 logs/容器（直读 DB 按 `containerId: new ObjectId(C1.id)`/`new ObjectId(C2.id)` `deleteMany`）与 F8 定义。
 - **断言**：
   - 步骤 1 返回 200；响应 `batchId` 为字符串；`items` 长度为 1，`workloadId===stdDepA.id`，无容器 id；DB logs 中只有标准依赖负载记录（无 `containerA.id` 日志、无容器脚本执行记录）。
   - 步骤 2 返回 200；响应 `items` 长度为 10（9 条叶子 + `rootQuotaRuntime`），无 `containerA.id`；DB logs 数量 10 且无容器 id；证明运行期展开跳过容器且不占 10 条配额（10 可执行 + 容器依赖成功）。
@@ -307,10 +308,11 @@ pnpm --dir tests/api test
 
 ### 4.6 既有测试更新（非新增用例）
 
-- `tests/api/src/admin-api/cloud-container.test.ts` 的 `T-IA8`（未知 `workloadId`）：断言由
-  `expect(body.errors![0].message).toContain('INVALID_WORKLOAD')` 改为
-  `expect(body.errors![0].message).toBe('workload not found')`。
-  依据：实现方案 D3 按提案 §5.3 明确 `workloadIds` 路径缺失目标 ID 返回 `workload not found`；原始输入格式/长度非法仍保持既有 `INVALID_WORKLOAD: workloadIds 非法（...）` 表面（由 ADM6/单测覆盖）。其余既有 `tests/api` 用例零修改回归。
+- `tests/api/src/admin-api/cloud-container.test.ts` 的 `T-IA8`（未知 `workloadId`）：
+  断言由 `expect(body.errors![0].message).toContain('INVALID_WORKLOAD')` 改为 `expect(body.errors![0].message).toBe('workload not found')`。
+- `tests/api/src/admin-api/cloud-workload.test.ts` L424~429 的 `T-IA: rejects an unknown workloadId when starting a container`：
+  断言由 `expect(started.errors![0].message).toContain('INVALID_WORKLOAD')` 改为 `expect(started.errors![0].message).toBe('workload not found')`。
+- 依据：实现方案 D3 按提案 §5.3 明确 `workloadIds` 路径缺失目标 ID 返回 `workload not found`；原始输入格式/长度非法仍保持既有 `INVALID_WORKLOAD: workloadIds 非法（...）` 表面（由 ADM6/单测覆盖）。除上述两处最小断言更新外，其余既有 `tests/api` 用例零修改回归（`cloud-workload.test.ts` 其余工作负载 CRUD/依赖/可见性/日志用例保持全绿）。
 
 ## 5. 失败判定
 
@@ -326,11 +328,11 @@ pnpm --dir tests/api test
    - `API-WCVQ-ADM4` 临时修改的 `ubuntu-container.containerImage` 在 `finally` 后未恢复原值，或 fallback 后 DB 未记录 `containerKey='ubuntu-container'`/`image` 为空；`API-WCVQ-ADM5`/`ADM6` 容器节点兼容场景失败或错误按不兼容处理；`ADM7` 10 可执行 + 容器显式被误判超限或 11 可执行未报 `expanded workloads exceed 10`。
 4. **夹具与清理纪律**：测试结束后仍残留本 spec 创建的 `cloudworkloads`（自定义/脏数据）、`cloudcontainers`（容器）、`cloudworkloadlogs`（日志）或临时预置镜像修改；或受控 DB 清理失败被忽略；或跨用例污染导致后续断言失败。
 5. **串行/超时**：用例超过建议超时（30s~60s，长启动/销毁可放宽至 60s~90s）；串行执行中出现并发写冲突/环境共享导致的非确定性失败；不通过增加 sleep 掩盖。
-6. **回归**：`T-IA8` 未按 §4.6 更新导致旧断言失败；既有 `tests/api/src/admin-api/cloud-workload.test.ts`、`cloud-container.test.ts`（除 T-IA8 断言）、`tests/api/src/cloud-controller/internal-api.test.ts` 及其他既有套件出现新失败；`admin-api`/`cloud-controller` 单测或构建失败、契约双写测试失败或 `graphql:check` 漂移。
+6. **回归**：`cloud-container.test.ts` `T-IA8` 或 `cloud-workload.test.ts` L424~429 `T-IA: rejects an unknown workloadId` 未按 §4.6 更新导致旧断言失败；既有 `tests/api/src/admin-api/cloud-workload.test.ts`（除该断言更新）、`cloud-container.test.ts`（除 `T-IA8` 断言更新）、`tests/api/src/cloud-controller/internal-api.test.ts` 及其他既有套件出现新失败；`admin-api`/`cloud-controller` 单测或构建失败、契约双写测试失败或 `graphql:check` 漂移。
 
 ## 6. 相关文档
 
-- 实现方案：[[20270102-feat-workload-container-validation-quota.md]]
+- 实现方案：[[20270102-fix-workload-container-validation-quota.md]]
 - 产品方案：[[../../product/draft/20270102-workload-container-validation-quota.md]]
 - 技术提案：[[../proposals/20270102-fix-workload-container-validation-quota.md]]
 - 领域模型：`docs/knowledges/domain/01-通用语言-术语表.md`、`docs/knowledges/domain/40-云资源与Harness/00-上下文概览.md`、`docs/knowledges/domain/40-云资源与Harness/01-聚合与实体.md`
