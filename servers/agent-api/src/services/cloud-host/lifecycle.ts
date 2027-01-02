@@ -90,15 +90,18 @@ export class LifecycleManager {
       return { enabled: false, supportedHarnesses: [], harnessOptions: [], containerOptions: [] };
     }
     try {
-      const [workloads, containers] = await Promise.all([
+      const [workloads, containers, allWorkloads] = await Promise.all([
         this.rt.workloadReader.listHarnessWorkloads(tenantId),
         this.rt.catalog.listContainers(tenantId),
+        this.rt.catalog.listAllUnfiltered(),
       ]);
+      const containerKeyMap = resolveWorkloadContainerKeyMap(allWorkloads);
       const harnessOptions: CloudHostHarnessOption[] = workloads.map((workload) => ({
         harnessKey: workload.harnessKey,
         displayName: workload.displayName,
         source: isBuiltinHarnessKey(workload.harnessKey) ? 'BUILTIN' : 'CUSTOM',
         available: true,
+        containerKey: containerKeyMap.get(workload.id) ?? null,
       }));
       const containerOptions: CloudHostContainerOption[] = containers
         .filter((item) => Boolean(item.containerKey))
@@ -254,26 +257,65 @@ export class LifecycleManager {
     const ownerTenantId = workspaceContext?.tenantId ?? userId;
     const ownerWorkspaceId = workspaceContext?.id ?? null;
 
-    // 解析容器基础镜像（显式传入时严格校验存在与租户可见；缺省回落 ubuntu-container）
+    // 解析容器基础镜像：对解析后的目标镜像统一执行存在性与租户可见性判定。
+    // 显式指定缺失/不可见与缺省默认镜像存在但不可见均拒绝；仅「未显式指定且默认镜像目录
+    // 未播种（记录完全不存在）」保留历史兼容回落。
     const targetContainerKey = requestedContainerKey ?? DEFAULT_CONTAINER_KEY;
     const containerWorkload = await this.rt.catalog.findContainerByKey(
       targetContainerKey,
       ownerTenantId,
     );
-    if (requestedContainerKey && !containerWorkload) {
-      logVisibilityDenied('create_cloud_host', ownerTenantId, 'not_visible', {
-        containerKey: requestedContainerKey,
-      });
-      throw new Error(`container image is not available: ${requestedContainerKey}`);
-    }
-    const containerSnapshot = {
-      containerWorkloadId: containerWorkload ? containerWorkload.id : null,
-      containerKey: containerWorkload?.containerKey ?? targetContainerKey,
-      containerDisplayName:
-        containerWorkload?.displayName ??
-        (targetContainerKey === DEFAULT_CONTAINER_KEY ? 'Ubuntu' : targetContainerKey),
-      containerImage: containerWorkload?.containerImage ?? null,
+    let containerSnapshot: {
+      containerWorkloadId: string | null;
+      containerKey: string;
+      containerDisplayName: string;
+      containerImage: string | null;
     };
+    if (containerWorkload) {
+      containerSnapshot = {
+        containerWorkloadId: containerWorkload.id,
+        containerKey: containerWorkload.containerKey ?? targetContainerKey,
+        containerDisplayName:
+          containerWorkload.displayName ??
+          (targetContainerKey === DEFAULT_CONTAINER_KEY ? 'Ubuntu' : targetContainerKey),
+        containerImage: containerWorkload.containerImage ?? null,
+      };
+    } else if (requestedContainerKey) {
+      // 显式指定：不存在或存在但不可见统一拒绝，不泄露存在性差异
+      logVisibilityDenied('create_cloud_host', ownerTenantId, 'not_visible', {
+        containerKey: targetContainerKey,
+        explicit: true,
+      });
+      throw new Error(`container image is not available: ${targetContainerKey}`);
+    } else {
+      // 缺省默认镜像：用不叠加可见性的存在性查询区分「目录未播种」与「记录存在但隐藏」
+      const existingContainer = await this.rt.catalog.findContainerByKey(
+        targetContainerKey,
+        null,
+        { skipVisibility: true },
+      );
+      if (existingContainer) {
+        logVisibilityDenied('create_cloud_host', ownerTenantId, 'not_visible', {
+          containerKey: targetContainerKey,
+          explicit: false,
+        });
+        throw new Error(`container image is not available: ${targetContainerKey}`);
+      }
+      this.rt.logger.info(
+        {
+          event: 'container_catalog_not_seeded',
+          entryPoint: 'create_cloud_host',
+          containerKey: targetContainerKey,
+        },
+        'container catalog not seeded, fallback to default image',
+      );
+      containerSnapshot = {
+        containerWorkloadId: null,
+        containerKey: DEFAULT_CONTAINER_KEY,
+        containerDisplayName: 'Ubuntu',
+        containerImage: null,
+      };
+    }
 
     const presets: HarnessPreset[] = [];
     for (const key of harnessKeys) {

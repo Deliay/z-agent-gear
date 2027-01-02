@@ -217,6 +217,80 @@ describe('cloudHostResolvers.Query.cloudHost', () => {
     );
   });
 
+  it('T-AG-R1: forwards containerKey verbatim (string/null) and omits key when undefined', async () => {
+    vi.mocked(cloudHostService.create).mockResolvedValue({ id: 'host-1' } as never);
+
+    await cloudHostResolvers.Mutation.createCloudHost(
+      {},
+      {
+        input: {
+          name: 'x',
+          harnessTypes: ['OPENCODE'],
+          specId: '507f1f77bcf86cd7994390b1',
+          containerKey: 'nixos-container',
+        },
+      },
+      authContext,
+    );
+    expect(cloudHostService.create).toHaveBeenNthCalledWith(1, 'user-1', {
+      name: 'x',
+      harnessTypes: ['OPENCODE'],
+      workloadIds: undefined,
+      specId: '507f1f77bcf86cd7994390b1',
+      containerKey: 'nixos-container',
+    });
+
+    await cloudHostResolvers.Mutation.createCloudHost(
+      {},
+      {
+        input: {
+          name: 'y',
+          harnessTypes: ['OPENCODE'],
+          specId: '507f1f77bcf86cd7994390b1',
+          containerKey: null,
+        },
+      },
+      authContext,
+    );
+    expect(vi.mocked(cloudHostService.create).mock.calls[1][1]).toEqual({
+      name: 'y',
+      harnessTypes: ['OPENCODE'],
+      workloadIds: undefined,
+      specId: '507f1f77bcf86cd7994390b1',
+      containerKey: null,
+    });
+
+    await cloudHostResolvers.Mutation.createCloudHost(
+      {},
+      {
+        input: {
+          name: 'z',
+          harnessTypes: ['OPENCODE'],
+          specId: '507f1f77bcf86cd7994390b1',
+        },
+      },
+      authContext,
+    );
+    expect(vi.mocked(cloudHostService.create).mock.calls[2][1]).not.toHaveProperty('containerKey');
+
+    // 不 trim、不补默认：原样透传
+    await cloudHostResolvers.Mutation.createCloudHost(
+      {},
+      {
+        input: {
+          name: 'spaced',
+          harnessTypes: ['OPENCODE'],
+          specId: '507f1f77bcf86cd7994390b1',
+          containerKey: '  nixos-container  ',
+        },
+      },
+      authContext,
+    );
+    expect(vi.mocked(cloudHostService.create).mock.calls[3][1]).toMatchObject({
+      containerKey: '  nixos-container  ',
+    });
+  });
+
   it('passes githubAccountId through to the service', async () => {
     vi.mocked(cloudHostService.create).mockResolvedValue({ id: HOST_ID } as never);
     await cloudHostResolvers.Mutation.createCloudHost(
