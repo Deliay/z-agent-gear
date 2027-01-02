@@ -203,3 +203,111 @@ describe('WorkloadFormDialog（browser）', () => {
     expectNoHorizontalOverflow(dialog)
   })
 })
+
+function containerWorkload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData {
+  return {
+    id: 'img-u',
+    name: 'ubuntu-container',
+    initScript: null,
+    postScript: null,
+    paramSchema: [],
+    dependsOnWorkloadIds: [],
+    isPreset: true,
+    workloadKind: 'CONTAINER',
+    containerKey: 'ubuntu-container',
+    containerImage: 'ubuntu:22.04',
+    displayName: 'Ubuntu 22.04',
+    visibility: 'PUBLIC',
+    visibleTenantIds: [],
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function standardWorkload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData {
+  return {
+    ...harnessWorkload(),
+    id: 'w-std',
+    name: 'standard',
+    workloadKind: 'STANDARD',
+    harnessKey: null,
+    initScript: 'echo init',
+    isPreset: false,
+    ...overrides,
+  };
+}
+
+describe('WorkloadFormDialog 容器镜像与基础镜像（browser）', () => {
+  it('T-WCVQ-FORM-B1 容器镜像表单隐藏脚本/参数/依赖，长镜像地址与错误折行且窄视口不溢出', async () => {
+    await setViewport('MOBILE_NARROW')
+    await renderWithProviders(
+      <WorkloadFormDialog open onOpenChange={vi.fn()} onSave={vi.fn()} />,
+    )
+
+    await page.getByRole('radio', { name: '容器镜像' }).click()
+    await expect.element(page.getByText('容器镜像配置', { exact: true })).toBeVisible()
+    expect(document.body.textContent).not.toContain('两个脚本至少填写一个')
+    expect(document.body.textContent).not.toContain('依赖工作负载')
+    expect(document.body.textContent).not.toContain('参数表单可以为空')
+
+    await page.getByLabelText('名称', { exact: true }).fill('Custom Image')
+    await page.getByLabelText('镜像标识（Slug）').fill('custom-container')
+    const longImage = `registry.example.com/${'a'.repeat(520)}:latest`
+    await page.getByLabelText('容器镜像地址').fill(longImage)
+    await expect.element(page.getByText(/容器镜像地址格式无效/)).toBeVisible()
+    await expect.poll(isSaveDisabled).toBe(true)
+
+    const dialog = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expectNoHorizontalOverflow(dialog)
+    expectNoHorizontalOverflow()
+
+    await page.getByLabelText('容器镜像地址').fill(`registry.example.com/${'a'.repeat(120)}:latest`)
+    await expect.poll(isSaveDisabled).toBe(false)
+    expectNoHorizontalOverflow(dialog)
+  })
+
+  it('T-WCVQ-FORM-B2 基础镜像分组长展示名/地址/错误提示在窄视口折行且无横向溢出', async () => {
+    await setViewport('MOBILE_NARROW')
+    const longDisplay = `Ubuntu 超级长显示名称 ${LONG_UNBROKEN}`
+    const longImage = `registry.example.com/zero-tools/${LONG_UNBROKEN}:latest`
+    const container = containerWorkload({
+      id: 'img-u',
+      displayName: longDisplay,
+      containerImage: longImage,
+      containerKey: 'ubuntu-container',
+    })
+    const nixos = containerWorkload({
+      id: 'img-n',
+      name: 'nixos-container',
+      containerKey: 'nixos-container',
+      containerImage: `registry.example.com/zero-tools/${LONG_UNBROKEN}:nixos`,
+      displayName: `NixOS ${LONG_UNBROKEN}`,
+    })
+    await renderWithProviders(
+      <WorkloadFormDialog
+        open
+        onOpenChange={vi.fn()}
+        onSave={vi.fn()}
+        initialData={standardWorkload({
+          id: 'w-std',
+          name: 'App',
+          dependsOnWorkloadIds: ['img-u', 'img-n'],
+        })}
+        dependencyCandidates={[container, nixos]}
+      />,
+    )
+
+    await expect
+      .element(page.getByText(/工作负载不能同时依赖多个容器镜像/))
+      .toBeVisible()
+    const dialog = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expectNoHorizontalOverflow(dialog)
+    expectNoHorizontalOverflow()
+
+    await page.getByRole('radio', { name: new RegExp('NixOS') }).click()
+    await expect.element(page.getByText(/工作负载不能同时依赖多个容器镜像/)).not.toBeInTheDocument()
+    expectNoHorizontalOverflow(dialog)
+    expectNoHorizontalOverflow()
+  })
+})

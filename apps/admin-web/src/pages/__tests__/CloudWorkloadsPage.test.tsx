@@ -768,4 +768,171 @@ describe('CloudWorkloadsPage', () => {
       '命令不能包含 shell 元字符（; | & $ ` > <）',
     );
   });
+
+  it('T-AWCI-WPAGE1: 页面级新建容器镜像工作负载：隐藏脚本/参数/依赖，提交归一为空', async () => {
+    setupWorkloads([]);
+    mocks.create.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建工作负载' }));
+    fireEvent.click(screen.getByRole('radio', { name: '容器镜像' }));
+    expect(screen.queryByLabelText('初始化脚本', { exact: true })).toBeNull();
+    expect(screen.queryByLabelText('清理脚本', { exact: true })).toBeNull();
+    expect(screen.queryByText('依赖工作负载')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('名称', { exact: true }), {
+      target: { value: 'custom-image' },
+    });
+    fireEvent.change(screen.getByLabelText('镜像标识（Slug）'), {
+      target: { value: 'custom-container' },
+    });
+    fireEvent.change(screen.getByLabelText('容器镜像地址'), {
+      target: { value: 'registry.example.com/custom:v1' },
+    });
+    fireEvent.change(screen.getByLabelText('显示名称'), {
+      target: { value: 'Custom Image' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: {
+            input: {
+              name: 'custom-image',
+              initScript: null,
+              postScript: null,
+              paramSchema: [],
+              dependsOnWorkloadIds: [],
+              workloadKind: 'CONTAINER',
+              containerKey: 'custom-container',
+              containerImage: 'registry.example.com/custom:v1',
+              displayName: 'Custom Image',
+              visibility: 'PUBLIC',
+              visibleTenantIds: [],
+            },
+          },
+        }),
+      ),
+    );
+  });
+
+  it('T-AWCI-WPAGE2: 页面级编辑历史脏容器镜像：说明保存时清空并归一提交', async () => {
+    setupWorkloads([
+      workload({
+        id: 'w-container',
+        name: 'legacy-container',
+        workloadKind: 'CONTAINER',
+        containerKey: 'legacy-container',
+        containerImage: 'legacy:1',
+        displayName: 'Legacy',
+        initScript: 'echo legacy',
+        postScript: 'echo cleanup',
+        paramSchema: [
+          { key: 'p', label: 'P', type: 'TEXT', options: [], defaultValue: 'x' },
+        ],
+        dependsOnWorkloadIds: ['other'],
+      }),
+    ]);
+    mocks.update.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 legacy-container' }));
+    expect(
+      screen.getByText('容器镜像工作负载不支持脚本、参数与依赖，保存时将清空。'),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: {
+            id: 'w-container',
+            input: {
+              name: 'legacy-container',
+              initScript: null,
+              postScript: null,
+              paramSchema: [],
+              dependsOnWorkloadIds: [],
+              containerImage: 'legacy:1',
+              displayName: 'Legacy',
+              visibility: 'PUBLIC',
+              visibleTenantIds: [],
+            },
+          },
+        }),
+      ),
+    );
+  });
+
+  it('T-AWCI-WPAGE3: 页面级基础镜像单选与其他依赖多选提交 dependsOnWorkloadIds', async () => {
+    setupWorkloads([
+      workload({ id: 'w-app', name: 'app' }),
+      workload({ id: 'w-dep', name: 'dep-a' }),
+      workload({
+        id: 'img-u',
+        name: 'ubuntu-container',
+        workloadKind: 'CONTAINER',
+        containerKey: 'ubuntu-container',
+        containerImage: 'ubuntu:22.04',
+        displayName: 'Ubuntu 22.04',
+        initScript: null,
+      }),
+    ]);
+    mocks.update.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 app' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Ubuntu 22\.04/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'dep-a' }));
+    expect(screen.getByText('已选依赖（按初始化顺序）：dep-a')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: expect.objectContaining({
+            id: 'w-app',
+            input: expect.objectContaining({
+              dependsOnWorkloadIds: ['img-u', 'w-dep'],
+            }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it('T-AWCI-WPAGE4: 列表刷新/删除错误经 mapWorkloadError 映射为中文', async () => {
+    setupWorkloads([workload()]);
+    const initial = render(<CloudWorkloadsPage />);
+    // 刷新错误
+    mocks.useQuery.mockImplementation((doc: unknown) => {
+      if (String(doc).includes('AdminHarnessConfigs')) {
+        return { data: { adminHarnessConfigs: [] }, loading: false, refetch: mocks.refetch };
+      }
+      return {
+        data: { adminCloudWorkloads: [workload()] },
+        loading: false,
+        error: new Error('container workload cannot have scripts'),
+        refetch: mocks.refetch,
+      };
+    });
+    // 重新渲染以触发错误 effect（先移除首屏实例）
+    initial.unmount();
+    const refreshRender = render(<CloudWorkloadsPage />);
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith('容器镜像工作负载不能配置脚本'),
+    );
+    refreshRender.unmount();
+
+    // 删除错误
+    setupWorkloads([workload()]);
+    mocks.remove.mockRejectedValue(new Error('workload cannot depend on multiple containers'));
+    render(<CloudWorkloadsPage />);
+    fireEvent.click(screen.getByRole('button', { name: '删除 setup-node' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith('工作负载不能同时依赖多个容器镜像'),
+    );
+  });
 });

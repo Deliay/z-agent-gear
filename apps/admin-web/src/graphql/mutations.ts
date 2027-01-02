@@ -224,6 +224,8 @@ const CLOUD_CONTAINER_FIELDS = gql`
       name
     }
     currentWorkloadName
+    containerKey
+    image
   }
 `
 
@@ -233,8 +235,14 @@ export const ADMIN_START_CLOUD_CONTAINER = gql`
     $purpose: CloudContainerPurpose!
     $workloadIds: [ID!]
     $workloads: [CloudWorkloadSelectionInput!]
+    $containerKey: String
   ) {
-    adminStartCloudContainer(purpose: $purpose, workloadIds: $workloadIds, workloads: $workloads) {
+    adminStartCloudContainer(
+      purpose: $purpose
+      workloadIds: $workloadIds
+      workloads: $workloads
+      containerKey: $containerKey
+    ) {
       ...AdminCloudContainerFields
     }
   }
@@ -264,6 +272,8 @@ const CLOUD_WORKLOAD_FIELDS = gql`
     workloadKind
     harnessType
     harnessKey
+    containerKey
+    containerImage
     displayName
     acpCommand
     acpArgs

@@ -26,10 +26,13 @@ import {
   isTerminalContainerStatus,
 } from '@/lib/cloud-container-polling';
 import ContainerStatusBadge from '@/components/cloud-containers/ContainerStatusBadge';
+import ContainerBaseImageCell from '@/components/cloud-containers/ContainerBaseImageCell';
 import StartContainerDialog from '@/components/cloud-containers/StartContainerDialog';
 import DestroyConfirmDialog from '@/components/cloud-containers/DestroyConfirmDialog';
 import WorkloadLogsDialog from '@/components/cloud-containers/WorkloadLogsDialog';
 import { CONTAINER_PURPOSE_LABELS } from '@/components/cloud-containers/labels';
+import { extractBaseImageCatalog } from '@/lib/workload-container';
+import { mapWorkloadError } from '@/lib/workload-errors';
 import * as T from '@/lib/table-styles'
 
 export default function CloudContainersPage() {
@@ -56,7 +59,11 @@ export default function CloudContainersPage() {
   const lastRefreshErrorRef = useRef<string | null>(null);
 
   const containers = useMemo(() => data?.adminCloudContainers ?? [], [data]);
-  const workloads = workloadsData?.adminCloudWorkloads ?? [];
+  const workloads = useMemo(
+    () => workloadsData?.adminCloudWorkloads ?? [],
+    [workloadsData],
+  );
+  const baseImageCatalog = useMemo(() => extractBaseImageCatalog(workloads), [workloads]);
   // 降级提示由契约字段承载（控制面在线标记），而非依赖 Apollo error
   const controlPlaneOffline = data?.adminCloudContainerControlPlane?.online === false;
 
@@ -71,7 +78,7 @@ export default function CloudContainersPage() {
   // 初始加载失败走整页错误态；已有数据后的刷新失败保留列表并 toast 提示（同一错误不重复刷屏）
   useEffect(() => {
     if (error && data) {
-      const message = getRefreshErrorMessage(error);
+      const message = mapWorkloadError(getRefreshErrorMessage(error));
       if (lastRefreshErrorRef.current !== message) {
         lastRefreshErrorRef.current = message;
         toast.error(message);
@@ -97,9 +104,13 @@ export default function CloudContainersPage() {
   const handleStart = async (
     purpose: CloudContainerPurpose,
     workloadsSelection: CloudWorkloadSelectionData[],
+    containerKey?: string,
   ) => {
+    const trimmedKey = containerKey?.trim();
     await startContainer({
-      variables: { purpose, workloads: workloadsSelection },
+      variables: trimmedKey
+        ? { purpose, workloads: workloadsSelection, containerKey: trimmedKey }
+        : { purpose, workloads: workloadsSelection },
       refetchQueries: [ADMIN_CLOUD_CONTAINERS],
     });
   };
@@ -119,7 +130,9 @@ export default function CloudContainersPage() {
       });
       setDestroying(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '强制销毁失败，请重试');
+      toast.error(
+        err instanceof Error ? mapWorkloadError(err.message) : '强制销毁失败，请重试',
+      );
     } finally {
       setDestroyBusy(false);
     }
@@ -148,7 +161,7 @@ export default function CloudContainersPage() {
       {loading && !data ? (
         <LoadingSkeleton rows={4} />
       ) : error && !data ? (
-        <QueryError message={error.message} onRetry={() => refetch()} />
+        <QueryError message={mapWorkloadError(error.message)} onRetry={() => refetch()} />
       ) : containers.length === 0 ? (
         <div className="rounded-lg border border-dashed">
           <EmptyState
@@ -172,6 +185,7 @@ export default function CloudContainersPage() {
                 <th className={T.TABLE_HEAD_CELL_CLASS}>用途</th>
                 <th className={T.TABLE_HEAD_CELL_CLASS}>关联对象</th>
                 <th className={T.TABLE_HEAD_CELL_CLASS}>工作负载</th>
+                <th className={T.TABLE_HEAD_CELL_CLASS}>基础镜像</th>
                 <th className={T.TABLE_HEAD_CELL_CLASS}>创建时间</th>
                 <th className={T.TABLE_HEAD_CELL_CLASS}>在线时长</th>
                 <th className={T.TABLE_HEAD_CELL_NUMERIC_CLASS}>操作</th>
@@ -208,6 +222,13 @@ export default function CloudContainersPage() {
                     ) : (
                       '-'
                     )}
+                  </td>
+                  <td className={T.TABLE_CELL_MUTED_CLASS}>
+                    <ContainerBaseImageCell
+                      containerKey={container.containerKey}
+                      image={container.image}
+                      catalog={baseImageCatalog}
+                    />
                   </td>
                   <td className={`${T.TABLE_CELL_MUTED_CLASS} tabular-nums`}>
                     {formatDateTime(container.createdAt)}
@@ -254,7 +275,9 @@ export default function CloudContainersPage() {
         onOpenChange={setStartOpen}
         workloads={workloads}
         workloadsLoading={workloadsLoading && !workloadsData}
-        workloadsError={workloadsError && !workloadsData ? workloadsError.message : null}
+        workloadsError={
+          workloadsError && !workloadsData ? mapWorkloadError(workloadsError.message) : null
+        }
         onRetryWorkloads={() => refetchWorkloads()}
         onStart={handleStart}
       />
