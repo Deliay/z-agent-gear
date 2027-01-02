@@ -23,7 +23,12 @@ import type {
   WechatQrAuthStatus,
 } from '@/graphql/types';
 import { formatDateTime } from '@/lib/format';
-import { extractImErrorRaw, imErrorMessage } from '@/lib/im-errors';
+import {
+  extractImErrorRaw,
+  imErrorMessage,
+  wechatQrFailureMessage,
+  wechatQrStartErrorMessage,
+} from '@/lib/im-errors';
 import {
   isWechatQrTerminal,
   wechatQrStatusLabel,
@@ -68,6 +73,7 @@ export default function ImWechatQrDialog({
     terminalCode: string | null;
     message: string | null;
   } | null>(null);
+  const [qrImageFailedFor, setQrImageFailedFor] = useState<string | null>(null);
   const notifiedQrRef = useRef<string | null>(null);
   const activeQrIdRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
@@ -82,6 +88,7 @@ export default function ImWechatQrDialog({
     setPayload(null);
     setObservedStatus(null);
     setPollErrorFor(null);
+    setQrImageFailedFor(null);
     try {
       const result = await startAuth({ variables: { appConnectionId } });
       if (requestSeqRef.current !== requestId) return;
@@ -95,7 +102,7 @@ export default function ImWechatQrDialog({
       setObservedStatus(next.status);
     } catch (error) {
       if (requestSeqRef.current !== requestId) return;
-      setStartError(imErrorMessage(error, '生成授权二维码失败，请稍后重试'));
+      setStartError(wechatQrStartErrorMessage(error));
     }
   }, [appConnectionId, startAuth]);
 
@@ -108,6 +115,7 @@ export default function ImWechatQrDialog({
       setPayload(null);
       setObservedStatus(null);
       setPollErrorFor(null);
+      setQrImageFailedFor(null);
       return;
     }
     notifiedQrRef.current = null;
@@ -185,12 +193,19 @@ export default function ImWechatQrDialog({
   );
   const session =
     polledSession && payload && polledMatches
-      ? {
-          ...polledSession,
-          // 契约：qrContent/qrImageDataUrl 仅 PENDING 返回；SCANNED 等非终态沿用初始二维码，避免节点卸载
-          qrContent: polledSession.qrContent ?? payload.qrContent ?? null,
-          qrImageDataUrl: polledSession.qrImageDataUrl ?? payload.qrImageDataUrl ?? null,
-        }
+      ? isWechatQrTerminal(polledSession.status)
+        ? {
+            ...polledSession,
+            // 终态隐藏并清空二维码展示字段，不回填初始值
+            qrContent: null,
+            qrImageDataUrl: null,
+          }
+        : {
+            ...polledSession,
+            // 契约：qrContent/qrImageDataUrl 仅 PENDING 返回；SCANNED 等非终态沿用初始二维码，避免节点卸载
+            qrContent: polledSession.qrContent ?? payload.qrContent ?? null,
+            qrImageDataUrl: polledSession.qrImageDataUrl ?? payload.qrImageDataUrl ?? null,
+          }
       : payload;
   const status = session?.status ?? null;
   const activePollError =
@@ -202,6 +217,9 @@ export default function ImWechatQrDialog({
   const genericPollError = Boolean(activePollError && !terminalPollError);
   const terminal =
     Boolean(status && isWechatQrTerminal(status)) || terminalPollError;
+  const qrImageFailed = Boolean(
+    session && !terminal && (qrImageFailedFor === session.qrId || !session.qrImageDataUrl),
+  );
 
   useEffect(() => {
     if (!open || starting || status !== 'CONFIRMED' || !payload?.qrId) return;
@@ -218,7 +236,7 @@ export default function ImWechatQrDialog({
     : status === 'EXPIRED'
       ? '二维码已过期，请重新生成'
       : status === 'FAILED'
-        ? imErrorMessage(session?.errorCode, '授权失败，请重新生成二维码')
+        ? wechatQrFailureMessage(session?.errorCode, '授权失败，请重新生成二维码')
         : null;
 
   return (
@@ -265,14 +283,23 @@ export default function ImWechatQrDialog({
 
               {!terminal ? (
                 <div className="flex min-w-0 flex-col items-center gap-2 rounded-lg border border-border bg-card p-3">
-                  {session.qrImageDataUrl ? (
+                  {session.qrImageDataUrl && !qrImageFailed ? (
                     <img
                       src={session.qrImageDataUrl}
                       alt="个人微信授权二维码"
                       className="size-44 max-w-full rounded-md bg-card object-contain"
                       data-testid="im-wechat-qr-image"
+                      onError={() => setQrImageFailedFor(session.qrId)}
                     />
-                  ) : null}
+                  ) : (
+                    <p
+                      role="status"
+                      className="min-w-0 break-all text-center text-sm text-muted-foreground"
+                      data-testid="im-wechat-qr-image-error"
+                    >
+                      二维码加载失败，请重新生成
+                    </p>
+                  )}
                   {session.qrContent ? (
                     <p
                       className="min-w-0 break-all text-center font-mono text-xs text-muted-foreground"
@@ -325,7 +352,7 @@ export default function ImWechatQrDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             关闭
           </Button>
-          {failed || startError ? (
+          {failed || startError || qrImageFailed ? (
             <Button
               variant="outline"
               disabled={starting}

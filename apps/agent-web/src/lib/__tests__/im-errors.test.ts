@@ -5,6 +5,8 @@ import {
   imConnectivityErrorMessage,
   imErrorMessage,
   mapImErrorMessage,
+  wechatQrFailureMessage,
+  wechatQrStartErrorMessage,
 } from '../im-errors';
 
 describe('IM 错误白名单映射', () => {
@@ -72,5 +74,40 @@ describe('imErrorMessage / 结果错误文案', () => {
       '默认私聊路由需当前用户已绑定该平台账号',
     );
     expect(imChannelTestErrorMessage(null, null)).toBe('测试消息发送失败');
+  });
+});
+
+describe('个人微信扫码场景专用错误文案（不改全局映射）', () => {
+  it('全局 imErrorMessage 对扫码相关错误码保持既有文案', () => {
+    expect(imErrorMessage('IM_CONNECTIVITY_TEST_FAILED')).toBe('连通性测试失败，请检查接入配置');
+    expect(imErrorMessage('IM_QR_AUTH_NOT_FOUND')).toBe('扫码授权会话不存在或无权访问');
+    expect(imErrorMessage('Im connection not enabled')).toBe('IM 接入未启用');
+  });
+
+  it('wechatQrStartErrorMessage：start 阶段 IM_QR_AUTH_NOT_FOUND 使用扫码专用文案，其余走全局映射', () => {
+    expect(wechatQrStartErrorMessage(new Error('IM_QR_AUTH_NOT_FOUND'))).toBe(
+      '生成授权二维码失败，请稍后重试',
+    );
+    expect(
+      wechatQrStartErrorMessage({
+        graphQLErrors: [{ message: 'IM_QR_AUTH_NOT_FOUND', extensions: { code: 'BAD_USER_INPUT' } }],
+      }),
+    ).toBe('生成授权二维码失败，请稍后重试');
+    expect(wechatQrStartErrorMessage(new Error('Im connection not enabled'))).toBe('IM 接入未启用');
+    expect(wechatQrStartErrorMessage(new Error('unknown english error'))).toBe(
+      '生成授权二维码失败，请稍后重试',
+    );
+    expect(wechatQrStartErrorMessage(new Error('unknown english error'), '自定义兜底')).toBe(
+      '自定义兜底',
+    );
+  });
+
+  it('wechatQrFailureMessage：IM_CONNECTIVITY_TEST_FAILED 使用扫码专用文案，其余沿用全局映射', () => {
+    expect(wechatQrFailureMessage('IM_CONNECTIVITY_TEST_FAILED')).toBe('授权失败，请重新生成二维码');
+    expect(wechatQrFailureMessage('Im connection not enabled')).toBe('IM 接入未启用');
+    expect(wechatQrFailureMessage('IM_BINDING_CONFLICT')).toBe('该 IM 账号已绑定其他用户');
+    expect(wechatQrFailureMessage('IM_QR_AUTH_EXPIRED')).toBe('二维码已过期，请重新生成');
+    expect(wechatQrFailureMessage(null)).toBe('授权失败，请重新生成二维码');
+    expect(wechatQrFailureMessage(undefined, '自定义失败兜底')).toBe('自定义失败兜底');
   });
 });
