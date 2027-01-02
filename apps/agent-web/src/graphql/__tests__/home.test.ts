@@ -65,6 +65,12 @@ describe('云容器 GraphQL 文档（T-AW15）', () => {
 
   it('云容器查询字段与契约一致', () => {
     expect(print(CLOUD_HOST_CAPABILITIES)).toContain('supportedHarnesses');
+    const capabilities = print(CLOUD_HOST_CAPABILITIES);
+    const harnessOptionsBlock = capabilities.slice(
+      capabilities.indexOf('harnessOptions'),
+      capabilities.indexOf('containerOptions'),
+    );
+    expect(harnessOptionsBlock).toContain('containerKey');
     expect(print(MY_CLOUD_HOSTS)).toContain('myCloudHosts');
     expect(print(CLOUD_HOST_STOP_IMPACT)).toContain('sessionsWillBeLost');
   });
