@@ -2,6 +2,7 @@ import { logger as rootLogger } from '../../observability/logger.js';
 import { imGatewaySupervisor } from './im-gateway-supervisor.js';
 import { imInboundWorker } from './im-inbound-worker.js';
 import { imConversationProjector } from './im-conversation-projector.js';
+import { wechatQrAuthService } from './wechat-qr-auth-service.js';
 
 const log = rootLogger.child({ component: 'im-gateway' });
 
@@ -23,6 +24,9 @@ export async function stopImRuntime(): Promise<void> {
     imInboundWorker.stop(),
     imGatewaySupervisor.stop(),
     imConversationProjector.stop(),
+    wechatQrAuthService.stopAllPollers().catch((err) =>
+      log.warn({ err }, 'wechat qr pollers stop failed'),
+    ),
   ]);
 }
 
@@ -36,6 +40,10 @@ export async function reconcileImRuntime(): Promise<void> {
 
 export async function stopImWechatConnectionRuntime(connectionId: string): Promise<void> {
   await imGatewaySupervisor.stopWechatBindingsForConnection(connectionId);
+}
+
+export async function stopImWechatQrPollers(connectionId: string): Promise<void> {
+  await wechatQrAuthService.stopPollersForConnection(connectionId);
 }
 
 export async function startImWechatRuntime(bindingId: string): Promise<void> {

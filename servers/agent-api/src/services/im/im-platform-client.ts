@@ -58,8 +58,10 @@ export interface ImPlatformTestResult {
 
 export interface ImQrStartResult {
   ok: boolean;
+  /** 上游 qrcode_img_content：展示用二维码内容（由服务层本地渲染为图片 data URL） */
   qrContent?: string | null;
-  qrImageDataUrl?: string | null;
+  /** 上游 qrcode：内部轮询 token，仅服务端会话保存，绝不投影/记日志 */
+  pollToken?: string | null;
   errorCode?: string | null;
 }
 
@@ -69,7 +71,10 @@ export interface ImQrPollResult {
   ilinkBotId?: string | null;
   externalUserId?: string | null;
   displayName?: string | null;
+  baseUrl?: string | null;
   errorCode?: string | null;
+  /** 瞬态错误（408/429/5xx/超时/网络/空体/不可解析）为 true；正常等待 PENDING 为 false */
+  transient?: boolean;
 }
 
 export interface ImOAuthExchangeInput {
@@ -101,7 +106,7 @@ export interface ImPlatformClient {
   ): Promise<ImPlatformSendResult>;
   openSocketMode?(connection: ImConnectionLike, credentials: ImCredentials): Promise<ImPlatformTestResult & { url?: string }>;
   startQrAuth?(connection: ImConnectionLike): Promise<ImQrStartResult>;
-  pollQrAuth?(connection: ImConnectionLike, qrContent: string): Promise<ImQrPollResult>;
+  pollQrAuth?(connection: ImConnectionLike, pollToken: string, options?: { signal?: AbortSignal }): Promise<ImQrPollResult>;
   getUpdates?(
     connection: ImConnectionLike,
     credentials: ImCredentials,
@@ -119,9 +124,15 @@ export async function platformFetch(
   init: RequestInit = {},
   timeoutMs = config.imHttpTimeoutMs,
 ): Promise<Response> {
+  const timeoutSignal = AbortSignal.timeout(Math.max(1, timeoutMs));
+  const externalSignal = init.signal;
+  const signal =
+    externalSignal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([externalSignal, timeoutSignal])
+      : timeoutSignal;
   return fetch(url, {
     ...init,
-    signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+    signal,
   });
 }
 

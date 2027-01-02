@@ -145,4 +145,27 @@ describe('im-integration schema 契约对齐', () => {
       'WECOM',
     ]);
   });
+
+  it('# SDL 注释语义对齐且带引号 GraphQL Description 逐字未改', () => {
+    const contractText = readFileSync(CONTRACT_PATH, 'utf-8');
+    const schemaText = imIntegrationTypeDefs;
+    for (const source of [contractText, schemaText]) {
+      expect(source).toContain('PENDING/SCANNED 为非终态；CONFIRMED/EXPIRED/FAILED 为终态且不可逆');
+      expect(source).toContain('非内部轮询 token');
+      expect(source).toContain('仅 PENDING 返回，其余状态为 null');
+      expect(source).toContain('服务端本地渲染的可直接用于 <img src> 的图片 data URL');
+      expect(source).toContain('仅从 Redis 只读缓存投影，不等待上游长轮询');
+      expect(source).toContain('会话不存在或非本人/跨租户统一抛 IM_QR_AUTH_NOT_FOUND');
+      expect(source).toContain('过期/旧格式会话收敛为 EXPIRED + errorCode=IM_QR_AUTH_EXPIRED');
+      expect(source).toContain('单飞后台轮询器');
+      expect(source).toContain('上游申请失败/缺字段或服务端二维码渲染失败抛 IM_QR_AUTH_NOT_FOUND');
+      // 带双引号 Description 不得改动（graphql-codegen 会生成到前端 schema.ts JSDoc）
+      expect(source).toContain(
+        '"查询本人发起的个人微信扫码授权会话状态（轮询用）"\n  wechatQrAuthSession(qrId: ID!): WechatQrAuthPayload!',
+      );
+      expect(source).toContain(
+        '"开始个人微信扫码授权绑定（仅当前用户；返回二维码与过期时间；确认后凭据加密写入该成员 ImUserBinding 并启动按 bindingId 的长轮询，不写租户级接入凭据）"\n  startWechatQrAuth(appConnectionId: ID!): WechatQrAuthPayload!',
+      );
+    }
+  });
 });

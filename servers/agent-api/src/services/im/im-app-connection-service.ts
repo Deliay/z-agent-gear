@@ -330,6 +330,7 @@ export class ImAppConnectionService {
       const mod = await import('./im-bootstrap.js');
       if (state.platform === 'WECHAT') {
         if (!state.enabled || state.deleted) {
+          await mod.stopImWechatQrPollers?.(connectionId);
           await mod.stopImWechatConnectionRuntime?.(connectionId);
         } else {
           await mod.reconcileImRuntime?.();

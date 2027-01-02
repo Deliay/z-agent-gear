@@ -72,6 +72,31 @@ async function dbOrNull(collection: string, filter: Record<string, unknown>): Pr
   return (await db.collection(collection).findOne(filter)) as Record<string, any> | null;
 }
 
+async function waitForQrSessionStatus(
+  token: string,
+  qrId: string,
+  predicate: (payload: any) => boolean,
+  headers?: Record<string, string>,
+  timeoutMs = 25_000,
+): Promise<any> {
+  let last: any = null;
+  const result = await waitFor(
+    async () => {
+      const res = await gql<any>(IM_QUERIES.wechatQrAuthSession, { qrId }, token, headers);
+      last = res.wechatQrAuthSession;
+      return predicate(last) ? last : null;
+    },
+    timeoutMs,
+    200,
+  );
+  if (!result) {
+    throw new Error(
+      `waitForQrSessionStatus timeout qrId=${qrId} status=${last?.status ?? 'none'} errorCode=${last?.errorCode ?? 'none'}`,
+    );
+  }
+  return result;
+}
+
 let tracker: ImCleanupTracker = createTracker();
 let mock: ImPlatformMock | null = null;
 
@@ -665,10 +690,27 @@ describe('API-IM 契约集成', () => {
     const other = await createTeamUser('developer', team.tenantId, team.globalWorkspaceId);
     tracker.userIds.push(other.user.userId);
 
-    mock.setQrStatuses([
-      { status: 'scaned' },
-      { status: 'confirmed', bot_token: `wx-bot-${crypto.randomBytes(6).toString('hex')}`, ilink_bot_id: 'ilink-bot-1', ilink_user_id: 'wx-user-a', nickname: 'WeChat A' },
-    ]);
+    const initialConfirmedBody = {
+      status: 'confirmed',
+      bot_token: `wx-bot-${crypto.randomBytes(6).toString('hex')}`,
+      ilink_bot_id: 'ilink-bot-1',
+      ilink_user_id: 'wx-user-a',
+      nickname: 'WeChat A',
+    };
+    let qrStatusPhase: 'scaned' | 'confirmedInitial' | 'custom' = 'scaned';
+    let customQrStatus: Record<string, unknown> = { status: 'wait' };
+    mock.setHandler('/wechat/ilink/bot/get_qrcode_status', (req) => {
+      if (
+        req.method !== 'GET' ||
+        !req.query.qrcode ||
+        req.headers['ilink-app-clientversion'] !== '1'
+      ) {
+        return { status: 405, body: { ret: -1 } };
+      }
+      if (qrStatusPhase === 'scaned') return { body: { ret: 0, status: 'scaned' } };
+      if (qrStatusPhase === 'confirmedInitial') return { body: { ret: 0, ...initialConfirmedBody } };
+      return { body: { ret: 0, ...customQrStatus } };
+    });
     const started = await gql<{ startWechatQrAuth: any }>(
       IM_MUTATIONS.startWechatQrAuth,
       { appConnectionId: wechat.id },
@@ -676,13 +718,19 @@ describe('API-IM 契约集成', () => {
       adminHeaders,
     );
     const qrId = started.startWechatQrAuth.qrId;
+    tracker.qrIds.push(qrId);
     expect(started.startWechatQrAuth.status).toBe('PENDING');
     expect(started.startWechatQrAuth.qrContent).toBeTruthy();
+    expect(started.startWechatQrAuth.qrImageDataUrl).toMatch(/^data:image\/png;base64,/);
 
-    const poll1 = await gql<any>(IM_QUERIES.wechatQrAuthSession, { qrId }, user.token, adminHeaders);
-    expect(poll1.wechatQrAuthSession.status).toBe('SCANNED');
-    const poll2 = await gql<any>(IM_QUERIES.wechatQrAuthSession, { qrId }, user.token, adminHeaders);
-    expect(poll2.wechatQrAuthSession.status).toBe('CONFIRMED');
+    const scanned = await waitForQrSessionStatus(user.token, qrId, (p) => p.status === 'SCANNED', adminHeaders);
+    expect(scanned.qrContent).toBeNull();
+    expect(scanned.qrImageDataUrl).toBeNull();
+    qrStatusPhase = 'confirmedInitial';
+    const confirmed = await waitForQrSessionStatus(user.token, qrId, (p) => p.status === 'CONFIRMED', adminHeaders);
+    expect(confirmed.status).toBe('CONFIRMED');
+    expect(confirmed.qrContent).toBeNull();
+    expect(confirmed.qrImageDataUrl).toBeNull();
 
     const db = await getDb();
     const bindingA = await waitForImBinding({ appConnectionId: oid(wechat.id), platform: 'WECHAT', externalUserId: 'wx-user-a', status: 'ACTIVE' });
@@ -701,23 +749,34 @@ describe('API-IM 契约集成', () => {
     expect((await gqlError(IM_QUERIES.wechatQrAuthSession, { qrId }, other.user.token, other.headers)).message).toBe('IM_QR_AUTH_NOT_FOUND');
 
     // 同用户已有 ACTIVE 微信绑定时，扫另一个 ilink_user_id 必须冲突，禁止产生多 ACTIVE / 多 poller
-    mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-a2', ilink_bot_id: 'ilink-bot-a2', ilink_user_id: 'wx-user-a2' }]);
+    qrStatusPhase = 'custom';
+    customQrStatus = { status: 'confirmed', bot_token: 'wx-bot-a2', ilink_bot_id: 'ilink-bot-a2', ilink_user_id: 'wx-user-a2' };
     const startedA2 = await gql<{ startWechatQrAuth: any }>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, user.token, adminHeaders);
-    expect((await gqlError(IM_QUERIES.wechatQrAuthSession, { qrId: startedA2.startWechatQrAuth.qrId }, user.token, adminHeaders)).message).toBe('IM_BINDING_CONFLICT');
+    const qrIdA2 = startedA2.startWechatQrAuth.qrId;
+    tracker.qrIds.push(qrIdA2);
+    const failedA2 = await waitForQrSessionStatus(user.token, qrIdA2, (p) => p.status === 'FAILED', adminHeaders);
+    expect(failedA2.errorCode).toBe('IM_BINDING_CONFLICT');
+    expect(failedA2.qrContent).toBeNull();
+    expect(failedA2.qrImageDataUrl).toBeNull();
     expect(await db.collection('imuserbindings').countDocuments({ tenantId: oid(team.tenantId), userId: oid(user.userId), platform: 'WECHAT', status: 'ACTIVE' })).toBe(1);
 
     // 同 ilink_user_id 已被 A 绑定 → B 扫码确认冲突
-    mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-conflict', ilink_bot_id: 'ilink-bot-2', ilink_user_id: 'wx-user-a' }]);
+    customQrStatus = { status: 'confirmed', bot_token: 'wx-bot-conflict', ilink_bot_id: 'ilink-bot-2', ilink_user_id: 'wx-user-a' };
     const startedB = await gql<{ startWechatQrAuth: any }>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, other.user.token, other.headers);
-    expect((await gqlError(IM_QUERIES.wechatQrAuthSession, { qrId: startedB.startWechatQrAuth.qrId }, other.user.token, other.headers)).message).toBe('IM_BINDING_CONFLICT');
+    const qrIdB = startedB.startWechatQrAuth.qrId;
+    tracker.qrIds.push(qrIdB);
+    const failedB = await waitForQrSessionStatus(other.user.token, qrIdB, (p) => p.status === 'FAILED', other.headers);
+    expect(failedB.errorCode).toBe('IM_BINDING_CONFLICT');
     const stillA = await db.collection('imuserbindings').findOne({ appConnectionId: oid(wechat.id), externalUserId: 'wx-user-a' });
     expect(String(stillA?.userId)).toBe(user.userId);
 
     // B 绑定另一个 ilink_user_id 独立凭据
-    mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-b', ilink_bot_id: 'ilink-bot-b', ilink_user_id: 'wx-user-b' }]);
+    customQrStatus = { status: 'confirmed', bot_token: 'wx-bot-b', ilink_bot_id: 'ilink-bot-b', ilink_user_id: 'wx-user-b' };
     const startedB2 = await gql<{ startWechatQrAuth: any }>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, other.user.token, other.headers);
-    const pollB = await gql<any>(IM_QUERIES.wechatQrAuthSession, { qrId: startedB2.startWechatQrAuth.qrId }, other.user.token, other.headers);
-    expect(pollB.wechatQrAuthSession.status).toBe('CONFIRMED');
+    const qrIdB2 = startedB2.startWechatQrAuth.qrId;
+    tracker.qrIds.push(qrIdB2);
+    const pollB = await waitForQrSessionStatus(other.user.token, qrIdB2, (p) => p.status === 'CONFIRMED', other.headers);
+    expect(pollB.status).toBe('CONFIRMED');
     const bindingB = await waitForImBinding({ appConnectionId: oid(wechat.id), platform: 'WECHAT', externalUserId: 'wx-user-b', status: 'ACTIVE' });
     tracker.bindingIds.push(String(bindingB._id));
     expect(JSON.stringify(bindingB.wechatCredentialEncrypted)).not.toBe(JSON.stringify(bindingA.wechatCredentialEncrypted));
@@ -1254,8 +1313,10 @@ describe('API-IM 契约集成', () => {
     });
     mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-token-9', ilink_bot_id: 'ilink-bot-9', ilink_user_id: 'wx-u-9' }]);
     const started = await gql<any>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, user.token, headers);
-    const polled = await gql<any>(IM_QUERIES.wechatQrAuthSession, { qrId: started.startWechatQrAuth.qrId }, user.token, headers);
-    expect(polled.wechatQrAuthSession.status).toBe('CONFIRMED');
+    const qrId9 = started.startWechatQrAuth.qrId;
+    tracker.qrIds.push(qrId9);
+    const polled = await waitForQrSessionStatus(user.token, qrId9, (p) => p.status === 'CONFIRMED', headers);
+    expect(polled.status).toBe('CONFIRMED');
     const wxBinding = await waitForImBinding({ appConnectionId: oid(wechat.id), platform: 'WECHAT', externalUserId: 'wx-u-9', status: 'ACTIVE' });
     tracker.bindingIds.push(String(wxBinding._id));
     const tokenKey = `im:wechat:context-token:${String(wxBinding._id)}`;
@@ -2238,7 +2299,9 @@ describe('API-IM 契约集成', () => {
     tracker.connectionIds.push(wechat.id);
     mock.setQrStatuses([{ status: 'confirmed', bot_token: 'wx-bot-19', ilink_bot_id: 'ilink-bot-19', ilink_user_id: 'wx-user-19' }]);
     const started = await gql<any>(IM_MUTATIONS.startWechatQrAuth, { appConnectionId: wechat.id }, user.token);
-    await gql<any>(IM_QUERIES.wechatQrAuthSession, { qrId: started.startWechatQrAuth.qrId }, user.token);
+    const qrId19 = started.startWechatQrAuth.qrId;
+    tracker.qrIds.push(qrId19);
+    await waitForQrSessionStatus(user.token, qrId19, (p) => p.status === 'CONFIRMED');
     const wxBinding = await waitForImBinding({ appConnectionId: oid(wechat.id), platform: 'WECHAT', externalUserId: 'wx-user-19', status: 'ACTIVE' });
     tracker.bindingIds.push(String(wxBinding._id));
     const tokenKey = `im:wechat:context-token:${String(wxBinding._id)}`;

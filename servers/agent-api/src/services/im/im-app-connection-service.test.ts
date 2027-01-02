@@ -4,6 +4,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 
 const mocks = vi.hoisted(() => ({
   stopConnection: vi.fn(async (..._args: unknown[]) => undefined),
+  stopWechatConnection: vi.fn(async (..._args: unknown[]) => undefined),
+  stopWechatQrPollers: vi.fn(async (..._args: unknown[]) => undefined),
   reconcile: vi.fn(async () => undefined),
   health: vi.fn(async (..._args: unknown[]) => ({ status: 'DISCONNECTED', lastEventAt: null, lastErrorCode: null, updatedAt: null })),
 }));
@@ -14,7 +16,8 @@ vi.mock('./im-workspace-context.js', () => ({
 vi.mock('./im-bootstrap.js', () => ({
   stopImConnectionRuntime: (...a: unknown[]) => mocks.stopConnection(...a),
   reconcileImRuntime: () => mocks.reconcile(),
-  stopImWechatConnectionRuntime: vi.fn(async () => undefined),
+  stopImWechatConnectionRuntime: (...a: unknown[]) => mocks.stopWechatConnection(...a),
+  stopImWechatQrPollers: (...a: unknown[]) => mocks.stopWechatQrPollers(...a),
 }));
 vi.mock('./im-health-service.js', () => ({
   imHealthService: { get: (...a: unknown[]) => mocks.health(...a) },
@@ -77,6 +80,7 @@ describe('ImAppConnectionService', () => {
 
     // update 触发停止旧运行时并重启（凭据轮换/启停）
     expect(mocks.stopConnection).toHaveBeenCalledWith(created.id);
+    expect(mocks.stopWechatQrPollers).not.toHaveBeenCalled();
     expect(mocks.reconcile).toHaveBeenCalled();
 
     // 软删 + 同名重建
@@ -117,12 +121,28 @@ describe('ImAppConnectionService', () => {
     );
   });
 
-  it('WECHAT 停用触发停止该连接下 binding poller', async () => {
+  it('WECHAT 停用/启用/删除触发停止该连接下 binding poller 与活跃 QR poller', async () => {
     const wechat = await service.create(USER, TENANT, {
       platform: 'WECHAT', name: 'wx-c', mode: 'ILINK_POLLING', credentials: [],
     });
     await service.update(USER, TENANT, wechat.id, { enabled: false });
-    expect(mocks.reconcile).toBeDefined();
+    expect(mocks.stopWechatConnection).toHaveBeenCalledWith(wechat.id);
+    expect(mocks.stopWechatQrPollers).toHaveBeenCalledWith(wechat.id);
+    expect(mocks.stopWechatQrPollers).toHaveBeenCalledTimes(1);
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+
+    await service.update(USER, TENANT, wechat.id, { enabled: true });
+    expect(mocks.stopWechatQrPollers).toHaveBeenCalledTimes(1);
+    expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+
+    await service.update(USER, TENANT, wechat.id, { enabled: false });
+    expect(mocks.stopWechatQrPollers).toHaveBeenCalledTimes(2);
+
+    const deleted = await service.delete(USER, TENANT, wechat.id);
+    expect(deleted).toBe(true);
+    expect(mocks.stopWechatQrPollers).toHaveBeenCalledTimes(3);
+    expect(mocks.stopWechatQrPollers).toHaveBeenLastCalledWith(wechat.id);
+    expect(mocks.stopWechatConnection).toHaveBeenLastCalledWith(wechat.id);
   });
 
   it('连通测试 WECHAT 无 binding 返回通道配置有效说明且不发送', async () => {

@@ -39,3 +39,11 @@ export function runWithLogContext<T>(ctx: LogContext, fn: () => T): T {
   const merged: LogContext = existing ? { ...ctx, ...existing } : { ...ctx };
   return storage.run(merged, fn);
 }
+
+/**
+ * 在**替换**后的上下文中执行 `fn`：丢弃当前 store（不继承请求级 requestId 等上下文），
+ * 仅使用传入的 ctx；用于后台轮询等脱离请求生命周期的异步链。
+ */
+export function runWithFreshLogContext<T>(ctx: LogContext, fn: () => T): T {
+  return storage.run({ ...ctx }, fn);
+}
