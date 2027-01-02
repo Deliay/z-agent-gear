@@ -178,6 +178,68 @@ describe('cloud-host-tools', () => {
     });
   });
 
+  it('T-AG-DEP3: workload_list 透传 dependsOnWorkloads 且保留 dependsOnWorkloadIds 兼容字段', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      lean({ _id: SESSION_ID, controllerId: CONTROLLER_ID }),
+    );
+    vi.mocked(Controller.findOne).mockReturnValue(lean({ _id: CONTROLLER_ID, type: 'cloud' }));
+    vi.mocked(CloudHost.findOne).mockReturnValue(
+      lean({ _id: 'host1', controllerId: CONTROLLER_ID }),
+    );
+    const dependsOnWorkloads = [
+      {
+        workloadId: 'dep-a',
+        name: 'cs-dep-a',
+        displayName: 'Readable Dep A',
+        workloadKind: 'STANDARD',
+      },
+    ];
+    const service = makeService({
+      list: vi.fn().mockResolvedValue([
+        {
+          workloadId: 'parent',
+          name: 'cs-parent',
+          displayName: 'Parent',
+          workloadKind: 'STANDARD',
+          installed: false,
+          dependsOnWorkloadIds: ['dep-a'],
+          dependsOnWorkloads,
+        },
+      ]),
+    });
+
+    const result = await handleCloudHostToolRequest(
+      { userId: USER_ID, sessionId: SESSION_ID },
+      { method: 'tools/call', params: { name: 'workload_list', arguments: {} } },
+      service,
+    );
+
+    expect(result.error).toBeUndefined();
+    const payload = JSON.parse((result.result as any).content[0].text);
+    expect(payload).toEqual([
+      {
+        workloadId: 'parent',
+        name: 'cs-parent',
+        displayName: 'Parent',
+        workloadKind: 'STANDARD',
+        installed: false,
+        dependsOnWorkloadIds: ['dep-a'],
+        dependsOnWorkloads,
+      },
+    ]);
+    const tools = (
+      await handleCloudHostToolRequest(
+        { userId: USER_ID, sessionId: SESSION_ID },
+        { method: 'tools/list' },
+        service,
+      )
+    ).result as any;
+    expect(tools.tools.map((tool: any) => tool.name)).toEqual([
+      'workload_list',
+      'workload_install',
+    ]);
+  });
+
   it('T-CHM-L2: workload_install 失败返回 isError 且不含 token', async () => {
     vi.mocked(Session.findOne).mockReturnValue(
       lean({ _id: SESSION_ID, controllerId: CONTROLLER_ID }),

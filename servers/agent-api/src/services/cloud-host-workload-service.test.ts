@@ -102,7 +102,15 @@ describe('CloudHostWorkloadService', () => {
     expect(items[0]).toMatchObject({ workloadId: 'w1', installed: true, source: 'user' });
     // C-27：dependsOnWorkloadIds 作为契约字段必须原样透出（不能只返回 installed/name）
     expect(items[0].dependsOnWorkloadIds).toEqual(['w2']);
-    expect(items[1]).toMatchObject({ workloadId: 'w2', installed: false, dependsOnWorkloadIds: [] });
+    expect(items[0].dependsOnWorkloads).toEqual([
+      { workloadId: 'w2', name: 'Node', displayName: 'Node', workloadKind: 'STANDARD' },
+    ]);
+    expect(items[1]).toMatchObject({
+      workloadId: 'w2',
+      installed: false,
+      dependsOnWorkloadIds: [],
+      dependsOnWorkloads: [],
+    });
   });
 
   it('T-AH1: list 含 harness 且 workloadKind 映射真实值（不再硬编码 STANDARD）', async () => {
@@ -218,7 +226,7 @@ describe('CloudHostWorkloadService', () => {
   });
 
   it('T-CHW2: listCatalog 按租户可见性返回 standard 且 installed=false', async () => {
-    const listStandard = vi.fn().mockResolvedValue([
+    const listAll = vi.fn().mockResolvedValue([
       {
         id: 'w1',
         name: 'Aspire',
@@ -230,14 +238,28 @@ describe('CloudHostWorkloadService', () => {
         workloadKind: 'standard',
         initScript: 'x',
       },
+      {
+        id: 'h1',
+        name: 'OpenCode',
+        displayName: 'OpenCode',
+        harnessKey: 'opencode',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: true,
+        workloadKind: 'harness',
+        initScript: 'x',
+      },
     ]);
+    const listAllUnfiltered = vi.fn().mockResolvedValue([]);
     const service = new CloudHostWorkloadService({
-      catalog: { listStandard, listAllUnfiltered: vi.fn().mockResolvedValue([]) } as never,
+      catalog: { listAll, listAllUnfiltered } as never,
     });
 
     const items = await service.listCatalog('tenant-1');
 
-    expect(listStandard).toHaveBeenCalledWith('tenant-1');
+    expect(listAll).toHaveBeenCalledWith('tenant-1');
+    expect(listAll).toHaveBeenCalledTimes(1);
+    expect(listAllUnfiltered).toHaveBeenCalledTimes(1);
     expect(items).toEqual([
       {
         workloadId: 'w1',
@@ -246,6 +268,7 @@ describe('CloudHostWorkloadService', () => {
         workloadKind: 'STANDARD',
         paramSchema: [{ key: 'x', label: 'X', type: 'text', options: [], defaultValue: '' }],
         dependsOnWorkloadIds: ['w0'],
+        dependsOnWorkloads: [],
         isPreset: false,
         installed: false,
         installedAt: null,
@@ -949,48 +972,28 @@ describe('CloudHostWorkloadService 读模型 presetKey 与共享兼容判定（T
         initScript: 'x',
       },
     ];
-    const listStandard = vi.fn().mockResolvedValue([
-      {
-        id: 'w1',
-        name: 'Github (NixOS)',
-        displayName: 'Github (NixOS)',
-        paramSchema: [],
-        dependsOnWorkloadIds: [],
-        isPreset: true,
-        workloadKind: 'standard',
-        presetKey: 'github-nixos',
-        initScript: 'x',
-      },
-      {
-        id: 'w2',
-        name: 'Custom Tool',
-        displayName: 'Custom Tool',
-        paramSchema: [],
-        dependsOnWorkloadIds: [],
-        isPreset: false,
-        workloadKind: 'standard',
-        presetKey: null,
-        initScript: 'x',
-      },
-    ]);
+    const listAll = vi.fn().mockResolvedValue(catalogItems);
     const service = new CloudHostWorkloadService({
       catalog: {
-        listAll: vi.fn().mockResolvedValue(catalogItems),
+        listAll,
         listAllUnfiltered: vi.fn().mockResolvedValue(catalogItems),
         findByIds: vi.fn().mockResolvedValue([]),
-        listStandard,
       } as never,
     });
 
     const list = await service.list(USER_ID, CONTROLLER_ID);
     expect(list.find((item) => item.workloadId === 'w1')?.presetKey).toBe('github-nixos');
     expect(list.find((item) => item.workloadId === 'w2')?.presetKey).toBeNull();
+    expect(list.find((item) => item.workloadId === 'w1')?.dependsOnWorkloads).toEqual([]);
+    expect(list.find((item) => item.workloadId === 'w2')?.dependsOnWorkloads).toEqual([]);
     const synthetic = list.find((item) => item.workloadId === 'deleted-1');
-    expect(synthetic).toMatchObject({ installed: true, presetKey: null });
+    expect(synthetic).toMatchObject({ installed: true, presetKey: null, dependsOnWorkloads: [] });
 
     const catalog = await service.listCatalog('tenant-1', 'nixos-container');
     expect(catalog.find((item) => item.workloadId === 'w1')?.presetKey).toBe('github-nixos');
     expect(catalog.find((item) => item.workloadId === 'w2')?.presetKey).toBeNull();
+    expect(catalog.find((item) => item.workloadId === 'w1')?.dependsOnWorkloads).toEqual([]);
+    expect(catalog.find((item) => item.workloadId === 'w2')?.dependsOnWorkloads).toEqual([]);
   });
 
   it('T-AG-NPF-WL2: createInstallOperation 通过共享 helper 拒绝不兼容并保持逐字文案', async () => {
@@ -1050,5 +1053,300 @@ describe('CloudHostWorkloadService 读模型 presetKey 与共享兼容判定（T
       workloadId: W1,
     });
     expect(op).toMatchObject({ id: 'op-generic', status: 'RUNNING' });
+  });
+});
+
+describe('CloudHostWorkloadService 依赖读模型派生（T-AG-DEP1 / T-AG-DEP2）', () => {
+  type Item = Record<string, unknown>;
+
+  function makeItem(overrides: Item & { id: string; name: string }): Item {
+    return {
+      displayName: overrides.displayName ?? overrides.name,
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+      isPreset: false,
+      workloadKind: 'standard',
+      initScript: 'x',
+      ...overrides,
+    };
+  }
+
+  function setupListHost(installedWorkloads: Item[] = [], containerKey = 'nixos-container') {
+    vi.clearAllMocks();
+    vi.mocked(Controller.findOne).mockReturnValue(lean({ type: 'cloud' }) as never);
+    vi.mocked(cloudHostService.findOwnedRawHostByController).mockResolvedValue({
+      _id: HOST_ID,
+      controllerId: CONTROLLER_ID,
+      status: 'RUNNING',
+      containerId: CONTAINER_ID,
+      tenantId: 'tenant-1',
+      containerKey,
+    } as never);
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ installedWorkloads }),
+      }),
+    } as never);
+  }
+
+  it('T-AG-DEP1/DEP2: listCatalog 按 dependsOnWorkloadIds 顺序派生可读依赖，剔除容器/隐藏/缺失并保留原始 ID', async () => {
+    const depA = makeItem({
+      id: 'dep-a',
+      name: 'cs-dep-a',
+      displayName: 'Dep A Display',
+      workloadKind: 'standard',
+    });
+    const depB = makeItem({
+      id: 'dep-b',
+      name: 'cs-dep-b-name',
+      displayName: 'Readable Dep B',
+      workloadKind: 'harness',
+    });
+    const shared = makeItem({
+      id: 'dep-shared',
+      name: 'cs-shared',
+      displayName: '',
+      workloadKind: 'standard',
+    });
+    const ubuntu = makeItem({
+      id: 'ubuntu-id',
+      name: 'Ubuntu',
+      displayName: 'Ubuntu',
+      workloadKind: 'container',
+      containerKey: 'ubuntu-container',
+    });
+    const hidden = makeItem({
+      id: 'hidden-id',
+      name: 'cs-hidden-dep',
+      displayName: 'Hidden Dep',
+      visibility: 'HIDDEN',
+    });
+    const parent = makeItem({
+      id: 'parent-id',
+      name: 'cs-parent',
+      displayName: 'Parent',
+      dependsOnWorkloadIds: [depA.id, ubuntu.id, depB.id, hidden.id, shared.id],
+    });
+    // listAll 实际不返回 container；此处显式放入 container 以防 helper 依赖上游过滤
+    const visible = [depA, ubuntu, depB, hidden, shared, parent].filter(
+      (item) => item.id !== hidden.id,
+    );
+    const allUnfiltered = [depA, ubuntu, depB, hidden, shared, parent];
+    const listAll = vi.fn().mockResolvedValue(visible);
+    const listAllUnfiltered = vi.fn().mockResolvedValue(allUnfiltered);
+    const findByIds = vi.fn().mockResolvedValue([]);
+    const service = new CloudHostWorkloadService({
+      catalog: { listAll, listAllUnfiltered, findByIds } as never,
+    });
+
+    const catalog = await service.listCatalog('tenant-1');
+    const parentItem = catalog.find((item) => item.workloadId === 'parent-id');
+    expect(parentItem).toBeTruthy();
+    expect(parentItem?.dependsOnWorkloadIds).toEqual([
+      'dep-a',
+      'ubuntu-id',
+      'dep-b',
+      'hidden-id',
+      'dep-shared',
+    ]);
+    expect(parentItem?.dependsOnWorkloads).toEqual([
+      {
+        workloadId: 'dep-a',
+        name: 'cs-dep-a',
+        displayName: 'Dep A Display',
+        workloadKind: 'STANDARD',
+      },
+      {
+        workloadId: 'dep-b',
+        name: 'cs-dep-b-name',
+        displayName: 'Readable Dep B',
+        workloadKind: 'HARNESS',
+      },
+      {
+        workloadId: 'dep-shared',
+        name: 'cs-shared',
+        displayName: 'cs-shared',
+        workloadKind: 'STANDARD',
+      },
+    ]);
+    expect(catalog.find((item) => item.workloadId === 'dep-a')?.dependsOnWorkloads).toEqual([]);
+    expect(catalog.every((item) => item.workloadKind !== 'CONTAINER')).toBe(true);
+    const serialized = JSON.stringify(parentItem?.dependsOnWorkloads);
+    expect(serialized).not.toContain('ubuntu-id');
+    expect(serialized).not.toContain('hidden-id');
+    expect(serialized).not.toContain('cs-hidden-dep');
+    expect(serialized).not.toContain('Hidden Dep');
+    expect(listAll).toHaveBeenCalledTimes(1);
+    expect(listAllUnfiltered).toHaveBeenCalledTimes(1);
+    expect(findByIds).not.toHaveBeenCalled();
+  });
+
+  it('T-AG-DEP1/DEP2: list 使用 visible ∪ installedOnly 映射，隐藏已安装可解析，已删除/容器省略，合成项依赖为空', async () => {
+    setupListHost(
+      [
+        { workloadId: 'hidden-installed', name: 'Hidden Installed', installedAt: new Date(), source: 'user' },
+        { workloadId: 'deleted-synthetic', name: 'Deleted Synthetic', installedAt: new Date(), source: 'user' },
+      ],
+      'ubuntu-container',
+    );
+    const visibleDep = makeItem({
+      id: 'visible-dep',
+      name: 'cs-visible-dep',
+      displayName: 'Visible Dep',
+    });
+    const hiddenInstalled = makeItem({
+      id: 'hidden-installed',
+      name: 'cs-hidden-installed',
+      displayName: 'Hidden Installed Display',
+      visibility: 'HIDDEN',
+    });
+    const hiddenOnly = makeItem({
+      id: 'hidden-only',
+      name: 'cs-hidden-only',
+      displayName: 'Hidden Only',
+      visibility: 'HIDDEN',
+    });
+    const parent = makeItem({
+      id: 'parent-id',
+      name: 'cs-parent',
+      dependsOnWorkloadIds: ['visible-dep', 'hidden-installed', 'ubuntu-id', 'deleted-synthetic'],
+    });
+    const parentHiddenOnly = makeItem({
+      id: 'parent-hidden-only',
+      name: 'cs-parent-hidden-only',
+      dependsOnWorkloadIds: ['hidden-only'],
+    });
+    const ubuntu = makeItem({
+      id: 'ubuntu-id',
+      name: 'Ubuntu',
+      workloadKind: 'container',
+      containerKey: 'ubuntu-container',
+    });
+    const listAll = vi.fn().mockResolvedValue([visibleDep, parent, parentHiddenOnly]);
+    const listAllUnfiltered = vi.fn().mockResolvedValue([
+      visibleDep,
+      hiddenInstalled,
+      hiddenOnly,
+      parent,
+      parentHiddenOnly,
+      ubuntu,
+    ]);
+    const findByIds = vi.fn().mockResolvedValue([hiddenInstalled]);
+    const service = new CloudHostWorkloadService({
+      catalog: { listAll, listAllUnfiltered, findByIds } as never,
+    });
+
+    const items = await service.list(USER_ID, CONTROLLER_ID);
+
+    expect(findByIds).toHaveBeenCalledTimes(1);
+    expect(findByIds).toHaveBeenCalledWith(['hidden-installed', 'deleted-synthetic']);
+    expect(listAll).toHaveBeenCalledTimes(1);
+    expect(listAllUnfiltered).toHaveBeenCalledTimes(1);
+
+    const parentItem = items.find((item) => item.workloadId === 'parent-id');
+    expect(parentItem?.dependsOnWorkloadIds).toEqual([
+      'visible-dep',
+      'hidden-installed',
+      'ubuntu-id',
+      'deleted-synthetic',
+    ]);
+    expect(parentItem?.dependsOnWorkloads).toEqual([
+      {
+        workloadId: 'visible-dep',
+        name: 'cs-visible-dep',
+        displayName: 'Visible Dep',
+        workloadKind: 'STANDARD',
+      },
+      {
+        workloadId: 'hidden-installed',
+        name: 'cs-hidden-installed',
+        displayName: 'Hidden Installed Display',
+        workloadKind: 'STANDARD',
+      },
+    ]);
+    expect(
+      items.find((item) => item.workloadId === 'parent-hidden-only')?.dependsOnWorkloads,
+    ).toEqual([]);
+    const hiddenInstalledItem = items.find((item) => item.workloadId === 'hidden-installed');
+    expect(hiddenInstalledItem).toMatchObject({ installed: true, workloadKind: 'STANDARD' });
+    const synthetic = items.find((item) => item.workloadId === 'deleted-synthetic');
+    expect(synthetic).toMatchObject({
+      name: 'Deleted Synthetic',
+      workloadKind: 'HARNESS',
+      dependsOnWorkloadIds: [],
+      dependsOnWorkloads: [],
+      installed: true,
+    });
+    expect(items.every((item) => item.workloadKind !== 'CONTAINER')).toBe(true);
+    const serialized = JSON.stringify(parentItem?.dependsOnWorkloads);
+    expect(serialized).not.toContain('ubuntu-id');
+    expect(serialized).not.toContain('deleted-synthetic');
+    expect(serialized).not.toContain('hidden-only');
+  });
+
+  it('T-AG-DEP2: listCatalog 名称映射基于按 containerKey 过滤前的可见全集，输出仍仅 standard', async () => {
+    const ubuntu = makeItem({
+      id: 'ubuntu-id',
+      name: 'Ubuntu',
+      workloadKind: 'container',
+      containerKey: 'ubuntu-container',
+    });
+    const nixos = makeItem({
+      id: 'nixos-id',
+      name: 'NixOS',
+      workloadKind: 'container',
+      containerKey: 'nixos-container',
+    });
+    const harnessUbuntu = makeItem({
+      id: 'harness-ubuntu',
+      name: 'cs-harness-ubuntu',
+      displayName: 'Harness Ubuntu',
+      workloadKind: 'harness',
+      dependsOnWorkloadIds: ['ubuntu-id'],
+    });
+    const parentUbuntu = makeItem({
+      id: 'parent-ubuntu',
+      name: 'cs-parent-ubuntu',
+      dependsOnWorkloadIds: ['harness-ubuntu'],
+    });
+    const genericStd = makeItem({
+      id: 'generic-std',
+      name: 'cs-generic',
+      dependsOnWorkloadIds: [],
+    });
+    const nixosStd = makeItem({
+      id: 'nixos-std',
+      name: 'cs-nixos-std',
+      dependsOnWorkloadIds: ['nixos-id'],
+    });
+    const visible = [ubuntu, nixos, harnessUbuntu, parentUbuntu, genericStd, nixosStd];
+    const listAll = vi.fn().mockResolvedValue(visible);
+    const listAllUnfiltered = vi.fn().mockResolvedValue([ubuntu, nixos, harnessUbuntu, parentUbuntu, genericStd, nixosStd]);
+    const listStandard = vi.fn();
+    const service = new CloudHostWorkloadService({
+      catalog: { listAll, listAllUnfiltered, listStandard } as never,
+    });
+
+    const catalog = await service.listCatalog('tenant-1', 'ubuntu-container');
+
+    expect(listAll).toHaveBeenCalledTimes(1);
+    expect(listAllUnfiltered).toHaveBeenCalledTimes(1);
+    expect(listStandard).not.toHaveBeenCalled();
+    expect(catalog.map((item) => item.workloadId).sort()).toEqual([
+      'generic-std',
+      'parent-ubuntu',
+    ]);
+    expect(catalog.every((item) => item.workloadKind === 'STANDARD')).toBe(true);
+    const parent = catalog.find((item) => item.workloadId === 'parent-ubuntu');
+    expect(parent?.containerKey).toBe('ubuntu-container');
+    expect(parent?.dependsOnWorkloads).toEqual([
+      {
+        workloadId: 'harness-ubuntu',
+        name: 'cs-harness-ubuntu',
+        displayName: 'Harness Ubuntu',
+        workloadKind: 'HARNESS',
+      },
+    ]);
+    expect(catalog.find((item) => item.workloadId === 'generic-std')?.dependsOnWorkloads).toEqual([]);
   });
 });
