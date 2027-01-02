@@ -591,6 +591,7 @@ export const CLOUD_HOST_CAPABILITIES = gql`
         displayName
         source
         available
+        containerKey
       }
       containerOptions {
         workloadId

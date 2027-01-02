@@ -3203,7 +3203,7 @@ export type GetControllersQuery = { controllers: Array<{ id: string, name: strin
 export type CloudHostCapabilitiesQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type CloudHostCapabilitiesQuery = { cloudHostCapabilities: { enabled: boolean, supportedHarnesses: Array<string>, harnessOptions: Array<{ harnessKey: string, displayName: string, source: HarnessConfigSource, available: boolean }>, containerOptions: Array<{ workloadId: string, containerKey: string, displayName: string, isPreset: boolean, isDefault: boolean }> } };
+export type CloudHostCapabilitiesQuery = { cloudHostCapabilities: { enabled: boolean, supportedHarnesses: Array<string>, harnessOptions: Array<{ harnessKey: string, displayName: string, source: HarnessConfigSource, available: boolean, containerKey: string | null }>, containerOptions: Array<{ workloadId: string, containerKey: string, displayName: string, isPreset: boolean, isDefault: boolean }> } };
 
 export type CloudHostBillingQuoteQueryVariables = Exact<{ [key: string]: never; }>;
 

@@ -35,7 +35,7 @@ vi.mock('@apollo/client/react', async (importOriginal) => {
 const LONG_KEY = `custom_${'a'.repeat(23)}`
 const LONG_NAME = `Very Long Custom Harness ${'x'.repeat(48)}`
 
-function installQueryMocks() {
+function installQueryMocks(catalogItems: unknown[] = []) {
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === CLOUD_HOST_SPECS) {
       if (specsFailed) {
@@ -99,7 +99,7 @@ function installQueryMocks() {
       return { data: { githubAccounts: [] }, loading: false, error: null }
     }
     if (query === CLOUD_HOST_WORKLOAD_CATALOG) {
-      return { data: { cloudHostWorkloadCatalog: [] }, loading: false, error: null }
+      return { data: { cloudHostWorkloadCatalog: catalogItems }, loading: false, error: null }
     }
     return { data: undefined, loading: false, error: null }
   })
@@ -192,6 +192,112 @@ describe('NewCloudHostDialog（browser）', () => {
     expectNoHorizontalOverflow()
     onSpecsRecovered = undefined
   })
+  it('T-WEB-CS6 基础镜像过滤、切换清理提示在窄视口暗色主题不溢出且字号不低于 12px', async () => {
+    installQueryMocks([
+      {
+        workloadId: 'wl-ubuntu-tools',
+        name: 'Ubuntu Tools',
+        workloadKind: 'STANDARD',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        installed: false,
+        containerKey: 'ubuntu-container',
+      },
+      {
+        workloadId: 'wl-nixos-tools',
+        name: 'NixOS Tools',
+        workloadKind: 'STANDARD',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        installed: false,
+        containerKey: 'nixos-container',
+      },
+    ])
+    const containerCapabilities: CloudHostCapabilitiesData = {
+      enabled: true,
+      supportedHarnesses: ['opencode', 'ubuntu_agent', 'nixos_agent'],
+      harnessOptions: [
+        {
+          harnessKey: 'opencode',
+          displayName: 'OpenCode',
+          source: 'BUILTIN',
+          available: true,
+          containerKey: null,
+        },
+        {
+          harnessKey: 'ubuntu_agent',
+          displayName: `Ubuntu Agent ${'u'.repeat(32)}`,
+          source: 'CUSTOM',
+          available: true,
+          containerKey: 'ubuntu-container',
+        },
+        {
+          harnessKey: 'nixos_agent',
+          displayName: 'NixOS Agent',
+          source: 'CUSTOM',
+          available: true,
+          containerKey: 'nixos-container',
+        },
+      ],
+      containerOptions: [
+        {
+          workloadId: 'wl-ubuntu',
+          containerKey: 'ubuntu-container',
+          displayName: 'Ubuntu',
+          isPreset: true,
+          isDefault: true,
+        },
+        {
+          workloadId: 'wl-nixos',
+          containerKey: 'nixos-container',
+          displayName: 'NixOS',
+          isPreset: true,
+          isDefault: false,
+        },
+      ],
+    }
+    await setViewport('MOBILE_NARROW')
+    await renderWithProviders(
+      <NewCloudHostDialog
+        open
+        capabilities={containerCapabilities}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+      { theme: 'dark' },
+    )
+
+    await expect.element(page.getByText('基础镜像')).toBeVisible()
+    await expect.element(page.getByText('Ubuntu Tools')).toBeVisible()
+    expect(document.body.textContent ?? '').not.toContain('NixOS Tools')
+    expectNoHorizontalOverflow()
+
+    await page.getByLabelText(`Ubuntu Agent ${'u'.repeat(32)}`).click()
+    await page.getByLabelText('Ubuntu Tools').click()
+    await page.getByLabelText('NixOS').click()
+
+    const harnessNotice = page.getByText('已移除与当前基础镜像不兼容的 Harness 工具')
+    const workloadNotice = page.getByText('已移除与当前基础镜像不兼容的预装工作负载')
+    await expect.element(harnessNotice).toBeVisible()
+    await expect.element(workloadNotice).toBeVisible()
+    for (const notice of [harnessNotice.element(), workloadNotice.element()] as HTMLElement[]) {
+      expect(parseFloat(getComputedStyle(notice).fontSize)).toBeGreaterThanOrEqual(12)
+    }
+    expectNoHorizontalOverflow()
+    expectNoHorizontalOverflow(
+      document.querySelector('[data-slot="dialog-content"]') as HTMLElement,
+    )
+
+    await page.getByLabelText('Ubuntu').click()
+    const ubuntuHarness = page
+      .getByLabelText(`Ubuntu Agent ${'u'.repeat(32)}`)
+      .element() as HTMLInputElement
+    expect(ubuntuHarness.checked).toBe(false)
+    expectNoHorizontalOverflow()
+  })
+
   it('T-NCH-B3 注入键盘覆盖帧时弹窗完整落入有效视口帧且无横向溢出', async () => {
     installQueryMocks()
     await setViewport('MOBILE_NARROW')

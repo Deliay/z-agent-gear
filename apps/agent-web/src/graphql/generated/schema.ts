@@ -731,6 +731,7 @@ export type CloudHostContainerOption = {
 export type CloudHostHarnessOption = {
   __typename?: 'CloudHostHarnessOption';
   available: Scalars['Boolean']['output'];
+  containerKey?: Maybe<Scalars['String']['output']>;
   displayName: Scalars['String']['output'];
   harnessKey: Scalars['String']['output'];
   source: HarnessConfigSource;
