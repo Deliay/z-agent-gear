@@ -16,6 +16,9 @@ export const cloudHostTypeDefs = `#graphql
     displayName: String!
     source: HarnessConfigSource!
     available: Boolean!
+    # 派生：该 Harness 工作负载直接或传递依赖的容器基础镜像 slug；
+    # null 表示不限镜像的通用 Harness（内置 3 个及通用自定义 Harness）
+    containerKey: String
   }
 
   # 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness

@@ -238,7 +238,7 @@ export const cloudHostResolvers = {
   Mutation: {
     createCloudHost: async (
       _parent: unknown,
-      args: { input: { name: string; harnessKeys?: string[]; harnessTypes?: string[]; workloadIds?: string[]; createDefaultSession?: boolean | null; githubAccountId?: string | null; storageId?: string | null; specId: string } },
+      args: { input: { name: string; harnessKeys?: string[]; harnessTypes?: string[]; workloadIds?: string[]; createDefaultSession?: boolean | null; githubAccountId?: string | null; storageId?: string | null; specId: string; containerKey?: string | null } },
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
@@ -254,6 +254,9 @@ export const cloudHostResolvers = {
           ...(args.input.createDefaultSession === undefined || args.input.createDefaultSession === null
             ? {}
             : { createDefaultSession: args.input.createDefaultSession }),
+          ...(args.input.containerKey === undefined
+            ? {}
+            : { containerKey: args.input.containerKey }),
         });
       } catch (err) {
         toCloudHostGraphQLError(err);

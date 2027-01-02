@@ -39,6 +39,9 @@ type CloudHostHarnessOption {
   source: HarnessConfigSource!
   # 该 Harness 工作负载存在且对当前租户可见
   available: Boolean!
+  # 派生：该 Harness 工作负载直接或传递依赖的容器基础镜像 slug；
+  # null 表示不限镜像的通用 Harness（内置 3 个及通用自定义 Harness）
+  containerKey: String
 }
 
 # Harness 标识口径：`harnessKey`（小写 slug，`^[a-z][a-z0-9_-]{0,31}$`）同时是 ACP server type；

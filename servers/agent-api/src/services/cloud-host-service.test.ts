@@ -170,6 +170,17 @@ vi.mock('./cloud-workload-catalog.js', async (importOriginal) => {
     cloudWorkloadCatalog: catalogMock,
   };
 });
+
+const visibilityMock = vi.hoisted(() => ({
+  logVisibilityDenied: vi.fn(),
+}));
+vi.mock('./workload-visibility.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./workload-visibility.js')>();
+  return {
+    ...actual,
+    logVisibilityDenied: visibilityMock.logVisibilityDenied,
+  };
+});
 vi.mock('./cloud-host-issues-linkage.js', () => ({
   cloudHostIssuesLinkageService: { deleteByController: vi.fn().mockResolvedValue(0) },
 }));
@@ -408,12 +419,79 @@ describe('CloudHostService', () => {
         enabled: true,
         supportedHarnesses: ['opencode', 'my_agent'],
         harnessOptions: [
-          { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
-          { harnessKey: 'my_agent', displayName: 'My Agent', source: 'CUSTOM', available: true },
+          { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true, containerKey: null },
+          { harnessKey: 'my_agent', displayName: 'My Agent', source: 'CUSTOM', available: true, containerKey: null },
         ],
         containerOptions: [],
       });
       expect(cloudWorkloadReader.listHarnessWorkloads).toHaveBeenCalledWith('tenant-1');
+    });
+
+    it('T-AG-CAP1: derives harness containerKey from full dependency graph (direct/transitive/generic/hidden dep) without N+1', async () => {
+      vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockResolvedValue([
+        { id: 'h-generic', harnessKey: 'generic_h', displayName: 'Generic' },
+        { id: 'h-ubuntu', harnessKey: 'ubuntu_h', displayName: 'Ubuntu H' },
+        { id: 'h-nixos', harnessKey: 'nixos_h', displayName: 'NixOS H' },
+        { id: 'h-transitive', harnessKey: 'transitive_h', displayName: 'Transitive H' },
+        { id: 'h-hidden-dep', harnessKey: 'hidden_dep_h', displayName: 'Hidden Dep H' },
+      ] as never);
+      catalogMock.listContainers.mockResolvedValue([
+        {
+          id: 'c-ubuntu',
+          name: 'Ubuntu',
+          displayName: 'Ubuntu',
+          workloadKind: 'container',
+          containerKey: 'ubuntu-container',
+          containerImage: 'registry.example.com/ubuntu:latest',
+          isPreset: true,
+          dependsOnWorkloadIds: [],
+        },
+        {
+          id: 'c-nixos',
+          name: 'NixOS',
+          displayName: 'NixOS',
+          workloadKind: 'container',
+          containerKey: 'nixos-container',
+          containerImage: 'registry.example.com/nixos:latest',
+          isPreset: true,
+          dependsOnWorkloadIds: [],
+        },
+      ]);
+      catalogMock.listAllUnfiltered.mockResolvedValue([
+        { id: 'c-ubuntu', name: 'Ubuntu', workloadKind: 'container', containerKey: 'ubuntu-container', dependsOnWorkloadIds: [] },
+        { id: 'c-nixos', name: 'NixOS', workloadKind: 'container', containerKey: 'nixos-container', dependsOnWorkloadIds: [] },
+        { id: 'w-std-nixos', name: 'NixOS Std', workloadKind: 'standard', dependsOnWorkloadIds: ['c-nixos'] },
+        { id: 'h-generic', name: 'Generic', workloadKind: 'harness', dependsOnWorkloadIds: [] },
+        { id: 'h-ubuntu', name: 'Ubuntu H', workloadKind: 'harness', dependsOnWorkloadIds: ['c-ubuntu'] },
+        { id: 'h-nixos', name: 'NixOS H', workloadKind: 'harness', dependsOnWorkloadIds: ['c-nixos'] },
+        { id: 'h-transitive', name: 'Transitive H', workloadKind: 'harness', dependsOnWorkloadIds: ['w-std-nixos'] },
+        { id: 'h-hidden-dep', name: 'Hidden Dep H', workloadKind: 'harness', dependsOnWorkloadIds: ['c-hidden'] },
+        { id: 'c-hidden', name: 'Hidden Container', workloadKind: 'container', containerKey: 'hidden-container', dependsOnWorkloadIds: [] },
+      ]);
+
+      const result = await service.getCapabilities('tenant-1');
+
+      expect(result.harnessOptions).toEqual([
+        { harnessKey: 'generic_h', displayName: 'Generic', source: 'CUSTOM', available: true, containerKey: null },
+        { harnessKey: 'ubuntu_h', displayName: 'Ubuntu H', source: 'CUSTOM', available: true, containerKey: 'ubuntu-container' },
+        { harnessKey: 'nixos_h', displayName: 'NixOS H', source: 'CUSTOM', available: true, containerKey: 'nixos-container' },
+        { harnessKey: 'transitive_h', displayName: 'Transitive H', source: 'CUSTOM', available: true, containerKey: 'nixos-container' },
+        { harnessKey: 'hidden_dep_h', displayName: 'Hidden Dep H', source: 'CUSTOM', available: true, containerKey: 'hidden-container' },
+      ]);
+      expect(result.supportedHarnesses).toEqual([
+        'generic_h',
+        'ubuntu_h',
+        'nixos_h',
+        'transitive_h',
+        'hidden_dep_h',
+      ]);
+      expect(result.containerOptions.map((option) => option.containerKey)).toEqual([
+        'ubuntu-container',
+        'nixos-container',
+      ]);
+      expect(cloudWorkloadReader.listHarnessWorkloads).toHaveBeenCalledTimes(1);
+      expect(catalogMock.listContainers).toHaveBeenCalledTimes(1);
+      expect(catalogMock.listAllUnfiltered).toHaveBeenCalledTimes(1);
     });
 
     it('returns disabled when harness feature is off', async () => {
@@ -429,6 +507,19 @@ describe('CloudHostService', () => {
     it('returns empty list when catalog read fails', async () => {
       vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockRejectedValue(new Error('mongo down'));
       await expect(service.getCapabilities()).resolves.toEqual({
+        enabled: true,
+        supportedHarnesses: [],
+        harnessOptions: [],
+        containerOptions: [],
+      });
+    });
+
+    it('T-AG-CAP2: returns empty list when full catalog read fails', async () => {
+      vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockResolvedValue([
+        { id: 'h-opencode', harnessKey: 'opencode', displayName: 'OpenCode' },
+      ] as never);
+      catalogMock.listAllUnfiltered.mockRejectedValue(new Error('mongo down'));
+      await expect(service.getCapabilities('tenant-1')).resolves.toEqual({
         enabled: true,
         supportedHarnesses: [],
         harnessOptions: [],
@@ -935,6 +1026,358 @@ describe('CloudHostService', () => {
 
       expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(2);
       expect(cloudControllerClient.startHarness).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('create container image selection (T-AG-CR1..CR6)', () => {
+    const UBUNTU_CONTAINER = {
+      id: 'c-ubuntu',
+      name: 'Ubuntu',
+      displayName: 'Ubuntu',
+      workloadKind: 'container',
+      containerKey: 'ubuntu-container',
+      containerImage: 'registry.example.com/ubuntu:latest',
+      isPreset: true,
+      dependsOnWorkloadIds: [],
+      paramSchema: [],
+      initScript: null,
+    };
+    const NIXOS_CONTAINER = {
+      id: 'c-nixos',
+      name: 'NixOS',
+      displayName: 'NixOS',
+      workloadKind: 'container',
+      containerKey: 'nixos-container',
+      containerImage: 'registry.example.com/nixos:latest',
+      isPreset: true,
+      dependsOnWorkloadIds: [],
+      paramSchema: [],
+      initScript: null,
+    };
+    const UBUNTU_STD_ID = '507f1f77bcf86cd7994390a5';
+    const NIXOS_STD_ID = '507f1f77bcf86cd7994390a6';
+
+    function expectNoCreateSideEffects() {
+      expect(billingClient.getAccount).not.toHaveBeenCalled();
+      expect(billingClient.createCharge).not.toHaveBeenCalled();
+      expect(controllerKeyService.createForCloudHost).not.toHaveBeenCalled();
+      expect(controllerService.createCloudHostController).not.toHaveBeenCalled();
+      expect(CloudHost.create).not.toHaveBeenCalled();
+      expect(cloudControllerClient.startHarness).not.toHaveBeenCalled();
+    }
+
+    it('T-AG-CR1: explicitly selected visible NixOS snapshot + startHarness image/containerKey', async () => {
+      setupCreateSuccess();
+      catalogMock.findContainerByKey.mockImplementation(
+        async (key: string, _tenantId?: string | null, options?: { skipVisibility?: boolean }) =>
+          !options?.skipVisibility && key === 'nixos-container'
+            ? (NIXOS_CONTAINER as never)
+            : null,
+      );
+
+      await service.create('user-1', {
+        specId: SPEC_ID,
+        name: 'nixos-host',
+        harnessTypes: [],
+        containerKey: 'nixos-container',
+      });
+
+      expect(catalogMock.findContainerByKey).toHaveBeenCalledWith('nixos-container', 'user-1');
+      expect(visibilityMock.logVisibilityDenied).not.toHaveBeenCalled();
+      expect(CloudHost.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          containerWorkloadId: 'c-nixos',
+          containerKey: 'nixos-container',
+          containerDisplayName: 'NixOS',
+          containerImage: NIXOS_CONTAINER.containerImage,
+        }),
+      );
+      const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+      expect(payload).toMatchObject({
+        image: NIXOS_CONTAINER.containerImage,
+        containerKey: 'nixos-container',
+      });
+    });
+
+    it('T-AG-CR2: omitted/null/blank containerKey resolves visible default Ubuntu record', async () => {
+      setupCreateSuccess();
+      catalogMock.findContainerByKey.mockImplementation(async (key: string) =>
+        key === 'ubuntu-container' ? (UBUNTU_CONTAINER as never) : null,
+      );
+
+      const variants: Array<Record<string, unknown>> = [
+        { name: 'default-omitted' },
+        { name: 'default-null', containerKey: null },
+        { name: 'default-blank', containerKey: '   ' },
+      ];
+      for (const variant of variants) {
+        await service.create('user-1', {
+          specId: SPEC_ID,
+          harnessTypes: [],
+          ...variant,
+        } as never);
+      }
+
+      expect(catalogMock.findContainerByKey).toHaveBeenCalledTimes(3);
+      expect(catalogMock.findContainerByKey).toHaveBeenNthCalledWith(1, 'ubuntu-container', 'user-1');
+      expect(catalogMock.findContainerByKey).toHaveBeenNthCalledWith(2, 'ubuntu-container', 'user-1');
+      expect(catalogMock.findContainerByKey).toHaveBeenNthCalledWith(3, 'ubuntu-container', 'user-1');
+      expect(CloudHost.create).toHaveBeenCalledTimes(3);
+      expect(CloudHost.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          containerWorkloadId: 'c-ubuntu',
+          containerKey: 'ubuntu-container',
+          containerDisplayName: 'Ubuntu',
+          containerImage: UBUNTU_CONTAINER.containerImage,
+        }),
+      );
+      for (const call of vi.mocked(cloudControllerClient.startHarness).mock.calls) {
+        expect(call[0]).toMatchObject({
+          image: UBUNTU_CONTAINER.containerImage,
+          containerKey: 'ubuntu-container',
+        });
+      }
+    });
+
+    it('T-AG-CR3: explicitly hidden/missing containers rejected uniformly with explicit=true and zero side effects', async () => {
+      setupCreateSuccess();
+      const hiddenDoc = {
+        ...NIXOS_CONTAINER,
+        id: 'c-hidden',
+        containerKey: 'hidden-container',
+        containerImage: 'registry.example.com/hidden:latest',
+      };
+      catalogMock.findContainerByKey.mockImplementation(
+        async (key: string, _tenantId?: string | null, options?: { skipVisibility?: boolean }) => {
+          if (!options?.skipVisibility) return null;
+          if (key === 'hidden-container') return hiddenDoc as never;
+          if (key === 'nixos-container') return NIXOS_CONTAINER as never;
+          return null;
+        },
+      );
+
+      for (const key of ['hidden-container', 'nixos-container', 'missing-container']) {
+        await expect(
+          service.create('user-1', {
+            specId: SPEC_ID,
+            name: `reject-${key}`,
+            harnessTypes: [],
+            containerKey: key,
+          }),
+        ).rejects.toThrow(`container image is not available: ${key}`);
+        expect(visibilityMock.logVisibilityDenied).toHaveBeenLastCalledWith(
+          'create_cloud_host',
+          'user-1',
+          'not_visible',
+          { containerKey: key, explicit: true },
+        );
+      }
+      expectNoCreateSideEffects();
+    });
+
+    it('T-AG-CR4: default ubuntu-container exists but hidden is rejected with explicit=false and zero side effects', async () => {
+      setupCreateSuccess();
+      catalogMock.findContainerByKey.mockImplementation(
+        async (key: string, _tenantId?: string | null, options?: { skipVisibility?: boolean }) =>
+          options?.skipVisibility && key === 'ubuntu-container' ? (UBUNTU_CONTAINER as never) : null,
+      );
+
+      await expect(
+        service.create('user-1', {
+          specId: SPEC_ID,
+          name: 'default-hidden',
+          harnessTypes: [],
+        }),
+      ).rejects.toThrow('container image is not available: ubuntu-container');
+
+      expect(catalogMock.findContainerByKey).toHaveBeenCalledWith('ubuntu-container', 'user-1');
+      expect(catalogMock.findContainerByKey).toHaveBeenCalledWith('ubuntu-container', null, {
+        skipVisibility: true,
+      });
+      expect(visibilityMock.logVisibilityDenied).toHaveBeenCalledWith(
+        'create_cloud_host',
+        'user-1',
+        'not_visible',
+        { containerKey: 'ubuntu-container', explicit: false },
+      );
+      expectNoCreateSideEffects();
+    });
+
+    it('T-AG-CR5: unseeded default falls back historically with info log and no image payload', async () => {
+      setupCreateSuccess();
+      catalogMock.findContainerByKey.mockResolvedValue(null);
+      const logger = (service as unknown as {
+        rt: { logger: { info: (...args: unknown[]) => void } };
+      }).rt.logger;
+      const infoSpy = vi.spyOn(logger, 'info');
+
+      await service.create('user-1', {
+        specId: SPEC_ID,
+        name: 'legacy-fallback',
+        harnessTypes: [],
+      });
+
+      expect(CloudHost.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          containerWorkloadId: null,
+          containerKey: 'ubuntu-container',
+          containerDisplayName: 'Ubuntu',
+          containerImage: null,
+        }),
+      );
+      const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+      expect(payload.containerKey).toBe('ubuntu-container');
+      expect(payload).not.toHaveProperty('image');
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'container_catalog_not_seeded',
+          entryPoint: 'create_cloud_host',
+          containerKey: 'ubuntu-container',
+        }),
+        'container catalog not seeded, fallback to default image',
+      );
+      expect(visibilityMock.logVisibilityDenied).not.toHaveBeenCalled();
+      infoSpy.mockRestore();
+    });
+
+    it('T-AG-CR5b: explicitly requested unseeded ubuntu-container is rejected (no fallback)', async () => {
+      setupCreateSuccess();
+      catalogMock.findContainerByKey.mockResolvedValue(null);
+
+      await expect(
+        service.create('user-1', {
+          specId: SPEC_ID,
+          name: 'explicit-unseeded',
+          harnessTypes: [],
+          containerKey: 'ubuntu-container',
+        }),
+      ).rejects.toThrow('container image is not available: ubuntu-container');
+
+      expect(visibilityMock.logVisibilityDenied).toHaveBeenCalledWith(
+        'create_cloud_host',
+        'user-1',
+        'not_visible',
+        { containerKey: 'ubuntu-container', explicit: true },
+      );
+      expectNoCreateSideEffects();
+    });
+
+    it('T-AG-CR6: rejects incompatible Harness/standard workload and allows generic Harness with NixOS workload', async () => {
+      setupCreateSuccess();
+      catalogMock.findContainerByKey.mockImplementation(
+        async (key: string, _tenantId?: string | null, options?: { skipVisibility?: boolean }) =>
+          !options?.skipVisibility && key === 'nixos-container'
+            ? (NIXOS_CONTAINER as never)
+            : null,
+      );
+
+      // Ubuntu-bound Harness vs selected NixOS
+      catalogMock.listAllUnfiltered.mockResolvedValue([
+        UBUNTU_CONTAINER,
+        NIXOS_CONTAINER,
+        {
+          id: 'preset-1',
+          name: 'OpenCode',
+          displayName: 'OpenCode',
+          workloadKind: 'harness',
+          harnessKey: 'opencode',
+          dependsOnWorkloadIds: ['c-ubuntu'],
+          paramSchema: [],
+          isPreset: true,
+          initScript: 'echo',
+        },
+      ] as never);
+      await expect(
+        service.create('user-1', {
+          specId: SPEC_ID,
+          name: 'incompatible-harness',
+          harnessTypes: ['OPENCODE'],
+          containerKey: 'nixos-container',
+        }),
+      ).rejects.toThrow('workload is incompatible with selected container: OpenCode');
+      expect(billingClient.createCharge).not.toHaveBeenCalled();
+      expect(CloudHost.create).not.toHaveBeenCalled();
+
+      // Ubuntu-bound standard workload vs selected NixOS (uses catalog name)
+      const ubuntuStd = {
+        id: UBUNTU_STD_ID,
+        name: 'Ubuntu Std',
+        displayName: 'Ubuntu Standard Display',
+        workloadKind: 'standard',
+        dependsOnWorkloadIds: ['c-ubuntu'],
+        paramSchema: [],
+        isPreset: false,
+        initScript: 'echo ok',
+      };
+      catalogMock.listStandard.mockResolvedValue([ubuntuStd] as never);
+      catalogMock.listAllUnfiltered.mockResolvedValue([
+        UBUNTU_CONTAINER,
+        NIXOS_CONTAINER,
+        ubuntuStd,
+      ] as never);
+      await expect(
+        service.create('user-1', {
+          specId: SPEC_ID,
+          name: 'incompatible-standard',
+          harnessTypes: [],
+          workloadIds: [UBUNTU_STD_ID],
+          containerKey: 'nixos-container',
+        }),
+      ).rejects.toThrow('workload is incompatible with selected container: Ubuntu Std');
+      expect(billingClient.createCharge).not.toHaveBeenCalled();
+
+      // Generic Harness + NixOS-bound standard workload succeeds on NixOS
+      const nixosStd = {
+        id: NIXOS_STD_ID,
+        name: 'NixOS Std',
+        displayName: 'NixOS Std',
+        workloadKind: 'standard',
+        dependsOnWorkloadIds: ['c-nixos'],
+        paramSchema: [],
+        isPreset: false,
+        initScript: 'echo ok',
+      };
+      catalogMock.listStandard.mockResolvedValue([nixosStd] as never);
+      catalogMock.listAllUnfiltered.mockResolvedValue([
+        UBUNTU_CONTAINER,
+        NIXOS_CONTAINER,
+        nixosStd,
+        {
+          id: 'preset-1',
+          name: 'OpenCode',
+          displayName: 'OpenCode',
+          workloadKind: 'harness',
+          harnessKey: 'opencode',
+          dependsOnWorkloadIds: [],
+          paramSchema: [],
+          isPreset: true,
+          initScript: 'echo',
+        },
+      ] as never);
+
+      await service.create('user-1', {
+        specId: SPEC_ID,
+        name: 'compatible-nixos',
+        harnessTypes: ['OPENCODE'],
+        workloadIds: [NIXOS_STD_ID],
+        containerKey: 'nixos-container',
+      });
+
+      const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+      expect(payload.workloadPlan.map((entry) => entry.workloadId)).toEqual([
+        'preset-1',
+        NIXOS_STD_ID,
+      ]);
+      expect(payload).toMatchObject({
+        image: NIXOS_CONTAINER.containerImage,
+        containerKey: 'nixos-container',
+      });
+      expect(CloudHost.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          containerKey: 'nixos-container',
+          containerImage: NIXOS_CONTAINER.containerImage,
+        }),
+      );
     });
   });
 

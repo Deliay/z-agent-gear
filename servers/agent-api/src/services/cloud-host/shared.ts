@@ -102,6 +102,7 @@ export interface CloudHostHarnessOption {
   displayName: string;
   source: 'BUILTIN' | 'CUSTOM';
   available: boolean;
+  containerKey: string | null;
 }
 
 export interface CloudHostContainerOption {

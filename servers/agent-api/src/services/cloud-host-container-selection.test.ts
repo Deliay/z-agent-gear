@@ -99,6 +99,66 @@ describe('agent-api container image selection & compatibility', () => {
     expect(plan.some((entry) => entry.workloadId === 'c-nixos')).toBe(false);
   });
 
+  it('T-AG-CAP0: resolves harness containerKey (direct/transitive) and null for generic/cycle/missing', () => {
+    const ubuntuHarness = makeItem({
+      id: 'h-ubuntu',
+      name: 'Ubuntu Harness',
+      workloadKind: 'harness',
+      harnessKey: 'ubuntu_h',
+      dependsOnWorkloadIds: ['c-ubuntu'],
+    });
+    const nixosStandard = makeItem({
+      id: 'w-std-nixos',
+      name: 'NixOS Standard',
+      dependsOnWorkloadIds: ['c-nixos'],
+    });
+    const transitiveHarness = makeItem({
+      id: 'h-transitive',
+      name: 'Transitive Harness',
+      workloadKind: 'harness',
+      harnessKey: 'transitive_h',
+      dependsOnWorkloadIds: ['w-std-nixos'],
+    });
+    const cycleA = makeItem({
+      id: 'h-cycle-a',
+      name: 'Cycle A',
+      workloadKind: 'harness',
+      harnessKey: 'cycle_a',
+      dependsOnWorkloadIds: ['h-cycle-b'],
+    });
+    const cycleB = makeItem({
+      id: 'h-cycle-b',
+      name: 'Cycle B',
+      workloadKind: 'harness',
+      harnessKey: 'cycle_b',
+      dependsOnWorkloadIds: ['h-cycle-a'],
+    });
+    const missingDep = makeItem({
+      id: 'h-missing',
+      name: 'Missing Dep Harness',
+      workloadKind: 'harness',
+      harnessKey: 'missing_dep_h',
+      dependsOnWorkloadIds: ['missing-node'],
+    });
+
+    const map = resolveWorkloadContainerKeyMap([
+      ...all,
+      ubuntuHarness,
+      nixosStandard,
+      transitiveHarness,
+      cycleA,
+      cycleB,
+      missingDep,
+    ]);
+
+    expect(map.get('h-ubuntu')).toBe('ubuntu-container');
+    expect(map.get('h-transitive')).toBe('nixos-container');
+    expect(map.get('h-opencode')).toBeNull();
+    expect(map.get('h-cycle-a')).toBeNull();
+    expect(map.get('h-cycle-b')).toBeNull();
+    expect(map.get('h-missing')).toBeNull();
+  });
+
   it('T-AG-C3: rejects workload whose container dependency conflicts with selected containerKey', () => {
     expect(() =>
       resolveCreateWorkloadPlan({
