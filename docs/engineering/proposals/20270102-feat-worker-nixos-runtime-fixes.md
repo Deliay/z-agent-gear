@@ -40,7 +40,7 @@ NixOS 基础镜像（`nixos-container`）与 NixOS 预制标准工作负载已�
 **本次范围（做）**：
 
 - `deploy/images/worker-nixos/`：公开国内镜像默认值与覆盖能力、`flake.lock`、持久化 GC Root、`/etc/nix/registry.json` 与禁用远端全局 `flake-registry`、`ENV PATH`/`/etc/profile`/入口三端 PATH、nix-ld 合并库目录与默认回退、入口包源配置与 nvm 回退源去内网化、Node.js 多版本切换清理。
-- `servers/admin-api`：保持迁移 028 不可变；新增 NixOS 预制脚本与参数默认值刷新迁移（暂记 029，与 #972 按合入顺序协调编号/合并条目）；更新 `nodejs-nixos` / `dotnet-nixos` / `mongodb-nixos` / `playwright-nixos` 脚本与 `playwright-nixos` 默认下载源；不改变 `CloudWorkload` schema 字段类型、索引与 GraphQL 契约。
+- `servers/admin-api`：保持迁移 028 不可变；新增 NixOS 预制脚本与参数默认值刷新迁移 `029-nixos-runtime-refresh`（与 #972 协同）；更新 `nodejs-nixos` / `dotnet-nixos` / `mongodb-nixos` / `playwright-nixos` 脚本与 `playwright-nixos` 默认下载源；不改变 `CloudWorkload` schema 字段类型、索引与 GraphQL 契约。
 - `.github/workflows/build-worker-nixos-image.yml`：移除已下架内网源断言，改为公开默认源/覆盖源断言；补充运行期行为验证；调整为先本地加载验证、通过后再推送。
 - 领域模型文档 `docs/knowledges/domain/40-云资源与Harness/` 同步补充 NixOS 运行期契约事实。
 
@@ -151,7 +151,7 @@ flowchart TB
 | 契约项 | 保证 |
 |---|---|
 | npm/pnpm 源 | 无论系统是否已预装 node，容器启动阶段幂等写入 worker 用户级 npm 配置并导出 `npm_config_registry` / `pnpm_config_registry`，三者与当前 `NPM_REGISTRY`（默认公开国内镜像或部署覆盖值）一致；不依赖 `/etc/npmrc` 或 Nix store 内 npm 配置 |
-| Nix 软件包解析 | 全局 `/etc/nix/registry.json` 将 `nixpkgs` 指向镜像构建期锁定的本地 store 路径；`/etc/nix/nix.conf` 显式禁用远端全局 Flake Registry（`flake-registry = ""` 或仅指向本地 registry），运行期不访问远端全局注册表；本地 store 路径具备持久化 GC Root |
+| Nix 软件包解析 | 全局 `/etc/nix/registry.json` 将 `nixpkgs` 指向镜像构建期锁定的本地 store 路径；`/etc/nix/nix.conf` 显式禁用远端全局 Flake Registry（`flake-registry = /etc/nix/registry.json`，仅本地 registry），运行期不访问远端全局注册表；本地 store 路径具备持久化 GC Root |
 | 权限边界与受控执行 | `/nix/store` 与 `/nix/var/nix` 保持 root 所有；**所有触及 Nix store/DB 的操作（包括 `nix eval`、`nix profile install`、`nix profile remove`）统一经受控特权入口（root via `sudo` + 显式 profile/全局配置）执行**；worker 直接执行 `nix --version` 仅用于版本展示，不承诺 worker 直连 store DB 做求值/安装；受控调用显式保留所需环境变量（如 `NIXPKGS_ALLOW_UNFREE`） |
 | 托管 Nix profile | 统一使用独立管理的 worker profile（`/nix/var/nix/profiles/zag-worker`），由 root 经受控特权写入；与系统默认 profile 隔离，避免与 `worker-env` 文件冲突；profile 内同一工具多版本切换遵循 §3.4 清理/替换契约 |
 | PATH 三端一致 | 镜像 `Dockerfile ENV PATH`、`/etc/profile` 与入口 `WORKER_PATH` 使用同一顺序：nvm current bin → pnpm 全局 bin → `/nix/var/nix/profiles/zag-worker/bin` → `$HOME/.nix-profile/bin` → `$HOME/.local/state/nix/profile/bin` → `$HOME/.local/bin` → `/run/wrappers/bin` → `/usr/local/sbin` → `/usr/local/bin` → `/nix/var/nix/profiles/default/bin` → 系统目录。`Dockerfile ENV PATH` 以 `/home/worker` 固化用户目录项，确保 `kubectl exec` 等不经过入口与 `/etc/profile` 的非登录终端同样优先命中托管 profile 与用户工具，同时保持 `/usr/local/bin` 先于系统默认 profile（兼容 wrapper 类工具） |
@@ -183,7 +183,7 @@ flowchart TB
 | 管理员定制 | 脚本不等于任何已知历史版本、或参数默认值已被管理员改为其他值时跳过并记录告警，不覆盖 |
 | 已删除预置项 | 查不到记录时静默跳过，不重建 |
 | 幂等 | 已是目标版本/目标默认值时直接跳过；重复执行结果不变 |
-| 与并发 Issue #972 协同 | 迁移编号暂记 029；实施前与 #972 的 NixOS 预制脚本刷新迁移协调：同一合入序列内避免重复编号，若两者均需刷新同一条脚本（如 `playwright-nixos`）则合并为同一最终脚本与单次刷新条目，或由后合入方顺延编号，禁止各自写入冲突脚本或互相恢复旧版本 |
+| 与并发 Issue #972 协同 | 迁移编号固定为 `029-nixos-runtime-refresh`（实施前核对 main 无编号冲突）；与 #972 的 NixOS 预制脚本刷新迁移协调：同一合入序列内避免重复编号，若两者均需刷新同一条脚本（如 `playwright-nixos`）则合并为同一最终脚本与单次刷新条目，或由后合入方顺延编号，禁止各自写入冲突脚本或互相恢复旧版本 |
 
 ---
 
@@ -196,7 +196,7 @@ flowchart TB
 | 集合 | 写方 | 变更 |
 |---|---|---|
 | `cloudworkloads` | `admin-api`（迁移写入预制项） | 4 条 NixOS 预制项 `initScript` 刷新为修复后的脚本版本；`playwright-nixos` 的 `paramSchema` 中 `playwright_download_host` 默认值由已下架内网地址更新为公开国内镜像 `https://registry.npmmirror.com/-/binary/playwright`（仅默认值命中历史内置值且未被管理员定制时）；`name` / `presetKey` / `dependsOnWorkloadIds` / `paramSchema` 结构字段与类型 / `visibility` 不变 |
-| `admin_migrations` | `admin-api` | 新增刷新迁移（暂记 `029-...`，最终编号按与 #972 的合入顺序协调）执行记录 |
+| `admin_migrations` | `admin-api` | 新增刷新迁移 `029-nixos-runtime-refresh` 执行记录 |
 | `cloudhosts` / `cloudcontainers` | 各自唯一写方 | 无变更；既有镜像快照、`installedWorkloads` 与运行期执行日志语义不变 |
 
 数据不变量：
@@ -267,7 +267,7 @@ sequenceDiagram
 - 提交 `flake.lock` 锁定 `nixpkgs` 为 `nixos-25.05` channel 归档；构建期解析出的 nixpkgs flake 源位于 `/nix/store`；
 - 构建期写入 `/etc/nix/registry.json`，将 indirect flake `nixpkgs` 映射到该本地 store 路径；
 - **GC Root 保护**：在构建期执行 `nix-collect-garbage -d` 之前，为本地 nixpkgs 源 store 路径与 nix-ld 合并库目录建立持久化 GC Root（位于 `/nix/var/nix/gcroots/` 下的管理目录或持久 profile 链接），确保构建清理不会回收固定来源与兼容库；
-- **禁用远端全局 Flake Registry**：在 `/etc/nix/nix.conf` 显式配置 `flake-registry = ""`（或仅指向本地 `/etc/nix/registry.json`），彻底阻断运行期访问 `channels.nixos.org/flake-registry.json` 等远端全局注册表；保持 `experimental-features = nix-command flakes`、公开国内缓存优先、`fallback` 与超时配置；
+- **禁用远端全局 Flake Registry**：在 `/etc/nix/nix.conf` 显式配置 `flake-registry = /etc/nix/registry.json`，彻底阻断运行期访问 `channels.nixos.org/flake-registry.json` 等远端全局注册表；保持 `experimental-features = nix-command flakes`、公开国内缓存优先、`fallback` 与超时配置；
 - 构建参数 `NIXPKGS_URL` 支持替换 channel 归档来源为公开国内镜像或自定义源，使用替代来源时以 override-input 方式解析并生成本地 registry 映射与 GC Root；
 - 运行期所有 Nix 求值/安装经设计点 2 的受控特权路径读取全局 `/etc/nix/nix.conf` 与 `/etc/nix/registry.json`。
 

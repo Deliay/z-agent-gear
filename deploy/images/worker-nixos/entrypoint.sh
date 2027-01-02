@@ -12,16 +12,16 @@ set -euo pipefail
 
 WORKER_UID=1000
 WORKER_GID=1000
-WORKER_HOME=/home/worker
+WORKER_HOME="${ZAG_WORKER_HOME:-/home/worker}"
 CGROUP_ROOT="${ZAG_CGROUP_ROOT:-/sys/fs/cgroup}"
 CGROUP_PROC_FILE="${ZAG_CGROUP_PROC_FILE:-/proc/self/cgroup}"
 WORKER_NVM_DIR="${ZAG_WORKER_NVM_DIR:-$WORKER_HOME/.nvm}"
-NVM_INSTALL_URL="${NVM_INSTALL_URL:-https://git.internal.fffdan.com/nvm-sh/nvm/raw/branch/master/install.sh}"
-NVM_SOURCE="${NVM_SOURCE:-https://git.internal.fffdan.com/nvm-sh/nvm.git}"
+NVM_INSTALL_URL="${NVM_INSTALL_URL:-https://gitee.com/mirrors/nvm/raw/master/install.sh}"
+NVM_SOURCE="${NVM_SOURCE:-https://gitee.com/mirrors/nvm.git}"
 NVM_INSTALL_VERSION="${NVM_INSTALL_VERSION:-master}"
 NODE_VERSION="${NODE_VERSION:-24}"
-NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://nexus.internal.fffdan.com/repository/node-proxy}"
-NPM_REGISTRY="${NPM_REGISTRY:-https://nexus.internal.fffdan.com/repository/npm-proxy/}"
+NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://npmmirror.com/mirrors/node}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com/}"
 export NPM_REGISTRY
 PNPM_VERSION="${PNPM_VERSION:-12.16.1}"
 PNPM_CMD="${ZAG_PNPM_CMD:-pnpm}"
@@ -37,8 +37,9 @@ if [ -r "$NIX_LD_PROFILE_FILE" ]; then
   . "$NIX_LD_PROFILE_FILE" || true
 fi
 
-# NixOS PATH：nvm → pnpm 全局 bin → 用户级 bin → setuid wrappers → Nix profile → 系统目录
-WORKER_PATH="$WORKER_NVM_DIR/current/bin:$PNPM_BIN_DIR:$PNPM_HOME:$WORKER_HOME/.local/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# NixOS PATH（与 Dockerfile ENV PATH、/etc/profile 同序）：
+# nvm → pnpm 全局 bin → 托管 profile → 用户 profile → 用户 bin → setuid wrappers → /usr/local/bin → Nix profile → 系统目录
+WORKER_PATH="$WORKER_NVM_DIR/current/bin:$PNPM_BIN_DIR:$PNPM_HOME:/nix/var/nix/profiles/zag-worker/bin:$WORKER_HOME/.nix-profile/bin:$WORKER_HOME/.local/state/nix/profile/bin:$WORKER_HOME/.local/bin:/run/wrappers/bin:/usr/local/sbin:/usr/local/bin:/nix/var/nix/profiles/default/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 CHILD_PID=""
 SCAN_PID=""
@@ -66,6 +67,8 @@ run_as_worker() {
         NVM_DIR="$WORKER_NVM_DIR" NVM_SYMLINK_CURRENT=true \
         NVM_NODEJS_ORG_MIRROR="$NVM_NODEJS_ORG_MIRROR" \
         NPM_REGISTRY="$NPM_REGISTRY" \
+        npm_config_registry="$NPM_REGISTRY" \
+        pnpm_config_registry="$NPM_REGISTRY" \
         NIX_LD="${NIX_LD:-}" NIX_LD_LIBRARY_PATH="${NIX_LD_LIBRARY_PATH:-}" \
         PNPM_HOME="$PNPM_HOME" PATH="$WORKER_PATH" "$@"
 }
@@ -76,6 +79,8 @@ run_as_worker_exec() {
         NVM_DIR="$WORKER_NVM_DIR" NVM_SYMLINK_CURRENT=true \
         NVM_NODEJS_ORG_MIRROR="$NVM_NODEJS_ORG_MIRROR" \
         NPM_REGISTRY="$NPM_REGISTRY" \
+        npm_config_registry="$NPM_REGISTRY" \
+        pnpm_config_registry="$NPM_REGISTRY" \
         NIX_LD="${NIX_LD:-}" NIX_LD_LIBRARY_PATH="${NIX_LD_LIBRARY_PATH:-}" \
         PNPM_HOME="$PNPM_HOME" PATH="$WORKER_PATH" "$@"
 }
@@ -129,6 +134,29 @@ bootstrap_fail() {
   return 0
 }
 
+# 用户级 npm/pnpm 源配置：不依赖 /etc/npmrc，也不因系统已预装 node 而跳过。
+# 以 worker 身份原子收敛 $WORKER_HOME/.npmrc（保留其他无关配置、替换旧 registry 行）。
+bootstrap_npm_registry() {
+  if ! run_as_worker bash -c '
+      set -eu
+      umask 077
+      mkdir -p "$HOME"
+      tmp="$HOME/.npmrc.zag.$$"
+      {
+        if [ -f "$HOME/.npmrc" ]; then
+          grep -v -E "^[[:space:]]*registry[[:space:]]*=" "$HOME/.npmrc" || true
+        fi
+        printf "registry=%s\n" "$NPM_REGISTRY"
+      } > "$tmp"
+      chmod 0600 "$tmp"
+      mv -f "$tmp" "$HOME/.npmrc"
+    ' 1>&2; then
+    bootstrap_fail "npm registry configuration failed (NPM_REGISTRY=$NPM_REGISTRY)"
+    return 0
+  fi
+  log "bootstrap_npm_registry: configured npm/pnpm registry ($NPM_REGISTRY)"
+}
+
 # NixOS 镜像系统层已预装 Node.js 24：只要 worker PATH 中存在可执行 node，即跳过 nvm 下载安装。
 bootstrap_home() {
   local node_version="${NODE_VERSION:-24}"
@@ -169,10 +197,6 @@ bootstrap_home() {
         ln -sfn "$(dirname "$(dirname "$(nvm which default)")")" "$NVM_DIR/current"
       ' 1>&2; then
       bootstrap_fail "Node.js install failed (version=$node_version)"
-      return 0
-    fi
-    if [ -n "${NPM_REGISTRY:-}" ] && ! run_as_worker npm config set registry "$NPM_REGISTRY" 1>&2; then
-      bootstrap_fail "npm registry configuration failed (NPM_REGISTRY=$NPM_REGISTRY)"
       return 0
     fi
     if [ ! -x "$WORKER_NVM_DIR/current/bin/node" ]; then
@@ -480,6 +504,7 @@ main() {
 
   prepare_resource_scope_cgroup
   write_nvm_profile
+  bootstrap_npm_registry
   bootstrap_home
   ensure_pnpm
   update_agent_gear
