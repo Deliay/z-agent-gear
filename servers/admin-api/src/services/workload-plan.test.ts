@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   resolveWorkloadPlan,
+  assertWorkloadsCompatibleWithContainer,
+  isContainerWorkloadKind,
   normalizeWorkloadParams,
   normalizeParamValue,
   MAX_EXPANDED_WORKLOADS,
@@ -222,6 +224,203 @@ describe('resolveWorkloadPlan', () => {
     expect(plan).toEqual([
       { workloadId: 'docker', params: {}, implicit: false, required: true },
     ]);
+  });
+});
+
+describe('resolveWorkloadPlan container awareness', () => {
+  const snapshot = (
+    id: string,
+    overrides: Partial<WorkloadDefinitionSnapshot> = {},
+  ): WorkloadDefinitionSnapshot => ({
+    id,
+    paramSchema: [],
+    dependsOnWorkloadIds: [],
+    ...overrides,
+  });
+
+  it('skips explicit and implicit container workloads without counting them toward the quota', () => {
+    const ubuntu = snapshot('ubuntu', {
+      name: 'Ubuntu Container',
+      workloadKind: 'CONTAINER',
+      containerKey: 'ubuntu-container',
+      paramSchema: [
+        { key: 'ignored', type: 'text', options: [], defaultValue: 'x' },
+      ],
+    });
+    const executables = Array.from({ length: 10 }, (_, i) =>
+      snapshot(`w${i}`, {
+        workloadKind: 'STANDARD',
+        dependsOnWorkloadIds: [ubuntu.id],
+      }),
+    );
+
+    const withExplicitContainer = resolveWorkloadPlan(
+      [
+        ...executables.map((item) => ({ workloadId: item.id })),
+        { workloadId: ubuntu.id, params: { bogus: 'x' } },
+      ],
+      [ubuntu, ...executables],
+    );
+    expect(withExplicitContainer.map((item) => item.workloadId)).toEqual(
+      executables.map((item) => item.id),
+    );
+
+    const implicitOnly = resolveWorkloadPlan(
+      [{ workloadId: 'w0' }],
+      [
+        snapshot('ubuntu', { workloadKind: 'container', containerKey: 'ubuntu-container' }),
+        ...executables,
+      ],
+    );
+    expect(implicitOnly.map((item) => item.workloadId)).toEqual(['w0']);
+  });
+
+  it('returns [] when only container workloads are explicitly selected', () => {
+    const ubuntu = snapshot('ubuntu', {
+      workloadKind: 'CONTAINER',
+      containerKey: 'ubuntu-container',
+    });
+    expect(resolveWorkloadPlan([{ workloadId: 'ubuntu' }], [ubuntu])).toEqual([]);
+  });
+
+  it('still rejects 11 executable workloads after skipping containers', () => {
+    const ubuntu = snapshot('ubuntu', {
+      workloadKind: 'CONTAINER',
+      containerKey: 'ubuntu-container',
+    });
+    const executables = Array.from({ length: 11 }, (_, i) =>
+      snapshot(`w${i}`, { workloadKind: 'STANDARD' }),
+    );
+    expect(() =>
+      resolveWorkloadPlan(
+        [...executables.map((item) => ({ workloadId: item.id })), { workloadId: 'ubuntu' }],
+        [ubuntu, ...executables],
+      ),
+    ).toThrow('expanded workloads exceed 10');
+  });
+
+  it('recognizes container workloadKind case-insensitively', () => {
+    expect(isContainerWorkloadKind('container')).toBe(true);
+    expect(isContainerWorkloadKind('CONTAINER')).toBe(true);
+    expect(isContainerWorkloadKind('standard')).toBe(false);
+    expect(isContainerWorkloadKind(null)).toBe(false);
+    expect(isContainerWorkloadKind(undefined)).toBe(false);
+  });
+});
+
+describe('assertWorkloadsCompatibleWithContainer', () => {
+  const snapshot = (
+    id: string,
+    overrides: Partial<WorkloadDefinitionSnapshot> = {},
+  ): WorkloadDefinitionSnapshot => ({
+    id,
+    paramSchema: [],
+    dependsOnWorkloadIds: [],
+    ...overrides,
+  });
+
+  const ubuntu = snapshot('ubuntu', {
+    name: 'Ubuntu',
+    workloadKind: 'CONTAINER',
+    containerKey: 'ubuntu-container',
+  });
+  const nixos = snapshot('nixos', {
+    name: 'NixOS',
+    workloadKind: 'CONTAINER',
+    containerKey: 'nixos-container',
+  });
+  const generic = snapshot('generic', { name: 'Generic', workloadKind: 'STANDARD' });
+  const ubuntuTool = snapshot('ubuntu-tool', {
+    name: 'Ubuntu Tool',
+    workloadKind: 'STANDARD',
+    dependsOnWorkloadIds: [ubuntu.id],
+  });
+  const nixosTool = snapshot('nixos-tool', {
+    name: 'NixOS Tool',
+    workloadKind: 'STANDARD',
+    dependsOnWorkloadIds: [nixos.id],
+  });
+  const all = [ubuntu, nixos, generic, ubuntuTool, nixosTool];
+
+  it('allows generic workloads with any target container', () => {
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['generic'], all, 'ubuntu-container'),
+    ).not.toThrow();
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['generic'], all, 'nixos-container'),
+    ).not.toThrow();
+  });
+
+  it('allows workloads bound directly or transitively to the target container', () => {
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['ubuntu-tool'], all, 'ubuntu-container'),
+    ).not.toThrow();
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['ubuntu'], all, 'ubuntu-container'),
+    ).not.toThrow();
+  });
+
+  it('rejects incompatible workloads naming the explicit selected workload', () => {
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['nixos-tool'], all, 'ubuntu-container'),
+    ).toThrow('workload is incompatible with selected container: NixOS Tool');
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['nixos'], all, 'ubuntu-container'),
+    ).toThrow('workload is incompatible with selected container: NixOS');
+  });
+
+  it('rejects direct and transitive multi-container dependencies', () => {
+    const dirtyDirect = snapshot('dirty-direct', {
+      name: 'Dirty Direct',
+      workloadKind: 'STANDARD',
+      dependsOnWorkloadIds: [ubuntu.id, nixos.id],
+    });
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['dirty-direct'], [...all, dirtyDirect], 'ubuntu-container'),
+    ).toThrow('workload cannot depend on multiple containers');
+
+    const dirtyTransitive = snapshot('dirty-transitive', {
+      name: 'Dirty Transitive',
+      workloadKind: 'STANDARD',
+      dependsOnWorkloadIds: [ubuntuTool.id, nixosTool.id],
+    });
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(
+        ['dirty-transitive'],
+        [...all, dirtyTransitive],
+        'ubuntu-container',
+      ),
+    ).toThrow('workload cannot depend on multiple containers');
+  });
+
+  it('rejects missing explicit/workload dependency definitions', () => {
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['ghost'], all, 'ubuntu-container'),
+    ).toThrow('workload not found');
+
+    const orphan = snapshot('orphan', {
+      name: 'Orphan',
+      workloadKind: 'STANDARD',
+      dependsOnWorkloadIds: ['missing-dep'],
+    });
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['orphan'], [...all, orphan], 'ubuntu-container'),
+    ).toThrow('dependency workload not found: missing-dep');
+  });
+
+  it('rejects dependency cycles with the cycle path', () => {
+    const a = snapshot('a', { workloadKind: 'STANDARD', dependsOnWorkloadIds: ['b'] });
+    const b = snapshot('b', { workloadKind: 'STANDARD', dependsOnWorkloadIds: ['a'] });
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['a'], [a, b], 'ubuntu-container'),
+    ).toThrow('dependency cycle detected: a -> b -> a');
+  });
+
+  it('treats missing workloadKind as standard (legacy fixtures)', () => {
+    const legacy = { id: 'legacy', paramSchema: [], dependsOnWorkloadIds: [] };
+    expect(() =>
+      assertWorkloadsCompatibleWithContainer(['legacy'], [legacy], 'ubuntu-container'),
+    ).not.toThrow();
   });
 });
 

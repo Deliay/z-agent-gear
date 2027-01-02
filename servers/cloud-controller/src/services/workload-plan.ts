@@ -36,6 +36,13 @@ export interface WorkloadPlanDefinition {
   id: string;
   paramSchema?: WorkloadParamField[];
   dependsOnWorkloadIds?: string[];
+  /** 负载类别（standard / harness / container）；缺省按 standard。 */
+  workloadKind?: string | null;
+}
+
+/** 是否为容器基础镜像工作负载（大小写不敏感，缺省/非字符串视为非容器）。 */
+export function isContainerWorkloadKind(kind: unknown): boolean {
+  return typeof kind === 'string' && kind.toLowerCase() === 'container';
 }
 
 /** 去重且保持输入顺序（忽略空串/非字符串）。 */
@@ -134,6 +141,11 @@ export function resolveFallbackWorkloadPlan(
       if (explicitSet.has(id)) throw new WorkloadPlanError('workload not found');
       throw new WorkloadPlanError(`dependency workload not found: ${id}`);
     }
+    if (isContainerWorkloadKind(definition.workloadKind)) {
+      // container 仅表达镜像归属：不展开依赖、不归一参数、不进入执行计划/不占配额。
+      state.set(id, 'done');
+      return;
+    }
 
     state.set(id, 'visiting');
     for (const dependencyId of definition.dependsOnWorkloadIds ?? []) {
@@ -219,8 +231,13 @@ export function resolveRuntimeWorkloadPlan(input: {
   definitions: readonly WorkloadPlanDefinition[];
 }): WorkloadPlanEntry[] {
   const byId = new Map(input.definitions.map((definition) => [definition.id, definition]));
-  if (!byId.has(input.workloadId)) {
+  const rootDefinition = byId.get(input.workloadId);
+  if (!rootDefinition) {
     throw new WorkloadPlanError('workload not found');
+  }
+  if (isContainerWorkloadKind(rootDefinition.workloadKind)) {
+    // 纵深防御：容器镜像工作负载不得在运行期安装（路由层已前置同文案拒绝）。
+    throw new WorkloadPlanError('container workload cannot be installed at runtime');
   }
 
   const state = new Map<string, 'visiting' | 'done'>();
@@ -236,6 +253,10 @@ export function resolveRuntimeWorkloadPlan(input: {
     const definition = byId.get(id);
     if (!definition) {
       throw new WorkloadPlanError(`dependency workload not found: ${id}`);
+    }
+    if (isContainerWorkloadKind(definition.workloadKind)) {
+      state.set(id, 'done');
+      return;
     }
     state.set(id, 'visiting');
     for (const dependencyId of definition.dependsOnWorkloadIds ?? []) {
@@ -281,6 +302,7 @@ export async function collectWorkloadDefinitions(
         id: definition.id,
         paramSchema: definition.paramSchema ?? [],
         dependsOnWorkloadIds: definition.dependsOnWorkloadIds ?? [],
+        workloadKind: definition.workloadKind ?? 'standard',
       };
       collected.set(definition.id, normalized);
       for (const dependencyId of normalized.dependsOnWorkloadIds ?? []) {

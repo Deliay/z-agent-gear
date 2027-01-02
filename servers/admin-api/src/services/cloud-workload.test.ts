@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../models/cloud-workload.js', () => ({
   CloudWorkload: {
     find: vi.fn(),
+    findOne: vi.fn(),
     findById: vi.fn(),
     findByIdAndUpdate: vi.fn(),
     create: vi.fn(),
@@ -450,6 +451,28 @@ describe('CloudWorkloadService', () => {
       );
       expect(CloudWorkload.findByIdAndUpdate).not.toHaveBeenCalled();
     });
+
+    it('T-W10: clearing dependencies skips the empty $in existence query but validates affected upstream', async () => {
+      mockFindById(makeWorkload({ dependsOnWorkloadIds: ['w2'] }));
+      const fullGraphLean = vi.fn().mockResolvedValue([
+        { _id: 'w1', dependsOnWorkloadIds: ['w2'], workloadKind: 'standard' },
+        { _id: 'w2', dependsOnWorkloadIds: [], workloadKind: 'standard' },
+      ]);
+      (CloudWorkload.find as any).mockReturnValue({ lean: fullGraphLean });
+      (CloudWorkload.findByIdAndUpdate as any).mockResolvedValue(
+        makeWorkload({ dependsOnWorkloadIds: [] }),
+      );
+
+      const result = await service.update('w1', { dependsOnWorkloadIds: [] });
+
+      expect(result?.dependsOnWorkloadIds).toEqual([]);
+      expect(CloudWorkload.find).toHaveBeenCalledTimes(1);
+      expect(CloudWorkload.find).toHaveBeenCalledWith(
+        {},
+        { dependsOnWorkloadIds: 1, workloadKind: 1 },
+      );
+      expect(fullGraphLean).toHaveBeenCalled();
+    });
   });
 
   describe('update (T-W3/T-W4)', () => {
@@ -552,6 +575,34 @@ describe('CloudWorkloadService', () => {
         ['h1', 'HARNESS', 'opencode'],
         ['legacy', 'STANDARD', null],
       ]);
+    });
+  });
+
+  describe('findContainerByKey', () => {
+    it('queries workloadKind=container by containerKey and maps the DTO', async () => {
+      const doc = makeWorkload({
+        workloadKind: 'container',
+        containerKey: 'ubuntu-container',
+        containerImage: 'registry.example.test/ubuntu:v1',
+        initScript: null,
+        postScript: null,
+      });
+      (CloudWorkload.findOne as any).mockReturnValue({ lean: vi.fn().mockResolvedValue(doc) });
+
+      const result = await service.findContainerByKey('ubuntu-container');
+
+      expect(CloudWorkload.findOne).toHaveBeenCalledWith({
+        workloadKind: 'container',
+        containerKey: 'ubuntu-container',
+      });
+      expect(result?.workloadKind).toBe('CONTAINER');
+      expect(result?.containerKey).toBe('ubuntu-container');
+      expect(result?.containerImage).toBe('registry.example.test/ubuntu:v1');
+    });
+
+    it('returns null when the container workload does not exist', async () => {
+      (CloudWorkload.findOne as any).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) });
+      await expect(service.findContainerByKey('ghost')).resolves.toBeNull();
     });
   });
 

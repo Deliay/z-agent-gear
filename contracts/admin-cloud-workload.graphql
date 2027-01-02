@@ -11,7 +11,9 @@
 #
 # 校验规则（服务端强制，契约级）：
 # - `name` 必填，trim 后 1~64 字符且 `cloudworkloads` 内唯一；
-# - `initScript` / `postScript` 各自 ≤ 16 KiB（16384 字节，UTF-8）；STANDARD/HARNESS 至少其一非空（trim 后），CONTAINER 允许均为空；
+# - `initScript` / `postScript` 各自 ≤ 16 KiB（16384 字节，UTF-8）；STANDARD/HARNESS 至少其一非空（trim 后）；
+#   CONTAINER 的 `initScript`/`postScript` 必须均为空（空白输入归一为 `null`），任一非空报
+#   `container workload cannot have scripts`（创建与更新按合并后的最终状态校验）；
 # - 单次启动挂载 `workloadIds` ≤ 10 个，去重且保持选择顺序，必须全部存在；
 # - `paramSchema`：参数数量 ≤ 20；`key` 满足 `^[a-z][a-z0-9_]{0,31}$` 且工作负载内唯一；
 #   `label` 1~64 字符；`options` 仅 SELECT/MULTI_SELECT 使用（1~50 项、去重、非空、单项 ≤100 字符），
@@ -19,12 +21,14 @@
 #   （SELECT 必须属于 options；MULTI_SELECT 为 options 子集且去重，可空数组；
 #   TEXT 为 ≤1024 字符字符串；BOOLEAN 为布尔值）；
 # - `dependsOnWorkloadIds`：≤ 5 个、存在、非自身、数组内去重、禁止依赖环；CONTAINER 禁止声明依赖（恒 `[]`）；
-#   STANDARD / HARNESS 直接或传递依赖最多包含 1 个 CONTAINER 工作负载（超限报 `workload cannot depend on multiple containers`）。
+#   创建/更新均按候选依赖图校验：更新时覆盖被其他节点依赖的反向上游节点，编辑节点自身及其全部反向可达上游节点
+#   直接或传递可达的 CONTAINER 工作负载数量均 ≤ 1（超限报 `workload cannot depend on multiple containers`，原配置不变；
+#   依赖未变化的历史脏节点不阻塞无关工作负载编辑）。
 # - 容器镜像类型工作负载（workloadKind=CONTAINER）：
 #   `containerKey` 必填且匹配 `^[a-z][a-z0-9_-]{0,31}$`、跨工作负载全局唯一、创建后不可修改；
-#   `containerImage` 必填（trim 后 1~512 字符、不含空白与控制字符）；
-#   内置容器镜像（`isPreset=true`：`ubuntu-container`/`nixos-container`）允许修改 `name/displayName/containerImage/脚本/参数/可见性`，
-#   禁止修改 `workloadKind/containerKey` 与删除。
+#   `containerImage` 必填（trim 后 1~512 字符、不含空白与控制字符）；禁止配置脚本；
+#   内置容器镜像（`isPreset=true`：`ubuntu-container`/`nixos-container`）允许修改 `name/displayName/containerImage/参数/可见性`，
+#   禁止修改 `workloadKind/containerKey`、禁止配置脚本与删除。
 # - Harness 类型工作负载（workloadKind=HARNESS）：
 #   `harnessKey` 必填且匹配 `^[a-z][a-z0-9_-]{0,31}$`、跨工作负载全局唯一、不得命中保留 key
 #   （内置 `opencode`/`kimi_code`/`deepseek_harness` 与 ACP 检测器已占用
@@ -48,7 +52,7 @@
 # - 可见性校验失败 → `invalid tenant in visible tenants` / `too many visible tenants`
 # - 容器镜像校验失败 → `container key is required` / `invalid container key` / `container key already exists` /
 #   `container image is required` / `invalid container image` / `container config is only allowed for container workload` /
-#   `container workload cannot have dependencies` / `workload cannot depend on multiple containers`
+#   `container workload cannot have scripts` / `container workload cannot have dependencies` / `workload cannot depend on multiple containers`
 # - 不可变/内置保护 → `workload kind is immutable` / `harness key is immutable` / `container key is immutable` /
 #   `preset harness command is immutable` / `preset workload cannot be deleted`
 

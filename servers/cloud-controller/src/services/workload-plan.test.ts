@@ -4,6 +4,7 @@ import {
   MAX_WORKLOAD_PLAN_ENTRIES,
   WorkloadPlanError,
   collectWorkloadDefinitions,
+  isContainerWorkloadKind,
   normalizeDefaultParams,
   normalizeProvidedParams,
   resolveFallbackWorkloadPlan,
@@ -13,12 +14,17 @@ import {
 
 function def(
   id: string,
-  opts: { deps?: string[]; schema?: WorkloadParamField[] } = {},
+  opts: {
+    deps?: string[];
+    schema?: WorkloadParamField[];
+    workloadKind?: string | null;
+  } = {},
 ): WorkloadPlanDefinition {
   return {
     id,
     dependsOnWorkloadIds: opts.deps ?? [],
     paramSchema: opts.schema ?? [],
+    ...(opts.workloadKind !== undefined ? { workloadKind: opts.workloadKind } : {}),
   };
 }
 
@@ -207,6 +213,97 @@ describe('collectWorkloadDefinitions', () => {
 
     expect(definitions.map((definition) => definition.id).sort()).toEqual(['aspire', 'docker']);
     expect(lookups).toEqual([['aspire'], ['docker', 'dotnet']]);
+  });
+
+  it('T-WP11b: preserves workloadKind (defaults missing to standard)', async () => {
+    const store = new Map<string, WorkloadPlanDefinition>([
+      ['ubuntu', def('ubuntu', { workloadKind: 'container' })],
+      ['legacy', def('legacy')],
+    ]);
+    const definitions = await collectWorkloadDefinitions(['ubuntu', 'legacy'], async (ids) =>
+      ids.map((id) => store.get(id)).filter((v): v is WorkloadPlanDefinition => v !== undefined),
+    );
+    const byId = new Map(definitions.map((item) => [item.id, item]));
+    expect(byId.get('ubuntu')?.workloadKind).toBe('container');
+    expect(byId.get('legacy')?.workloadKind).toBe('standard');
+  });
+});
+
+describe('container workload skipping (fallback & runtime)', () => {
+  it('isContainerWorkloadKind is case-insensitive and defaults non-container', () => {
+    expect(isContainerWorkloadKind('container')).toBe(true);
+    expect(isContainerWorkloadKind('CONTAINER')).toBe(true);
+    expect(isContainerWorkloadKind('standard')).toBe(false);
+    expect(isContainerWorkloadKind(null)).toBe(false);
+    expect(isContainerWorkloadKind(undefined)).toBe(false);
+  });
+
+  it('fallback skips explicit and implicit container nodes without counting toward quota', () => {
+    const ubuntu = def('ubuntu', { workloadKind: 'container' });
+    const execs = Array.from({ length: 10 }, (_, i) =>
+      def(`w${i}`, { deps: ['ubuntu'], schema: [] }),
+    );
+    // explicit container with bogus params schema is skipped without param normalization
+    const plan = resolveFallbackWorkloadPlan(
+      [...execs.map((item) => item.id), 'ubuntu'],
+      [ubuntu, ...execs],
+    );
+    expect(plan.map((entry) => entry.workloadId)).toEqual(execs.map((item) => item.id));
+    expect(plan.some((entry) => entry.workloadId === 'ubuntu')).toBe(false);
+  });
+
+  it('fallback returns [] when all explicit workloads are containers', () => {
+    const ubuntu = def('ubuntu', { workloadKind: 'container' });
+    expect(resolveFallbackWorkloadPlan(['ubuntu'], [ubuntu])).toEqual([]);
+  });
+
+  it('fallback still rejects >10 executable entries even when dependencies include a container', () => {
+    const ubuntu = def('ubuntu', { workloadKind: 'container' });
+    const leaves = Array.from({ length: 10 }, (_, i) => def(`leaf${i}`));
+    const root = def('root', { deps: [...leaves.map((l) => l.id), 'ubuntu'] });
+    expect(() =>
+      resolveFallbackWorkloadPlan(['root'], [root, ...leaves, ubuntu]),
+    ).toThrow('expanded workloads exceed 10');
+  });
+
+  it('runtime skips implicit container dependencies and does not count them', () => {
+    const ubuntu = def('ubuntu', { workloadKind: 'container' });
+    const leaves = Array.from({ length: 9 }, (_, i) => def(`leaf${i}`));
+    const root = def('root', { deps: [...leaves.map((l) => l.id), 'ubuntu'] });
+    const plan = resolveRuntimeWorkloadPlan({
+      workloadId: 'root',
+      params: {},
+      definitions: [root, ...leaves, ubuntu],
+    });
+    expect(plan).toHaveLength(10);
+    expect(plan.some((entry) => entry.workloadId === 'ubuntu')).toBe(false);
+    expect(plan[plan.length - 1]?.workloadId).toBe('root');
+  });
+
+  it('runtime rejects a container explicit target even if it has a script', () => {
+    const ubuntu = def('ubuntu', {
+      workloadKind: 'container',
+      schema: [{ key: 'ignored', label: 'Ignored', type: 'text', options: [], defaultValue: 'x' }],
+    });
+    expect(() =>
+      resolveRuntimeWorkloadPlan({ workloadId: 'ubuntu', params: {}, definitions: [ubuntu] }),
+    ).toThrow(WorkloadPlanError);
+    expect(() =>
+      resolveRuntimeWorkloadPlan({ workloadId: 'ubuntu', params: {}, definitions: [ubuntu] }),
+    ).toThrow('container workload cannot be installed at runtime');
+  });
+
+  it('runtime still rejects >10 executable entries with container dependency', () => {
+    const ubuntu = def('ubuntu', { workloadKind: 'container' });
+    const leaves = Array.from({ length: 10 }, (_, i) => def(`leaf${i}`));
+    const root = def('root', { deps: [...leaves.map((l) => l.id), 'ubuntu'] });
+    expect(() =>
+      resolveRuntimeWorkloadPlan({
+        workloadId: 'root',
+        params: {},
+        definitions: [root, ...leaves, ubuntu],
+      }),
+    ).toThrow('expanded workloads exceed 10');
   });
 });
 

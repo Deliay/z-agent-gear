@@ -899,6 +899,93 @@ describe('WorkloadDispatcher - 执行计划与参数（workloadPlan/params）', 
   });
 });
 
+describe('WorkloadDispatcher - container workload defense in depth', () => {
+  const containerWorkload = (id = 'container-1', name = 'Ubuntu Container') =>
+    mkWorkload(id, name, {
+      workloadKind: 'container',
+      initScript: 'echo forbidden-init',
+      postScript: 'echo forbidden-post',
+    });
+
+  it('T-WD-C1: startInit skips container entries (even required+scripts) and only creates logs/emits for executable workloads', async () => {
+    const { dispatcher, workloadRepository, workloadLogRepository, createContainer, runs, forceDestroyCalls } =
+      setup();
+    workloadRepository.add(containerWorkload());
+    workloadRepository.add(mkWorkload('std-1', 'Standard One', { initScript: 'echo ok' }));
+    const container = await createContainer(['container-1', 'std-1'], 'connecting', [
+      { workloadId: 'container-1', params: {}, implicit: false, required: true },
+      { workloadId: 'std-1', params: {}, implicit: false, required: false },
+    ]);
+
+    const started = await dispatcher.startInit(container.id);
+    expect(started).toEqual({ initializing: true, requiredFailure: null });
+    expect(forceDestroyCalls).toHaveLength(0);
+    const logs = await workloadLogRepository.findByContainer(container.id);
+    expect(logs.map((log) => log.workloadId)).toEqual(['std-1']);
+    expect(runs('init')).toHaveLength(1);
+    expect(runs('init')[0]!.payload.items.map((item) => item.workloadId)).toEqual(['std-1']);
+  });
+
+  it('T-WD-C1b: startInit with only container entries does not enter initializing or create logs/events', async () => {
+    const { dispatcher, workloadRepository, workloadLogRepository, createContainer, runs, repo } = setup();
+    workloadRepository.add(containerWorkload());
+    const container = await createContainer(['container-1'], 'connecting', [
+      { workloadId: 'container-1', params: {}, implicit: false, required: true },
+    ]);
+
+    const started = await dispatcher.startInit(container.id);
+    expect(started).toEqual({ initializing: false, requiredFailure: null });
+    expect(await workloadLogRepository.findByContainer(container.id)).toEqual([]);
+    expect(runs('init')).toHaveLength(0);
+    expect((await repo.findById(container.id))?.status).toBe('connecting');
+  });
+
+  it('T-WD-C2: hasInitScripts ignores container scripts but preserves deleted placeholder detection', async () => {
+    const { dispatcher, workloadRepository, createContainer } = setup();
+    workloadRepository.add(containerWorkload());
+    const containerOnly = await createContainer(['container-1']);
+    expect(await dispatcher.hasInitScripts(containerOnly.id)).toBe(false);
+
+    const withDeleted = await createContainer(['container-1', 'missing-workload']);
+    expect(await dispatcher.hasInitScripts(withDeleted.id)).toBe(true);
+  });
+
+  it('T-WD-C3: hasPostScripts ignores container postScript and only detects executable post scripts', async () => {
+    const { dispatcher, workloadRepository, createContainer } = setup();
+    workloadRepository.add(containerWorkload());
+    workloadRepository.add(mkWorkload('std-post', 'Standard Post', { postScript: 'echo bye' }));
+    const containerOnly = await createContainer(['container-1']);
+    expect(await dispatcher.hasPostScripts(containerOnly.id)).toBe(false);
+    const mixed = await createContainer(['container-1', 'std-post']);
+    expect(await dispatcher.hasPostScripts(mixed.id)).toBe(true);
+  });
+
+  it('T-WD-C4: preparePostBatch/runPostBatch ignores container postScript while standard post still runs', async () => {
+    const { dispatcher, workloadRepository, workloadLogRepository, createContainer, runs } = setup({
+      postBudgetMs: 60000,
+    });
+    workloadRepository.add(containerWorkload());
+    const onlyContainer = await createContainer(['container-1'], 'destroying');
+    await dispatcher.runPostBatch(onlyContainer.id);
+    expect(await workloadLogRepository.findByContainer(onlyContainer.id)).toEqual([]);
+    expect(runs('post')).toHaveLength(0);
+
+    workloadRepository.add(mkWorkload('std-post', 'Standard Post', { postScript: 'echo bye' }));
+    const mixed = await createContainer(['container-1', 'std-post'], 'destroying');
+    const done = dispatcher.runPostBatch(mixed.id);
+    await waitForCondition(() => runs('post').length === 1);
+
+    const items = runs('post')[0]!.payload.items;
+    expect(items).toHaveLength(1);
+    expect(items[0]!.workloadId).toBe('std-post');
+    const logs = await workloadLogRepository.findByContainer(mixed.id);
+    expect(logs.map((log) => log.workloadId)).toEqual(['std-post']);
+
+    await dispatcher.handleResult(mixed.id, { logId: items[0]!.logId, status: 'success' });
+    await done;
+  });
+});
+
 describe('WorkloadDispatcher - 必须失败（required）', () => {
   it('T-WD16: 必须项 failed → 不 advance、剩余 init 标 timeout、锁外 forceDestroy', async () => {
     const {

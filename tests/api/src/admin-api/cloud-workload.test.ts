@@ -425,7 +425,7 @@ describe('Admin Cloud Workload API', () => {
     const unknownId = new mongoose.Types.ObjectId().toString();
     const started = await adminGql(START, { purpose: 'IDLE', workloadIds: [unknownId] }, token);
     expect(started.errors).toBeDefined();
-    expect(started.errors![0].message).toContain('INVALID_WORKLOAD');
+    expect(started.errors![0].message).toBe('workload not found');
   });
 
   it('T-IA: starts without workloads by default (empty workloads)', async () => {

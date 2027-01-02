@@ -221,7 +221,14 @@ function assertScripts(
   postScript: string | null,
   kind: 'standard' | 'harness' | 'container' = 'standard',
 ): void {
-  if (kind !== 'container' && !initScript && !postScript) {
+  if (kind === 'container') {
+    // CONTAINER 不允许脚本；空白已在调用前归一为 null，任何非空脚本优先拒绝（先于 16 KiB 校验）。
+    if (initScript || postScript) {
+      throw new Error('container workload cannot have scripts');
+    }
+    return;
+  }
+  if (!initScript && !postScript) {
     throw new Error('at least one script is required');
   }
   if (initScript && byteLength(initScript) > WORKLOAD_SCRIPT_MAX_BYTES) {
@@ -639,7 +646,14 @@ async function validateDependencies(
   }
   if (ids.length > WORKLOAD_MAX_DEPENDENCIES) throw new Error('too many dependencies');
   if (selfId && ids.includes(selfId)) throw new Error('workload cannot depend on itself');
-  if (ids.length === 0) return [];
+  if (ids.length === 0) {
+    // 显式跳过空 $in 存在性查询；更新清空依赖时仍需按受影响集合校验反向上游。
+    // 取舍：清空依赖不会新增容器冲突；仅当历史脏上游自身另挂两个容器时才会被保守拒绝。
+    if (selfId !== null) {
+      await assertDependencyGraphValid(selfId, []);
+    }
+    return [];
+  }
 
   const found = await CloudWorkload.find({ _id: { $in: ids } }).lean();
   const foundIds = new Set((found as Array<Record<string, unknown>>).map((doc) => String(doc._id)));
@@ -652,9 +666,12 @@ async function validateDependencies(
 }
 
 /**
- * 依赖图双检：
- * 1) selfId 非空时 DFS 检测依赖环（回到自身即视为环）；
- * 2) 校验从本节点出发直接或传递可达的 `workloadKind === 'container'` 节点最多 1 个。
+ * 依赖图双检（受影响集合）：
+ * 1) 候选图（全量现有图 + 当前节点/临时根覆盖依赖）从根 DFS 检测依赖环；
+ * 2) 对创建的新节点，或更新的编辑节点自身及其在现有图中全部反向可达上游节点，
+ *    在候选图上计算可达 `container` 节点集合，每个集合最多 1 个。
+ * 每个受影响节点与反向遍历均使用独立 visited，历史分支中的环不会导致死循环；
+ * 无关历史脏节点不会阻塞其他工作负载编辑。
  */
 async function assertDependencyGraphValid(selfId: string | null, depIds: string[]): Promise<void> {
   const all = await CloudWorkload.find({}, { dependsOnWorkloadIds: 1, workloadKind: 1 }).lean();
@@ -662,34 +679,72 @@ async function assertDependencyGraphValid(selfId: string | null, depIds: string[
   const kindById = new Map<string, string>();
   for (const doc of all as Array<Record<string, unknown>>) {
     const id = String(doc._id);
-    const deps = Array.isArray(doc.dependsOnWorkloadIds) ? (doc.dependsOnWorkloadIds as unknown[]) : [];
-    graph.set(id, deps.map(String));
+    const deps = Array.isArray(doc.dependsOnWorkloadIds)
+      ? (doc.dependsOnWorkloadIds as unknown[]).map(String)
+      : [];
+    graph.set(id, deps);
     kindById.set(id, String(doc.workloadKind ?? 'standard').toLowerCase());
   }
   const rootId = selfId ?? '__new__';
-  graph.set(rootId, depIds);
+  const candidateGraph = new Map(graph);
+  candidateGraph.set(rootId, depIds);
 
   const stack: string[] = [];
   const visited = new Set<string>();
-  const reachableContainers = new Set<string>();
-  const dfs = (id: string): void => {
-    if (kindById.get(id) === 'container') {
-      reachableContainers.add(id);
-    }
+  const detectCycle = (id: string): void => {
     if (visited.has(id)) return;
     const cycleStart = stack.indexOf(id);
     if (cycleStart !== -1) {
       throw new Error(`dependency cycle detected: ${[...stack.slice(cycleStart), id].join(' -> ')}`);
     }
     stack.push(id);
-    for (const dep of graph.get(id) ?? []) dfs(dep);
+    for (const dep of candidateGraph.get(id) ?? []) detectCycle(dep);
     stack.pop();
     visited.add(id);
   };
-  dfs(rootId);
+  detectCycle(rootId);
 
-  if (reachableContainers.size > 1) {
-    throw new Error('workload cannot depend on multiple containers');
+  let affectedIds: string[];
+  if (selfId === null) {
+    affectedIds = [rootId];
+  } else {
+    const reverse = new Map<string, string[]>();
+    for (const [nodeId, deps] of graph) {
+      for (const depId of deps) {
+        const dependants = reverse.get(depId) ?? [];
+        dependants.push(nodeId);
+        reverse.set(depId, dependants);
+      }
+    }
+    const affected = new Set<string>([selfId]);
+    const queue: string[] = [selfId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const upstream of reverse.get(current) ?? []) {
+        if (affected.has(upstream)) continue;
+        affected.add(upstream);
+        queue.push(upstream);
+      }
+    }
+    affectedIds = [...affected];
+  }
+
+  for (const affectedId of affectedIds) {
+    const reachableContainers = new Set<string>();
+    const nodeVisited = new Set<string>();
+    const collect = (id: string): void => {
+      if (nodeVisited.has(id)) return;
+      nodeVisited.add(id);
+      if (kindById.get(id) === 'container') {
+        reachableContainers.add(id);
+        return;
+      }
+      for (const dep of candidateGraph.get(id) ?? []) collect(dep);
+    };
+    collect(affectedId);
+    if (reachableContainers.size > 1) {
+      throw new Error('workload cannot depend on multiple containers');
+    }
   }
 }
 

@@ -15,6 +15,7 @@ import {
 import { type ObservationLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
 import { KeyedMutex } from './keyed-mutex.js';
+import { isContainerWorkloadKind } from './workload-plan.js';
 import type { HarnessSecrets, HarnessSecretStore } from './secret-store.js';
 
 export const WORKLOAD_RUN_EVENT = 'workload:run';
@@ -353,6 +354,8 @@ export class WorkloadDispatcher {
         });
         continue;
       }
+      // 纵深跳过历史/异常计划中的 container 节点：不执行脚本、不写日志、不触发 required。
+      if (isContainerWorkloadKind(workload.workloadKind)) continue;
       const script = workload.initScript ?? '';
       if (script.trim().length === 0) continue;
       entries.push({
@@ -661,7 +664,9 @@ export class WorkloadDispatcher {
     );
     // 有已删除项：仍需走初始化流程以生成 FAILED 留档记录（裁决 3）。
     if (workloads.length < plan.length) return true;
-    return workloads.some((workload) => (workload.initScript ?? '').trim().length > 0);
+    return workloads
+      .filter((workload) => !isContainerWorkloadKind(workload.workloadKind))
+      .some((workload) => (workload.initScript ?? '').trim().length > 0);
   }
 
   /** 处理单条 `workload:result`（校验归属、终态幂等、推进下一条/收口）。必须失败时锁外注销。 */
@@ -861,7 +866,9 @@ export class WorkloadDispatcher {
     const workloads = await this.deps.workloadRepository.findByIds(
       plan.map((entry) => entry.workloadId),
     );
-    return workloads.some((workload) => (workload.postScript ?? '').trim().length > 0);
+    return workloads
+      .filter((workload) => !isContainerWorkloadKind(workload.workloadKind))
+      .some((workload) => (workload.postScript ?? '').trim().length > 0);
   }
 
   /**
@@ -918,7 +925,9 @@ export class WorkloadDispatcher {
       .map((entry) => ({ entry, workload: byId.get(entry.workloadId) }))
       .filter(
         (item): item is { entry: WorkloadPlanEntry; workload: CloudWorkloadEntity } =>
-          item.workload !== undefined && (item.workload.postScript ?? '').trim().length > 0,
+          item.workload !== undefined &&
+          !isContainerWorkloadKind(item.workload.workloadKind) &&
+          (item.workload.postScript ?? '').trim().length > 0,
       );
 
     if (deletedIds.length === 0 && runEntries.length === 0) return null;
