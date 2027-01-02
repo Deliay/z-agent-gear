@@ -85,6 +85,18 @@ function slackForm(overrides: Partial<ImAppConnectionFormValues> = {}): ImAppCon
   };
 }
 
+function qqForm(overrides: Partial<ImAppConnectionFormValues> = {}): ImAppConnectionFormValues {
+  return {
+    platform: 'QQ',
+    name: 'QQ 机器人',
+    mode: 'WEBHOOK',
+    enabled: true,
+    credentials: { appSecret: 'qq-app-secret' },
+    publicConfig: { appId: '10240001' },
+    ...overrides,
+  };
+}
+
 describe('IM 表单纯函数：平台模式与凭据/公开配置矩阵', () => {
   it('平台 → 合法模式矩阵与后端一致', () => {
     expect(imModesForPlatform('SLACK')).toEqual(['EVENTS_API', 'SOCKET_MODE']);
@@ -109,9 +121,11 @@ describe('IM 表单纯函数：平台模式与凭据/公开配置矩阵', () => 
       'verificationToken',
       'encryptKey',
     ]);
-    expect(imCredentialFieldsFor('QQ', 'WEBHOOK').map((f) => f.key)).toEqual([
-      'appSecret',
-      'botSecret',
+    expect(imCredentialFieldsFor('QQ', 'WEBHOOK').map((f) => [f.key, f.required])).toEqual([
+      ['appSecret', true],
+    ]);
+    expect(imCredentialFieldsFor('QQ', 'WEBSOCKET').map((f) => [f.key, f.required])).toEqual([
+      ['appSecret', true],
     ]);
     expect(imCredentialFieldsFor('WECOM', 'WECOM_WS').map((f) => f.key)).toEqual([
       'corpSecret',
@@ -133,6 +147,9 @@ describe('IM 表单纯函数：平台模式与凭据/公开配置矩阵', () => 
       ['publicKey', 'text', false],
       ['interactiveButtons', 'boolean', false],
     ]);
+    const qqPublicKey = imPublicConfigFieldsFor('QQ').find((f) => f.key === 'publicKey');
+    expect(qqPublicKey?.hint).toContain('留空时自动使用 App Secret');
+    expect(qqPublicKey?.hint).toContain('派生 Ed25519 公钥');
     expect(imPublicConfigFieldsFor('WECOM').map((f) => [f.key, f.required])).toEqual([
       ['corpId', true],
       ['agentId', true],
@@ -170,6 +187,86 @@ describe('IM 接入表单校验与提交映射', () => {
         enabled: true,
         credentials: {},
         publicConfig: {},
+      }),
+    ).toBeNull();
+  });
+
+  it('QQ 表单：仅需 App ID 与 App Secret，缺 App Secret 文案不含 Bot Secret', () => {
+    expect(validateImAppConnectionForm(qqForm())).toBeNull();
+    expect(validateImAppConnectionForm(qqForm({ mode: 'WEBSOCKET' }))).toBeNull();
+    expect(validateImAppConnectionForm(qqForm({ publicConfig: {} }))).toBe('请填写 App ID');
+    expect(validateImAppConnectionForm(qqForm({ publicConfig: { appId: '   ' } }))).toBe(
+      '请填写 App ID',
+    );
+    const missingSecret = validateImAppConnectionForm(qqForm({ credentials: {} }));
+    expect(missingSecret).toBe('请填写必填凭据：App Secret');
+    expect(missingSecret).not.toContain('Bot Secret');
+    expect(
+      validateImAppConnectionForm(qqForm({ credentials: { appSecret: '   ' } })),
+    ).toBe('请填写必填凭据：App Secret');
+  });
+
+  it('QQ 创建/更新 payload：仅提交 App Secret，旧缓存 Bot Secret 不进入提交', () => {
+    for (const mode of ['WEBHOOK', 'WEBSOCKET'] as const) {
+      const create = buildCreateImAppConnectionInput(qqForm({ mode }));
+      expect(create).toEqual({
+        platform: 'QQ',
+        name: 'QQ 机器人',
+        mode,
+        enabled: true,
+        publicConfig: { appId: '10240001' },
+        credentials: [{ key: 'appSecret', secret: 'qq-app-secret' }],
+      });
+    }
+
+    const withLegacy = buildCreateImAppConnectionInput(
+      qqForm({ credentials: { appSecret: 'qq-app-secret', botSecret: 'legacy-bot-secret' } }),
+    );
+    expect(withLegacy.credentials).toEqual([{ key: 'appSecret', secret: 'qq-app-secret' }]);
+
+    const onlyLegacyCached = buildCreateImAppConnectionInput(
+      qqForm({ credentials: { botSecret: 'legacy-bot-secret' } }),
+    );
+    expect(onlyLegacyCached.credentials).toEqual([]);
+
+    const updateWithLegacy = buildUpdateImAppConnectionInput(
+      qqForm({ credentials: { botSecret: 'legacy-bot-secret' } }),
+    );
+    expect(updateWithLegacy).not.toHaveProperty('credentials');
+
+    const updateRotate = buildUpdateImAppConnectionInput(
+      qqForm({
+        publicConfig: { appId: '10240001', publicKey: '  derived-pub  ' },
+        credentials: { appSecret: 'rotated-secret' },
+      }),
+    );
+    expect(updateRotate.credentials).toEqual([{ key: 'appSecret', secret: 'rotated-secret' }]);
+    expect(updateRotate.publicConfig).toEqual({ appId: '10240001', publicKey: 'derived-pub' });
+  });
+
+  it('QQ 编辑校验：已配置 App Secret 可留空；仅含历史 Bot Secret 时须补 App Secret', () => {
+    expect(
+      validateImAppConnectionForm(qqForm({ credentials: {} }), {
+        isEdit: true,
+        configuredCredentials: ['appSecret', 'botSecret'],
+      }),
+    ).toBeNull();
+    expect(
+      validateImAppConnectionForm(qqForm({ credentials: {} }), {
+        isEdit: true,
+        configuredCredentials: ['botSecret'],
+      }),
+    ).toBe('请填写必填凭据：App Secret');
+    expect(
+      validateImAppConnectionForm(qqForm({ credentials: {} }), {
+        isEdit: true,
+        configuredCredentials: [],
+      }),
+    ).toBe('请填写必填凭据：App Secret');
+    expect(
+      validateImAppConnectionForm(qqForm({ credentials: { appSecret: 'new-secret' } }), {
+        isEdit: true,
+        configuredCredentials: ['botSecret'],
       }),
     ).toBeNull();
   });

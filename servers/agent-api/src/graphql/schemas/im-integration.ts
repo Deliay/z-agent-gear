@@ -169,8 +169,10 @@ type BotImChannelBinding {
 }
 
 input ImCredentialInput {
-  # 平台凭据键名（如 Slack: botToken / signingSecret / appToken；飞书: appSecret / encryptKey / verificationToken；
-  # QQ: appSecret / botSecret；企业微信: corpSecret / token / encodingAesKey；个人微信无手工凭据）
+  # 平台凭据键名（如 Slack: botToken / signingSecret / appToken / clientSecret；
+  # 飞书: appSecret / encryptKey / verificationToken；
+  # QQ: appSecret（AppId 在 publicConfig.appId；QQ 官方无独立 botSecret）；
+  # 企业微信: corpSecret / token / encodingAesKey；个人微信无手工凭据）
   key: String!
   secret: String!
 }

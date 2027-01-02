@@ -358,6 +358,14 @@ export default function ImAppConnectionDialog({
                             })
                           }
                         />
+                        {field.hint ? (
+                          <p
+                            className="break-words text-xs text-muted-foreground"
+                            data-testid={`im-public-${field.key}-hint`}
+                          >
+                            {field.hint}
+                          </p>
+                        ) : null}
                       </div>
                     );
                   })}

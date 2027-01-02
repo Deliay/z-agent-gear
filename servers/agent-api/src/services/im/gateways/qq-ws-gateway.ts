@@ -1,5 +1,6 @@
 import type WebSocket from 'ws';
 import type { ImConnectionLike, ImCredentials } from '../im-platform-client.js';
+import { resolveQqSecret } from '../qq-secret.js';
 import { platformFetch, safeJson } from '../im-platform-client.js';
 import { getImPlatformClient } from '../im-platform-registry.js';
 import { connectWebSocketWithReconnect, type GatewayHandle } from './im-ws-gateway.js';
@@ -25,7 +26,7 @@ export class QqWsGateway {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         appId: String(this.connection.publicConfig?.appId ?? ''),
-        clientSecret: this.credentials.appSecret ?? '',
+        clientSecret: resolveQqSecret(this.credentials),
       }),
     });
     const tokenJson = await safeJson(tokenRes);

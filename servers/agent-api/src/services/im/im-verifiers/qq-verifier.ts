@@ -70,15 +70,12 @@ export function verifyQqSignature(input: {
 }
 
 function privateKeyFromSecret(secret: string): crypto.KeyObject {
-  let seed: Buffer | null = null;
-  const trimmed = secret.trim();
-  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
-    seed = Buffer.from(trimmed, 'hex');
-  } else {
-    const b64 = Buffer.from(trimmed, 'base64');
-    if (b64.length === 32) seed = b64;
-  }
-  if (!seed) seed = crypto.createHash('sha256').update(trimmed).digest();
+  const trimmed = String(secret ?? '').trim();
+  if (!trimmed) throw new Error('QQ secret is required');
+  // QQ Bot API v2: UTF-8 字节循环重复至 >= 32 字节后截取前 32 字节作为 Ed25519 seed
+  const bytes = Buffer.from(trimmed, 'utf8');
+  const seed = Buffer.alloc(32);
+  for (let i = 0; i < 32; i += 1) seed[i] = bytes[i % bytes.length];
   const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
   return crypto.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
 }
@@ -91,18 +88,19 @@ export function deriveQqPublicKeyFromSecret(secret: string): string {
 }
 
 /**
- * QQ OpCode 13 回调地址校验响应：原样回传 challenge，并用应用 secret 派生 Ed25519 私钥签名
- * `event_ts + plain_token`。
+ * QQ OpCode 13 回调地址校验响应：原样回传 challenge，并用有效 App Secret（历史回退 botSecret）
+ * 按 QQ Bot API v2 seed 规则派生 Ed25519 私钥签名 `event_ts + plain_token`。
  */
 export function buildQqOpCode13Response(
   payload: Record<string, unknown>,
-  botSecret: string,
+  secret: string,
 ): { plain_token: string; signature: string } | null {
+  if (!String(secret ?? '').trim()) return null;
   const d = (payload.d ?? {}) as Record<string, unknown>;
   const plainToken = typeof d.plain_token === 'string' ? d.plain_token : null;
   const eventTs = typeof d.event_ts === 'string' ? d.event_ts : null;
   if (!plainToken || !eventTs) return null;
-  const privateKey = privateKeyFromSecret(botSecret);
+  const privateKey = privateKeyFromSecret(secret);
   const signature = crypto
     .sign(null, Buffer.from(`${eventTs}${plainToken}`, 'utf8'), privateKey)
     .toString('hex');

@@ -377,6 +377,45 @@ describe('ImIntegrationSection 管理员/成员视图', () => {
     expect(hoisted.queryState.GetImAppConnections.refetch).toHaveBeenCalled();
   });
 
+  it('列表卡片如实展示历史 QQ 接入的 botSecret 已配置徽标且不暴露明文', () => {
+    hoisted.queryState.GetImAppConnections = {
+      data: {
+        imAppConnections: [
+          connection({
+            id: 'conn-qq-legacy',
+            platform: 'QQ',
+            mode: 'WEBHOOK',
+            name: '历史 QQ 机器人',
+            publicConfig: { appId: '10240001' },
+            configuredCredentials: ['botSecret'],
+            callbackEndpoints: [
+              { purpose: 'EVENTS', url: 'https://example.com/api/im/conn-qq-legacy/qq/events' },
+            ],
+          }),
+          connection({
+            id: 'conn-qq-both',
+            platform: 'QQ',
+            mode: 'WEBSOCKET',
+            name: '历史 QQ 双键机器人',
+            publicConfig: { appId: '10240002' },
+            configuredCredentials: ['appSecret', 'botSecret'],
+            callbackEndpoints: [],
+          }),
+        ],
+      },
+      loading: false,
+      refetch: vi.fn(),
+    };
+    render(<ImIntegrationSection />);
+    const legacy = screen.getByTestId('im-configured-credentials-conn-qq-legacy');
+    expect(legacy).toHaveTextContent('botSecret 已配置');
+    expect(legacy).not.toHaveTextContent('appSecret 已配置');
+    const both = screen.getByTestId('im-configured-credentials-conn-qq-both');
+    expect(both).toHaveTextContent('appSecret 已配置');
+    expect(both).toHaveTextContent('botSecret 已配置');
+    expect(screen.queryByTestId('im-credential-configured-botSecret')).toBeNull();
+  });
+
   it('空列表展示空态与新建入口；个人微信无凭据展示说明', () => {
     hoisted.queryState.GetImAppConnections = {
       data: { imAppConnections: [] },

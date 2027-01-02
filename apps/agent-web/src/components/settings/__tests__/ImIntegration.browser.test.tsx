@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import type {
   ImAppConnectionData,
@@ -292,6 +292,34 @@ describe('IM 集成设置区块真实浏览器布局（L2 browser）', () => {
     expect(page.getByTestId('im-wechat-qr-dialog').element()).toBe(dialogEl);
     expect(page.getByTestId('im-wechat-qr-image').element()).toBe(imageEl);
     expect(page.getByTestId('im-wechat-qr-content').element()).toBe(contentEl);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(dialogEl);
+  });
+
+  it('320px 窄视口 + 暗色主题下 QQ 新建弹窗无 Bot Secret、自动派生提示可见且无横向溢出', async () => {
+    await setViewport('MOBILE_NARROW');
+    await renderWithProviders(
+      <ImAppConnectionDialog open onOpenChange={vi.fn()} connection={null} onSaved={vi.fn()} />,
+      { theme: 'dark' },
+    );
+    const dialog = page.getByTestId('im-app-connection-dialog');
+    await expect.element(dialog).toBeVisible();
+    await userEvent.selectOptions(
+      page.getByLabelText('平台', { exact: true }).element() as HTMLSelectElement,
+      'QQ',
+    );
+    await expect.element(page.getByLabelText('App ID')).toBeVisible();
+    await expect.element(page.getByLabelText('App Secret')).toBeVisible();
+    await expect.element(page.getByText(/Bot Secret/)).not.toBeInTheDocument();
+
+    const hint = page.getByTestId('im-public-publicKey-hint');
+    await expect.element(hint).toBeVisible();
+    expect(hint.element().textContent).toContain(
+      '留空时自动使用 App Secret 按 QQ 官方规范派生 Ed25519 公钥',
+    );
+    expect(hint.element().className).toContain('break-words');
+    expect(Number.parseFloat(getComputedStyle(hint.element()).fontSize)).toBeGreaterThanOrEqual(12);
+    const dialogEl = dialog.element() as HTMLElement;
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(dialogEl);
   });

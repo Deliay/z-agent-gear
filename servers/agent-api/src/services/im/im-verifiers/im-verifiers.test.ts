@@ -92,30 +92,138 @@ describe('IM verifiers', () => {
     ).toBe('IM_SIGNATURE_INVALID');
   });
 
-  it('QQ: verifies Ed25519 signature and builds OpCode 13 response', () => {
-    const botSecret = crypto.randomBytes(32).toString('hex');
-    const publicKey = deriveQqPublicKeyFromSecret(botSecret);
+  it('QQ: Ed25519 seed 按 QQ Bot API v2 规范（UTF-8 字节循环至 32 字节）派生并验签', () => {
+    const qqV2PrivateKey = (secret: string) => {
+      const bytes = Buffer.from(secret.trim(), 'utf8');
+      const seed = Buffer.alloc(32);
+      for (let i = 0; i < 32; i += 1) seed[i] = bytes[i % bytes.length];
+      const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+      return crypto.createPrivateKey({
+        key: Buffer.concat([prefix, seed]),
+        format: 'der',
+        type: 'pkcs8',
+      });
+    };
+    const qqV2PublicKeyRaw = (secret: string) => {
+      const pub = crypto.createPublicKey(qqV2PrivateKey(secret));
+      const der = pub.export({ format: 'der', type: 'spki' }) as Buffer;
+      return Buffer.from(der.subarray(der.length - 32)).toString('base64');
+    };
+    const signWith = (secret: string, rawBody: Buffer, timestamp: string) =>
+      crypto
+        .sign(
+          null,
+          Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]),
+          qqV2PrivateKey(secret),
+        )
+        .toString('hex');
+
+    // 短密钥循环填充、>=32 字节截断、非 ASCII UTF-8 多字节确定性
+    expect(Buffer.from('abcabcabcabcabcabcabcabcabcabcab', 'utf8').length).toBe(32);
+    const vectors = [
+      'abc',
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      '密钥-🚀-secret',
+      'a'.repeat(40),
+    ];
+    for (const secret of vectors) {
+      expect(deriveQqPublicKeyFromSecret(secret)).toBe(qqV2PublicKeyRaw(secret));
+      expect(deriveQqPublicKeyFromSecret(secret)).toBe(deriveQqPublicKeyFromSecret(secret));
+      const publicKey = deriveQqPublicKeyFromSecret(secret);
+      const rawBody = Buffer.from(JSON.stringify({ op: 0, id: `evt-${secret}` }));
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = signWith(secret, rawBody, timestamp);
+      expect(verifyQqSignature({ rawBody, signature, timestamp, publicKey }).ok).toBe(true);
+      expect(verifyQqSignature({ rawBody: Buffer.from('x'), signature, timestamp, publicKey }).reason).toBe(
+        'IM_SIGNATURE_INVALID',
+      );
+    }
+
+    // 旧算法（hex 解码 / base64 解码 / SHA-256 seed）不再互通
     const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
-    const privateKey = crypto.createPrivateKey({
-      key: Buffer.concat([prefix, Buffer.from(botSecret, 'hex')]),
-      format: 'der',
-      type: 'pkcs8',
-    });
-    const rawBody = Buffer.from(JSON.stringify({ op: 0, id: 'evt-1' }));
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const signature = crypto.sign(null, Buffer.concat([Buffer.from(timestamp), rawBody]), privateKey).toString('hex');
-    expect(
-      verifyQqSignature({ rawBody, signature, timestamp, publicKey }).ok,
-    ).toBe(true);
-    expect(verifyQqSignature({ rawBody: Buffer.from('x'), signature, timestamp, publicKey }).reason).toBe(
-      'IM_SIGNATURE_INVALID',
-    );
+    const oldKeys = [
+      crypto.createPrivateKey({
+        key: Buffer.concat([prefix, Buffer.from('ab'.repeat(32), 'hex')]),
+        format: 'der',
+        type: 'pkcs8',
+      }),
+      crypto.createPrivateKey({
+        key: Buffer.concat([prefix, Buffer.from(crypto.randomBytes(32).toString('base64'), 'base64')]),
+        format: 'der',
+        type: 'pkcs8',
+      }),
+      crypto.createPrivateKey({
+        key: Buffer.concat([prefix, crypto.createHash('sha256').update('legacy-secret').digest()]),
+        format: 'der',
+        type: 'pkcs8',
+      }),
+    ];
+    const oldSecrets = ['ab'.repeat(32), crypto.randomBytes(32).toString('base64'), 'legacy-secret'];
+    for (let i = 0; i < oldKeys.length; i += 1) {
+      const rawBody = Buffer.from(JSON.stringify({ op: 0, id: 'old-alg' }));
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const oldSignature = crypto
+        .sign(null, Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBody]), oldKeys[i])
+        .toString('hex');
+      expect(
+        verifyQqSignature({
+          rawBody,
+          signature: oldSignature,
+          timestamp,
+          publicKey: deriveQqPublicKeyFromSecret(oldSecrets[i]),
+        }).reason,
+      ).toBe('IM_SIGNATURE_INVALID');
+    }
+
+    // OpCode 13 响应签名可用派生公钥验签；缺字段/空密钥返回 null
     const op13 = buildQqOpCode13Response(
       { op: 13, d: { plain_token: 'token', event_ts: '1700000000' } },
-      botSecret,
+      'abc',
     );
     expect(op13?.plain_token).toBe('token');
     expect(op13?.signature).toMatch(/^[0-9a-f]+$/);
+    const op13PublicKey = crypto.createPublicKey({
+      key: Buffer.concat([
+        Buffer.from('302a300506032b6570032100', 'hex'),
+        Buffer.from(qqV2PublicKeyRaw('abc'), 'base64'),
+      ]),
+      format: 'der',
+      type: 'spki',
+    });
+    expect(
+      crypto.verify(
+        null,
+        Buffer.from('1700000000token', 'utf8'),
+        op13PublicKey,
+        Buffer.from(op13!.signature, 'hex'),
+      ),
+    ).toBe(true);
+    expect(buildQqOpCode13Response({ op: 13, d: { plain_token: 'token' } }, 'abc')).toBeNull();
+    expect(buildQqOpCode13Response({ op: 13, d: { plain_token: 'token', event_ts: '1' } }, '   ')).toBeNull();
+    expect(buildQqOpCode13Response({ op: 13, d: {} }, '')).toBeNull();
+
+    // 空白密钥派生抛错，不产生空 seed
+    expect(() => deriveQqPublicKeyFromSecret('')).toThrow();
+    expect(() => deriveQqPublicKeyFromSecret('   ')).toThrow();
+
+    // 超窗/缺签名失败关闭
+    const rawBody = Buffer.from(JSON.stringify({ op: 0, id: 'evt-window' }));
+    const now = Date.now();
+    const oldTs = String(Math.floor(now / 1000) - 600);
+    const publicKey = deriveQqPublicKeyFromSecret('abc');
+    const oldSignature = signWith('abc', rawBody, oldTs);
+    expect(
+      verifyQqSignature({ rawBody, signature: oldSignature, timestamp: oldTs, publicKey, nowMs: now }).reason,
+    ).toBe('IM_TIMESTAMP_OUT_OF_WINDOW');
+    expect(verifyQqSignature({ rawBody, publicKey }).reason).toBe('IM_TIMESTAMP_OUT_OF_WINDOW');
+    expect(
+      verifyQqSignature({
+        rawBody,
+        signature: signWith('abc', rawBody, String(Math.floor(now / 1000))),
+        timestamp: String(Math.floor(now / 1000)),
+        publicKey,
+      }).ok,
+    ).toBe(true);
   });
 
   it('WeCom: WXBizMsgCrypt SHA-1 signature, AES decrypt, echostr and encrypted reply', () => {
