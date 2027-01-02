@@ -2,7 +2,7 @@
   description = "ZeroAsh Agent Gear NixOS Worker Base Image Environment";
 
   inputs = {
-    # 使用 NixOS 官方 channels tarball，避免在 GitHub Actions 共享 Runner IP 上匿名访问 api.github.com 触发 403 限流
+    # 默认使用 NixOS 官方 channels tarball（可在构建期通过 NIXPKGS_URL 覆盖为公开国内镜像/自定义源）
     nixpkgs.url = "https://channels.nixos.org/nixos-25.05/nixexprs.tar.xz";
   };
 
@@ -12,6 +12,10 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system);
     in
     {
+      # 供构建期 `nix eval --raw /etc/zag-nix#nixpkgsPath` 取得本地 store 来源路径，
+      # 用于生成 /etc/nix/registry.json 与持久化 GC Root。
+      nixpkgsPath = nixpkgs.outPath;
+
       packages = forAllSystems (system:
         let
           pkgs = import nixpkgs {
@@ -64,10 +68,11 @@
               pkgs.jq
               pkgs.openssh
 
-              # Native build toolchain (for node-pty / node-gyp)
+              # Native build toolchain (for node-pty / node-gyp and image verification)
               pkgs.python3
               pkgs.gnumake
               pkgs.gcc
+              pkgs.binutils
               pkgs.pkg-config
 
               # Pre-installed Docker + buildx + Sysbox runtime dependencies
@@ -87,6 +92,26 @@
               # Dynamic linker compatibility for external prebuilt Linux binaries
               pkgs.nix-ld
             ];
+          };
+
+          # nix-ld 运行库合并目录（真实目录形态，区别于 NIX_LD_LIBRARY_PATH 冒号列表）。
+          # 使用 pkgs.lib.getLib 显式提取多输出包的库输出，并在 postBuild 物化默认回退 ld.so。
+          nix-ld-libs = pkgs.buildEnv {
+            name = "zag-nix-ld-libs";
+            paths = map pkgs.lib.getLib [
+              pkgs.stdenv.cc.cc.lib
+              pkgs.glibc
+              pkgs.zlib
+              pkgs.openssl
+              pkgs.curl
+              pkgs.libgcc
+              pkgs.icu
+            ];
+            pathsToLink = [ "/lib" ];
+            postBuild = ''
+              mkdir -p "$out/lib"
+              ln -sfn ${pkgs.stdenv.cc.bintools.dynamicLinker} "$out/lib/ld.so"
+            '';
           };
 
           nix-ld-env = pkgs.writeText "nix-ld.env" ''
