@@ -212,6 +212,7 @@ describe('CloudHostWorkloadService', () => {
         displayName: 'Deleted Harness',
         installed: true,
         harnessKey: null,
+        presetKey: null,
       }),
     ]);
   });
@@ -251,6 +252,7 @@ describe('CloudHostWorkloadService', () => {
         source: null,
         harnessKey: null,
         containerKey: null,
+        presetKey: null,
       },
     ]);
     expect(CloudContainer.findOne).not.toHaveBeenCalled();
@@ -891,5 +893,162 @@ describe('Issue #845 workload service: CAS retry, single-step updates, polling r
       '工作负载执行失败（W，状态 failed）：boom',
     );
     expect(updateStep).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('CloudHostWorkloadService 读模型 presetKey 与共享兼容判定（T-AG-NPF-WL1/WL2）', () => {
+  function setupHost(host: Record<string, unknown>) {
+    vi.clearAllMocks();
+    vi.mocked(Controller.findOne).mockReturnValue(lean({ type: 'cloud' }) as never);
+    vi.mocked(cloudHostService.findOwnedRawHostByController).mockResolvedValue({
+      _id: HOST_ID,
+      controllerId: CONTROLLER_ID,
+      status: 'RUNNING',
+      containerId: CONTAINER_ID,
+      tenantId: 'tenant-1',
+      ...host,
+    } as never);
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue({ installedWorkloads: [] }) }),
+    } as never);
+  }
+
+  it('T-AG-NPF-WL1: list/listCatalog/合成已删除项输出 presetKey（preset 值/null）', async () => {
+    setupHost({ containerKey: 'nixos-container' });
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          installedWorkloads: [
+            { workloadId: 'deleted-1', name: 'Deleted Harness', installedAt: new Date(), source: 'user' },
+          ],
+        }),
+      }),
+    } as never);
+    const catalogItems = [
+      {
+        id: 'w1',
+        name: 'Github (NixOS)',
+        displayName: 'Github (NixOS)',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: true,
+        workloadKind: 'standard',
+        presetKey: 'github-nixos',
+        initScript: 'x',
+      },
+      {
+        id: 'w2',
+        name: 'Custom Tool',
+        displayName: 'Custom Tool',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        workloadKind: 'standard',
+        presetKey: null,
+        initScript: 'x',
+      },
+    ];
+    const listStandard = vi.fn().mockResolvedValue([
+      {
+        id: 'w1',
+        name: 'Github (NixOS)',
+        displayName: 'Github (NixOS)',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: true,
+        workloadKind: 'standard',
+        presetKey: 'github-nixos',
+        initScript: 'x',
+      },
+      {
+        id: 'w2',
+        name: 'Custom Tool',
+        displayName: 'Custom Tool',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        workloadKind: 'standard',
+        presetKey: null,
+        initScript: 'x',
+      },
+    ]);
+    const service = new CloudHostWorkloadService({
+      catalog: {
+        listAll: vi.fn().mockResolvedValue(catalogItems),
+        listAllUnfiltered: vi.fn().mockResolvedValue(catalogItems),
+        findByIds: vi.fn().mockResolvedValue([]),
+        listStandard,
+      } as never,
+    });
+
+    const list = await service.list(USER_ID, CONTROLLER_ID);
+    expect(list.find((item) => item.workloadId === 'w1')?.presetKey).toBe('github-nixos');
+    expect(list.find((item) => item.workloadId === 'w2')?.presetKey).toBeNull();
+    const synthetic = list.find((item) => item.workloadId === 'deleted-1');
+    expect(synthetic).toMatchObject({ installed: true, presetKey: null });
+
+    const catalog = await service.listCatalog('tenant-1', 'nixos-container');
+    expect(catalog.find((item) => item.workloadId === 'w1')?.presetKey).toBe('github-nixos');
+    expect(catalog.find((item) => item.workloadId === 'w2')?.presetKey).toBeNull();
+  });
+
+  it('T-AG-NPF-WL2: createInstallOperation 通过共享 helper 拒绝不兼容并保持逐字文案', async () => {
+    setupHost({ containerKey: 'nixos-container' });
+    const findById = vi.fn().mockResolvedValue({
+      id: W1,
+      name: 'Ubuntu Tool',
+      workloadKind: 'standard',
+      dependsOnWorkloadIds: ['c-ubuntu'],
+    });
+    const service = new CloudHostWorkloadService({
+      catalog: {
+        findById,
+        listAllUnfiltered: vi.fn().mockResolvedValue([
+          { id: 'c-ubuntu', name: 'Ubuntu', workloadKind: 'container', containerKey: 'ubuntu-container', dependsOnWorkloadIds: [] },
+          { id: W1, name: 'Ubuntu Tool', workloadKind: 'standard', dependsOnWorkloadIds: ['c-ubuntu'] },
+        ]),
+      } as never,
+    });
+    vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    await expect(
+      service.createInstallOperation({ userId: USER_ID, controllerId: CONTROLLER_ID, workloadId: W1 }),
+    ).rejects.toThrow('workload is incompatible with selected container: Ubuntu Tool');
+    expect(CloudHostSetupOperation.create).not.toHaveBeenCalled();
+  });
+
+  it('T-AG-NPF-WL2b: host 缺省 containerKey 回退 ubuntu-container，通用负载通过', async () => {
+    setupHost({});
+    vi.mocked(CloudHostSetupOperation.create).mockResolvedValue({
+      _id: 'op-generic',
+      toObject: () => ({
+        _id: 'op-generic',
+        kind: 'installWorkload',
+        status: 'RUNNING',
+        steps: [{ key: 'workload', status: 'PENDING' }],
+      }),
+    } as never);
+    const service = new CloudHostWorkloadService({
+      catalog: {
+        findById: vi.fn().mockResolvedValue({
+          id: W1,
+          name: 'Generic Tool',
+          workloadKind: 'standard',
+          dependsOnWorkloadIds: [],
+        }),
+        listAllUnfiltered: vi.fn().mockResolvedValue([
+          { id: W1, name: 'Generic Tool', workloadKind: 'standard', dependsOnWorkloadIds: [] },
+        ]),
+      } as never,
+    });
+    vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+
+    const op = await service.createInstallOperation({
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      workloadId: W1,
+    });
+    expect(op).toMatchObject({ id: 'op-generic', status: 'RUNNING' });
   });
 });

@@ -171,6 +171,10 @@ export const cloudHostTypeDefs = `#graphql
     source: String
     harnessKey: String
     containerKey: String
+    # 派生：工作负载的预制播种键（仅 preset 行有值；自定义/普通项为 null）。
+    # 用于前端按服务端标识识别当前镜像对应的 Github 预制项（github / github-nixos），
+    # 避免依赖可展示名称字符串匹配；旧服务端不返回该字段时前端按名称兼容回退。
+    presetKey: String
   }
 
   type CloudHostSetupStep {

@@ -20,7 +20,16 @@ import {
   mapOperation,
   sanitizeOperationError,
 } from './cloud-host-workload-service.js';
-import { cloudWorkloadCatalog } from './cloud-workload-catalog.js';
+import {
+  cloudWorkloadCatalog,
+  resolveWorkloadContainerKeyMap,
+  type CloudWorkloadCatalogItem,
+} from './cloud-workload-catalog.js';
+import {
+  assertWorkloadCompatibleWithContainer,
+  resolveHostContainerKey,
+} from './cloud-workload-compatibility.js';
+import { logVisibilityDenied } from './workload-visibility.js';
 import { workingDirectoryService } from './working-directory.js';
 import { workingDirectoryBothMissingFilter } from './working-directory-compat.js';
 import { KeyedMutex } from './keyed-mutex.js';
@@ -172,6 +181,10 @@ export class CloudHostGithubService {
     );
     if (!authorized) throw new Error('仓库未授权，请前往设置页重新授权');
 
+    // 额外工作负载全量校验位于进入互斥区与锁定 githubAccountId 之前：任何拒绝都零副作用。
+    const extraWorkloads = await this.loadAndValidateExtraWorkloads(host, input.workloadIds);
+    const setupWorkloadIds = extraWorkloads.map((workload) => workload.id);
+
     return this.mutex.runExclusive(`github-setup:${input.controllerId}`, async () => {
       const lockedAccountId = host.githubAccountId ? String(host.githubAccountId) : null;
       if (lockedAccountId && lockedAccountId !== String(input.accountId)) {
@@ -222,7 +235,7 @@ export class CloudHostGithubService {
           accountId: input.accountId,
           repoFullName,
           targetPath,
-          setupWorkloadIds: input.workloadIds ?? [],
+          setupWorkloadIds,
         }) as any);
       } catch (err) {
         if (isGithubRunningDuplicateKey(err)) {
@@ -363,10 +376,77 @@ export class CloudHostGithubService {
       : null;
   }
 
+  /**
+   * 统一规范化并校验额外工作负载（创建期与执行期共用）：
+   * - 空/未传直接短路（不查 catalog）；
+   * - 去重保序、忽略空项；非法 ObjectId 统一 `工作负载不存在或不支持安装`；
+   * - 排除固定 Github 预设 ID（固定项单独路由/安装）；
+   * - 逐项校验租户可见性、`workloadKind==='standard'`、host `containerKey` 兼容性。
+   */
+  private async loadAndValidateExtraWorkloads(
+    host: Doc,
+    rawWorkloadIds: unknown,
+    fixedGithubId?: string | null,
+  ): Promise<CloudWorkloadCatalogItem[]> {
+    const raw = Array.isArray(rawWorkloadIds) ? rawWorkloadIds : [];
+    const normalized: string[] = [];
+    const seen = new Set<string>();
+    for (const value of raw) {
+      if (typeof value !== 'string') continue;
+      const id = value.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      normalized.push(id);
+    }
+    if (normalized.length === 0) return [];
+
+    for (const id of normalized) {
+      if (!mongoose.isValidObjectId(id)) throw new Error('工作负载不存在或不支持安装');
+    }
+
+    const hostContainerKey = resolveHostContainerKey(host);
+    let githubId = fixedGithubId;
+    if (githubId === undefined) {
+      const github = await this.catalog.findGithubPreset(hostContainerKey);
+      githubId = github?.id ?? null;
+    }
+    const candidateIds = normalized.filter((id) => id !== githubId);
+    if (candidateIds.length === 0) return [];
+
+    const tenantId =
+      host.tenantId === undefined || host.tenantId === null ? '' : String(host.tenantId);
+    const workloads: CloudWorkloadCatalogItem[] = [];
+    for (const id of candidateIds) {
+      const workload = await this.catalog.findById(id, tenantId);
+      if (!workload) {
+        logVisibilityDenied('setup_github_project', tenantId, 'not_visible', { workloadId: id });
+        throw new Error('工作负载不存在或不支持安装');
+      }
+      if (String(workload.workloadKind ?? '').toLowerCase() !== 'standard') {
+        logVisibilityDenied('setup_github_project', tenantId, 'not_visible', { workloadId: id });
+        throw new Error('工作负载不存在或不支持安装');
+      }
+      workloads.push(workload);
+    }
+
+    const allUnfiltered = await this.catalog.listAllUnfiltered();
+    const containerKeyMap = resolveWorkloadContainerKeyMap(allUnfiltered);
+    for (const workload of workloads) {
+      assertWorkloadCompatibleWithContainer({ workload, containerKeyMap, hostContainerKey });
+    }
+    return workloads;
+  }
+
   private async runWorkloadStep(opId: string, op: Doc): Promise<void> {
     const containerKey = await this.resolveHostContainerKey(op.hostId);
     const github = await this.catalog.findGithubPreset(containerKey);
     if (!github) throw new Error('Github 工作负载未配置');
+    // 安装任何负载之前先全量重新校验存量/重试的额外负载，避免部分安装。
+    const extras = await this.loadAndValidateExtraWorkloads(
+      { containerKey, tenantId: op.tenantId },
+      op.setupWorkloadIds,
+      github.id,
+    );
     const installed = await this.isInstalled(String(op.hostId), github.id);
     if (installed) {
       await this.workloadService.updateStep(opId, 'workload', {
@@ -396,16 +476,9 @@ export class CloudHostGithubService {
     }
 
     // 弹窗中额外勾选的 standard 工作负载（Github 固定，已去重）；Github 已安装时同样执行。
-    const extras = Array.isArray(op.setupWorkloadIds)
-      ? (op.setupWorkloadIds as unknown[]).map((value) => String(value))
-      : [];
     const extraNames: string[] = [];
-    for (const extraId of extras) {
-      if (extraId === github.id) continue;
-      const workload = await this.catalog.findById(extraId, String(op.tenantId ?? ''));
-      if (!workload || workload.workloadKind !== 'standard') {
-        throw new Error('工作负载不存在或不支持安装');
-      }
+    for (const workload of extras) {
+      if (workload.id === github.id) continue;
       if (await this.isInstalled(String(op.hostId), workload.id)) continue;
       await this.workloadService.updateStep(opId, 'workload', {
         status: 'RUNNING',

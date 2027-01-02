@@ -267,6 +267,7 @@ describe('CloudHostGithubService', () => {
         name: 'Node.js',
         workloadKind: 'standard',
       }),
+      listAllUnfiltered: vi.fn().mockResolvedValue([]),
     };
     const { service, controllerClient, workloadService } = makeService({ catalog: catalog as never });
 
@@ -1049,5 +1050,316 @@ describe('Issue #845 github setup: unique conflicts, CAS retry and host visibili
     const { service } = makeService();
     await expect(service.retry('op1', USER_ID)).rejects.toBe(other);
     expect(githubLogMock.info).not.toHaveBeenCalled();
+  });
+});
+
+describe('CloudHostGithubService 额外工作负载校验（T-AG-NPF-GH0..GH4）', () => {
+  const GITHUB_ID = '507f1f77bcf86cd7994390a1';
+  const EXTRA_X = '507f1f77bcf86cd7994390a2';
+  const EXTRA_Y = '507f1f77bcf86cd7994390a3';
+  const UBUNTU_CONTAINER_ID = '507f1f77bcf86cd7994390a4';
+  const NIXOS_CONTAINER_ID = '507f1f77bcf86cd7994390a5';
+  const EXTRA_U = '507f1f77bcf86cd7994390a6';
+  const EXTRA_H = '507f1f77bcf86cd7994390a7';
+  const EXTRA_C = '507f1f77bcf86cd7994390a8';
+
+  const allCatalogItems = [
+    {
+      id: UBUNTU_CONTAINER_ID,
+      name: 'Ubuntu',
+      displayName: 'Ubuntu',
+      workloadKind: 'container',
+      containerKey: 'ubuntu-container',
+      dependsOnWorkloadIds: [],
+      isPreset: true,
+    },
+    {
+      id: NIXOS_CONTAINER_ID,
+      name: 'NixOS',
+      displayName: 'NixOS',
+      workloadKind: 'container',
+      containerKey: 'nixos-container',
+      dependsOnWorkloadIds: [],
+      isPreset: true,
+    },
+    {
+      id: EXTRA_X,
+      name: 'NixOS Tool',
+      displayName: 'NixOS Tool',
+      workloadKind: 'standard',
+      dependsOnWorkloadIds: [NIXOS_CONTAINER_ID],
+      presetKey: null,
+    },
+    {
+      id: EXTRA_Y,
+      name: 'Generic Tool',
+      displayName: 'Generic Tool',
+      workloadKind: 'standard',
+      dependsOnWorkloadIds: [],
+      presetKey: null,
+    },
+    {
+      id: EXTRA_U,
+      name: 'Ubuntu Tool',
+      displayName: 'Ubuntu Tool',
+      workloadKind: 'standard',
+      dependsOnWorkloadIds: [UBUNTU_CONTAINER_ID],
+      presetKey: null,
+    },
+    {
+      id: EXTRA_H,
+      name: 'Harness Tool',
+      displayName: 'Harness Tool',
+      workloadKind: 'harness',
+      dependsOnWorkloadIds: [],
+      presetKey: null,
+    },
+    {
+      id: EXTRA_C,
+      name: 'Container Visible',
+      displayName: 'Container Visible',
+      workloadKind: 'container',
+      containerKey: 'custom-container',
+      dependsOnWorkloadIds: [],
+      presetKey: null,
+    },
+  ];
+  const workloadById = new Map(
+    allCatalogItems.map((item) => [item.id, item]),
+  );
+
+  const baseInput = {
+    userId: USER_ID,
+    controllerId: CONTROLLER_ID,
+    accountId: ACCOUNT_ID,
+    repoFullName: 'owner/repo',
+    targetPath: '/home/worker/workspace',
+  };
+
+  function resetRepoMocks() {
+    vi.clearAllMocks();
+    vi.mocked(GitHubAccount.findOne).mockReturnValue(lean({ _id: ACCOUNT_ID }) as never);
+    vi.mocked(GitHubInstallation.find).mockReturnValue(
+      lean([{ repos: [{ fullName: 'owner/repo' }] }]) as never,
+    );
+    vi.mocked(CloudHostSetupOperation.findOne).mockReturnValue(lean(null) as never);
+    vi.mocked(CloudHostSetupOperation.create).mockImplementation((async (input: any) => ({
+      _id: 'op-new',
+      toObject: () => ({
+        _id: 'op-new',
+        ...input,
+        steps: input.steps ?? [
+          { key: 'workload', status: 'PENDING', detail: null },
+          { key: 'gitSetup', status: 'PENDING', detail: null },
+          { key: 'session', status: 'PENDING', detail: null },
+        ],
+      }),
+    })) as never);
+    vi.mocked(CloudHostSetupOperation.updateOne).mockResolvedValue({} as never);
+    vi.mocked(CloudHost.updateOne).mockResolvedValue({ matchedCount: 1 } as never);
+    vi.mocked(CloudHost.findById).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean(null)),
+    } as never);
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ _id: HOST_ID })),
+    } as never);
+    vi.mocked(CloudHostGithubBinding.findOneAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue(lean({ installedWorkloads: [] })),
+    } as never);
+    githubLogMock.info.mockReset();
+    githubLogMock.warn.mockReset();
+  }
+
+  function fixture(options: { containerKey?: string | null } = {}) {
+    const host = {
+      _id: HOST_ID,
+      controllerId: CONTROLLER_ID,
+      status: 'RUNNING',
+      containerId: CONTAINER_ID,
+      githubAccountId: null,
+      tenantId: TENANT_ID,
+      containerKey: options.containerKey === undefined ? 'nixos-container' : options.containerKey,
+    };
+    const workloadService = {
+      requireCloudHost: vi.fn().mockResolvedValue(host),
+      updateStep: vi.fn().mockResolvedValue(undefined),
+      pollBatch: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn().mockResolvedValue(undefined),
+    };
+    const controllerClient = {
+      startRuntimeWorkload: vi.fn().mockResolvedValue({
+        batchId: 'b1',
+        items: [{ logId: 'l1', workloadId: GITHUB_ID, workloadName: 'Github (NixOS)' }],
+      }),
+      startRuntimeScript: vi.fn().mockResolvedValue({ batchId: 'b2', logId: 'l2' }),
+    };
+    const catalog = {
+      findGithubPreset: vi.fn().mockResolvedValue({
+        id: GITHUB_ID,
+        name: 'Github (NixOS)',
+        workloadKind: 'standard',
+      }),
+      findById: vi.fn(async (id: string) => workloadById.get(id) ?? null),
+      listAllUnfiltered: vi.fn().mockResolvedValue(allCatalogItems),
+    };
+    const service = new CloudHostGithubService({
+      workloadService: workloadService as never,
+      controllerClient: controllerClient as never,
+      catalog: catalog as never,
+      createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
+      ensureWorkspace: vi.fn().mockResolvedValue({ id: 'ws-1' }),
+    });
+    const enqueue = vi.spyOn(service, 'enqueue').mockImplementation(() => undefined);
+    return { service, workloadService, controllerClient, catalog, enqueue, host };
+  }
+
+  beforeEach(() => {
+    resetRepoMocks();
+  });
+
+  it('T-AG-NPF-GH0: 未传/空 workloadIds 短路，不查 catalog 且 setupWorkloadIds=[]', async () => {
+    for (const workloadIds of [undefined, []]) {
+      resetRepoMocks();
+      const { service, catalog, enqueue } = fixture();
+      const op = await service.createOperation({
+        ...baseInput,
+        ...(workloadIds === undefined ? {} : { workloadIds }),
+      });
+      expect(op).toMatchObject({ id: 'op-new', kind: 'GITHUB_SETUP' });
+      expect(CloudHostSetupOperation.create).toHaveBeenCalledWith(
+        expect.objectContaining({ setupWorkloadIds: [] }),
+      );
+      expect(catalog.findGithubPreset).not.toHaveBeenCalled();
+      expect(catalog.findById).not.toHaveBeenCalled();
+      expect(catalog.listAllUnfiltered).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledWith('op-new');
+    }
+  });
+
+  it('T-AG-NPF-GH1: 非法/不存在/不可见/非 standard 统一拒绝且零副作用', async () => {
+    const cases: Array<{ label: string; workloadIds: string[]; expectedFindById?: boolean }> = [
+      { label: 'invalid object id', workloadIds: ['not-an-object-id'] },
+      { label: 'missing', workloadIds: ['507f1f77bcf86cd7994390ff'], expectedFindById: true },
+      { label: 'hidden/not visible', workloadIds: [EXTRA_U], expectedFindById: true },
+      { label: 'harness', workloadIds: [EXTRA_H], expectedFindById: true },
+      { label: 'container', workloadIds: [EXTRA_C], expectedFindById: true },
+    ];
+    for (const testCase of cases) {
+      resetRepoMocks();
+      const { service, controllerClient, catalog, enqueue } = fixture();
+      if (testCase.label === 'hidden/not visible') {
+        catalog.findById.mockImplementation(async (id: string) =>
+          id === EXTRA_U ? null : (workloadById.get(id) ?? null),
+        );
+      }
+      await expect(
+        service.createOperation({ ...baseInput, workloadIds: testCase.workloadIds }),
+        testCase.label,
+      ).rejects.toThrow('工作负载不存在或不支持安装');
+      expect(CloudHost.updateOne, testCase.label).not.toHaveBeenCalled();
+      expect(CloudHostSetupOperation.create, testCase.label).not.toHaveBeenCalled();
+      expect(enqueue, testCase.label).not.toHaveBeenCalled();
+      expect(controllerClient.startRuntimeWorkload, testCase.label).not.toHaveBeenCalled();
+      if (!testCase.expectedFindById) {
+        expect(catalog.findById, testCase.label).not.toHaveBeenCalled();
+        expect(catalog.listAllUnfiltered, testCase.label).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  it('T-AG-NPF-GH2: 跨镜像不兼容逐字拒绝且零副作用（NixOS↔Ubuntu 双向），通用/兼容通过', async () => {
+    const nixos = fixture({ containerKey: 'nixos-container' });
+    await expect(
+      nixos.service.createOperation({ ...baseInput, workloadIds: [EXTRA_U] }),
+    ).rejects.toThrow('workload is incompatible with selected container: Ubuntu Tool');
+    expect(CloudHost.updateOne).not.toHaveBeenCalled();
+    expect(CloudHostSetupOperation.create).not.toHaveBeenCalled();
+    expect(nixos.enqueue).not.toHaveBeenCalled();
+    expect(nixos.controllerClient.startRuntimeWorkload).not.toHaveBeenCalled();
+
+    resetRepoMocks();
+    const ubuntu = fixture({ containerKey: 'ubuntu-container' });
+    await expect(
+      ubuntu.service.createOperation({ ...baseInput, workloadIds: [EXTRA_X] }),
+    ).rejects.toThrow('workload is incompatible with selected container: NixOS Tool');
+    expect(CloudHost.updateOne).not.toHaveBeenCalled();
+    expect(CloudHostSetupOperation.create).not.toHaveBeenCalled();
+    expect(ubuntu.enqueue).not.toHaveBeenCalled();
+
+    resetRepoMocks();
+    const compatible = fixture({ containerKey: 'nixos-container' });
+    await compatible.service.createOperation({
+      ...baseInput,
+      workloadIds: [EXTRA_X, EXTRA_Y],
+    });
+    expect(CloudHost.updateOne).toHaveBeenCalledWith(
+      { _id: HOST_ID, githubAccountId: null },
+      { $set: { githubAccountId: ACCOUNT_ID } },
+    );
+    expect(CloudHostSetupOperation.create).toHaveBeenCalledWith(
+      expect.objectContaining({ setupWorkloadIds: [EXTRA_X, EXTRA_Y] }),
+    );
+    expect(compatible.enqueue).toHaveBeenCalled();
+  });
+
+  it('T-AG-NPF-GH3: setupWorkloadIds 去重保序并排除固定 Github 预设 ID', async () => {
+    const { service, catalog, enqueue } = fixture({ containerKey: 'nixos-container' });
+    await service.createOperation({
+      ...baseInput,
+      workloadIds: [GITHUB_ID, EXTRA_X, EXTRA_Y, EXTRA_X, '', EXTRA_Y],
+    });
+    expect(CloudHostSetupOperation.create).toHaveBeenCalledWith(
+      expect.objectContaining({ setupWorkloadIds: [EXTRA_X, EXTRA_Y] }),
+    );
+    const queriedIds = catalog.findById.mock.calls.map((call) => call[0]);
+    expect(queriedIds).toEqual([EXTRA_X, EXTRA_Y]);
+    expect(queriedIds).not.toContain(GITHUB_ID);
+    expect(enqueue).toHaveBeenCalledWith('op-new');
+  });
+
+  it('T-AG-NPF-GH4: runWorkloadStep 安装前再次全量校验，失败不产生部分安装', async () => {
+    const { service, workloadService, controllerClient } = fixture({
+      containerKey: 'nixos-container',
+    });
+    vi.mocked(CloudHostSetupOperation.findById).mockReturnValue(
+      lean({ ...operation, setupWorkloadIds: [EXTRA_U] }) as never,
+    );
+    vi.mocked(CloudHost.findById).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ containerKey: 'nixos-container' })),
+    } as never);
+
+    await (service as any).run('op1');
+
+    expect(controllerClient.startRuntimeWorkload).not.toHaveBeenCalled();
+    expect(workloadService.updateStep).not.toHaveBeenCalled();
+    expect(workloadService.fail).toHaveBeenCalledWith(
+      'op1',
+      'workload is incompatible with selected container: Ubuntu Tool',
+      'workload',
+    );
+  });
+
+  it('T-AG-NPF-GH4b: runWorkloadStep 对非 standard/不可见存量 extra 同样安装前失败', async () => {
+    const { service, workloadService, controllerClient, catalog } = fixture({
+      containerKey: 'nixos-container',
+    });
+    vi.mocked(CloudHostSetupOperation.findById).mockReturnValue(
+      lean({ ...operation, setupWorkloadIds: [EXTRA_H] }) as never,
+    );
+    vi.mocked(CloudHost.findById).mockReturnValue({
+      select: vi.fn().mockReturnValue(lean({ containerKey: 'nixos-container' })),
+    } as never);
+
+    await (service as any).run('op1');
+
+    expect(catalog.findById).toHaveBeenCalledWith(EXTRA_H, TENANT_ID);
+    expect(controllerClient.startRuntimeWorkload).not.toHaveBeenCalled();
+    expect(workloadService.updateStep).not.toHaveBeenCalled();
+    expect(workloadService.fail).toHaveBeenCalledWith(
+      'op1',
+      '工作负载不存在或不支持安装',
+      'workload',
+    );
   });
 });
