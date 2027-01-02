@@ -814,6 +814,8 @@ export const CREATE_CLOUD_HOST = gql`
       name
       controllerId
       status
+      containerKey
+      containerDisplayName
       harnessTypes
       defaultSessionId
       activeSessionCount

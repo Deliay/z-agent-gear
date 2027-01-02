@@ -130,6 +130,8 @@ function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
     activeSessionCount: 0,
     failureReason: null,
     deletedAt: null,
+    containerKey: 'ubuntu-container',
+    containerDisplayName: 'Ubuntu',
     ...overrides,
   };
 }
@@ -278,6 +280,45 @@ describe('ControllerConfigPage', () => {
 
       fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
       expect(screen.getByTestId('harness-section')).toBeInTheDocument();
+    });
+
+    it('T-WEB-BADGE1 云容器详情面板展示基础镜像名称徽标并支持历史回退 Ubuntu', () => {
+      mockControllers([
+        makeController({
+          type: 'cloud',
+          cloudHost: makeCloudHost({
+            status: 'RUNNING',
+            containerKey: 'nixos-container',
+            containerDisplayName: 'NixOS',
+          }),
+        }),
+      ]);
+      const { unmount } = render(<ControllerConfigPage {...defaultProps} />);
+      const badge = screen.getByTestId('cloud-host-container-badge');
+      expect(badge).toHaveTextContent('NixOS');
+      expect(badge.className).toContain('text-xs');
+      unmount();
+
+      mockControllers([
+        makeController({
+          type: 'cloud',
+          cloudHost: makeCloudHost({
+            status: 'RUNNING',
+            containerKey: undefined,
+            containerDisplayName: undefined,
+          }),
+        }),
+      ]);
+      render(<ControllerConfigPage {...defaultProps} />);
+      expect(screen.getByTestId('cloud-host-container-badge')).toHaveTextContent('Ubuntu');
+    });
+
+    it('T-WEB-BADGE1 普通主机不展示基础镜像徽标', () => {
+      mockControllers([makeController({ type: 'local' })]);
+
+      render(<ControllerConfigPage {...defaultProps} />);
+
+      expect(screen.queryByTestId('cloud-host-container-badge')).not.toBeInTheDocument();
     });
 
     it('T-HW-DETAIL1 自定义 Harness 云容器展示 harnessKey 而非空', () => {

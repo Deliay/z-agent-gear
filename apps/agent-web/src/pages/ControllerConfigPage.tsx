@@ -52,6 +52,7 @@ import { StatusBadge, StatusDot } from '@/components/ui/status-badge';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Cloud, Cpu, GitBranch, HardDrive, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
 
 interface ControllerConfigPageProps {
   controllerId: string;
@@ -185,7 +186,7 @@ function CloudHostPanel({
   return (
     <div data-testid="cloud-host-panel" className="mb-4 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Cloud className="size-4 shrink-0 text-muted-foreground" />
           <span className="font-medium">云容器</span>
           <StatusBadge
@@ -193,6 +194,13 @@ function CloudHostPanel({
             status={cloudHost.status}
             label={cloudHostStatusText(cloudHost)}
           />
+          <Badge
+            variant="outline"
+            className="shrink-0 text-xs"
+            data-testid="cloud-host-container-badge"
+          >
+            {cloudHost.containerDisplayName?.trim() || 'Ubuntu'}
+          </Badge>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {(stoppable || cloudHost.status === 'STOPPING') && (

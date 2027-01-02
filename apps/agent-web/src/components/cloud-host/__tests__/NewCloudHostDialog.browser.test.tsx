@@ -197,21 +197,33 @@ describe('NewCloudHostDialog（browser）', () => {
       {
         workloadId: 'wl-ubuntu-tools',
         name: 'Ubuntu Tools',
+        displayName: 'Ubuntu Tools',
         workloadKind: 'STANDARD',
+        harnessKey: null,
         paramSchema: [],
         dependsOnWorkloadIds: [],
+        dependsOnWorkloads: [],
         isPreset: false,
         installed: false,
+        installedAt: null,
+        source: null,
+        presetKey: null,
         containerKey: 'ubuntu-container',
       },
       {
         workloadId: 'wl-nixos-tools',
         name: 'NixOS Tools',
+        displayName: 'NixOS Tools',
         workloadKind: 'STANDARD',
+        harnessKey: null,
         paramSchema: [],
         dependsOnWorkloadIds: [],
+        dependsOnWorkloads: [],
         isPreset: false,
         installed: false,
+        installedAt: null,
+        source: null,
+        presetKey: null,
         containerKey: 'nixos-container',
       },
     ])
@@ -278,8 +290,10 @@ describe('NewCloudHostDialog（browser）', () => {
     await page.getByLabelText('Ubuntu Tools').click()
     await page.getByLabelText('NixOS').click()
 
-    const harnessNotice = page.getByText('已移除与当前基础镜像不兼容的 Harness 工具')
-    const workloadNotice = page.getByText('已移除与当前基础镜像不兼容的预装工作负载')
+    const harnessNotice = page.getByText(
+      `已自动移除与 NixOS 不兼容的 Harness 工具：Ubuntu Agent ${'u'.repeat(32)}`,
+    )
+    const workloadNotice = page.getByText('已自动移除与 NixOS 不兼容的预装工作负载：Ubuntu Tools')
     await expect.element(harnessNotice).toBeVisible()
     await expect.element(workloadNotice).toBeVisible()
     for (const notice of [harnessNotice.element(), workloadNotice.element()] as HTMLElement[]) {

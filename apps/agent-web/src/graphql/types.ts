@@ -126,8 +126,8 @@ export interface CloudHostHarnessOptionData {
   containerKey?: string | null
 }
 
-/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness */
-export type CloudWorkloadKind = 'STANDARD' | 'HARNESS'
+/** 工作负载分类：standard = 运行环境/工具，harness = 云容器 harness，container = 容器基础镜像 */
+export type CloudWorkloadKind = 'STANDARD' | 'HARNESS' | 'CONTAINER'
 
 export type CloudHostStatus = 'STARTING' | 'RUNNING' | 'STOPPING' | 'STOPPED' | 'FAILED'
 
@@ -306,6 +306,10 @@ export interface CloudHostData {
   harnessKeys?: string[]
   defaultSessionId?: string | null
   activeSessionCount: number
+  /** 创建时的容器基础镜像标识快照（历史无快照由服务端回退 ubuntu-container） */
+  containerKey?: string
+  /** 创建时的容器基础镜像展示名快照（历史无快照由服务端回退 Ubuntu） */
+  containerDisplayName?: string
   containerId?: string | null
   createdAt?: string
   readyAt?: string | null
@@ -400,6 +404,14 @@ export interface CloudHostWorkloadParamFieldData {
   defaultValue?: unknown
 }
 
+/** 工作负载直接依赖的可读派生项（面向展示，已剔除容器基础镜像与不可见/缺失项） */
+export interface CloudHostWorkloadDependencyData {
+  workloadId: string
+  name: string
+  displayName: string
+  workloadKind: CloudWorkloadKind
+}
+
 export interface CloudHostWorkloadItemData {
   workloadId: string
   name: string
@@ -408,7 +420,10 @@ export interface CloudHostWorkloadItemData {
   /** 工作负载分类：STANDARD（运行环境/工具）或 HARNESS */
   workloadKind?: CloudWorkloadKind
   paramSchema: CloudHostWorkloadParamFieldData[]
+  /** 存量兼容字段：原始直接依赖 ID（不用于展示；展示必须使用 dependsOnWorkloads） */
   dependsOnWorkloadIds: string[]
+  /** 派生：面向展示的直接依赖（可选以兼容旧服务端/旧夹具） */
+  dependsOnWorkloads?: CloudHostWorkloadDependencyData[]
   isPreset: boolean
   /** 派生：工作负载的预制播种键（仅 preset 行有值；自定义/普通项为 null）；旧服务端可能缺省 */
   presetKey?: string | null

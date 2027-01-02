@@ -851,10 +851,19 @@ export type CloudHostStopImpact = {
   storage?: Maybe<CloudStorageSummary>;
 };
 
+export type CloudHostWorkloadDependency = {
+  __typename?: 'CloudHostWorkloadDependency';
+  displayName: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  workloadId: Scalars['ID']['output'];
+  workloadKind: CloudWorkloadKind;
+};
+
 export type CloudHostWorkloadItem = {
   __typename?: 'CloudHostWorkloadItem';
   containerKey?: Maybe<Scalars['String']['output']>;
   dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
+  dependsOnWorkloads: Array<CloudHostWorkloadDependency>;
   displayName: Scalars['String']['output'];
   harnessKey?: Maybe<Scalars['String']['output']>;
   installed: Scalars['Boolean']['output'];

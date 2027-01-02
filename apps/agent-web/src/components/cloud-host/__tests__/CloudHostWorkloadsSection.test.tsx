@@ -195,6 +195,10 @@ describe('CloudHostWorkloadsSection', () => {
         workloadKind: 'STANDARD',
         paramSchema: [],
         dependsOnWorkloadIds: ['wl-docker', 'wl-dotnet'],
+        dependsOnWorkloads: [
+          { workloadId: 'wl-docker', name: 'Docker', displayName: 'Docker', workloadKind: 'STANDARD' },
+          { workloadId: 'wl-dotnet', name: '.NET', displayName: '.NET', workloadKind: 'STANDARD' },
+        ],
         isPreset: false,
         installed: false,
       },
@@ -204,6 +208,54 @@ describe('CloudHostWorkloadsSection', () => {
     expect(screen.getByText('运行环境 / 工具')).toBeInTheDocument()
     expect(screen.queryByText('云容器（Harness）')).not.toBeInTheDocument()
     expect(screen.getByText('依赖：Docker、.NET')).toBeInTheDocument()
+  })
+
+  it('T-WEB-W3/T-WEB-DEP1: 仅消费 dependsOnWorkloads 可读名称，旧 ID 不渲染依赖行且不泄露原始 ID', () => {
+    mockWorkloads([
+      {
+        workloadId: 'wl-only-ids',
+        name: 'Only Ids',
+        workloadKind: 'STANDARD',
+        paramSchema: [],
+        dependsOnWorkloadIds: ['6954a8b1c2d3e4f5a6b7c8d9', 'wl-container'],
+        isPreset: false,
+        installed: false,
+      },
+      {
+        workloadId: 'wl-empty-deps',
+        name: 'Empty Deps',
+        workloadKind: 'STANDARD',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        dependsOnWorkloads: [],
+        isPreset: false,
+        installed: false,
+      },
+      {
+        workloadId: 'wl-display-dep',
+        name: 'Display Dep',
+        workloadKind: 'STANDARD',
+        paramSchema: [],
+        dependsOnWorkloadIds: ['wl-docker'],
+        dependsOnWorkloads: [
+          {
+            workloadId: 'wl-docker',
+            name: 'docker',
+            displayName: 'Docker Desktop',
+            workloadKind: 'STANDARD',
+          },
+        ],
+        isPreset: false,
+        installed: false,
+      },
+    ])
+    renderSection()
+
+    expect(screen.getByText('依赖：Docker Desktop')).toBeInTheDocument()
+    expect(screen.getAllByText(/^依赖：/)).toHaveLength(1)
+    const text = document.body.textContent ?? ''
+    expect(text).not.toContain('6954a8b1c2d3e4f5a6b7c8d9')
+    expect(text).not.toContain('wl-container')
   })
 
   it('T-WEB1/T-WEB2: harness 分组标题与「可选」徽标并列，安装按钮禁用口径不变', async () => {

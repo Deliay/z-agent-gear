@@ -14,6 +14,7 @@ import {
 import TreeSection from '../tree/TreeSection';
 import WorktreeSidebarGroup from '../worktree/WorktreeSidebarGroup';
 import GatewayItem from '../GatewayItem';
+import { Badge } from '@/components/ui/badge';
 
 export interface HostsPanelProps {
   controllers: HomeOverviewControllerData[];
@@ -169,15 +170,25 @@ export default function HostsPanel({
                       </span>
                       {isCloud && cloudHost && (
                         <>
-                          <span
-                            className="truncate text-xs text-muted-foreground"
-                            title={cloudHost.failureReason || undefined}
-                            data-testid="cloud-host-status"
-                          >
-                            {cloudHostStatusText(cloudHost)}
-                            {cloudHost.status === 'FAILED' && cloudHost.failureReason
-                              ? ` · ${cloudHost.failureReason}`
-                              : ''}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className="min-w-0 truncate text-xs text-muted-foreground"
+                              title={cloudHost.failureReason || undefined}
+                              data-testid="cloud-host-status"
+                            >
+                              {cloudHostStatusText(cloudHost)}
+                              {cloudHost.status === 'FAILED' && cloudHost.failureReason
+                                ? ` · ${cloudHost.failureReason}`
+                                : ''}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className="max-w-28 shrink-0 truncate text-xs"
+                              title={cloudHost.containerDisplayName?.trim() || 'Ubuntu'}
+                              data-testid="cloud-host-container-badge"
+                            >
+                              {cloudHost.containerDisplayName?.trim() || 'Ubuntu'}
+                            </Badge>
                           </span>
                           {cloudHostRunning &&
                             cloudHost.hasDefaultWorkingDirectory === false &&
