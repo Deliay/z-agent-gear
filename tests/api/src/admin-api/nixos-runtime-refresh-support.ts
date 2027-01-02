@@ -49,7 +49,7 @@ export const TARGET_SCRIPT_SHA256: Record<string, string> = {
   'nodejs-nixos': '58d67e261d08c796807b604ad1d754cabc5667d38493ea01cef7f6d4a9e49085',
   'dotnet-nixos': '91ddb2df60c316e97b0f33379dc6058be66a219b6137b77f000bda527bbc53af',
   'mongodb-nixos': 'ed79f3d358081116957affa55d85a67f7590cf37588ed28be6a19a088a6406f0',
-  'playwright-nixos': '0ce062c45f6560f378ea971f98a657ffd7afa6ca3d52062351f315c998a0f330',
+  'playwright-nixos': '43b4c59e126fcf910a3652c934ee6e42f3288040582d53b09b5d9b52fb1ff782',
 };
 
 export interface WorkloadParamNode {

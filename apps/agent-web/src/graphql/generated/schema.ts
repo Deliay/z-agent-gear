@@ -862,6 +862,7 @@ export type CloudHostWorkloadItem = {
   isPreset: Scalars['Boolean']['output'];
   name: Scalars['String']['output'];
   paramSchema: Scalars['JSON']['output'];
+  presetKey?: Maybe<Scalars['String']['output']>;
   source?: Maybe<Scalars['String']['output']>;
   workloadId: Scalars['ID']['output'];
   workloadKind: CloudWorkloadKind;
