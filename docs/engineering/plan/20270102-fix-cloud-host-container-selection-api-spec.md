@@ -102,8 +102,8 @@ pnpm --dir tests/api test
 | F4 | 自定义 Harness 工作负载夹具 | 通过 `adminCreateCloudWorkload` 创建 `workloadKind:'HARNESS'`：合法 `harnessKey`（`^[a-z][a-z0-9_-]{0,31}$`）、`displayName`、`acpCommand:'qa-acp'`、`acpArgs:[]`、`initScript:'echo ok'`、`dependsOnWorkloadIds` 按需绑定 `ubuntu-container`/`nixos-container`/自定义容器或 `[]`（通用）；按用例设置 `visibility:'PUBLIC'` 或 `'HIDDEN'` + `visibleTenantIds` | 记录 id 并在 `afterAll` 删除；确保 key/name 带唯一 suffix 避免冲突；不直写 `cloudworkloads` 正常业务行（除 F6 未播种模拟外） |
 | F5 | 自定义标准工作负载夹具 | 通过 `adminCreateCloudWorkload` 创建 `workloadKind:'STANDARD'`：`name`、`displayName`（可设不同以验证错误使用 `name`）、`initScript:'echo ok'`、`dependsOnWorkloadIds:[ubuntu容器id]` 或 `[nixos容器id]`、`visibility:'PUBLIC'` | 记录 id 并在 `afterAll` `adminDeleteCloudWorkload` 删除；依赖内置容器 id 取自 F2 文档 `_id` |
 | F6 | 未播种默认镜像模拟夹具（仅 API-CH-CS7） | 捕获内置 `ubuntu-container` 文档原始 `containerKey`；在 `try` 中受控 DB `cloudworkloads.updateOne({_id: ubuntuDoc._id}, {$set:{containerKey: 'cs-tmp-ubuntu-<suffix>'}})`，断言 `findOne({workloadKind:'container', containerKey:'ubuntu-container'})` 为 null；`finally` 精确恢复原始 `containerKey` 并断言可查回；代码注释「仅模拟升级前目录未初始化态，非正常业务写入」 | 仅用于历史兼容用例；不改其他字段、不删文档、不执行迁移；失败也必须恢复 |
-| F7 | 断言用 DB 集合 | `cloudhosts`（`containerWorkloadId`/`containerKey`/`containerDisplayName`/`containerImage`/`harnessKeys`/`status`/`deletedAt`）、`cloudcontainers`（`hostId`/`image`/`containerKey`/`workloadPlan`）、`billinginvoices`（`ownerType:'tenant'`/`ownerId`/`type`/`amount`/`refType`/`refId`）、`controllers`（`userId`/`type`）、`controllerkeys`（`userId`/`type`）、`cloudworkloads`（夹具与内置镜像行） | 只读断言既有集合；不新增集合/索引/迁移；受控修改仅 F2/F6 并注释 |
-| F8 | 受控 DB 历史云容器行（仅 API-CH-CS10） | 直接向 `cloudhosts` 插入两条历史行：① 无镜像快照（缺省/`null` 的 `containerWorkloadId`/`containerKey`/`containerDisplayName`/`containerImage`），`deletedAt:null`、`tenantId`/`userId` ObjectId、`controllerId`/`keyId` ObjectId、`resourceWorkspaceId` 取 `personalGlobalWorkspaceId(db, userId)`、`status:'STOPPED'`；② 带 NixOS 快照行（`containerKey:'nixos-container'`、`containerDisplayName:'NixOS'`、`containerImage` 非空、`containerWorkloadId` 任意 ObjectId） | 仅回归读取回退；`finally` 按 `_id` 删除；不触发任何写业务路径 |
+| F7 | 断言用 DB 集合 | `cloudhosts`（`containerWorkloadId`/`containerKey`/`containerDisplayName`/`containerImage`/`harnessKeys`/`status`/`deletedAt`；`userId`/`tenantId` 为 **ObjectId**，DB 查询需用 `new mongoose.Types.ObjectId(...)` 转换）、`cloudcontainers`（`hostId`/`image`/`containerKey`/`workloadPlan`）、`billingaccounts`（`ownerType:'tenant'`/`ownerId`/`_id`；个人租户 `ownerId === tenantId` 为 String，先按 `{ ownerType:'tenant', ownerId: tenantId }` 查得 `_id`）、`billinginvoices`（归属字段为 **`accountId: ObjectId`**，引用 `billingaccounts._id`，**不含 `ownerType`/`ownerId` 字段**；`type`/`amount`（**整数分**，例如创建费 DB 为 `-500`，GraphQL `myBillingInvoices.amount` 为 credits `-5`）/`refType`/`refId`）、`controllers`（`userId`/`tenantId` 为 **ObjectId**，`type`）、`controllerkeys`（`userId`/`tenantId` 为 **ObjectId**，`type`）、`cloudworkloads`（夹具与内置镜像行） | 只读断言既有集合；不新增集合/索引/迁移；受控修改仅 F2/F6 并注释。`billinginvoices` 必须经 `billingaccounts._id`（`accountId`）关联查询并按整数分口径断言，禁止以 `{ ownerType, ownerId }` 直查（否则恒返 0 形成假绿） |
+| F8 | 受控 DB 历史云容器行（仅 API-CH-CS10） | 直接向 `cloudhosts` 插入两条历史行：每行均含必填字段 `name`（如 `host-legacy-<suffix>` / `host-nixos-<suffix>`）、`harnessKeys: []`、`status:'STOPPED'`、`deletedAt:null`、`tenantId`/`userId` ObjectId、`controllerId`/`keyId` ObjectId、`resourceWorkspaceId` 取 `personalGlobalWorkspaceId(db, userId)`；① 无镜像快照行另含缺省/`null` 的 `containerWorkloadId`/`containerKey`/`containerDisplayName`/`containerImage`；② 带 NixOS 快照行另含 `containerKey:'nixos-container'`、`containerDisplayName:'NixOS'`、`containerImage` 非空、`containerWorkloadId` 任意 ObjectId | 仅回归读取回退；`finally` 按 `_id` 删除；不触发任何写业务路径 |
 
 > 数据准备纪律：不创建新的数据库集合/字段/索引/迁移；正常业务结果只经 GraphQL 产生；仅 F2/F6/F8 允许受控修改/直写并必须在代码注释说明原因与 `finally` 恢复；不批量改历史数据、不执行 `syncIndexes`、不连接真实 K8s；失败断言不得留下隐藏的内置镜像或临时改名记录。
 
@@ -167,7 +167,7 @@ pnpm --dir tests/api test
   - `cloudhosts` 文档：`containerWorkloadId` 等于 `nixosDoc._id`（按 ObjectId 比较）、`containerKey === 'nixos-container'`、`containerDisplayName === nixosDoc.displayName`、`containerImage === nixosDoc.containerImage`（NixOS 镜像地址非空且不等于 Ubuntu 镜像）。
   - `cloudcontainers` 文档（存在且 `hostId === host.id`）：`containerKey === 'nixos-container'`、`image === nixosDoc.containerImage`。
   - `workloadPlan` 工作负载 id 集合包含 `opencode` 对应 Harness 工作负载 id 与 `nixosStd.workloadId`；**不包含** `nixosContainer._id` 或 `ubuntuContainer._id`（container 节点不进入执行计划）；不包含 `ubuntu` 专属工作负载。
-  - 计费只产生 1 条该租户创建账单（可按既有 `myBillingInvoices` 或 DB `billinginvoices` 断言，金额与既有基线一致 `-5`），无异常额外费用。
+  - 计费口径：GraphQL `myBillingInvoices` 中过滤 `type === 'charge' && refType === 'cloud_host' && refId === host.id` 恰好 1 条且 `amount === -5`（credits 口径）；若断言 DB `billinginvoices`，先按 `{ ownerType:'tenant', ownerId: fundedUser.tenantId }` 从 `billingaccounts` 取 `_id`，再按 `{ accountId: account._id, type: 'charge', refType: 'cloud_host', refId: host.id }` 查询并断言 `amount === -500`（整数分口径），无异常额外费用；注意 `fundFrontUser` 真实充值链路会产生既有 `type:'recharge'` 账单，不得用 `myBillingInvoices` 整体为空/总条数=1 作断言。
 - **对应验收**：G1 / A1 / A2；PRD 功能点 1 验收 1/4；技术提案 §5.1.1 / §5.2.1 / §5.2.2。
 
 ### API-CH-CS3：显式 `containerKey='nixos-container'` 且不选任何工作负载/Harness，仍创建 NixOS 云容器不回落 Ubuntu
@@ -198,7 +198,7 @@ pnpm --dir tests/api test
 
 ### API-CH-CS5：隐藏默认 `ubuntu-container` 时未传 `containerKey` 被拒且零副作用；显式隐藏同样被拒；恢复后重试成功
 
-- **前置**：`fundedUser`（充值但暂未创建）；记录操作前该用户的 `myCloudHosts`、`myBillingInvoices`、`controllers`、`controllerKeys`、`cloudHostBillingQuote.availableBalance` 以及 DB `cloudhosts`/`billinginvoices`/`controllers`/`controllerkeys` 对该用户/租户计数。
+- **前置**：`fundedUser`（充值但暂未创建；`fundFrontUser` 真实充值链路会生成既有 `type:'recharge'` 账单，属正常基线）；记录操作前该用户的 `myCloudHosts`、`myBillingInvoices` 总条数及其中 `type === 'charge'`/`refType === 'cloud_host'` 条数、`controllers`、`controllerKeys`、`cloudHostBillingQuote.availableBalance`；按 F7 先查 `billingaccounts({ownerType:'tenant', ownerId: fundedUser.tenantId})` 得 `account._id`，记录 DB `cloudhosts`（`userId` 转 ObjectId）/`billinginvoices`（按 `accountId`）/`controllers`（`userId` 转 ObjectId）/`controllerkeys`（`userId` 转 ObjectId）计数。
 - **步骤**：
   1. `try`：通过 `adminUpdateCloudWorkload` 将 `ubuntu-container` 设为 `visibility:'HIDDEN', visibleTenantIds:[]`（确认 `cloudHostCapabilities.containerOptions` 不再包含 `ubuntu-container`，可选断言）。
   2. 调用 `createCloudHost`，`input`：`{ name:'cs-hidden-default-<suffix>', specId, harnessKeys:['opencode'], createDefaultSession:false }`（不传 `containerKey`）。
@@ -208,13 +208,13 @@ pnpm --dir tests/api test
   6. 恢复后使用同一 `fundedUser` 调用 `createCloudHost`，`input`：`{ name:'cs-retry-visible-<suffix>', specId, containerKey:'nixos-container', harnessKeys:[], createDefaultSession:false }`（或 `ubuntu-container`），读取结果。
 - **断言**：
   - 步骤 2 error message **逐字** `container image is not available: ubuntu-container`；步骤 3 error message 同样逐字 `container image is not available: ubuntu-container`；不得出现 `internal error`、`invalid workload`、余额不足或其他文案。
-  - 步骤 4：`myCloudHosts` 为空数组；`myBillingInvoices` 为空；`controllers` 无 `type:'cloud'` 项（或无新增）；`controllerKeys` 无新增 `cloud` Key；`cloudHostBillingQuote.availableBalance` 与操作前相等；DB `cloudhosts` 该 `userId` 计数未增、`billinginvoices` 该租户计数未增、`controllers`/`controllerkeys` 该用户计数未增；无残留 `cloudcontainers` 新行；无扣费/退款/挂载残留。
-  - 步骤 6 重试无 `errors`，成功返回 `STARTING`，`containerKey==='nixos-container'`（或 `ubuntu-container`），`cloudhosts` 快照与 `cloudcontainers` 镜像对应可见镜像；该用户账单仅新增本次 1 条创建扣费，证明上次失败未残留未退款费用或占用。
+  - 步骤 4：`myCloudHosts` 为空数组；`myBillingInvoices` 中 `type === 'charge'` 或 `refType === 'cloud_host'` 的记录为空（0 条），且总账单条数与操作前基线一致（保留既有 recharge 记录，不得断言 `myBillingInvoices === []`）；`controllers` 无 `type:'cloud'` 项（无新增）；`controllerKeys` 无新增 `cloud` Key；`cloudHostBillingQuote.availableBalance` 与操作前相等；DB `cloudhosts` 该 `userId`（ObjectId）计数未增、`billinginvoices` 按 `accountId` 查询计数未增且无新增 charge/refund 记录、`controllers`/`controllerkeys` 该 `userId`（ObjectId）计数未增；无残留 `cloudcontainers` 新行；无扣费/退款/挂载残留。
+  - 步骤 6 重试无 `errors`，成功返回 `STARTING`，`containerKey==='nixos-container'`（或 `ubuntu-container`），`cloudhosts` 快照与 `cloudcontainers` 镜像对应可见镜像；该用户 `type === 'charge'` 账单相对操作前基线仅新增本次 1 条 `refType === 'cloud_host'` 扣费（GraphQL `amount === -5` / DB `amount === -500`），总账单条数在基线（含既有 recharge）上仅 +1，无 refund/异常扣费，证明上次失败未残留未退款费用或占用。
 - **对应验收**：G2 / A3；PRD 功能点 2 验收 1/5、§3.6「隐藏 ubuntu-container 且请求未传基础镜像」「校验失败可重试」；技术提案 §4.1 判定矩阵 / §3.3。
 
 ### API-CH-CS6：显式隐藏 NixOS / 隐藏自定义镜像 / 不存在镜像统一返回不可用且不泄露存在性、零副作用
 
-- **前置**：`fundedUser`（未创建过云容器）；F3 的 `hiddenContainer`（`visibility:'HIDDEN', visibleTenantIds:[]`）；记录该用户 `cloudhosts`/`billinginvoices`/`controllers` 计数与 `myCloudHosts`/`myBillingInvoices` 现状。
+- **前置**：`fundedUser`（未创建过云容器；已充值会存在既有 `type:'recharge'` 账单）；F3 的 `hiddenContainer`（`visibility:'HIDDEN', visibleTenantIds:[]`）；按 F7 查得该租户 `billingaccounts._id`，记录基线：`myCloudHosts`、`myBillingInvoices` 总条数及 `type==='charge'`/`refType==='cloud_host'` 条数、`controllers`/`controllerKeys`，以及 DB `cloudhosts`（`userId` ObjectId）/`billinginvoices`（按 `accountId`）/`controllers`（`userId` ObjectId）计数与 `cloudHostBillingQuote.availableBalance`。
 - **步骤**：
   1. `try`：通过 `adminUpdateCloudWorkload` 将 `nixos-container` 设为 `visibility:'HIDDEN', visibleTenantIds:[]`。
   2. 依次调用 `createCloudHost`（每次唯一名称，`harnessKeys:[]`，`createDefaultSession:false`）：
@@ -231,7 +231,7 @@ pnpm --dir tests/api test
     - `container image is not available: ${hiddenContainer.containerKey}`
     - `container image is not available: cs-missing-<suffix>`
     - 三者错误结构与语义一致（仅 key 不同），不附加「隐藏/未找到/租户」等差异信息；不得返回 `internal error`。
-  - 每个失败请求后 `myCloudHosts === []`、`myBillingInvoices === []`、无 `cloud` Controller/ControllerKey 新增、DB `cloudhosts`/`billinginvoices`/`controllers` 计数均未增；无扣费/退款；失败不占用唯一索引或资源。
+  - 每个失败请求后 `myCloudHosts === []`；`myBillingInvoices` 中 `type === 'charge'` 或 `refType === 'cloud_host'` 的记录为空（0 条），且总账单条数与操作前基线一致（保留既有 recharge 账单，不得断言 `myBillingInvoices === []`）；无 `cloud` Controller/ControllerKey 新增；DB `cloudhosts`（`userId` ObjectId）/`billinginvoices`（按 `accountId` 查询）/`controllers`（`userId` ObjectId）计数与基线一致且无新增 charge/refund 记录；`cloudHostBillingQuote.availableBalance` 与基线相等；无扣费/退款；失败不占用唯一索引或资源。
   - 步骤 5 正向对照无 `errors`，创建成功为 Ubuntu 快照（证明拒绝仅因目标镜像不可用，而非环境/配额/其他配置错误）。
 - **对应验收**：G2 / A3 / A7；PRD 功能点 2 验收 2/3、§4.2 安全性；技术提案 §3.3 / §3.4。
 
@@ -247,18 +247,18 @@ pnpm --dir tests/api test
 - **断言**：
   - 步骤 1 无 `errors`；响应 `status==='STARTING'`、`containerKey==='ubuntu-container'`、`containerDisplayName==='Ubuntu'`。
   - 步骤 1 `cloudhosts` 文档：`containerWorkloadId === null`、`containerKey==='ubuntu-container'`、`containerDisplayName==='Ubuntu'`、`containerImage === null`（历史兼容快照）；对应 `cloudcontainers` 行 `containerKey==='ubuntu-container'`，**不**下发 NixOS 镜像；不因目录未播种而抛错或记作越权拒绝（日志层由单测覆盖）。
-  - 步骤 2 error message **逐字** `container image is not available: ubuntu-container`；不享受历史兼容回落；该用户无新增 host/账单/Controller/ControllerKey（计数对比步骤 1 后）。
+  - 步骤 2 error message **逐字** `container image is not available: ubuntu-container`；不享受历史兼容回落；该用户无新增 host、`type==='charge'`/`refType==='cloud_host'` 账单（`myBillingInvoices` 总条数、charge 条数与 DB `billinginvoices` 按 `accountId` 的计数对比步骤 1 后均未增）、Controller/ControllerKey。
   - 步骤 3 无 `errors`；响应/DB 快照为 NixOS（`containerWorkloadId===nixosDoc._id`、`containerKey==='nixos-container'`、`containerImage===nixosDoc.containerImage`、`cloudcontainers.image===nixosDoc.containerImage`），证明未播种仅影响缺省未指定路径、不影响显式可见镜像。
   - 步骤 4 恢复成功，无临时 `containerKey` 残留（`cloudworkloads.countDocuments({containerKey: 'cs-tmp-ubuntu-<suffix>'}) === 0`）。
 - **对应验收**：G2 / A4；PRD 功能点 2 验收 4、§3.6「基础镜像目录尚未初始化」「显式传入未初始化镜像」；技术提案 §4.1 判定矩阵 / §5.2.2。
 
 ### API-CH-CS8：服务端拒绝不兼容 Harness / 工作负载组合，通用 Harness 与兼容绑定 Harness 成功创建
 
-- **前置**：F2 内置镜像可见；F5 创建 `ubuntuStd`（`dependsOnWorkloadIds:[ubuntuId]`，`displayName` 与 `name` 均唯一）与 `nixosStd`（`dependsOnWorkloadIds:[nixosId]`）；F4 创建 `ubuntuH`（依赖 ubuntu，`displayName:'CS Ubuntu Harness <suffix>'`）、`nixosH`（依赖 nixos）、`genericH`（无依赖）；`fundedUser`；记录初始零 host/账单状态。
+- **前置**：F2 内置镜像可见；F5 创建 `ubuntuStd`（`dependsOnWorkloadIds:[ubuntuId]`，`displayName` 与 `name` 均唯一）与 `nixosStd`（`dependsOnWorkloadIds:[nixosId]`）；F4 创建 `ubuntuH`（依赖 ubuntu，`displayName:'CS Ubuntu Harness <suffix>'`）、`nixosH`（依赖 nixos）、`genericH`（无依赖）；`fundedUser`（已充值会存在既有 `type:'recharge'` 账单）；按 F7 查得 `billingaccounts._id`，记录基线：`myCloudHosts`、`myBillingInvoices` 总条数及 `type==='charge'`/`refType==='cloud_host'` 条数、DB `cloudhosts`（`userId` ObjectId）/`billinginvoices`（按 `accountId`）/`controllers`（`userId` ObjectId）计数与 `controllers`/`controllerKeys` 现状。
 - **步骤**：
   1. `containerKey:'nixos-container'` + `harnessKeys:[ubuntuH.harnessKey]`（不传 workloadIds）调用创建。
   2. `containerKey:'nixos-container'` + `workloadIds:[ubuntuStd.workloadId]`（`harnessKeys:[]`）调用创建。
-  3. 每次失败后断言 `myCloudHosts === []`、`myBillingInvoices === []`、无 `cloud` Controller/ControllerKey、DB `cloudhosts`/`billinginvoices` 计数未增。
+  3. 每次失败后断言 `myCloudHosts === []`；`myBillingInvoices` 中 `type === 'charge'` 或 `refType === 'cloud_host'` 记录为空（0 条）且总账单条数与基线一致（保留既有 recharge，不得断言 `myBillingInvoices === []`）；无 `cloud` Controller/ControllerKey；DB `cloudhosts`（`userId` ObjectId）/`billinginvoices`（按 `accountId`）/`controllers`（`userId` ObjectId）计数与基线一致且无新增 charge/refund 记录。
   4. `containerKey:'nixos-container'` + `harnessKeys:[genericH.harnessKey]` + `workloadIds:[nixosStd.workloadId]` + `createDefaultSession:false` 调用创建成功；读取 DB。
   5. `containerKey:'ubuntu-container'` + `harnessKeys:[ubuntuH.harnessKey]` + `workloadIds:[ubuntuStd.workloadId]` + `createDefaultSession:false` 调用创建成功；读取 DB。
   6. 清理步骤 4/5 host。
@@ -285,7 +285,7 @@ pnpm --dir tests/api test
   - 步骤 1 两次未认证调用 error message 逐字 `Not authenticated`，无任何写入。
   - 步骤 2：userA `containerOptions` 包含 `cs-tenant-<suffix>`（`isDefault===false`，`displayName`/`isPreset` 为对应值）；`harnessOptions` 包含 `tenantH.harnessKey` 且 `containerKey === 'cs-tenant-<suffix>'`。
   - 步骤 3：userB `containerOptions` **不包含** `cs-tenant-<suffix>`；`harnessOptions` 不包含 `tenantH.harnessKey`（也不出现其 displayName）。
-  - 步骤 4：userB 显式指定隐藏容器错误逐字 `container image is not available: cs-tenant-<suffix>`（与不存在镜像统一，不泄露存在性）；显式使用不可见 Harness 错误逐字 `harness is not available: ${tenantH.harnessKey}`；两次均无 userB host/账单/Controller/ControllerKey 新增，DB userB/租户 B 计数未增。
+  - 步骤 4：userB 显式指定隐藏容器错误逐字 `container image is not available: cs-tenant-<suffix>`（与不存在镜像统一，不泄露存在性）；显式使用不可见 Harness 错误逐字 `harness is not available: ${tenantH.harnessKey}`；两次均无 userB host 新增、无 `type==='charge'`/`refType==='cloud_host'` 账单新增（`myBillingInvoices` 总条数与 charge 条数、DB 计数对比基线未增；若 userB 已充值同样保留既有 recharge 基线）、无 Controller/ControllerKey 新增，DB userB/租户 B 计数未增。
   - 步骤 5：userA 创建成功；响应 `containerKey==='cs-tenant-<suffix>'`、`containerDisplayName===tenantContainer.displayName`；`cloudhosts` 快照 `containerWorkloadId===tenantContainer._id`、`containerImage===tenantContainer.containerImage`；`cloudcontainers.image===tenantContainer.containerImage`、`containerKey==='cs-tenant-<suffix>'`；成功证明租户名单内可见性生效而非一律拒绝。
   - 全程不泄露其他租户隐藏镜像/隐藏 Harness 的列表或错误差异。
 - **对应验收**：G2 / G3 / G4；PRD 功能点 2/3、§4.2 安全性；技术提案 §3.4 鉴权与多租户边界。
