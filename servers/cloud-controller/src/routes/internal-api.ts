@@ -64,6 +64,7 @@ import {
 import {
   WorkloadPlanError,
   collectWorkloadDefinitions,
+  isContainerWorkloadKind,
   resolveFallbackWorkloadPlan,
   resolveRuntimeWorkloadPlan,
 } from '../services/workload-plan.js';
@@ -330,6 +331,8 @@ async function resolveWorkloadPlan(
   if (entries.length > 0) {
     const found = await workloadRepository.findByIds(entries.map((entry) => entry.workloadId));
     if (found.length !== entries.length) return null;
+    // container 只表达镜像归属，不得出现在显式执行计划中（D6 沿用既有 generic 文案）。
+    if (found.some((workload) => isContainerWorkloadKind(workload.workloadKind))) return null;
   }
   return entries;
 }
@@ -1119,6 +1122,14 @@ export function createInternalRouter(
       const definitions = await collectWorkloadDefinitions([workloadId], (ids) =>
         workloadRepository.findByIds(ids),
       );
+      const targetDefinition = definitions.find((definition) => definition.id === workloadId);
+      if (targetDefinition && isContainerWorkloadKind(targetDefinition.workloadKind)) {
+        res.status(400).json({
+          error: 'INVALID_WORKLOAD',
+          message: 'container workload cannot be installed at runtime',
+        });
+        return;
+      }
       const plan = resolveRuntimeWorkloadPlan({
         workloadId,
         params:
@@ -1133,6 +1144,8 @@ export function createInternalRouter(
         .map((entry) => {
           const workload = byId.get(entry.workloadId);
           if (!workload) return null;
+          // 纵深防御：历史/异常定义中的 container 不生成运行期执行项。
+          if (isContainerWorkloadKind(workload.workloadKind)) return null;
           const script = workload.initScript ?? '';
           if (script.trim().length === 0) return null;
           return {
