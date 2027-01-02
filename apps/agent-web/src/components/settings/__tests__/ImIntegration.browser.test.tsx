@@ -249,13 +249,13 @@ describe('IM 集成设置区块真实浏览器布局（L2 browser）', () => {
     expectNoHorizontalOverflow(page.getByTestId('im-link-code-dialog').element() as HTMLElement);
   });
 
-  it('扫码轮询状态 SCANNED→CONFIRMED 不卸载弹窗与二维码（暗色窄视口无溢出）', async () => {
+  it('扫码轮询状态 SCANNED→CONFIRMED 非终态不卸载二维码，终态隐藏二维码区（暗色窄视口无溢出）', async () => {
     await setViewport('MOBILE_NARROW');
     const pending = {
       qrId: 'qr-long',
       status: 'PENDING' as const,
       qrContent: `https://weixin.example.com/qr?payload=${'x'.repeat(120)}`,
-      qrImageDataUrl: 'data:image/png;base64,AAAA',
+      qrImageDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
       expiresAt: '2026-12-25T01:00:00Z',
       errorCode: null,
     };
@@ -292,6 +292,67 @@ describe('IM 集成设置区块真实浏览器布局（L2 browser）', () => {
     expect(page.getByTestId('im-wechat-qr-dialog').element()).toBe(dialogEl);
     expect(page.getByTestId('im-wechat-qr-image').element()).toBe(imageEl);
     expect(page.getByTestId('im-wechat-qr-content').element()).toBe(contentEl);
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(dialogEl);
+
+    hoisted.queryState.GetWechatQrAuthSession = {
+      data: {
+        wechatQrAuthSession: {
+          ...pending,
+          status: 'CONFIRMED',
+          qrContent: null,
+          qrImageDataUrl: null,
+        },
+      },
+      loading: false,
+    };
+    await view.rerender(<ImWechatQrDialog {...props} />);
+    await expect.element(page.getByTestId('im-wechat-qr-confirmed')).toBeVisible();
+    await expect.element(page.getByTestId('im-wechat-qr-status')).toHaveTextContent('已绑定');
+    expect(document.querySelector('[data-testid="im-wechat-qr-image"]')).toBeNull();
+    expect(document.querySelector('[data-testid="im-wechat-qr-content"]')).toBeNull();
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(dialogEl);
+  });
+
+  it('扫码二维码图片加载失败在暗色窄视口下降级为提示与重新生成按钮且无横向溢出', async () => {
+    await setViewport('MOBILE_NARROW');
+    const pending = {
+      qrId: 'qr-image-error',
+      status: 'PENDING' as const,
+      qrContent: `https://weixin.example.com/qr?payload=${'x'.repeat(120)}`,
+      qrImageDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      expiresAt: '2026-12-25T01:00:00Z',
+      errorCode: null,
+    };
+    hoisted.mutationState.StartWechatQrAuth = {
+      fn: vi.fn().mockResolvedValue({ data: { startWechatQrAuth: pending } }),
+      loading: false,
+    };
+    hoisted.queryState.GetWechatQrAuthSession = {
+      data: { wechatQrAuthSession: pending },
+      loading: false,
+    };
+    const props = {
+      open: true,
+      onOpenChange: vi.fn(),
+      appConnectionId: 'conn-wx',
+      appName: `个人微信通道-${'超长名称'.repeat(12)}`,
+      pollIntervalMs: 50,
+    };
+    await renderWithProviders(<ImWechatQrDialog {...props} />, { theme: 'dark' });
+    const imageEl = page.getByTestId('im-wechat-qr-image').element() as HTMLElement;
+    imageEl.dispatchEvent(new Event('error'));
+    await expect.element(page.getByTestId('im-wechat-qr-image-error')).toBeVisible();
+    expect(document.querySelector('[data-testid="im-wechat-qr-image"]')).toBeNull();
+    expect(page.getByTestId('im-wechat-qr-image-error').element().textContent).toContain(
+      '二维码加载失败，请重新生成',
+    );
+    await expect.element(page.getByTestId('im-wechat-qr-regenerate')).toBeVisible();
+    expect(Number.parseFloat(
+      getComputedStyle(page.getByTestId('im-wechat-qr-image-error').element()).fontSize,
+    )).toBeGreaterThanOrEqual(12);
+    const dialogEl = page.getByTestId('im-wechat-qr-dialog').element() as HTMLElement;
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(dialogEl);
   });

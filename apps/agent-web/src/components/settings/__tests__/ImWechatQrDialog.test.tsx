@@ -265,7 +265,7 @@ describe('ImWechatQrDialog 个人微信扫码弹窗', () => {
     hoisted.start.mockRejectedValueOnce(new Error('IM_QR_AUTH_NOT_FOUND'));
     fireEvent.click(screen.getByTestId('im-wechat-qr-regenerate'));
     await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent('扫码授权会话不存在或无权访问'),
+      expect(screen.getByRole('alert')).toHaveTextContent('生成授权二维码失败，请稍后重试'),
     );
     expect(screen.queryByTestId('im-wechat-qr-error')).toBeNull();
     expect(screen.queryByTestId('im-wechat-qr-status')).toBeNull();
@@ -433,7 +433,139 @@ describe('ImWechatQrDialog 个人微信扫码弹窗', () => {
 
     hoisted.start.mockRejectedValueOnce(new Error('IM_QR_AUTH_NOT_FOUND'));
     renders(<ImWechatQrDialog open onOpenChange={vi.fn()} appConnectionId="conn-wx" />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('扫码授权会话不存在或无权访问');
+    expect(await screen.findByRole('alert')).toHaveTextContent('生成授权二维码失败，请稍后重试');
+    expect(screen.getByTestId('im-wechat-qr-regenerate')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['IM_CONNECTIVITY_TEST_FAILED', '授权失败，请重新生成二维码'],
+    ['Im connection not enabled', 'IM 接入未启用'],
+    ['IM_BINDING_CONFLICT', '该 IM 账号已绑定其他用户'],
+  ])(
+    'FAILED 终态按扫码场景映射 errorCode=%s，并隐藏二维码与展示重新生成',
+    async (errorCode, expectedMessage) => {
+      const { rerender } = renders(
+        <ImWechatQrDialog open onOpenChange={vi.fn()} appConnectionId="conn-wx" pollIntervalMs={50} />,
+      );
+      await screen.findByTestId('im-wechat-qr-image');
+      hoisted.pollState = {
+        data: {
+          wechatQrAuthSession: payload({
+            status: 'FAILED',
+            errorCode,
+            qrContent: 'https://weixin.example.com/qr/1',
+            qrImageDataUrl: 'data:image/png;base64,AAAA',
+          }),
+        },
+        loading: false,
+        error: undefined,
+      };
+      rerender(
+        <ImWechatQrDialog open onOpenChange={vi.fn()} appConnectionId="conn-wx" pollIntervalMs={50} />,
+      );
+      expect(await screen.findByTestId('im-wechat-qr-error')).toHaveTextContent(expectedMessage);
+      expect(screen.queryByTestId('im-wechat-qr-image')).toBeNull();
+      expect(screen.queryByTestId('im-wechat-qr-content')).toBeNull();
+      expect(screen.getByTestId('im-wechat-qr-regenerate')).toBeInTheDocument();
+    },
+  );
+
+  it.each(['CONFIRMED', 'EXPIRED', 'FAILED'] as const)(
+    '终态 %s 隐藏并清空二维码展示区，不回填二维码字段',
+    async (status) => {
+      const { rerender } = renders(
+        <ImWechatQrDialog
+          open
+          onOpenChange={vi.fn()}
+          appConnectionId="conn-wx"
+          onBound={vi.fn()}
+          pollIntervalMs={50}
+        />,
+      );
+      await screen.findByTestId('im-wechat-qr-image');
+      hoisted.pollState = {
+        data: {
+          wechatQrAuthSession: payload({
+            status,
+            errorCode: status === 'FAILED' ? 'IM_CONNECTIVITY_TEST_FAILED' : status === 'EXPIRED' ? 'IM_QR_AUTH_EXPIRED' : null,
+            qrContent: 'https://weixin.example.com/qr/1',
+            qrImageDataUrl: 'data:image/png;base64,AAAA',
+          }),
+        },
+        loading: false,
+        error: undefined,
+      };
+      rerender(
+        <ImWechatQrDialog
+          open
+          onOpenChange={vi.fn()}
+          appConnectionId="conn-wx"
+          onBound={vi.fn()}
+          pollIntervalMs={50}
+        />,
+      );
+      if (status === 'CONFIRMED') {
+        expect(await screen.findByTestId('im-wechat-qr-confirmed')).toBeInTheDocument();
+      } else {
+        expect(await screen.findByTestId('im-wechat-qr-error')).toBeInTheDocument();
+      }
+      expect(screen.queryByTestId('im-wechat-qr-image')).toBeNull();
+      expect(screen.queryByTestId('im-wechat-qr-content')).toBeNull();
+    },
+  );
+
+  it('二维码图片加载失败时降级为可读提示与重新生成，不显示裂图；重新生成后恢复并清除失败态', async () => {
+    renders(
+      <ImWechatQrDialog open onOpenChange={vi.fn()} appConnectionId="conn-wx" pollIntervalMs={50} />,
+    );
+    const image = await screen.findByTestId('im-wechat-qr-image');
+    fireEvent.error(image);
+    expect(screen.queryByTestId('im-wechat-qr-image')).toBeNull();
+    expect(screen.getByTestId('im-wechat-qr-image-error')).toHaveTextContent(
+      '二维码加载失败，请重新生成',
+    );
+    expect(screen.getAllByTestId('im-wechat-qr-regenerate')).toHaveLength(1);
+
+    hoisted.start.mockResolvedValueOnce({
+      data: {
+        startWechatQrAuth: payload({
+          qrId: 'qr-2',
+          qrImageDataUrl: 'data:image/png;base64,BBBB',
+        }),
+      },
+    });
+    fireEvent.click(screen.getByTestId('im-wechat-qr-regenerate'));
+    await waitFor(() => expect(hoisted.start).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByTestId('im-wechat-qr-image')).toHaveAttribute(
+        'src',
+        'data:image/png;base64,BBBB',
+      ),
+    );
+    expect(screen.queryByTestId('im-wechat-qr-image-error')).toBeNull();
+    expect(screen.queryByTestId('im-wechat-qr-regenerate')).toBeNull();
+  });
+
+  it('非终态缺少 qrImageDataUrl 时不渲染裂图，展示降级提示与重新生成入口', async () => {
+    hoisted.start.mockResolvedValueOnce({
+      data: {
+        startWechatQrAuth: payload({
+          qrImageDataUrl: null,
+          qrContent: 'https://weixin.example.com/qr/1',
+        }),
+      },
+    });
+    renders(
+      <ImWechatQrDialog open onOpenChange={vi.fn()} appConnectionId="conn-wx" pollIntervalMs={50} />,
+    );
+    await screen.findByTestId('im-wechat-qr-status');
+    expect(screen.queryByTestId('im-wechat-qr-image')).toBeNull();
+    expect(screen.getByTestId('im-wechat-qr-image-error')).toHaveTextContent(
+      '二维码加载失败，请重新生成',
+    );
+    expect(screen.getByTestId('im-wechat-qr-content')).toHaveTextContent(
+      'https://weixin.example.com/qr/1',
+    );
     expect(screen.getByTestId('im-wechat-qr-regenerate')).toBeInTheDocument();
   });
 });

@@ -112,3 +112,31 @@ export function imChannelTestErrorMessage(
   }
   return fallback;
 }
+
+/**
+ * 个人微信扫码弹窗 `startWechatQrAuth` 失败提示。
+ *
+ * `IM_QR_AUTH_NOT_FOUND` 在 start 阶段语义为申请/渲染二维码失败，使用扫码专用文案；
+ * 其余错误（如 `Im connection not enabled`）沿用全局映射。
+ */
+export function wechatQrStartErrorMessage(
+  error: unknown,
+  fallback = '生成授权二维码失败，请稍后重试',
+): string {
+  if (extractImErrorRaw(error).includes('IM_QR_AUTH_NOT_FOUND')) return fallback;
+  return imErrorMessage(error, fallback);
+}
+
+/**
+ * 个人微信扫码弹窗 `FAILED` 终态 `errorCode` 提示。
+ *
+ * `IM_CONNECTIVITY_TEST_FAILED` 在扫码场景映射为「授权失败，请重新生成二维码」，
+ * 不改变全局 `imErrorMessage` 对管理员连通性测试的固定文案。
+ */
+export function wechatQrFailureMessage(
+  errorCode: string | null | undefined,
+  fallback = '授权失败，请重新生成二维码',
+): string {
+  if (errorCode === 'IM_CONNECTIVITY_TEST_FAILED') return '授权失败，请重新生成二维码';
+  return imErrorMessage(errorCode, fallback);
+}
