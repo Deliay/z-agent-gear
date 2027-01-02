@@ -222,3 +222,127 @@ describe('WorkloadFormDialog 运行形态与命令模板', () => {
     )
   })
 })
+
+function containerWorkload(overrides: Partial<CloudWorkloadData> = {}): CloudWorkloadData {
+  return {
+    id: 'w-container',
+    name: 'Ubuntu',
+    initScript: null,
+    postScript: null,
+    paramSchema: [],
+    dependsOnWorkloadIds: [],
+    isPreset: false,
+    workloadKind: 'CONTAINER',
+    containerKey: 'ubuntu-container',
+    containerImage: 'ubuntu:22.04',
+    displayName: 'Ubuntu',
+    visibility: 'PUBLIC',
+    visibleTenantIds: [],
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+describe('WorkloadFormDialog 容器镜像脚本约束', () => {
+  it('T-WCVQ-FORM1: 容器镜像可无脚本保存；填写非空脚本时行内提示并阻止提交', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<WorkloadFormDialog open onOpenChange={vi.fn()} onSave={onSave} />)
+
+    fireEvent.click(screen.getByRole('radio', { name: '容器镜像' }))
+    expect(screen.getByText(/容器镜像工作负载不能配置脚本，请保持为空/)).toBeDefined()
+    expect(screen.queryByText(/两个脚本至少填写一个/)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('名称', { exact: true }), {
+      target: { value: 'Ubuntu Image' },
+    })
+    fireEvent.change(screen.getByLabelText('镜像标识（Slug）'), {
+      target: { value: 'ubuntu-container' },
+    })
+    fireEvent.change(screen.getByLabelText('容器镜像地址'), {
+      target: { value: 'ubuntu:22.04' },
+    })
+    expect(screen.getByRole('button', { name: '保存' })).not.toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('初始化脚本', { exact: true }), {
+      target: { value: 'echo init' },
+    })
+    expect(screen.getByRole('alert').textContent).toContain('容器镜像工作负载不能配置脚本')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('初始化脚本', { exact: true }), {
+      target: { value: 'echo init' },
+    })
+    fireEvent.change(screen.getByLabelText('清理脚本', { exact: true }), {
+      target: { value: 'echo cleanup' },
+    })
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    // 清空脚本或仅保留空白均视为空，可保存
+    fireEvent.change(screen.getByLabelText('初始化脚本', { exact: true }), {
+      target: { value: '   ' },
+    })
+    fireEvent.change(screen.getByLabelText('清理脚本', { exact: true }), {
+      target: { value: '  \n ' },
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: '保存' })).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      workloadKind: 'CONTAINER',
+      containerKey: 'ubuntu-container',
+      containerImage: 'ubuntu:22.04',
+      initScript: null,
+      postScript: null,
+    })
+  })
+
+  it('T-WCVQ-FORM2: 编辑历史脏数据预填脚本时阻止保存，清空后可保存并提交空脚本', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(
+      <WorkloadFormDialog
+        open
+        onOpenChange={vi.fn()}
+        onSave={onSave}
+        initialData={containerWorkload({
+          initScript: 'echo legacy-init',
+          postScript: 'echo legacy-cleanup',
+        })}
+      />,
+    )
+
+    expect((screen.getByLabelText('初始化脚本', { exact: true }) as HTMLTextAreaElement).value).toBe(
+      'echo legacy-init',
+    )
+    expect((screen.getByLabelText('清理脚本', { exact: true }) as HTMLTextAreaElement).value).toBe(
+      'echo legacy-cleanup',
+    )
+    expect(screen.getByRole('alert').textContent).toContain('容器镜像工作负载不能配置脚本')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('初始化脚本', { exact: true }), {
+      target: { value: '' },
+    })
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('清理脚本', { exact: true }), {
+      target: { value: '' },
+    })
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: '保存' })).not.toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const input = onSave.mock.calls[0][0]
+    expect(input).toMatchObject({
+      containerImage: 'ubuntu:22.04',
+      displayName: 'Ubuntu',
+      initScript: null,
+      postScript: null,
+    })
+    expect(input).not.toHaveProperty('workloadKind')
+    expect(input).not.toHaveProperty('containerKey')
+  })
+})

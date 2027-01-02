@@ -9,6 +9,13 @@ export interface WorkloadPlanDefinition {
   id: string;
   name: string;
   dependsOnWorkloadIds: string[];
+  /** 工作负载类型（仅 CONTAINER 需要参与跳过执行计划/配额判断） */
+  workloadKind?: string | null;
+}
+
+/** 是否为容器镜像类工作负载（仅表达基础镜像归属，不进入执行计划）。 */
+export function isContainerWorkloadKind(workloadKind: string | null | undefined): boolean {
+  return (workloadKind ?? '').trim().toUpperCase() === 'CONTAINER';
 }
 
 export interface WorkloadPlanPreviewItem {
@@ -79,7 +86,10 @@ export function previewWorkloadPlan(
     if (cycle) return;
 
     visited.add(id);
-    items.push({ workloadId: id, name: def.name, implicit: !explicit.has(id) });
+    // 容器镜像节点仍完成依赖遍历与环/缺失检查，但不进入执行计划、不占 10 条配额
+    if (!isContainerWorkloadKind(def.workloadKind)) {
+      items.push({ workloadId: id, name: def.name, implicit: !explicit.has(id) });
+    }
   };
 
   for (const id of selectedIds) {

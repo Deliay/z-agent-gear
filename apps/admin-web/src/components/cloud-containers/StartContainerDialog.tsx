@@ -32,7 +32,12 @@ import {
   type ParamValueError,
   type WorkloadParamValues,
 } from '@/lib/workload-params';
-import { MAX_PLAN_ITEMS, previewWorkloadPlan, type WorkloadPlanDefinition } from '@/lib/workload-plan';
+import {
+  isContainerWorkloadKind,
+  MAX_PLAN_ITEMS,
+  previewWorkloadPlan,
+  type WorkloadPlanDefinition,
+} from '@/lib/workload-plan';
 
 // 本期仅提供 idle 任务（裁决 10 / PRD 3.4）
 const PURPOSE_OPTIONS: CloudContainerPurpose[] = ['IDLE'];
@@ -90,6 +95,7 @@ export default function StartContainerDialog({
     id: workload.id,
     name: workload.name,
     dependsOnWorkloadIds: workload.dependsOnWorkloadIds ?? [],
+    workloadKind: workload.workloadKind,
   }));
 
   // 按 workloadKind 分组展示（不改勾选/参数/计划逻辑）；空组不渲染标题
@@ -280,9 +286,13 @@ export default function StartContainerDialog({
             <div className="min-w-0 space-y-3 rounded-lg border p-3">
               <p className="text-sm font-medium text-foreground">参数</p>
               {selectedWorkloads.map((workload) => {
-                // 仅提示「存在但未勾选」的依赖；不存在的依赖由下方统一报错拦截。
+                // 仅提示「存在但未勾选」的可执行依赖；容器镜像依赖不进入执行计划，不提示自动初始化。
                 const missingDeps = (workload.dependsOnWorkloadIds ?? [])
-                  .filter((depId) => !selectedIds.includes(depId) && workloadById.has(depId))
+                  .filter((depId) => {
+                    if (selectedIds.includes(depId)) return false;
+                    const dep = workloadById.get(depId);
+                    return Boolean(dep) && !isContainerWorkloadKind(dep?.workloadKind);
+                  })
                   .map((depId) => workloadById.get(depId)?.name ?? depId);
                 return (
                   <div key={workload.id} className="min-w-0 space-y-2 rounded-md bg-muted/40 p-3">
