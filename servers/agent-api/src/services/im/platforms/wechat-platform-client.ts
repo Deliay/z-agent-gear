@@ -30,53 +30,90 @@ export const wechatPlatformClient: ImPlatformClient = {
       const response = await platformFetch(`${this.baseUrl()}/ilink/bot/get_bot_qrcode?bot_type=3`, {
         method: 'GET',
       });
+      if (!response.ok) return { ok: false, errorCode: 'IM_CONNECTIVITY_TEST_FAILED' };
       const json = await safeJson(response);
-      if (!response.ok || json.ret !== 0) {
-        return { ok: false, errorCode: 'IM_PLATFORM_REJECTED' };
+      if (json.ret !== undefined && json.ret !== null && json.ret !== 0) {
+        return { ok: false, errorCode: 'IM_CONNECTIVITY_TEST_FAILED' };
       }
-      const qrContent = typeof json.qrcode === 'string' ? json.qrcode : null;
-      const img = typeof json.qrcode_img_content === 'string' ? json.qrcode_img_content : null;
-      return {
-        ok: true,
-        qrContent,
-        qrImageDataUrl: img,
-      };
+      const pollToken = typeof json.qrcode === 'string' ? json.qrcode : null;
+      const qrContent = typeof json.qrcode_img_content === 'string' ? json.qrcode_img_content : null;
+      if (!pollToken || !pollToken.trim() || !qrContent || !qrContent.trim()) {
+        return { ok: false, errorCode: 'IM_CONNECTIVITY_TEST_FAILED' };
+      }
+      return { ok: true, qrContent, pollToken };
     } catch (err) {
       return { ok: false, errorCode: normalizeNetworkError(err).errorCode ?? null };
     }
   },
 
-  async pollQrAuth(connection: ImConnectionLike, qrContent: string): Promise<ImQrPollResult> {
+  async pollQrAuth(
+    connection: ImConnectionLike,
+    pollToken: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<ImQrPollResult> {
     try {
-      const response = await platformFetch(`${this.baseUrl()}/ilink/bot/get_qrcode_status`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ qrcode: qrContent }),
-      });
-      const json = await safeJson(response);
+      const response = await platformFetch(
+        `${this.baseUrl()}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(pollToken)}`,
+        {
+          method: 'GET',
+          headers: { 'iLink-App-ClientVersion': '1' },
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+        Math.max(config.imHttpTimeoutMs, 40_000),
+      );
+      if (!response.ok) {
+        if (response.status === 408 || response.status === 429 || response.status >= 500) {
+          return { status: 'PENDING', transient: true };
+        }
+        return { status: 'FAILED', errorCode: 'IM_CONNECTIVITY_TEST_FAILED' };
+      }
+      const raw = await response.text();
+      let parsed: unknown;
+      try {
+        parsed = raw.trim() ? JSON.parse(raw) : null;
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { status: 'PENDING', transient: true };
+      }
+      const json = parsed as Record<string, unknown>;
+      if (json.ret !== undefined && json.ret !== null && json.ret !== 0) {
+        return { status: 'FAILED', errorCode: 'IM_CONNECTIVITY_TEST_FAILED' };
+      }
       const status = String(json.status ?? '').toLowerCase();
       if (status === 'confirmed' || status === 'confirm') {
+        const ilinkUserId = json.ilink_user_id;
+        const externalUserId =
+          typeof ilinkUserId === 'string'
+            ? ilinkUserId
+            : typeof ilinkUserId === 'number'
+              ? String(ilinkUserId)
+              : null;
+        const ilinkBotIdRaw = json.ilink_bot_id;
+        const ilinkBotId =
+          typeof ilinkBotIdRaw === 'string'
+            ? ilinkBotIdRaw
+            : typeof ilinkBotIdRaw === 'number'
+              ? String(ilinkBotIdRaw)
+              : null;
         return {
           status: 'CONFIRMED',
           botToken: typeof json.bot_token === 'string' ? json.bot_token : null,
-          ilinkBotId: typeof json.ilink_bot_id === 'string' ? json.ilink_bot_id : null,
-          externalUserId:
-            typeof json.ilink_user_id === 'string'
-              ? json.ilink_user_id
-              : typeof json.ilink_user_id === 'number'
-                ? String(json.ilink_user_id)
-                : null,
+          ilinkBotId,
+          externalUserId,
           displayName: typeof json.nickname === 'string' ? json.nickname : null,
+          baseUrl: typeof json.baseurl === 'string' ? json.baseurl : null,
         };
       }
       if (status === 'scaned' || status === 'scanned') return { status: 'SCANNED' };
       if (status === 'expired' || status === 'expire') return { status: 'EXPIRED' };
       if (status === 'failed' || status === 'error') {
-        return { status: 'FAILED', errorCode: 'IM_PLATFORM_REJECTED' };
+        return { status: 'FAILED', errorCode: 'IM_CONNECTIVITY_TEST_FAILED' };
       }
-      return { status: 'PENDING' };
-    } catch (err) {
-      return { status: 'FAILED', errorCode: normalizeNetworkError(err).errorCode ?? null };
+      return { status: 'PENDING', transient: false };
+    } catch {
+      return { status: 'PENDING', transient: true };
     }
   },
 

@@ -48,11 +48,17 @@ enum ImUserBindingStatus {
   REVOKED
 }
 
+# 个人微信扫码授权状态：PENDING/SCANNED 为非终态；CONFIRMED/EXPIRED/FAILED 为终态且不可逆
 enum WechatQrAuthStatus {
+  # 等待扫码
   PENDING
+  # 已扫码，等待手机确认
   SCANNED
+  # 已确认且成员绑定写入成功（终态）
   CONFIRMED
+  # 已过期（终态；errorCode=IM_QR_AUTH_EXPIRED）
   EXPIRED
+  # 已失败（终态；errorCode 为白名单原因）
   FAILED
 }
 
@@ -121,10 +127,12 @@ type ImLinkCodePayload {
 type WechatQrAuthPayload {
   qrId: ID!
   status: WechatQrAuthStatus!
-  # 二维码内容与可直接展示的二维码图片（data URL）；仅 PENDING 阶段返回
+  # 展示用二维码内容（上游 qrcode_img_content，非内部轮询 token）；仅 PENDING 返回，其余状态为 null
   qrContent: String
+  # 服务端本地渲染的可直接用于 <img src> 的图片 data URL（兼容上游 data:image/* 透传）；仅 PENDING 返回，其余状态为 null
   qrImageDataUrl: String
   expiresAt: String!
+  # 终态原因码（IM_QR_AUTH_EXPIRED / IM_BINDING_CONFLICT / IM_CONNECTIVITY_TEST_FAILED / Im connection not enabled）
   errorCode: String
 }
 
@@ -229,6 +237,9 @@ extend type Query {
   "指定 Bot 的 IM 频道路由绑定（Bot 所属工作区可见）"
   botImChannelBindings(botId: ID!): [BotImChannelBinding!]!
 
+  # 查询本人发起的扫码授权会话状态：仅从 Redis 只读缓存投影，不等待上游长轮询；
+  # 仅发起用户本人（userId+tenantId）可读，会话不存在或非本人/跨租户统一抛 IM_QR_AUTH_NOT_FOUND；
+  # 过期/旧格式会话收敛为 EXPIRED + errorCode=IM_QR_AUTH_EXPIRED；非终态时按需懒启动单飞后台轮询器。
   "查询本人发起的个人微信扫码授权会话状态（轮询用）"
   wechatQrAuthSession(qrId: ID!): WechatQrAuthPayload!
 }
@@ -252,6 +263,11 @@ extend type Mutation {
   "解绑本人 IM 账号（仅本人绑定可解绑）"
   revokeImUserBinding(id: ID!): Boolean!
 
+  # 开始个人微信扫码授权绑定（仅当前用户）：校验接入属于当前租户且 platform=WECHAT、未删除、已启用
+  # （不存在 Im connection not found；平台不符 IM_NOT_SUPPORTED；停用 Im connection not enabled）；
+  # 上游申请失败/缺字段或服务端二维码渲染失败抛 IM_QR_AUTH_NOT_FOUND 且不创建会话；
+  # 成功后返回 PENDING 会话（含 qrImageDataUrl）并异步启动按会话单飞的后台轮询器，内部 pollToken 不对外投影；
+  # 确认后凭据加密写入该成员 ImUserBinding 并启动按 bindingId 的长轮询，不写租户级接入凭据。
   "开始个人微信扫码授权绑定（仅当前用户；返回二维码与过期时间；确认后凭据加密写入该成员 ImUserBinding 并启动按 bindingId 的长轮询，不写租户级接入凭据）"
   startWechatQrAuth(appConnectionId: ID!): WechatQrAuthPayload!
 

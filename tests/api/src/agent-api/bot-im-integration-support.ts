@@ -528,11 +528,16 @@ export async function startImPlatformMockServer(): Promise<ImPlatformMock> {
     if (path.includes('/wecom/cgi-bin/message/send')) return { body: { errcode: 0, msgid: 'wecom-msg-1' } };
     if (path.includes('/wecom/cgi-bin/message/update_template_card')) return { body: { errcode: 0 } };
     if (path.includes('/wechat/ilink/bot/get_bot_qrcode')) {
-      return { body: { ret: 0, qrcode: 'wechat-qr-content', qrcode_img_content: 'data:image/png;base64,AAAA' } };
+      return {
+        body: {
+          ret: 0,
+          qrcode: 'wechat-qr-poll-token',
+          qrcode_img_content: 'https://liteapp.weixin.qq.com/q/test?token=qr',
+        },
+      };
     }
     if (path.includes('/wechat/ilink/bot/get_qrcode_status')) {
-      const next = qrStatuses.shift() ?? { status: 'wait' };
-      return { body: { ret: 0, ...next } };
+      return { body: { ret: 0, status: 'wait' } };
     }
     if (path.includes('/wechat/ilink/bot/getupdates')) return { body: { ret: 0, msgs: [], get_updates_buf: 'cursor-1' } };
     if (path.includes('/wechat/ilink/bot/sendmessage')) return { body: { ret: 0, message_id: 'wx-msg-1' } };
@@ -572,7 +577,22 @@ export async function startImPlatformMockServer(): Promise<ImPlatformMock> {
         }
         let response: { status?: number; body?: unknown; delayMs?: number };
         try {
-          response = handler ? await handler(record) : defaultResponse(record.path);
+          if (
+            record.path.endsWith('/wechat/ilink/bot/get_qrcode_status') &&
+            !handler &&
+            (
+              record.method !== 'GET' ||
+              !record.query.qrcode ||
+              record.headers['ilink-app-clientversion'] !== '1'
+            )
+          ) {
+            response = { status: 405, body: { ret: -1, err: 'invalid qrcode status request' } };
+          } else if (record.path.endsWith('/wechat/ilink/bot/get_qrcode_status') && !handler) {
+            const next = qrStatuses.shift() ?? { status: 'wait' };
+            response = { body: { ret: 0, ...next } };
+          } else {
+            response = handler ? await handler(record) : defaultResponse(record.path);
+          }
         } catch {
           response = { status: 500, body: { ok: false } };
         }
@@ -792,6 +812,8 @@ export function encryptForTest(plaintext: string): string {
 
 export interface ImCleanupTracker {
   connectionIds: string[];
+  qrIds: string[];
+  tenantIds: string[];
   bindingIds: string[];
   channelBindingIds: string[];
   botIds: string[];
@@ -807,6 +829,8 @@ export interface ImCleanupTracker {
 export function createTracker(): ImCleanupTracker {
   return {
     connectionIds: [],
+    qrIds: [],
+    tenantIds: [],
     bindingIds: [],
     channelBindingIds: [],
     botIds: [],
@@ -825,6 +849,11 @@ export async function cleanupImFixtures(tracker: ImCleanupTracker): Promise<void
     try {
       const redis = getRedis();
       for (const key of tracker.redisKeys) await redis.del(key).catch(() => undefined);
+      for (const qrId of tracker.qrIds) {
+        await redis.del(`im:wechat:qr:${qrId}`).catch(() => undefined);
+        await redis.del(`im:wechat:qr:poll-lease:${qrId}`).catch(() => undefined);
+        await redis.del(`im:wechat:qr:lock:${qrId}`).catch(() => undefined);
+      }
       for (const id of tracker.connectionIds) {
         await redis.del(`im:gateway:lease:${id}`).catch(() => undefined);
         await redis.del(`im:connection:health:${id}`).catch(() => undefined);
@@ -899,6 +928,12 @@ export async function cleanupImFixtures(tracker: ImCleanupTracker): Promise<void
       }
       if (tracker.workflowIds.length) {
         await db.collection('workflowinstances').deleteMany({ _id: { $in: tracker.workflowIds.map((id) => oid(id)) } });
+      }
+      for (const tenantId of tracker.tenantIds) {
+        const tenantObjectId = oid(tenantId);
+        await db.collection('tenantmembers').deleteMany({ tenantId: tenantObjectId });
+        await db.collection('workspaces').deleteMany({ tenantId: tenantObjectId });
+        await db.collection('tenants').deleteMany({ _id: tenantObjectId });
       }
     } catch {
       // cleanup failures should not mask test assertion failures

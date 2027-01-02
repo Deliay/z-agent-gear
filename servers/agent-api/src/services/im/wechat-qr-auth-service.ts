@@ -1,73 +1,104 @@
-import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import type { Redis } from 'ioredis';
 import { getRedisClient } from '../../middleware/redis.js';
-import { ImAppConnection, type ImPlatform } from '../../models/im-app-connection.js';
-import { encrypt } from '../crypto.js';
+import { ImAppConnection } from '../../models/im-app-connection.js';
 import { logger as rootLogger } from '../../observability/logger.js';
-import { IM_ERRORS, createImError } from './im-errors.js';
+import { IM_ERRORS, IM_INTERNAL_REASONS, createImError } from './im-errors.js';
 import { getImPlatformClient } from './im-platform-registry.js';
-import { imUserBindingService } from './im-user-binding-service.js';
+import type { ImPlatformClient } from './im-platform-client.js';
+import { renderWechatQrImageDataUrl } from './wechat-qr-renderer.js';
+import {
+  WECHAT_QR_TTL_SECONDS,
+  WechatQrPoller,
+  convergeTerminalSession,
+  isTerminalQrStatus,
+  readQrSession,
+  wechatQrKey,
+  type StoredQrSession,
+  type WechatQrAuthPayload,
+  type WechatQrStatus,
+} from './wechat-qr-poller.js';
+
+export { WECHAT_QR_TTL_SECONDS, wechatQrKey };
+export type { StoredQrSession, WechatQrAuthPayload, WechatQrStatus };
 
 const log = rootLogger.child({ component: 'im-binding' });
 
-export const WECHAT_QR_TTL_SECONDS = 300;
+export type WechatQrPollerLike = Pick<
+  WechatQrPoller,
+  'ensureStarted' | 'stopPoller' | 'stopAllPollers' | 'stopPollersForConnection' | 'resetForTests'
+>;
 
-export function wechatQrKey(qrId: string): string {
-  return `im:wechat:qr:${qrId}`;
-}
-
-export type WechatQrStatus = 'PENDING' | 'SCANNED' | 'CONFIRMED' | 'EXPIRED' | 'FAILED';
-
-interface StoredQrSession {
-  userId: string;
-  tenantId: string;
-  appConnectionId: string;
-  status: WechatQrStatus;
-  qrContent: string | null;
-  qrImageDataUrl: string | null;
-  expiresAt: string;
-  errorCode: string | null;
-}
-
-export interface WechatQrAuthPayload {
-  qrId: string;
-  status: WechatQrStatus;
-  qrContent: string | null;
-  qrImageDataUrl: string | null;
-  expiresAt: string;
-  errorCode: string | null;
+export interface WechatQrAuthServiceOptions {
+  redisFactory?: () => Redis;
+  now?: () => number;
+  renderer?: (qrContent: string | null | undefined) => Promise<string | null>;
+  poller?: WechatQrPollerLike;
+  platformClient?: () => Pick<ImPlatformClient, 'startQrAuth' | 'pollQrAuth'>;
 }
 
 export class WechatQrAuthService {
-  constructor(private readonly redisFactory: () => Redis = () => getRedisClient()) {}
+  private readonly redisFactory: () => Redis;
+  private readonly now: () => number;
+  private readonly renderer: (qrContent: string | null | undefined) => Promise<string | null>;
+  private readonly platformClient: () => Pick<ImPlatformClient, 'startQrAuth' | 'pollQrAuth'>;
+  private readonly poller: WechatQrPollerLike;
 
-  private async store(qrId: string, session: StoredQrSession, ttlSeconds = WECHAT_QR_TTL_SECONDS): Promise<void> {
-    await this.redisFactory().set(wechatQrKey(qrId), JSON.stringify(session), 'EX', ttlSeconds);
+  constructor(redisFactoryOrOptions: (() => Redis) | WechatQrAuthServiceOptions = {}) {
+    const options: WechatQrAuthServiceOptions =
+      typeof redisFactoryOrOptions === 'function'
+        ? { redisFactory: redisFactoryOrOptions }
+        : redisFactoryOrOptions;
+    this.redisFactory = options.redisFactory ?? (() => getRedisClient());
+    this.now = options.now ?? (() => Date.now());
+    this.renderer = options.renderer ?? renderWechatQrImageDataUrl;
+    this.platformClient =
+      options.platformClient ?? (() => getImPlatformClient('WECHAT'));
+    this.poller =
+      options.poller ??
+      new WechatQrPoller({
+        redisFactory: this.redisFactory,
+        now: this.now,
+        platformClient: options.platformClient as
+          | (() => Pick<ImPlatformClient, 'pollQrAuth'>)
+          | undefined,
+      });
+  }
+
+  private async storeNewSession(
+    qrId: string,
+    session: StoredQrSession,
+    ttlSeconds = WECHAT_QR_TTL_SECONDS,
+  ): Promise<void> {
+    await this.redisFactory().set(
+      wechatQrKey(qrId),
+      JSON.stringify(session),
+      'EX',
+      ttlSeconds,
+    );
   }
 
   private async read(qrId: string): Promise<StoredQrSession | null> {
-    try {
-      const raw = await this.redisFactory().get(wechatQrKey(qrId));
-      if (!raw) return null;
-      return JSON.parse(raw) as StoredQrSession;
-    } catch {
-      return null;
-    }
+    return readQrSession(this.redisFactory(), qrId);
   }
 
   private toPayload(qrId: string, session: StoredQrSession): WechatQrAuthPayload {
+    const showQr = session.status === 'PENDING';
     return {
       qrId,
       status: session.status,
-      qrContent: session.status === 'PENDING' ? session.qrContent : null,
-      qrImageDataUrl: session.status === 'PENDING' ? session.qrImageDataUrl : null,
+      qrContent: showQr ? session.qrContent : null,
+      qrImageDataUrl: showQr ? session.qrImageDataUrl : null,
       expiresAt: session.expiresAt,
       errorCode: session.errorCode ?? null,
     };
   }
 
-  async start(userId: string, tenantId: string, appConnectionId: string): Promise<WechatQrAuthPayload> {
+  async start(
+    userId: string,
+    tenantId: string,
+    appConnectionId: string,
+  ): Promise<WechatQrAuthPayload> {
     const connection = await ImAppConnection.findOne({
       _id: appConnectionId,
       tenantId,
@@ -76,165 +107,146 @@ export class WechatQrAuthService {
     if (!connection) throw createImError(IM_ERRORS.connectionNotFound);
     if (connection.platform !== 'WECHAT') throw createImError(IM_ERRORS.notSupported);
     if (!connection.enabled) throw createImError(IM_ERRORS.connectionNotEnabled);
-    const client = getImPlatformClient('WECHAT');
-    const result = await client.startQrAuth?.(connection.toObject() as never);
-    if (!result || !result.ok || !result.qrContent) {
+
+    const connectionRaw =
+      typeof (connection as { toObject?: () => unknown }).toObject === 'function'
+        ? ((connection as unknown as { toObject: () => unknown }).toObject() as Record<string, unknown>)
+        : (connection as unknown as Record<string, unknown>);
+    const client = this.platformClient();
+    const result =
+      typeof client.startQrAuth === 'function'
+        ? await client.startQrAuth(connectionRaw as never)
+        : undefined;
+    if (
+      !result ||
+      !result.ok ||
+      typeof result.qrContent !== 'string' ||
+      !result.qrContent.trim() ||
+      typeof result.pollToken !== 'string' ||
+      !result.pollToken.trim()
+    ) {
       throw createImError(IM_ERRORS.qrAuthNotFound);
     }
-    const id = new mongoose.Types.ObjectId().toString();
-    const expiresAt = new Date(Date.now() + WECHAT_QR_TTL_SECONDS * 1000).toISOString();
-    await this.store(id, {
+
+    let qrImageDataUrl: string | null = null;
+    try {
+      qrImageDataUrl = await this.renderer(result.qrContent);
+    } catch {
+      qrImageDataUrl = null;
+    }
+    if (!qrImageDataUrl) {
+      log.warn(
+        {
+          userId,
+          tenantId,
+          connectionId: appConnectionId,
+          reason: IM_INTERNAL_REASONS.IM_QR_AUTH_GENERATE_FAILED,
+        },
+        'wechat qr render failed',
+      );
+      throw createImError(IM_ERRORS.qrAuthNotFound);
+    }
+
+    const qrId = new mongoose.Types.ObjectId().toString();
+    const expiresAt = new Date(this.now() + WECHAT_QR_TTL_SECONDS * 1_000).toISOString();
+    const session: StoredQrSession = {
       userId,
       tenantId,
       appConnectionId: String(connection._id),
       status: 'PENDING',
       qrContent: result.qrContent,
-      qrImageDataUrl: result.qrImageDataUrl ?? null,
-      expiresAt,
-      errorCode: null,
-    });
-    return {
-      qrId: id,
-      status: 'PENDING',
-      qrContent: result.qrContent,
-      qrImageDataUrl: result.qrImageDataUrl ?? null,
+      qrImageDataUrl,
+      pollToken: result.pollToken,
       expiresAt,
       errorCode: null,
     };
+    await this.storeNewSession(qrId, session);
+    log.info(
+      {
+        qrId,
+        userId,
+        tenantId,
+        connectionId: session.appConnectionId,
+        status: 'PENDING',
+      },
+      'wechat qr session created',
+    );
+
+    try {
+      await this.poller.ensureStarted(qrId, session);
+    } catch (err) {
+      log.warn(
+        { err, qrId, userId, tenantId, connectionId: session.appConnectionId },
+        'wechat qr poller start failed',
+      );
+    }
+    return this.toPayload(qrId, session);
   }
 
-  async getSession(userId: string, tenantId: string, qrId: string): Promise<WechatQrAuthPayload> {
+  async getSession(
+    userId: string,
+    tenantId: string,
+    qrId: string,
+  ): Promise<WechatQrAuthPayload> {
     const session = await this.read(qrId);
     if (!session || session.userId !== userId || session.tenantId !== tenantId) {
       throw createImError(IM_ERRORS.qrAuthNotFound);
     }
-    if (session.status === 'CONFIRMED' || session.status === 'FAILED') {
+    if (isTerminalQrStatus(session.status)) {
       return this.toPayload(qrId, session);
     }
-    if (Date.parse(session.expiresAt) <= Date.now()) {
-      session.status = 'EXPIRED';
-      session.errorCode = IM_ERRORS.qrAuthExpired;
-      session.qrContent = null;
-      session.qrImageDataUrl = null;
-      await this.store(qrId, session, 60);
-      return this.toPayload(qrId, session);
-    }
-    if (!session.qrContent) {
-      return this.toPayload(qrId, session);
-    }
-    const connection = await ImAppConnection.findOne({
-      _id: session.appConnectionId,
-      tenantId,
-      deletedAt: null,
-    }).lean();
-    if (!connection || !connection.enabled) {
-      session.status = 'FAILED';
-      session.errorCode = IM_ERRORS.connectionNotEnabled;
-      await this.store(qrId, session, 60);
-      return this.toPayload(qrId, session);
-    }
-    const client = getImPlatformClient('WECHAT');
-    const polled = await client.pollQrAuth?.(connection as never, session.qrContent);
-    if (!polled) return this.toPayload(qrId, session);
-
-    if (polled.status === 'PENDING') return this.toPayload(qrId, session);
-    if (polled.status === 'SCANNED') {
-      session.status = 'SCANNED';
-      await this.store(qrId, session);
-      return this.toPayload(qrId, session);
-    }
-    if (polled.status === 'EXPIRED') {
-      session.status = 'EXPIRED';
-      session.errorCode = IM_ERRORS.qrAuthExpired;
-      session.qrContent = null;
-      session.qrImageDataUrl = null;
-      await this.store(qrId, session, 60);
-      return this.toPayload(qrId, session);
-    }
-    if (polled.status === 'FAILED') {
-      session.status = 'FAILED';
-      session.errorCode = polled.errorCode ?? IM_ERRORS.connectivityTestFailed;
-      await this.store(qrId, session, 60);
-      return this.toPayload(qrId, session);
-    }
-
-    // CONFIRMED
-    if (!polled.externalUserId || !polled.botToken) {
-      session.status = 'FAILED';
-      session.errorCode = IM_ERRORS.connectivityTestFailed;
-      await this.store(qrId, session, 60);
-      return this.toPayload(qrId, session);
-    }
-    // 单实例/Redis 锁：并发轮询只允许一个请求完成 CONFIRMED upsert/启动轮询
-    const lockKey = `im:wechat:qr:lock:${qrId}`;
-    const lockToken = crypto.randomBytes(8).toString('hex');
-    let locked = false;
-    try {
-      const acquired = await this.redisFactory().set(lockKey, lockToken, 'EX', 30, 'NX');
-      locked = acquired === 'OK';
-    } catch {
-      locked = false;
-    }
-    if (!locked) {
-      const latest = await this.read(qrId);
-      return this.toPayload(qrId, latest ?? session);
-    }
-    try {
-      const credentialEncrypted = encrypt(
-        JSON.stringify({
-          bot_token: polled.botToken,
-          ilink_bot_id: polled.ilinkBotId ?? null,
-        }),
+    if (Date.parse(session.expiresAt) <= this.now() || !session.pollToken) {
+      const terminal = await convergeTerminalSession(
+        this.redisFactory(),
+        qrId,
+        session,
+        'EXPIRED',
+        IM_ERRORS.qrAuthExpired,
       );
       try {
-        const binding = await imUserBindingService.upsertActiveBinding({
-          userId: session.userId,
-          tenantId: session.tenantId,
-          appConnectionId: String(connection._id),
-          platform: connection.platform as ImPlatform,
-          externalUserId: polled.externalUserId,
-          displayName: polled.displayName ?? null,
-          bindMethod: 'QR',
-          wechatCredentialEncrypted: credentialEncrypted,
-          wechatCredentialUpdatedAt: new Date(),
-          resetWechatCursor: false,
-        });
-        session.status = 'CONFIRMED';
-        session.qrContent = null;
-        session.qrImageDataUrl = null;
-        await this.store(qrId, session, 60);
-        try {
-          const mod = await import('./im-bootstrap.js');
-          await mod.startImWechatRuntime?.(binding.id);
-        } catch {
-          // best-effort; supervisor reconcile will pick it up
-        }
-        return this.toPayload(qrId, session);
-      } catch (err) {
-        session.status = 'FAILED';
-        session.errorCode =
-          (err as { message?: string }).message === IM_ERRORS.bindingConflict
-            ? IM_ERRORS.bindingConflict
-            : IM_ERRORS.connectivityTestFailed;
-        await this.store(qrId, session, 60);
-        if (session.errorCode === IM_ERRORS.bindingConflict) {
-          throw createImError(IM_ERRORS.bindingConflict);
-        }
-        log.warn({ err, qrId }, 'wechat qr confirm failed');
-        return this.toPayload(qrId, session);
-      }
-    } finally {
-      try {
-        await this.redisFactory().eval(
-          `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`,
-          1,
-          lockKey,
-          lockToken,
-        );
+        await this.poller.stopPoller(qrId, 'terminal');
       } catch {
-        // best-effort lock release (TTL 30s)
+        // best-effort
       }
+      log.info(
+        {
+          qrId,
+          userId,
+          tenantId,
+          connectionId: session.appConnectionId,
+          status: 'EXPIRED',
+          errorCode: IM_ERRORS.qrAuthExpired,
+        },
+        'wechat qr session expired on read',
+      );
+      return this.toPayload(qrId, terminal);
     }
+
+    try {
+      await this.poller.ensureStarted(qrId, session);
+    } catch (err) {
+      log.warn(
+        { err, qrId, userId, tenantId, connectionId: session.appConnectionId },
+        'wechat qr poller ensure failed',
+      );
+    }
+    return this.toPayload(qrId, session);
+  }
+
+  async stopAllPollers(): Promise<void> {
+    await this.poller.stopAllPollers();
+  }
+
+  async stopPollersForConnection(connectionId: string): Promise<void> {
+    await this.poller.stopPollersForConnection(connectionId);
+  }
+
+  async stopPoller(qrId: string): Promise<void> {
+    await this.poller.stopPoller(qrId, 'terminal');
+  }
+
+  async resetForTests(): Promise<void> {
+    await this.poller.resetForTests();
   }
 }
 

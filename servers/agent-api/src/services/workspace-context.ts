@@ -64,6 +64,14 @@ export function getWorkspaceContext(): WorkspaceContext | undefined {
   return storage.getStore();
 }
 
+/**
+ * 脱离当前请求级认证与工作区上下文执行 `fn`（后台轮询等脱离请求生命周期的异步链）：
+ * 嵌套 `exit` 使后续异步操作既不继承 requestAuth 也不继承 workspace。
+ */
+export function runWithoutRequestContext<T>(fn: () => T): T {
+  return requestAuthStorage.exit(() => storage.exit(fn));
+}
+
 /** 共享型资源（providers/models/githubaccounts）可见集：当前 ∪ 本租户全局。 */
 export function sharedVisibleWorkspaceIds(context: WorkspaceContext): string[] {
   return context.type === 'global'
