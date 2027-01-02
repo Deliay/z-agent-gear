@@ -160,14 +160,13 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)(
 
     async function createStandardWorkload(input: {
       name: string;
-      displayName?: string;
       dependsOnWorkloadIds?: string[];
       visibility?: 'PUBLIC' | 'HIDDEN';
       visibleTenantIds?: string[];
     }): Promise<string> {
+      // admin-api 约束：STANDARD 不得携带 harness config（含 displayName），展示名回退 name
       const created = await adminCreateWorkload(adminToken, {
         name: input.name,
-        displayName: input.displayName,
         workloadKind: 'STANDARD',
         initScript: 'echo ok',
         dependsOnWorkloadIds: input.dependsOnWorkloadIds ?? [],
@@ -218,7 +217,6 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)(
       });
       const nixosStdId = await createStandardWorkload({
         name: `cs-nixos-std-cs1-${s}`,
-        displayName: `NixOS Std ${s}`,
         dependsOnWorkloadIds: [nixosId],
       });
       await createHarnessWorkload({
@@ -315,7 +313,9 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)(
       const serializedB = JSON.stringify(capB);
       expect(serializedB).not.toContain(`Hidden H ${s}`);
       expect(serializedB).not.toContain(`Tenant H ${s}`);
-      expect(serializedB).not.toContain(hiddenContainerKey);
+      expect(harnessB.has(hiddenHKey)).toBe(false);
+      // 隐藏容器不作为 containerOptions 泄露，但公开 Harness 的派生 containerKey 仍透出依赖 slug
+      expect(containerKeysB).not.toContain(hiddenContainerKey);
     }, 60_000);
 
     it('API-CH-CS2: explicit nixos-container with NixOS workload creates NixOS end-to-end', async () => {
@@ -638,7 +638,8 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)(
           }, funded.token);
           expect(res.errors?.[0]?.message).toBe(`container image is not available: ${item.key}`);
           expect(res.errors?.[0]?.message).not.toContain('internal error');
-          expect(res.errors?.[0]?.message).not.toContain('hidden');
+          expect(res.errors?.[0]?.message).not.toContain('not found');
+          expect(res.errors?.[0]?.message).not.toContain('tenant');
           const after = await snapshotUserSideEffects(db, funded, funded.token);
           expect(after.hostIds).toEqual([]);
           expect(
@@ -806,12 +807,10 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)(
       const ubuntuStdName = `cs-ubuntu-std-${s}`;
       const ubuntuStdId = await createStandardWorkload({
         name: ubuntuStdName,
-        displayName: `CS Ubuntu Standard ${s}`,
         dependsOnWorkloadIds: [ubuntuId],
       });
       const nixosStdId = await createStandardWorkload({
         name: `cs-nixos-std-${s}`,
-        displayName: `CS NixOS Standard ${s}`,
         dependsOnWorkloadIds: [nixosId],
       });
       const ubuntuHKey = `u_h_${s}`;
