@@ -74,8 +74,17 @@ interface ControllersData {
   }>;
 }
 
+const SKIP_REASON = [
+  !HARNESS_ENABLED ? 'HARNESS_ENABLED=true' : null,
+  !HAS_MONGO ? 'MONGODB_URI' : null,
+]
+  .filter(Boolean)
+  .join(' and ');
+
 describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)(
-  'Cloud host image display & workload dependency API (API-CHD-1~7)',
+  SKIP_REASON
+    ? `Cloud host image display & workload dependency API (API-CHD-1~7) [skipped: requires ${SKIP_REASON}]`
+    : 'Cloud host image display & workload dependency API (API-CHD-1~7)',
   () => {
     let adminToken = '';
     let db: mongoose.mongo.Db;
