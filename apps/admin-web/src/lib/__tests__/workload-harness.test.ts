@@ -343,6 +343,30 @@ describe('workload-harness 纯函数', () => {
     expect(input.hookEnvName).toBeNull();
   });
 
+  it('T-WL-FORM-INPUT8: 容器镜像工作负载提交时脚本强制为 null 且清空依赖', () => {
+    const input = toWorkloadInput(
+      { ...base, initScript: 'echo init', postScript: 'echo cleanup' },
+      harnessForm({
+        workloadKind: 'CONTAINER',
+        containerKey: ' ubuntu-container ',
+        containerImage: ' ubuntu:22.04 ',
+        displayName: ' Ubuntu ',
+      }),
+      { mode: 'create' },
+    );
+    expect(input).toMatchObject({
+      workloadKind: 'CONTAINER',
+      containerKey: 'ubuntu-container',
+      containerImage: 'ubuntu:22.04',
+      displayName: 'Ubuntu',
+      initScript: null,
+      postScript: null,
+      dependsOnWorkloadIds: [],
+    });
+    expect(input).not.toHaveProperty('harnessKey');
+    expect(input).not.toHaveProperty('acpCommand');
+  });
+
   it('T-WL-FORM-INIT2: 回填 PTY_CLI 形态与命令/Hook，带空值归一', () => {
     const workload: CloudWorkloadData = {
       id: 'w2',

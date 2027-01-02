@@ -30,7 +30,7 @@ type: Permanent
 3. **管理端启动默认镜像与兼容性**：`adminStartCloudContainer` 缺省/空白 `containerKey` 解析 `ubuntu-container` 当前 `containerImage` 并落库 `containerKey='ubuntu-container'`；缺失/无镜像时仅下发 `containerKey='ubuntu-container'`（由控制面回落 `WORKER_IMAGE`）并记录结构化 warn；显式 key 不可用报 `container image is not available: <key>`；`workloads` 与 `workloadIds` 两条路径均校验所选负载（含传递依赖）与目标镜像兼容；`container` 节点不占 10 条计划配额（提案 §5.3 / D3~D5）。
 4. **执行计划与配额全链路统一**：admin-api 计划展开在 DFS 中跳过 `container` 节点后再校验条数；cloud-controller `WorkloadPlanDefinition` 透传 `workloadKind`，`resolveFallbackWorkloadPlan` 与 `resolveRuntimeWorkloadPlan` 跳过 `container` 且不计配额；兜底启动不把 `container` 写入 `cloudcontainers.workloadPlan`；显式 `workloadPlan` 含 `container` 直接拒绝；运行期安装显式拒绝 `container` 目标 `400 INVALID_WORKLOAD` / `container workload cannot be installed at runtime`；执行侧四处纵深跳过历史/异常计划中的 `container`（提案 §5.4 / D6~D9）。
 5. **契约与文档同步**：更新三份契约的校验语义/错误文案/注释（无 schema 结构变更）；runtime SDL 注释同步；不新增数据库迁移、索引、缓存、事件或错误码枚举（提案 §3 / §4）。
-6. **零回归与交付物**：不改 `agent-api` / `controller-api` / `agent-controller` 生产代码，不改 `admin-web` / `agent-web` 页面与交互，不改部署 manifest/镜像/环境变量；产出本实现方案与独立 API 集成测试 spec 并同分支提交；全量相关单测/构建/API 回归通过。
+6. **零回归与交付物**：不改 `agent-api` / `controller-api` / `agent-controller` 生产代码，不改 `agent-web`，`admin-web` 仅做最小修复（启动对话框计划预览/配额排除容器镜像节点、容器镜像表单脚本文案与预校验、提交脚本归一）并补组件/单测；不新增页面/字段/基础镜像选择器，不改部署 manifest/镜像/环境变量；产出本实现方案与独立 API 集成测试 spec 并同分支提交；全量相关单测/构建/API 回归通过。
 
 ### 1.2 在范围
 
@@ -38,14 +38,14 @@ type: Permanent
 - **backend（`servers/admin-api` + `servers/cloud-controller`）**：
   - `admin-api`：`CloudWorkloadService` 依赖图受影响集合校验与 `CONTAINER` 脚本约束；`workload-plan.ts` 的 `workloadKind` 感知跳过、配额口径与镜像兼容纯函数；`cloud-container` resolver 默认镜像解析、双路径兼容校验与计划过滤；对应单测更新/新增。
   - `cloud-controller`：`WorkloadPlanDefinition` 透传 `workloadKind`、`collectWorkloadDefinitions` 保留字段；兜底/运行期展开跳过 `container`；显式计划拒绝 `container`；运行期目标 `container` 拒绝；`WorkloadDispatcher` 四处纵深跳过；对应单测更新/新增。
-- **frontend**：`apps/admin-web`、`apps/agent-web` **零生产代码改动**（保留既有页面/错误展示/选择方式，由服务端强制校验），执行既有 unit/browser/codegen 回归。
+- **frontend**：`apps/admin-web` **最小修改**（`workload-plan.ts` 计划预览跳过 `CONTAINER` 且不计配额；`StartContainerDialog` 透传 `workloadKind` 并在隐式依赖提示中排除容器镜像依赖；`WorkloadFormDialog` 容器镜像脚本文案/预校验阻止非空脚本提交；`workload-harness.ts` 容器提交脚本一律 `null`；补齐对应组件/单测）；`apps/agent-web` **零生产代码改动**（现有基础镜像选择/兼容过滤/镜像快照/GitHub 设置已消费 `containerKey`/`workloadKind`，本次契约无结构变化），执行既有 unit/browser/codegen 回归。仍不新增页面/字段/基础镜像选择器/交互流程，服务端校验是最终边界。
 - **infra**：`deploy/`、`aspire/`、`packages/`、`servers/{agent-api,controller-api}` 零改动；无迁移、无缓存、无新环境变量；上线步骤与回滚/监控口径见 §7。
 - **qa**：`admin-api`/`cloud-controller` 单元测试；新增独立 API 集成测试（admin 工作负载/容器启动 + cloud-controller 内部 REST），并最小更新既有 `T-IA8`（`cloud-container.test.ts`）与 `T-IA: rejects an unknown workloadId`（`cloud-workload.test.ts`）断言；全量回归；独立 API spec 文档。
 
 ### 1.3 不在范围
 
 - **不改历史数据与迁移**：不新增/修改迁移（不新增编号、不清洗历史 `container` 脚本或历史 `cloudcontainers.workloadPlan`）；历史数据由执行侧/计划展开跳过，管理员编辑历史脏 `container` 时按最终状态校验（需清空脚本/修复依赖后方可保存），不做自动回填（提案 §4.1 / D7）。
-- **不改其他服务与前端**：`servers/agent-api`（含 `resolveCreateWorkloadPlan`、镜像目录过滤、镜像快照、休眠唤醒、GitHub 项目设置）、`servers/controller-api`、`packages/agent-controller`、`apps/admin-web`、`apps/agent-web`、`deploy/images/**`、`deploy/k8s/**`、`aspire/**` 生产代码零改动；不新增页面/弹窗/基础镜像选择器/交互流程。
+- **不改其他服务与前端**：`servers/agent-api`（含 `resolveCreateWorkloadPlan`、镜像目录过滤、镜像快照、休眠唤醒、GitHub 项目设置）、`servers/controller-api`、`packages/agent-controller`、`apps/agent-web`、`deploy/images/**`、`deploy/k8s/**`、`aspire/**` 生产代码零改动；`apps/admin-web` 仅限上述启动对话框计划预览/配额与容器脚本表单校验的最小修复（不改页面结构/视觉/基础镜像选择器）；不新增页面/弹窗/基础镜像选择器/交互流程。
 - **不改契约结构**：不新增或修改 GraphQL 字段/枚举/操作签名、内部 REST 请求/响应字段、Socket.IO 事件及载荷、错误码枚举；不新增 Redis key/TTL/缓存；不新增日志审计集合。
 - **不新增 E2E / 真实 K8s 执行验证**：不新增 `tests/e2e` 或 `@smoke`；真实容器内脚本执行与镜像行为不在本需求范围（Aspire 测试以 `K8S_ENABLED=false` 运行）。
 
@@ -58,6 +58,7 @@ flowchart TD
     P2["Phase 2 admin-api resolver<br/>cloud-container.ts 默认镜像/兼容/双路径/配额<br/>resolver 单测 + 既有测试适配"]
     P3["Phase 3 cloud-controller<br/>workload-plan.ts 透传 workloadKind/跳过 container<br/>internal-api.ts 显式计划拒绝/运行期拒绝<br/>workload-dispatcher.ts 四处纵深跳过 + 单测"]
     P4["Phase 4 API 集成测试<br/>admin/cloud-controller 新增 spec 文件<br/>更新既有 T-IA8/T-IA 断言 + 串行执行"]
+    P4F["Phase 4.5 admin-web 最小修复<br/>workload-plan 跳过 CONTAINER + StartContainerDialog 透传<br/>WorkloadFormDialog/workload-harness 容器脚本校验 + 单测"]
     P5["Phase 5 门禁与文档收口<br/>全量单测/build/lint/graphql:check<br/>回归 + spec 核对 + 上线单"]
 
     P0 --> P1
@@ -65,13 +66,15 @@ flowchart TD
     P0 --> P3
     P2 --> P4
     P3 --> P4
-    P4 --> P5
+    P4 --> P4F
+    P4F --> P5
 ```
 
 - **Phase 0 最先**：先改契约注释/语义（无 schema 变化，`cloud-workload.contract.test.ts` / `cloud-container.contract.test.ts` 保持绿色），同时按 §4 TDD 落点写出各层失败用例（RED）；核对既有测试受影响点（F12）。
 - **Phase 1 与 Phase 3 可并行**：分别只动 `admin-api` 服务层与 `cloud-controller`；Phase 2 依赖 Phase 1 的 `workload-plan.ts` 纯函数；Phase 3 不依赖 `admin-api` 实现（只读定义兼容旧调用）。
 - **Phase 4 依赖 P1~P3**：API 集成测试按独立 spec 先写断言并验证 RED（或针对已知现状逐条转 GREEN），按 `tests/api/AGENTS.md` 通过 Aspire 串行执行；不并行 `tests/e2e`。
-- **Phase 5 收口**：核对契约/领域模型/实现一致、全量相关测试与构建通过、无零改动子项目 diff（除允许的注释/单测适配）。
+- **Phase 4.5（admin-web）**：在后端/契约口径冻结后完成 admin-web 最小修复与组件/单测；只改 `apps/admin-web` 计划预览/配额与容器脚本表单相关文件，不改页面结构/视觉、不新增基础镜像选择器。
+- **Phase 5 收口**：核对契约/领域模型/实现一致、全量相关测试与构建通过、零改动子项目 diff 边界（除允许的注释/单测适配与 `admin-web` 最小修复）。
 
 ## 3. 子项目任务拆解（contract / backend / frontend / infra / qa）
 
@@ -142,11 +145,15 @@ flowchart TD
 
 ### 3.3 frontend
 
-| 子项目 | 结论 | 说明与验证 |
+| 子项目/文件 | 结论 | 说明与验证 |
 |---|---|---|
-| `apps/admin-web` | **零改动** | 本次不新增页面/字段/交互，工作负载管理页与云容器启动对话框沿用既有错误展示；服务端校验是最终边界，管理端启动对话框不新增基础镜像选择器（提案 §5.5）。执行 `pnpm --dir apps/admin-web test && pnpm --dir apps/admin-web run lint && pnpm --dir apps/admin-web run build` 回归（含 `ui-ux-standards.test.ts`、工作负载表单/容器列表既有断言） |
+| `apps/admin-web/src/lib/workload-plan.ts`、`apps/admin-web/src/lib/__tests__/workload-plan.test.ts` | **修改（最小修复 + 单测）** | `WorkloadPlanDefinition` 扩展可选 `workloadKind`，新增大小写不敏感的 `isContainerWorkloadKind`；`previewWorkloadPlan` DFS 仍完成 `CONTAINER` 节点 visited/环/缺失依赖处理，但不推入 `items`/`implicitIds`、不计入 `MAX_PLAN_ITEMS`；补充单测：容器依赖不入计划/不占 10 条配额、10 可执行 + 同容器依赖不超限、容器节点缺失依赖与标准负载依赖缺失容器仍可报告 |
+| `apps/admin-web/src/components/cloud-containers/StartContainerDialog.tsx`、`apps/admin-web/src/components/__tests__/StartContainerDialog.test.tsx` | **修改（最小修复 + 单测）** | 从 `CloudWorkloadData.workloadKind` 透传定义快照；隐式依赖提示（`missingDeps`）排除容器镜像依赖，避免显示“将自动初始化 <镜像>”；保留显式选择列表不展示 `CONTAINER` 分组的现状；补充回归：10 条可执行负载均依赖同一容器节点时无超限提示且确认按钮可用、预览不出现容器节点、无自动初始化容器镜像提示；11 条可执行仍超限拦截 |
+| `apps/admin-web/src/components/cloud-workloads/WorkloadFormDialog.tsx`、`apps/admin-web/src/components/cloud-workloads/__tests__/WorkloadFormDialog.test.tsx` | **修改（最小修复 + 单测）** | 容器镜像类型脚本文案改为“容器镜像工作负载不能配置脚本，请保持为空”；非空脚本行内提示“容器镜像工作负载不能配置脚本”并禁用保存；历史脏数据编辑预填脚本可清空/全空白后保存；补充新建/历史编辑用例 |
+| `apps/admin-web/src/lib/workload-harness.ts`、`apps/admin-web/src/lib/__tests__/workload-harness.test.ts` | **修改（最小修复 + 单测）** | `toWorkloadInput` 对 `CONTAINER` 的 `initScript`/`postScript` 一律归一提交 `null`（与表单预校验一致，服务端仍为最终边界）；补充序列化用例 |
 | `apps/agent-web` | **零改动** | 前台基础镜像选择、兼容过滤、镜像快照、休眠唤醒、GitHub 项目设置与工作负载设置交互均不变；无契约字段变更，GraphQL codegen 生成物零变化。执行 `pnpm --dir apps/agent-web run graphql:check && pnpm --dir apps/agent-web test:unit && pnpm --dir apps/agent-web test:browser && pnpm --dir apps/agent-web run lint && pnpm --dir apps/agent-web run build` 回归 |
 | `contracts/*` 生成物 | **零改动** | Schema 结构未变，`apps/*/src/graphql/generated/**` 无需重新生成；`graphql:check` 验证零漂移 |
+| 回归门禁 | 既有 + 新增 | `pnpm --dir apps/admin-web test:unit && pnpm --dir apps/admin-web test:browser && pnpm --dir apps/admin-web run lint && pnpm --dir apps/admin-web run build`（含 `ui-ux-standards.test.ts`、新增/既有组件与纯函数用例） |
 
 ### 3.4 infra
 
@@ -155,7 +162,7 @@ flowchart TD
 | `deploy/**`、`aspire/**` | **零改动** | 无新镜像构建、无 K8s manifest/Job/PVC 变化、无 Aspire 服务拓扑/参数变化；不新增 env |
 | 数据库迁移 | **零改动（无新迁移）** | 不新增集合/字段/索引/迁移脚本；不修改已有迁移；上线不执行迁移 |
 | 缓存/事件 | **零改动** | 无 Redis key/TTL、Socket.IO 事件/载荷、错误码枚举变更 |
-| 发布编排 | 见 §7 上线单 | 更新 `cloud-controller` 与 `admin-api` 应用镜像并按 §7.2 顺序发布 |
+| 发布编排 | 见 §7 上线单 | 更新 `cloud-controller`、`admin-api` 与 `admin-web` 并按 §7.2 顺序发布 |
 
 ### 3.5 qa
 
@@ -181,6 +188,7 @@ flowchart TD
 | P3 cloud-controller 计划/路由 | `workload-plan.test.ts` 与 `internal-api.test.ts`：透传 kind、兜底/运行期跳过、显式计划容器拒绝、运行期目标拒绝、配额 | `workload-plan.ts`、`internal-api.ts` | 复用 `isContainerWorkloadKind` 与 `collectWorkloadDefinitions` 归一逻辑；错误映射保持单点 |
 | P3 cloud-controller 执行侧 | `workload-dispatcher.test.ts`：四处 skip（init/hasInit/post/hasPost）与历史脏脚本不产生日志/事件 | `workload-dispatcher.ts` 四处过滤与 skip | 抽取 `isExecutableWorkload`/`nonContainerDefinitions` 辅助，避免四处条件漂移 |
 | P4 API 集成 | 先按独立 spec 写新测试文件并对当前实现运行确认 RED（尤其反向冲突、默认镜像、双路径兼容、配额、cloud-controller 跳过与运行期拒绝），再逐条转 GREEN；同步更新 `cloud-container.test.ts` `T-IA8` 与 `cloud-workload.test.ts` `T-IA` 未知 workloadId 断言 | 依赖 P1~P3 实现 | 仅测试 helper 抽取，不弱化断言 |
+| P4.5 admin-web | `workload-plan.test.ts`：容器依赖不入 items/implicitIds、不占 10 条配额、缺失依赖仍报告；`StartContainerDialog.test.tsx`：10 可执行 + 同容器依赖不超限且预览无容器/无自动初始化容器镜像、11 可执行仍超限；`WorkloadFormDialog.test.tsx`/`workload-harness.test.ts`：容器非空脚本行内提示并阻止保存、空白可保存、提交脚本 `null` | `workload-plan.ts`、`StartContainerDialog.tsx`、`WorkloadFormDialog.tsx`、`workload-harness.ts` | 复用 `isContainerWorkloadKind`；保持 `previewWorkloadPlan` 纯函数与既有 DFS 语义 |
 
 ### 4.2 DDD 落点与领域模型同步
 
@@ -203,6 +211,7 @@ flowchart TD
 | cloud-controller 显式 `workloadPlan` 拒绝容器 | `servers/cloud-controller/src/services/workload-plan.test.ts`（若提取校验）/ `internal-api.test.ts` | `API-WCVQ-CC1` | 400 `INVALID_WORKLOAD`，不创建容器 |
 | cloud-controller 兜底/运行期展开跳过容器与配额 | `servers/cloud-controller/src/services/workload-plan.test.ts` + `internal-api.test.ts` | `API-WCVQ-CC2`、`API-WCVQ-CC3`、`API-WCVQ-CC5` | 计划（含落库 `cloudcontainers.workloadPlan`）不含容器；配额只计可执行条目；运行期目标容器 400 指定文案 |
 | 执行侧纵深跳过容器（四入口） | `servers/cloud-controller/src/services/workload-dispatcher.test.ts` | 不适用（由单测内存仓储覆盖；历史计划由 `internal-api` 拒绝新建，D7 口径） | 历史/异常计划容器不执行脚本、不写 `cloudworkloadlogs`、不触发 init/post/required |
+| admin-web 启动对话框计划预览/配额与容器脚本表单 | `apps/admin-web/src/lib/__tests__/workload-plan.test.ts`、`components/__tests__/StartContainerDialog.test.tsx`、`components/cloud-workloads/__tests__/WorkloadFormDialog.test.tsx`、`lib/__tests__/workload-harness.test.ts` | 不适用（前端组件/纯函数单测；服务端边界由 API 集成覆盖） | 容器节点不进入预览/不占 10 条配额；10 可执行 + 同容器依赖可启动、11 可执行仍拦截；容器非空脚本前端提示并阻止提交，空白/清空后可保存且提交 `null` |
 | 契约/静态守卫 | `cloud-workload.contract.test.ts`、`cloud-container.contract.test.ts`、`graphql:check` | 不适用 | SDL 与契约逐字段一致；无生成物漂移；注释口径同步 |
 | 零回归（前台/其他服务/既有流程） | 既有全量单测（admin-api、agent-api、cloud-controller、controller-api、packages/agent-controller） | 既有 `tests/api` 全量（含 cloud-container/cloud-workload/internal-api 等） | 全量通过；零改动子项目构建/测试通过；`cloud-container.test.ts` `T-IA8` 与 `cloud-workload.test.ts` `T-IA` 按新口径更新 |
 
@@ -230,21 +239,21 @@ flowchart TD
 |---|---|---|
 | 0 | 无迁移/无回填 | 本次不新增迁移编号、不修改既有迁移、不执行 `syncIndexes`、不清理历史数据 |
 | 1 | 部署验证数据边界 | 发布前只读核对现有 `ubuntu-container` / `nixos-container` 文档（`workloadKind='container'`、`containerKey`、`containerImage` 非空）与 `cloudworkloads` 索引/唯一约束；不修改数据 |
-| 2 | 应用发布 | 见 §7.2：先 `cloud-controller` 后 `admin-api`；无数据库写操作 |
+| 2 | 应用发布 | 见 §7.2：先 `cloud-controller` 后 `admin-api` 再 `admin-web`；无数据库写操作 |
 | 3 | 回滚数据面 | 无 schema/数据迁移可回滚；仅应用版本回退；历史数据保持原样 |
 
 ## 7. 上线单
 
 ### 7.1 发布前门禁
 
-1. **范围与 diff 核对**：分支包含 3 份契约语义/注释变更、`admin-api`（`services/cloud-workload.ts`、`services/workload-plan.ts`、`graphql/resolvers/cloud-container.ts`、schemas 注释、对应单测）、`cloud-controller`（`services/workload-plan.ts`、`routes/internal-api.ts`、`services/workload-dispatcher.ts`、对应单测）、`tests/api` 新增独立测试 + `cloud-container.test.ts` `T-IA8` 与 `cloud-workload.test.ts` `T-IA: rejects an unknown workloadId` 断言更新、本实现方案与独立 API spec；核对 `agent-api`/`controller-api`/`packages/agent-controller`/`apps/*`/`deploy`/`aspire` 生产代码零 diff；核对无新增迁移/集合/索引/环境变量/事件/错误码枚举（除提案允许的 `container workload cannot have scripts` 文案）。
+1. **范围与 diff 核对**：分支包含 3 份契约语义/注释变更、`admin-api`（`services/cloud-workload.ts`、`services/workload-plan.ts`、`graphql/resolvers/cloud-container.ts`、schemas 注释、对应单测）、`cloud-controller`（`services/workload-plan.ts`、`routes/internal-api.ts`、`services/workload-dispatcher.ts`、对应单测）、`apps/admin-web` 最小修复（`lib/workload-plan.ts`、`components/cloud-containers/StartContainerDialog.tsx`、`components/cloud-workloads/WorkloadFormDialog.tsx`、`lib/workload-harness.ts` 及对应组件/单测）、`tests/api` 新增独立测试 + `cloud-container.test.ts` `T-IA8` 与 `cloud-workload.test.ts` `T-IA: rejects an unknown workloadId` 断言更新、本实现方案与独立 API spec；核对 `agent-api`/`controller-api`/`packages/agent-controller`/`apps/agent-web`/`deploy`/`aspire` 生产代码零 diff，`admin-web` 仅上述最小修复且不改页面结构/视觉/基础镜像选择器；核对无新增迁移/集合/索引/环境变量/事件/错误码枚举（除提案允许的 `container workload cannot have scripts` 文案）。
 2. **测试命令**：
    - `pnpm --dir servers/admin-api test && pnpm --dir servers/admin-api run build`
    - `pnpm --dir servers/cloud-controller test && pnpm --dir servers/cloud-controller run build`
    - `pnpm --dir servers/agent-api test && pnpm --dir servers/agent-api run build`
    - `pnpm --dir servers/controller-api test && pnpm --dir servers/controller-api run build`
    - `pnpm --dir packages/agent-controller test && pnpm --dir packages/agent-controller run build`
-   - `pnpm --dir apps/admin-web test && pnpm --dir apps/admin-web run lint && pnpm --dir apps/admin-web run build`
+   - `pnpm --dir apps/admin-web test:unit && pnpm --dir apps/admin-web test:browser && pnpm --dir apps/admin-web run lint && pnpm --dir apps/admin-web run build`
    - `pnpm --dir apps/agent-web run graphql:check && pnpm --dir apps/agent-web test:unit && pnpm --dir apps/agent-web test:browser && pnpm --dir apps/agent-web run lint && pnpm --dir apps/agent-web run build`
    - `aspire start && aspire wait admin-api agent-api cloud-controller && aspire wait controller-api`；按 `tests/api/AGENTS.md` 注入 `API_URL`、`ADMIN_API_URL`、`CONTROLLER_API_URL`、`CLOUD_CONTROLLER_URL`、`CLOUD_CONTROLLER_INTERNAL_TOKEN`、`INTERNAL_API_TOKEN`、`MONGODB_URI`（带 `tlsAllowInvalidCertificates=true`）、`ADMIN_INITIAL_PASSWORD` 等后串行执行 `pnpm --dir tests/api test`（禁止与 `tests/e2e` 并行；重点新增 `workload-container-validation-quota.test.ts` 两文件、更新后的 `tests/api/src/admin-api/cloud-container.test.ts` 与 `tests/api/src/admin-api/cloud-workload.test.ts` 及既有工作负载/内部 API 回归）。
 3. **数据/配置预检**：只读确认 `cloudworkloads` 存在 `ubuntu-container`（有非空 `containerImage`）与 `nixos-container`；确认各环境 `WORKER_IMAGE` 已配置（默认兜底）；无需备份迁移账本或执行数据脚本。
@@ -253,8 +262,9 @@ flowchart TD
 
 1. **发布 `cloud-controller`**：滚动部署新镜像并确认健康检查；验证内部 REST 兜底/运行期对 `container` 节点跳过、显式 `workloadPlan` 含容器返回 `400 INVALID_WORKLOAD`、运行期安装容器目标返回 `400 INVALID_WORKLOAD` / `container workload cannot be installed at runtime`；本步骤先于 `admin-api`，使仅 `workloadIds` 兼容旧的兜底配额修复立即生效，且与旧版 `admin-api` 完全兼容（旧版显式计划本就不含 `container`，`containerKey`/`image` 字段既有支持）。
 2. **发布 `admin-api`**：滚动部署新镜像；确认工作负载管理依赖保存反向冲突拦截、`CONTAINER` 禁脚本校验生效；确认 `adminStartCloudContainer` 缺省启动按 `ubuntu-container` 最新镜像落库 `containerKey='ubuntu-container'`，显式 key/双路径兼容/配额校验生效；观察启动日志出现结构化 `event='admin-default-container-image-fallback'` 仅当预设缺失/无镜像时。
-3. **无需发布项**：`agent-api`、`controller-api`、`packages/agent-controller`、`admin-web`、`agent-web`、`deploy/**`、`aspire/**` 无需发布（可按常规批次验证既有服务回归）；无迁移步骤、无缓存清理、无索引重建。
-4. **滚动升级兼容边界**：`admin-api` 与 `cloud-controller` 需同时包含本次变更才能完整覆盖「`workloadIds` 兼容旧调用兜底配额」；发布期间旧 controller + 新 admin 的 `workloads` 路径因新 admin 已过滤容器并按可执行计数，显式计划可被旧 controller 正确处理（旧 controller 对已展开且 ≤10 的 plan 只做长度 ≤10 校验与落库）；新 controller + 旧 admin 亦可兼容（旧 admin 显式计划已不含容器，旧 `workloadIds` 兜底由新 controller 跳过容器）。回滚顺序见 §7.4。
+3. **发布 `admin-web`**：构建并发布包含前端最小修复的管理后台静态资源；确认启动对话框 10 条依赖同一基础镜像容器的可执行工作负载不再显示超限且可提交，预览不出现容器镜像节点；工作负载表单容器镜像类型非空脚本显示禁用提示；发布顺序不影响后端兼容（纯展示与前端预校验，服务端仍为最终边界）。
+4. **无需发布项**：`agent-api`、`controller-api`、`packages/agent-controller`、`agent-web`、`deploy/**`、`aspire/**` 无需发布（可按常规批次验证既有服务回归）；无迁移步骤、无缓存清理、无索引重建。
+5. **滚动升级兼容边界**：`admin-api` 与 `cloud-controller` 需同时包含本次变更才能完整覆盖「`workloadIds` 兼容旧调用兜底配额」；发布期间旧 controller + 新 admin 的 `workloads` 路径因新 admin 已过滤容器并按可执行计数，显式计划可被旧 controller 正确处理（旧 controller 对已展开且 ≤10 的 plan 只做长度 ≤10 校验与落库）；新 controller + 旧 admin 亦可兼容（旧 admin 显式计划已不含容器，旧 `workloadIds` 兜底由新 controller 跳过容器）。`admin-web` 旧前端仍可工作（服务端校验兜底，旧前端客户端预览可能仍把容器计入配额，发布后恢复）；回滚顺序见 §7.4。
 
 ### 7.3 发布后冒烟
 
@@ -263,12 +273,15 @@ flowchart TD
 - 管理端 `workloads` 选择仅依赖 NixOS 的工作负载并指定 `ubuntu-container`（或不传 key）→ 拒绝并提示不兼容工作负载名；选择 10 条可执行工作负载（依赖同一基础镜像，含显式容器节点或不含）→ 启动成功；查看容器 `workloadPlan` 无 `container` 节点且计数 ≤10；11 条可执行超限仍报 `expanded workloads exceed 10`。
 - 仅传 `workloadIds`（兼容旧调用）选 10 条工作负载（其依赖含 `container`）→ 启动成功，`cloudcontainers.workloadPlan` 仅可执行条目、无容器；仅选兼容容器节点 → 启动成功且计划为空。
 - 在线容器运行期安装 `container` 类型工作负载 → 返回明确 `container workload cannot be installed at runtime`；运行期安装标准负载其依赖含容器 → 成功且执行记录/计划无容器节点。
+- 管理后台启动对话框选择 10 条依赖同一基础镜像容器的可执行工作负载 → 无“展开依赖后超过单次挂载上限”提示、确认启动可用，初始化顺序预览不出现容器镜像节点与“将自动初始化 <镜像>”；选择 11 条可执行仍显示超限并禁用确认。
+- 管理后台容器镜像表单填写非空初始化/清理脚本 → 行内提示“容器镜像工作负载不能配置脚本”并禁用保存；清空或仅空白后可保存，提交脚本为 `null`；历史脏数据编辑同样需清空脚本后保存。
 - 查看日志：admin-api 仅出现结构化 warn 字段（无脚本/凭据）；cloud-controller 无容器节点执行日志/无异常 `500`。
 
 ### 7.4 回滚方案
 
-- **应用回滚顺序**：先回滚 `admin-api`，再按需回滚 `cloud-controller`（二者无 schema/数据依赖；若需立即恢复旧行为先回 `admin-api` 即可停止新校验/默认镜像解析；回滚 `cloud-controller` 后仅 `workloadIds` 兜底旧配额缺陷复现，`workloads` 路径仍安全）。
+- **应用回滚顺序**：先回滚 `admin-api`，再按需回滚 `cloud-controller`（二者无 schema/数据依赖；若需立即恢复旧行为先回 `admin-api` 即可停止新校验/默认镜像解析；回滚 `cloud-controller` 后仅 `workloadIds` 兜底旧配额缺陷复现，`workloads` 路径仍安全）；`admin-web` 可独立回退静态资源，回退后仅前端预览/表单预校验恢复旧行为（服务端校验仍生效）。
 - **回滚兼容性**：
+  - 回滚 `admin-web`：仅前端预览/表单提示回退，不影响契约或数据；后端校验仍为最终边界。
   - 回滚 `admin-api`：旧版仍读写同一 `cloudworkloads`/`cloudcontainers` 字段结构，无数据破坏；`container` 脚本/依赖约束回到旧口径（漏洞复现，仅紧急故障使用并知会）。
   - 回滚 `cloud-controller`：新版 `admin-api` 生成的显式计划不含容器且可执行 ≤10，旧 controller 可正常落库/执行；仅 `workloadIds` 兼容路径回到容器占配额/写入历史计划的旧行为（不产生新 schema 问题）。
   - 无数据库迁移/索引/缓存/环境变量回滚；历史数据未被本次写入改写（仅管理员正常 CRUD 产生的数据保留，无需回退）。
@@ -319,7 +332,7 @@ flowchart TD
 | F16 | `contracts/cloud-controller-websocket.md` A.2.2 仍写 `workloadPlan` 长度 ≤10（未限定可执行条目/未禁止容器）；A.2.5 未列容器目标拒绝文案 | `contracts/cloud-controller-websocket.md:630-650, 688-748` | 契约语义同步（D8） |
 | F17 | `admin-api` 的 `CloudControllerClient.start` 仅在 `containerOptions.image` 非空时写 `body.image`，仅在 `containerOptions.containerKey` 非空时写 `body.containerKey` | `servers/admin-api/src/services/cloud-controller-client.ts:226-248` | 缺省 fallback 传 `{ containerKey: 'ubuntu-container' }`（无 image）即可实现控制面回落且记录 key（D5） |
 | F18 | `CloudWorkloadDTO` 的 `workloadKind` 为 GraphQL 大写字符串（`STANDARD/HARNESS/CONTAINER`），`mapWorkload` 负责映射；`workload-plan.ts` 纯函数需兼容大小写（小写比较） | `cloud-workload.ts:1129-1134`；`workload-plan.ts` | `isContainerWorkloadKind` 做大小写不敏感判断；snapshot 映射传大写 DTO 值也可用 |
-| F19 | 前端 `apps/admin-web`/`apps/agent-web` 无 container 脚本专项表单逻辑依赖、无新字段需求；`graphql:check`/UI 守卫为既有门禁 | `apps/*/AGENTS.md`；`contracts` 无 SDL 变化 | 前端零改动，执行既有测试回归（D11） |
+| F19 | 前端现状：`apps/admin-web/src/lib/workload-plan.ts` 的 `WorkloadPlanDefinition` 无 `workloadKind`，`previewWorkloadPlan` 将全部依赖节点（含 `CONTAINER`）推入 `items`/`implicitIds` 并计入配额；`StartContainerDialog.tsx` 将 `preview.items.length > MAX_PLAN_ITEMS` 判超限、`missingDeps` 未排除容器镜像依赖；`WorkloadFormDialog.tsx` 容器类型未拦截非空脚本且沿用“两个脚本至少填写一个”文案；`workload-harness.ts` 的 `toWorkloadInput` 未对容器脚本归一 `null`；`apps/agent-web` 既有基础镜像选择/兼容过滤/镜像快照/GitHub 设置已消费 `containerKey`/`workloadKind` | `apps/admin-web/src/lib/workload-plan.ts:8-96`；`components/cloud-containers/StartContainerDialog.tsx:89-110,284-286,340-344`；`components/cloud-workloads/WorkloadFormDialog.tsx:115-122,575-604`；`lib/workload-harness.ts:246-255`；`apps/agent-web` | `admin-web` 需最小修改计划预览/配额与容器脚本表单预校验并补组件/单测；`agent-web` 零改动，执行既有回归（D11） |
 
 ### 8.2 计划期裁决
 
@@ -335,7 +348,7 @@ flowchart TD
 | D8 | 契约注释与错误映射（待确认 #5） | 更新三份契约（含删除 `contracts/admin-cloud-workload.graphql` 内置容器镜像允许修改 `脚本` 的旧注释、新增 `container workload cannot have scripts` 错误文案列表）；runtime SDL 仅同步注释，AST 零变化；`admin-api` 的 `toGraphQLError` 与 `cloud-workload` resolver 错误映射保持现状（前者非 `GraphQLError` 包 `INTERNAL_SERVER_ERROR` 保留消息；后者直接 `new GraphQLError`），新校验错误在既有 try 内按既有形态抛出，单测断言消息与既有错误形态，不新增错误码枚举 | 提案 §3.1 / §3.2.3；待确认 #5；F11/F15/F16 |
 | D9 | cloud-controller 计划定义字段范围 | `WorkloadPlanDefinition` 仅扩展 `workloadKind?: string \| null`；不新增 `containerKey` 透传（计划展开/运行期拒绝不需要，兼容性由 admin-api 负责）；`collectWorkloadDefinitions` 保留仓库实体已有 `workloadKind`，缺省 `standard`；只读 repository/model 零改动 | 提案 §5.4 / §6.2；F6/F7 |
 | D10 | 错误形态与日志/可观测性 | 新校验错误消息沿用提案白名单：`container workload cannot have scripts`、`workload cannot depend on multiple containers`、`workload is incompatible with selected container: <name>`、`container image is not available: <key>`、`container workload cannot be installed at runtime`、`expanded workloads exceed 10`、`workload not found`、`dependency workload not found: <id>`、`dependency cycle detected: <path>`、既有 `INVALID_WORKLOAD: workloadIds 非法（须为已存在、去重且不超过 10 个的工作负载 ID）`；不打印脚本/凭据/请求体；无新事件/指标/错误码枚举；`logger` 仅结构化字段 | 提案 §3.2.3 / §7；`common-rules.md` 日志规范；F4/F8 |
-| D11 | 前端/其他服务/infra 范围 | `admin-web`/`agent-web`、`agent-api`/`controller-api`/`packages/agent-controller`、`deploy/**`/`aspire/**` 生产代码零改动；执行各自既有测试/构建回归；无新 env/迁移/索引/缓存；管理端/agent-web 既有错误展示直接显示服务端校验文案 | 提案 §1.3 / §5.5 / §7.4；PRD 功能点 5；F19 |
+| D11 | 前端/其他服务/infra 范围 | `admin-web` 做最小修复：计划预览/配额跳过 `CONTAINER`（含隐式依赖提示排除容器、不占 10 条配额）与容器镜像脚本表单文案/预校验/提交归一，并补对应组件与纯函数单测；`agent-web`、`agent-api`/`controller-api`/`packages/agent-controller`、`deploy/**`/`aspire/**` 生产代码零改动；不改页面结构/视觉/基础镜像选择器/交互流程；执行各自测试/构建回归；无新 env/迁移/索引/缓存；管理端/agent-web 既有错误展示直接显示服务端校验文案 | 提案 §1.3 / §5.5 / §7.4；PRD 功能点 2/4/5；F19 |
 | D12 | 历史数据策略与契约/领域模型回写 | 不迁移、不清洗、不自动改写历史 `container` 脚本或历史 `workloadPlan`；执行侧跳过保证不执行不写日志；管理员编辑历史脏 `container` 需清空脚本；领域模型已上游同步，如实现细节（D1 受影响集合、D3 错误文案、D5 warn 字段）与领域模型文档不一致则按代码事实回写三份文档并同分支提交，PR 列出受影响文件 | 提案 §4.1 / D7；F14；`common-rules.md` Domain Model Sync |
 | D13 | 既有测试/夹具适配边界 | 仅允许最小适配：`tests/api/src/admin-api/cloud-container.test.ts` `T-IA8` 改为 `workload not found`；`tests/api/src/admin-api/cloud-workload.test.ts` L424~429 `T-IA: rejects an unknown workloadId` 改为 `workload not found`；`servers/admin-api/src/graphql/resolvers/cloud-container.test.ts` mock/期望补 `findContainerByKey`/默认 `containerKey` 与定义快照字段；`cloud-workload.test.ts` 按图查询 mock 适配；`workload-dispatcher.test.ts` 复用 `mkWorkload` 支持 `workloadKind`；不得删除或弱化其他既有断言；新增测试按独立 spec 文件与用例编号落地 | `common-rules.md` Test Pitfalls；待确认 #5/#6；F12/F13 |
 | D14 | 发布顺序与回滚 | 发布先 `cloud-controller` 后 `admin-api`，无迁移/缓存/前端/环境变量步骤；回滚先 `admin-api` 后（按需）`cloud-controller`，无数据/schema 回滚；兼容旧版本 `admin-api`/`cloud-controller` 的滚动窗口按 §7.2 说明 | 提案 §6.2 依赖约束；§7 上线单 |
@@ -357,18 +370,19 @@ flowchart TD
 - [ ] `admin-api` `workloads` 与 `workloadIds` 双路径均执行镜像兼容校验（通用兼容/绑定需匹配/不兼容显式负载名/多容器冲突），`workloadIds` 原始校验顺序与错误表面符合 D3；`container` 节点不进入计划、不占 10 条配额；10 真实 + 容器成功，11 可执行报 `expanded workloads exceed 10`。
 - [ ] `cloud-controller` `WorkloadPlanDefinition`/`collectWorkloadDefinitions` 透传 `workloadKind`；兜底/运行期展开跳过 `container` 且不占配额；全容器兜底返回空计划且 `workloadIds` 选择顺序落库不变；显式 `workloadPlan` 含容器 400 `INVALID_WORKLOAD`；运行期目标容器 400 指定文案。
 - [ ] `WorkloadDispatcher` 四处（`startInitLocked`/`preparePostBatch`/`hasInitScripts`/`hasPostScripts`）跳过历史/异常计划容器：不执行脚本、不写 `cloudworkloadlogs`、不 emit、不触发 required/不进入初始化/不阻塞 post。
-- [ ] 零改动子项目 `agent-api`、`controller-api`、`packages/agent-controller`、`apps/admin-web`、`apps/agent-web`、`deploy/**`、`aspire/**` 生产代码无 diff；既有行为回归通过。
+- [ ] `apps/admin-web` 启动对话框计划预览/配额不把 `CONTAINER` 节点计入 `items`/`implicitIds` 与 10 条上限，隐式依赖提示不提示自动初始化容器镜像；10 条可执行负载均依赖同一容器节点时可确认启动，11 条可执行仍超限拦截；容器镜像表单非空脚本行内提示“容器镜像工作负载不能配置脚本”并阻止保存，空白/清空后可保存并提交 `null`。
+- [ ] 零改动子项目 `agent-api`、`controller-api`、`packages/agent-controller`、`apps/agent-web`、`deploy/**`、`aspire/**` 生产代码无 diff；`admin-web` 仅最小修复文件有 diff；既有行为回归通过。
 
 ### 9.3 测试与文档
 
 - [ ] `pnpm --dir servers/admin-api test`、`pnpm --dir servers/cloud-controller test` 全绿（含新增容器/反向依赖/计划/路由/调度器用例与既有 contract/no-console 守卫）。
 - [ ] `pnpm --dir servers/agent-api test`、`pnpm --dir servers/controller-api test`、`pnpm --dir packages/agent-controller test` 及各 `build` 全绿。
-- [ ] `pnpm --dir apps/admin-web test && lint && build`、`pnpm --dir apps/agent-web run graphql:check && test:unit && test:browser && lint && build` 全绿。
+- [ ] `pnpm --dir apps/admin-web test:unit && pnpm --dir apps/admin-web test:browser && pnpm --dir apps/admin-web run lint && pnpm --dir apps/admin-web run build` 全绿（含新增计划预览/容器脚本用例与既有 UI/UX 守卫）；`pnpm --dir apps/agent-web run graphql:check && test:unit && test:browser && lint && build` 全绿。
 - [ ] Aspire 串行执行 `pnpm --dir tests/api test` 全绿：新增两个 `workload-container-validation-quota.test.ts`（`API-WCVQ-ADM1~ADM8`、`API-WCVQ-CC1~CC5`）与更新后的 `cloud-container.test.ts` `T-IA8`、`cloud-workload.test.ts` `T-IA: rejects an unknown workloadId` 及既有套件通过；不与 `tests/e2e` 并行。
 - [ ] 本实现方案与独立 API spec 已提交同分支；领域模型三份文档已核对，若有实现期回写则同 PR 更新并在 PR 描述列出；上线单 §7 的发布步骤/回滚/监控/环境变量清单已确认执行。
 
 ### 9.4 上线收口
 
 - [ ] 发布前门禁与命令全通过；无迁移/缓存/索引/环境变量动作。
-- [ ] 按顺序先发布 `cloud-controller` 再 `admin-api`；发布后冒烟（§7.3）完成，`cloudcontainers.workloadPlan`/`cloudworkloadlogs` 新记录无容器节点。
+- [ ] 按顺序先发布 `cloud-controller` 再 `admin-api` 再 `admin-web`；发布后冒烟（§7.3）完成，`cloudcontainers.workloadPlan`/`cloudworkloadlogs` 新记录无容器节点。
 - [ ] 监控确认无异常 `admin-default-container-image-fallback` 持续告警、无异常 500；回滚方案（§7.4）已同步值班/发布人。

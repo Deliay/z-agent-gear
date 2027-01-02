@@ -112,14 +112,21 @@ export default function WorkloadFormDialog({
     harness.containerImage.trim().length > 0 && !/\s/.test(harness.containerImage.trim());
   const containerValid = !isContainer || (containerKeyValid && containerImageValid);
 
-  // 前端预校验（服务端仍强制）：名称 1~64 字符、非 CONTAINER 至少一个脚本非空、单脚本 ≤16 KiB
+  // 前端预校验（服务端仍强制）：名称 1~64 字符；非 CONTAINER 至少一个脚本非空；
+  // CONTAINER 不允许非空脚本（空白视为空）；单脚本 ≤16 KiB
   const trimmedName = name.trim();
   const nameTooLong = trimmedName.length > WORKLOAD_NAME_MAX_LENGTH;
-  const hasScript = isContainer || initScript.trim().length > 0 || postScript.trim().length > 0;
+  const hasScript = initScript.trim().length > 0 || postScript.trim().length > 0;
+  const containerScriptInvalid = isContainer && hasScript;
+  const scriptValid = isContainer ? !hasScript : hasScript;
   const initScriptTooLarge = byteLength(initScript) > WORKLOAD_SCRIPT_MAX_BYTES;
   const postScriptTooLarge = byteLength(postScript) > WORKLOAD_SCRIPT_MAX_BYTES;
   const baseValid =
-    trimmedName.length > 0 && !nameTooLong && hasScript && !initScriptTooLarge && !postScriptTooLarge;
+    trimmedName.length > 0 &&
+    !nameTooLong &&
+    scriptValid &&
+    !initScriptTooLarge &&
+    !postScriptTooLarge;
 
   // 参数预校验：错误定位到具体参数（服务端仍强制）
   const paramErrors = validateParamSchema(paramSchema);
@@ -581,6 +588,7 @@ export default function WorkloadFormDialog({
               rows={8}
               spellCheck={false}
               placeholder={SCRIPT_PLACEHOLDER}
+              aria-invalid={containerScriptInvalid}
               className="w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             />
           </div>
@@ -593,15 +601,27 @@ export default function WorkloadFormDialog({
               rows={8}
               spellCheck={false}
               placeholder={SCRIPT_PLACEHOLDER}
+              aria-invalid={containerScriptInvalid}
               className="w-full min-w-0 resize-y rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm whitespace-pre-wrap break-all outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             />
           </div>
-          <p className="text-xs text-muted-foreground">
-            两个脚本至少填写一个；单个脚本不超过 16 KiB。
-            {(initScriptTooLarge || postScriptTooLarge) && (
-              <span className="text-destructive-text"> 脚本超过 16 KiB 上限。</span>
-            )}
-          </p>
+          {isContainer ? (
+            <p className="text-xs text-muted-foreground">
+              容器镜像工作负载不能配置脚本，请保持为空。
+              {containerScriptInvalid && (
+                <span role="alert" className="text-destructive-text">
+                  {' '}容器镜像工作负载不能配置脚本。
+                </span>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              两个脚本至少填写一个；单个脚本不超过 16 KiB。
+              {(initScriptTooLarge || postScriptTooLarge) && (
+                <span className="text-destructive-text"> 脚本超过 16 KiB 上限。</span>
+              )}
+            </p>
+          )}
 
           <div className="min-w-0 space-y-2 rounded-lg border p-3">
             <div>

@@ -243,10 +243,11 @@ export function toWorkloadInput(
   const isHarness = harness.workloadKind === 'HARNESS';
   const isContainer = harness.workloadKind === 'CONTAINER';
   const visibility = harness.visibility;
+  // 容器镜像工作负载不允许配置脚本（空白视为空），提交一律归 null
   const input: CloudWorkloadInputData = {
     name: base.name.trim(),
-    initScript: base.initScript.trim() ? base.initScript : null,
-    postScript: base.postScript.trim() ? base.postScript : null,
+    initScript: !isContainer && base.initScript.trim() ? base.initScript : null,
+    postScript: !isContainer && base.postScript.trim() ? base.postScript : null,
     paramSchema: base.paramSchema,
     dependsOnWorkloadIds: isContainer ? [] : base.dependsOnWorkloadIds,
     visibility,
